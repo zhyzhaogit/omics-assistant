@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from typing import Any
 
 from services.fusion_api.app.main_models import (
     DEFAULT_DISABLED_USER_ID,
@@ -23,6 +25,7 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
     UserScope,
     _now,
+    default_project_id_for_user,
 )
 
 
@@ -35,6 +38,7 @@ def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
 
 
 class FusionStorage:
+    def ensure_default_project(self, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord: ...
     def save_project(self, project: ProjectRecord) -> None: ...
     def get_project(self, project_id: str) -> ProjectRecord | None: ...
     def list_projects(self) -> list[ProjectRecord]: ...
@@ -98,6 +102,7 @@ class FusionStorage:
 
 class MemoryFusionStorage(FusionStorage):
     def __init__(self) -> None:
+        self._project_lock = threading.RLock()
         self.projects: dict[str, ProjectRecord] = {
             DEFAULT_PROJECT_ID: ProjectRecord(
                 id=DEFAULT_PROJECT_ID,
@@ -110,6 +115,22 @@ class MemoryFusionStorage(FusionStorage):
         self.runs: dict[str, RunRecord] = {}
         self.events: list[EventRecord] = []
         self.plan_approvals: dict[str, PlanApprovalRecord] = {}
+
+    def ensure_default_project(self, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord:
+        owner_user_id = _user_id_from_scope(user_scope)
+        project_id = default_project_id_for_user(owner_user_id)
+        with self._project_lock:
+            project = self.get_project_for_user(project_id, owner_user_id)
+            if project is not None:
+                return project
+            project = ProjectRecord(
+                id=project_id,
+                title=DEFAULT_PROJECT_TITLE,
+                description=DEFAULT_PROJECT_DESCRIPTION,
+                owner_user_id=owner_user_id,
+            )
+            self.projects[project_id] = project
+            return project
 
     def save_project(self, project: ProjectRecord) -> None:
         existing = self.projects.get(project.id)
@@ -515,7 +536,7 @@ class _closing_connection:
         self._conn: sqlite3.Connection | None = None
 
     def __enter__(self) -> sqlite3.Connection:
-        self._conn = sqlite3.connect(self._path)
+        self._conn = sqlite3.connect(self._path, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         return self._conn
 
@@ -780,6 +801,30 @@ class SQLiteFusionStorage(FusionStorage):
                 f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id IS NULL OR owner_user_id = ''",
                 (DEFAULT_DISABLED_USER_ID,),
             )
+
+    def ensure_default_project(self, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord:
+        owner_user_id = _user_id_from_scope(user_scope)
+        project_id = default_project_id_for_user(owner_user_id)
+        now = _now()
+        with self._connection_context() as conn:
+            conn.execute(
+                """
+                INSERT INTO projects(id, owner_user_id, title, description, archived_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    archived_at = NULL,
+                    updated_at = excluded.updated_at
+                WHERE projects.owner_user_id = excluded.owner_user_id
+                """,
+                (project_id, owner_user_id, DEFAULT_PROJECT_TITLE, DEFAULT_PROJECT_DESCRIPTION, now, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM projects WHERE id = ? AND owner_user_id = ? AND archived_at IS NULL",
+                (project_id, owner_user_id),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Default project identifier collision")
+            return _project_from_row(row)
 
     def save_project(self, project: ProjectRecord) -> None:
         with self._connection_context() as conn:

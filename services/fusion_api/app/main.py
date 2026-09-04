@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import logging
 import base64
 import binascii
 import csv
 import json
+import logging
 import os
 import queue
 import re
@@ -47,10 +47,10 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
 )
 from services.fusion_api.app.projections import build_session_projection
-
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 MAX_PREVIEW_BYTES = 64 * 1024
 MAX_PREVIEW_ROWS = 50
@@ -155,6 +155,7 @@ def create_app(
     storage = SQLiteFusionStorage(configured_storage_path) if configured_storage_path else MemoryFusionStorage()
     storage.fail_stale_running_runs(error_summary="Fusion API restarted before this run completed.")
     app.state.fusion_storage = storage
+    app.state.storage = storage
     artifact_workspace_root = Path(
         workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/app/workspace")
     ).resolve()
@@ -305,7 +306,7 @@ def create_app(
 
     @app.delete("/chat/projects/{project_id}", status_code=204)
     def archive_project(project_id: str) -> Response:
-        if project_id == DEFAULT_PROJECT_ID:
+        if project_id == storage.ensure_default_project(_current_user()).id:
             raise HTTPException(status_code=400, detail="Default project cannot be archived")
         if storage.get_project_for_user(project_id, _current_user()) is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -360,8 +361,9 @@ def create_app(
             raise HTTPException(status_code=400, detail="Unsafe session id")
         if storage.get_session(session_id) is not None:
             raise HTTPException(status_code=409, detail="Session already exists")
-        project_id = request.project_id or DEFAULT_PROJECT_ID
         current_user = _current_user()
+        default_project = storage.ensure_default_project(current_user)
+        project_id = default_project.id if request.project_id in {None, DEFAULT_PROJECT_ID} else request.project_id
         if storage.get_project_for_user(project_id, current_user) is None:
             raise HTTPException(status_code=404, detail="Project not found")
         workspace_path = _workspace_path_for_session(

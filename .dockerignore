@@ -16,6 +16,7 @@ services/fusion_web/dist
 data
 data_lake
 workspace
+.runtime
 *.sqlite3*
 logs
 scratch

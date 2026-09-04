@@ -23,6 +23,7 @@ interface AuthContextValue {
   forcedLogout: boolean;
   retryAfter: number;
   login: (username: string, password: string) => Promise<void>;
+  register: (username: string, password: string, displayName: string) => Promise<void>;
   logout: () => Promise<void>;
   retryAuth: () => Promise<void>;
   oidcLogin: () => void;
@@ -137,6 +138,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [applyMe],
   );
 
+  const register = useCallback(
+    async (username: string, password: string, displayName: string) => {
+      const me = await registerUser(username, password, displayName);
+      applyMe(me);
+      window.history.replaceState({}, '', currentNext());
+    },
+    [applyMe],
+  );
+
   const logout = useCallback(async () => {
     const userId = user?.id;
     abortActiveFusionStream();
@@ -153,8 +163,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [config?.oidc_login_url]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ authMode, config, user, ready, sessionExpired, forcedLogout, retryAfter, login, logout, retryAuth, oidcLogin }),
-    [authMode, config, user, ready, sessionExpired, forcedLogout, retryAfter, login, logout, retryAuth, oidcLogin],
+    () => ({ authMode, config, user, ready, sessionExpired, forcedLogout, retryAfter, login, register, logout, retryAuth, oidcLogin }),
+    [authMode, config, user, ready, sessionExpired, forcedLogout, retryAfter, login, register, logout, retryAuth, oidcLogin],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -167,7 +177,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function LoginScreen({ modal = false }: { modal?: boolean }) {
-  const { authMode, config, login, oidcLogin, retryAfter } = useAuth();
+  const { authMode, config, login, register, oidcLogin, retryAfter } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -183,7 +193,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
     setError(null);
     try {
       if (isRegisterMode) {
-        await registerUser(username, password, displayName || username);
+        await register(username, password, displayName || username);
       } else {
         await login(username, password);
       }

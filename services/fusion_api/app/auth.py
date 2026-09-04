@@ -179,6 +179,11 @@ def install_auth_routes(app: FastAPI) -> None:
             _clear_login_failures(app, payload.username)
             user_dict = user.public_dict()
 
+        storage = getattr(app.state, "storage", None)
+        if storage is None:
+            raise HTTPException(status_code=500, detail="Storage not available")
+        storage.ensure_default_project(user_dict["id"])
+
         session_id = uuid4().hex
         app.state.auth_sessions[session_id] = user_dict
         response.set_cookie(
@@ -220,6 +225,7 @@ def install_auth_routes(app: FastAPI) -> None:
             display_name=payload.display_name,
             password_hash=password_hash,
         )
+        storage.ensure_default_project(user_id)
 
         # Audit log
         _client_ip = request.client.host if request.client else None

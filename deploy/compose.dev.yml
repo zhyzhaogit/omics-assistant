@@ -1,0 +1,196 @@
+name: biomni-next-dev
+
+x-python-service: &python-service
+  restart: "no"
+  init: true
+  pull_policy: never
+  environment: &python-environment
+    PYTHONPATH: /opt/biomni-next
+    PYTHONDONTWRITEBYTECODE: "1"
+  volumes: &python-volumes
+    - type: bind
+      source: ../biomni
+      target: /opt/biomni-next/biomni
+      read_only: true
+    - type: bind
+      source: ../services
+      target: /opt/biomni-next/services
+      read_only: true
+    - type: bind
+      source: ../.runtime/workspace
+      target: /app/workspace
+  working_dir: /app/workspace
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-execution-volumes: &execution-volumes
+  - type: bind
+    source: ../biomni
+    target: /opt/biomni-next/biomni
+    read_only: true
+  - type: bind
+    source: ../services
+    target: /opt/biomni-next/services
+    read_only: true
+  - type: bind
+    source: ../.runtime/workspace
+    target: /app/workspace
+  - type: bind
+    source: ${BIOMNI_DATA_PATH:-/media/zzy/WinToUSB/biomni-portable-deploy/app/data}
+    target: /app/data
+    read_only: true
+
+services:
+  executor-r-base:
+    <<: *python-service
+    image: local/biomni-executor-r-base:latest
+    environment:
+      <<: *python-environment
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_EXECUTOR_PROFILE_ID: r-base
+    volumes: *execution-volumes
+    command:
+      - /opt/conda/envs/biomni/bin/python
+      - -m
+      - uvicorn
+      - services.executor.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8011"
+      - --reload
+      - --reload-dir
+      - /opt/biomni-next
+    healthcheck:
+      test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  executor:
+    <<: *python-service
+    image: local/biomni-executor:latest
+    environment:
+      <<: *python-environment
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011
+    volumes: *execution-volumes
+    command:
+      - /opt/conda/envs/biomni/bin/python
+      - -m
+      - uvicorn
+      - services.executor.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8010"
+      - --reload
+      - --reload-dir
+      - /opt/biomni-next
+    depends_on:
+      executor-r-base:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  biomni-runtime:
+    <<: *python-service
+    image: local/biomni-runtime:latest
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      <<: *python-environment
+      BIOMNI_PATH: /app/data
+      BIOMNI_DATA_PATH: /app/data
+      BIOMNI_EXECUTOR_URL: http://executor:8010
+      BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
+      BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
+    volumes: *execution-volumes
+    command:
+      - /opt/conda/envs/biomni/bin/python
+      - -m
+      - uvicorn
+      - services.biomni_runtime.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --reload
+      - --reload-dir
+      - /opt/biomni-next
+    depends_on:
+      executor:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 9
+      start_period: 30s
+
+  fusion-api:
+    <<: *python-service
+    image: local/biomni-fusion-api:latest
+    environment:
+      <<: *python-environment
+      BIOMNI_AUTH_MODE: ${BIOMNI_AUTH_MODE:-local}
+      BIOMNI_LOCAL_USERNAME: ${BIOMNI_LOCAL_USERNAME:-biomni-dev}
+      BIOMNI_LOCAL_PASSWORD: ${BIOMNI_LOCAL_PASSWORD:-biomni-dev-only}
+      BIOMNI_LOCAL_DISPLAY_NAME: ${BIOMNI_LOCAL_DISPLAY_NAME:-Biomni Developer}
+      BIOMNI_RUNTIME_URL: http://biomni-runtime:8001
+      BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: ${BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS:-1200}
+      BIOMNI_FUSION_RUNTIME_MAX_SECONDS: ${BIOMNI_FUSION_RUNTIME_MAX_SECONDS:-1200}
+      BIOMNI_EXECUTOR_URL: http://executor:8010
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_FUSION_DB_PATH: /app/db/fusion-dev.sqlite3
+      BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
+      FUSION_WEB_DIST_PATH: /opt/biomni-src/services/fusion_web/dist
+    volumes:
+      - type: bind
+        source: ../biomni
+        target: /opt/biomni-next/biomni
+        read_only: true
+      - type: bind
+        source: ../services
+        target: /opt/biomni-next/services
+        read_only: true
+      - type: bind
+        source: ../.runtime/workspace
+        target: /app/workspace
+      - type: bind
+        source: ../.runtime/db
+        target: /app/db
+    command:
+      - /opt/conda/envs/biomni/bin/python
+      - -m
+      - uvicorn
+      - services.fusion_api.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8002"
+      - --reload
+      - --reload-dir
+      - /opt/biomni-next
+    ports:
+      - 127.0.0.1:${BIOMNI_DEV_PORT:-18002}:8002
+    depends_on:
+      biomni-runtime:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s

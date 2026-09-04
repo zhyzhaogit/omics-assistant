@@ -116,7 +116,10 @@ def test_chat_projects_are_owner_scoped_for_tasks_update_and_archive(monkeypatch
 
     bob_csrf = _login(monkeypatch, bob, username="bob", user_id="user-bob")
 
-    assert bob.get("/chat/projects").json()["projects"] == []
+    bob_projects = bob.get("/chat/projects").json()["projects"]
+    assert len(bob_projects) == 1
+    assert bob_projects[0]["title"] == "Biomni Research"
+    assert all(project["id"] != "proj-secret" for project in bob_projects)
     assert bob.get("/chat/projects/proj-secret/tasks").status_code == 404
     assert bob.patch(
         "/chat/projects/proj-secret",

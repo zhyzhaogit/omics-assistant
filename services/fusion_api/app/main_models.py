@@ -2,12 +2,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 
 DEFAULT_PROJECT_ID = "biomni-general-biology"
 DEFAULT_PROJECT_TITLE = "Biomni Research"
 DEFAULT_PROJECT_DESCRIPTION = "General biomedical analysis workspace"
 DEFAULT_DISABLED_USER_ID = "user-local-dev"
+
+
+def default_project_id_for_user(user_id: str) -> str:
+    """Return the stable default-project identifier for a user."""
+    if user_id == DEFAULT_DISABLED_USER_ID:
+        return DEFAULT_PROJECT_ID
+    digest = sha256(user_id.encode("utf-8")).hexdigest()[:12]
+    return f"{DEFAULT_PROJECT_ID}-{digest}"
 
 
 def _now() -> str:

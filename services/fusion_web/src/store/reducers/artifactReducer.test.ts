@@ -40,9 +40,9 @@ describe('handleArtifactCreated', () => {
 describe('dedupeArtifactsByPath', () => {
   it('removes duplicates by path', () => {
     const artifacts: ArtifactRecord[] = [
-      { id: 'a1', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B' },
-      { id: 'a2', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B' },
-      { id: 'a3', filename: 'f2.png', path: 'results/f2.png', type: 'image', size: '200 B' },
+      { id: 'a1', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'a2', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'a3', filename: 'f2.png', path: 'results/f2.png', type: 'image', size: '200 B', generatedAt: '' },
     ];
     const result = dedupeArtifactsByPath(artifacts);
     expect(result).toHaveLength(2);

@@ -37,7 +37,8 @@ def test_login_form_security_ux_contract_is_represented():
 
     for token in [
         'autoComplete="username"',
-        'autoComplete="current-password"',
+        "'current-password'",
+        "'new-password'",
         "Invalid username or password",
         "用户名或密码无效",
         "429",
@@ -47,6 +48,15 @@ def test_login_form_security_ux_contract_is_represented():
 
     assert "disabled" in source
     assert "countdown" in source or "retryAfter" in source
+
+
+def test_registration_applies_the_returned_authenticated_user():
+    provider = read_frontend("components/auth/AuthProvider.tsx")
+
+    assert "register: (username: string, password: string, displayName: string) => Promise<void>" in provider
+    assert "const me = await registerUser(username, password, displayName)" in provider
+    assert "applyMe(me)" in provider
+    assert "await register(username, password, displayName || username)" in provider
 
 
 def test_frontend_authenticated_fetch_wrapper_contract_is_represented():
