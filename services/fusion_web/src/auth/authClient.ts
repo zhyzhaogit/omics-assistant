@@ -1,0 +1,160 @@
+export type AuthMode = 'disabled' | 'local' | 'oidc-placeholder';
+
+export interface AuthConfig {
+  mode: AuthMode;
+  csrf_required: boolean;
+  oidc_login_url?: string | null;
+  registration_enabled?: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  email?: string | null;
+  username?: string | null;
+  display_name?: string | null;
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  mode: AuthMode;
+  user: AuthUser;
+}
+
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  mode: AuthMode;
+  user: AuthUser | null;
+}
+
+export class AuthExpiredError extends Error {
+  constructor(message = 'Session expired') {
+    super(message);
+    this.name = 'AuthExpiredError';
+  }
+}
+
+export class RateLimitError extends Error {
+  retryAfter: number;
+
+  constructor(retryAfter: number, message = 'Too many attempts') {
+    super(message);
+    this.name = 'RateLimitError';
+    this.retryAfter = retryAfter;
+  }
+}
+
+let csrfToken: string | null = null;
+let authMode: AuthMode = 'disabled';
+
+async function readJson<T>(response: Response): Promise<T> {
+  return (await response.json()) as T;
+}
+
+export function setAuthMode(mode: AuthMode): void {
+  authMode = mode;
+}
+
+export async function getAuthConfig(): Promise<AuthConfig> {
+  const response = await fetch('/auth/config', { credentials: 'same-origin' });
+  if (!response.ok) throw new Error(`Auth config failed: ${response.status}`);
+  const config = await readJson<AuthConfig>(response);
+  setAuthMode(config.mode);
+  return config;
+}
+
+export async function getMe(): Promise<AuthMeResponse> {
+  const response = await fetch('/auth/me', { credentials: 'same-origin' });
+  if (response.status === 401) throw new AuthExpiredError();
+  if (!response.ok) throw new Error(`Auth me failed: ${response.status}`);
+  const me = await readJson<AuthMeResponse>(response);
+  setAuthMode(me.mode);
+  return me;
+}
+
+export async function getAuthSession(): Promise<AuthSessionResponse> {
+  const response = await fetch('/auth/session', { credentials: 'same-origin' });
+  if (!response.ok) throw new Error(`Auth session failed: ${response.status}`);
+  const session = await readJson<AuthSessionResponse>(response);
+  setAuthMode(session.mode);
+  return session;
+}
+
+export async function fetchCsrfToken(): Promise<string> {
+  const response = await fetch('/auth/csrf', { credentials: 'same-origin' });
+  if (!response.ok) throw new Error(`CSRF fetch failed: ${response.status}`);
+  const payload = await readJson<{ csrf_token: string }>(response);
+  csrfToken = payload.csrf_token;
+  return csrfToken;
+}
+
+function isMutation(method: string): boolean {
+  return !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+}
+
+function mergeHeaders(initHeaders: HeadersInit | undefined, csrf: string | null): Headers {
+  const headers = new Headers(initHeaders);
+  if (csrf) headers.set('X-CSRF-Token', csrf);
+  return headers;
+}
+
+export async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const method = init.method ?? 'GET';
+  const csrf = authMode !== 'disabled' && isMutation(method) ? await fetchCsrfToken() : null;
+  const response = await fetch(input, {
+    ...init,
+    credentials: 'same-origin',
+    headers: mergeHeaders(init.headers, csrf),
+  });
+  if (response.status === 401) {
+    window.dispatchEvent(new CustomEvent('biomni:auth-expired'));
+    throw new AuthExpiredError();
+  }
+  return response;
+}
+
+export async function loginWithPassword(username: string, password: string): Promise<AuthMeResponse> {
+  const token = await fetchCsrfToken();
+  const response = await fetch('/auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+    body: JSON.stringify({ username, password }),
+  });
+  if (response.status === 429) {
+    const retryAfter = Number(response.headers.get('Retry-After') ?? '60');
+    throw new RateLimitError(Number.isFinite(retryAfter) ? retryAfter : 60);
+  }
+  if (!response.ok) throw new Error('Invalid username or password');
+  const me = await readJson<AuthMeResponse>(response);
+  setAuthMode(me.mode);
+  return me;
+}
+
+export async function registerUser(username: string, password: string, displayName: string): Promise<AuthMeResponse> {
+  const token = await fetchCsrfToken();
+  const response = await fetch('/auth/register', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+    body: JSON.stringify({ username, password, display_name: displayName }),
+  });
+  if (response.status === 409) throw new Error('Username already taken');
+  if (response.status === 422) {
+    const data = await readJson<{ detail: string }>(response);
+    throw new Error(data.detail || 'Password does not meet requirements');
+  }
+  if (!response.ok) throw new Error('Registration failed');
+  const me = await readJson<AuthMeResponse>(response);
+  setAuthMode(me.mode);
+  return me;
+}
+
+export async function logoutRequest(): Promise<void> {
+  const token = await fetchCsrfToken();
+  await fetch('/auth/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'X-CSRF-Token': token },
+  });
+  csrfToken = null;
+}

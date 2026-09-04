@@ -1,0 +1,1676 @@
+from __future__ import annotations
+
+import logging
+import base64
+import binascii
+import csv
+import json
+import os
+import queue
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from html import escape
+from io import StringIO
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
+from biomni.agent.executor_client import ExecutorClient
+from biomni.agent.failure_tracker import sanitize_failure_message
+from biomni.agent.orchestrator import FusionAgentOrchestrator
+from biomni.agent.runtime_client import BiomniRuntimeClient
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from services.fusion_api.app.artifact_policy import is_text_preview, preview_kind
+from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
+from services.fusion_api.app.capabilities import build_capabilities
+from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.main_models import (
+    DEFAULT_PROJECT_ID,
+    AuthenticatedUser,
+    ChatSession,
+    EventRecord,
+    PlanApprovalRecord,
+    ProjectRecord,
+    RunRecord,
+    StoredFile,
+    StoredMessage,
+    StoredPlanStep,
+    StoredReplay,
+    StoredTrace,
+)
+from services.fusion_api.app.projections import build_session_projection
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
+
+MAX_PREVIEW_BYTES = 64 * 1024
+MAX_PREVIEW_ROWS = 50
+DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MODEL_TOOL_LOOP_MODES = {"tool_loop", "tool-loop", "model_tool_loop", "model-owned-tool-loop"}
+CURRENT_AUTH_USER: ContextVar[AuthenticatedUser | None] = ContextVar("biomni_current_auth_user", default=None)
+
+
+class CreateChatSessionRequest(BaseModel):
+    session_id: str | None = None
+    project_id: str | None = None
+    workspace_path: str | None = None
+
+
+class CreateProjectRequest(BaseModel):
+    project_id: str | None = None
+    title: str = Field(min_length=1)
+    description: str | None = None
+
+
+class UpdateProjectRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1)
+    description: str | None = None
+
+
+class ChatMessageRequest(BaseModel):
+    message: str = Field(min_length=1)
+    files: list[str] = Field(default_factory=list)
+    orchestrator: bool = False
+    tool_loop: bool = False
+    mode: str | None = None
+
+
+class FileMetadataRequest(BaseModel):
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    mime_type: str = Field(min_length=1)
+    size_bytes: int = Field(ge=0)
+
+
+class FileUploadRequest(BaseModel):
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    mime_type: str = Field(min_length=1)
+    content_base64: str = Field(min_length=1)
+
+
+class PlanApprovalDecisionRequest(BaseModel):
+    approval_id: str = Field(min_length=1)
+    decision: str = Field(pattern="^(approve|approved|reject|rejected)$")
+    reason: str | None = None
+
+
+RuntimeClientFactory = Callable[[], Any]
+ExecutorEnvironmentsFactory = Callable[[], dict[str, Any]]
+OrchestratorToolsFactory = Callable[[], dict[str, Any]]
+
+
+# Structured JSON logging
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        log_entry = {
+            'level': record.levelname.lower(),
+            'msg': record.getMessage(),
+            'logger': record.name,
+            'time': self.formatTime(record, '%Y-%m-%dT%H:%M:%S'),
+        }
+        if record.exc_info and record.exc_info[0]:
+            log_entry['exception'] = self.formatException(record.exc_info)
+        return json.dumps(log_entry, ensure_ascii=False)
+
+
+def _setup_json_logging() -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+
+
+_setup_json_logging()
+_logger = logging.getLogger('biomni.fusion')
+
+
+def create_app(
+    *,
+    runtime_client_factory: RuntimeClientFactory | None = None,
+    runtime_url: str | None = None,
+    storage_path: str | None = None,
+    workspace_root: str | None = None,
+    max_upload_bytes: int | None = None,
+    static_app_dir: str | None = None,
+    fusion_web_dist_path: str | None = None,
+    executor_environments_factory: ExecutorEnvironmentsFactory | None = None,
+    orchestrator_tools_factory: OrchestratorToolsFactory | None = None,
+    runtime_heartbeat_seconds: float | None = None,
+    runtime_max_seconds: float | None = None,
+) -> FastAPI:
+    app = FastAPI(title="Biomni Fusion API", version="0.1.0")
+    configured_storage_path = storage_path or os.environ.get("BIOMNI_FUSION_DB_PATH")
+    storage = SQLiteFusionStorage(configured_storage_path) if configured_storage_path else MemoryFusionStorage()
+    storage.fail_stale_running_runs(error_summary="Fusion API restarted before this run completed.")
+    app.state.fusion_storage = storage
+    artifact_workspace_root = Path(
+        workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/app/workspace")
+    ).resolve()
+    upload_limit_bytes = _upload_limit_bytes(max_upload_bytes)
+    heartbeat_seconds = _runtime_heartbeat_seconds(runtime_heartbeat_seconds)
+    runtime_budget_seconds = _runtime_max_seconds(runtime_max_seconds)
+    fusion_web_dist = _fusion_web_dist_path(static_app_dir or fusion_web_dist_path)
+    install_auth_routes(app)
+
+    @app.middleware("http")
+    async def enforce_chat_auth(request: Request, call_next: Any) -> Response:
+        token = None
+        if request.url.path.startswith("/chat/") or request.url.path == "/chat/capabilities":
+            try:
+                current_user = current_user_from_request(request)
+                request.state.current_user = current_user
+                token = CURRENT_AUTH_USER.set(current_user)
+                if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+                    require_csrf_token(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+        try:
+            return await call_next(request)
+        finally:
+            if token is not None:
+                CURRENT_AUTH_USER.reset(token)
+
+    if fusion_web_dist is not None and (fusion_web_dist / "assets").is_dir():
+        static_assets = StaticFiles(directory=str(fusion_web_dist / "assets"))
+        app.mount("/assets", static_assets, name="fusion-web-assets-root")
+        app.mount("/app/assets", static_assets, name="fusion-web-assets-app")
+
+    def make_runtime_client() -> Any:
+        if runtime_client_factory is not None:
+            return runtime_client_factory()
+        runtime_base_url = runtime_url or os.environ.get("BIOMNI_RUNTIME_URL", "http://127.0.0.1:8001")
+        stream_timeout_seconds = _runtime_stream_timeout_seconds()
+        try:
+            return BiomniRuntimeClient(runtime_base_url, stream_timeout_seconds=stream_timeout_seconds)
+        except TypeError as exc:
+            if "stream_timeout_seconds" not in str(exc):
+                raise
+            return BiomniRuntimeClient(runtime_base_url)
+
+    def make_orchestrator_tools(session: ChatSession) -> dict[str, Any]:
+        tools = dict(orchestrator_tools_factory() if orchestrator_tools_factory is not None else {})
+        if "execute_python" not in tools:
+            executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+            if executor_url:
+                tools["execute_python"] = ExecutorClient(executor_url)
+        tools.setdefault("ask_biomni_a1", lambda prompt: _ask_biomni_a1(make_runtime_client(), session, prompt))
+        return tools
+
+    @app.get("/", include_in_schema=False)
+    def fusion_root() -> RedirectResponse:
+        return RedirectResponse(url="/app", status_code=307)
+
+    @app.get("/legacy", response_class=HTMLResponse)
+    @app.get("/legacy/", response_class=HTMLResponse, include_in_schema=False)
+    def fusion_legacy_ui() -> HTMLResponse:
+        return HTMLResponse(FUSION_UI_HTML)
+
+    @app.get("/legacy", response_class=HTMLResponse)
+    def legacy_fusion_ui() -> HTMLResponse:
+        return HTMLResponse(FUSION_UI_HTML)
+
+    @app.get("/app", response_class=HTMLResponse)
+    def fusion_react_app() -> Response:
+        return _react_index_response(fusion_web_dist)
+
+    @app.get("/app/{path:path}", response_class=HTMLResponse)
+    def fusion_react_app_fallback(path: str) -> Response:
+        return _react_index_response(fusion_web_dist)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def fusion_login_app() -> Response:
+        return _react_index_response(fusion_web_dist)
+
+    @app.get("/login/{path:path}", response_class=HTMLResponse)
+    def fusion_login_app_fallback(path: str) -> Response:
+        return _react_index_response(fusion_web_dist)
+
+    @app.get("/ui/fusion.js")
+    def fusion_ui_js() -> Response:
+        return Response(FUSION_UI_JS, media_type="text/javascript")
+
+    @app.get("/ui/fusion.css")
+    def fusion_ui_css() -> Response:
+        return Response(FUSION_UI_CSS, media_type="text/css")
+
+    @app.get("/favicon.ico")
+    def fusion_favicon() -> Response:
+        return Response(FUSION_FAVICON_SVG, media_type="image/svg+xml")
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": "biomni-fusion-api"}
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next: Any) -> Response:
+        start = time.monotonic()
+        response = await call_next(request)
+        duration_ms = round((time.monotonic() - start) * 1000, 1)
+        _logger.info(
+            "%s %s -> %d (%.1fms)",
+            request.method, request.url.path, response.status_code, duration_ms,
+        )
+        return response
+
+    @app.get("/chat/capabilities")
+    def get_capabilities() -> dict[str, Any]:
+        ui_mode = "dual" if fusion_web_dist is not None else os.environ.get("FUSION_UI_MODE", "legacy")
+        return build_capabilities(
+            storage=storage,
+            upload_max_bytes=upload_limit_bytes,
+            ui_mode=ui_mode,
+            executor_environments=_load_executor_environments(executor_environments_factory),
+        )
+
+    @app.get("/chat/projects")
+    def list_projects() -> dict[str, Any]:
+        return {"projects": [project.to_dict() for project in storage.list_projects_for_user(_current_user())]}
+
+    @app.post("/chat/projects", status_code=201)
+    def create_project(request: CreateProjectRequest) -> dict[str, Any]:
+        project_id = request.project_id or f"project-{uuid4().hex}"
+        if not _is_safe_identifier(project_id):
+            raise HTTPException(status_code=400, detail="Unsafe project id")
+        if storage.get_project(project_id) is not None:
+            raise HTTPException(status_code=409, detail="Project already exists")
+        project = ProjectRecord(
+            id=project_id,
+            title=request.title,
+            description=request.description,
+            owner_user_id=_current_user().id,
+        )
+        storage.save_project(project)
+        return project.to_dict()
+
+    @app.patch("/chat/projects/{project_id}")
+    def update_project(project_id: str, request: UpdateProjectRequest) -> dict[str, Any]:
+        if storage.get_project_for_user(project_id, _current_user()) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        project = storage.update_project(project_id, title=request.title, description=request.description)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project.to_dict()
+
+    @app.delete("/chat/projects/{project_id}", status_code=204)
+    def archive_project(project_id: str) -> Response:
+        if project_id == DEFAULT_PROJECT_ID:
+            raise HTTPException(status_code=400, detail="Default project cannot be archived")
+        if storage.get_project_for_user(project_id, _current_user()) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if not storage.archive_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        return Response(status_code=204)
+
+    @app.get("/chat/projects/{project_id}/tasks")
+    def list_project_tasks(project_id: str) -> dict[str, Any]:
+        if storage.get_project_for_user(project_id, _current_user()) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return {"tasks": [_session_summary(session) for session in storage.list_sessions_for_user(_current_user(), project_id=project_id)]}
+
+    # --- Task Templates ---
+    class CreateTemplateRequest(BaseModel):
+        title: str = Field(min_length=1, max_length=200)
+        description: str = ""
+        prompt: str = Field(min_length=1)
+        category: str | None = None
+
+    @app.get("/chat/templates")
+    def list_templates() -> dict[str, Any]:
+        return {"templates": storage.list_templates(owner_user_id=_current_user().id)}
+
+    @app.post("/chat/templates", status_code=201)
+    def create_template(request: CreateTemplateRequest) -> dict[str, Any]:
+        template_id = f"tpl-{uuid4().hex[:12]}"
+        storage.save_template(
+            template_id=template_id,
+            owner_user_id=_current_user().id,
+            title=request.title,
+            description=request.description,
+            prompt=request.prompt,
+            category=request.category,
+        )
+        return {"id": template_id, "title": request.title}
+
+    @app.delete("/chat/templates/{template_id}", status_code=204)
+    def delete_template(template_id: str) -> Response:
+        if not storage.delete_template(template_id, _current_user().id):
+            raise HTTPException(status_code=404, detail="Template not found")
+        return Response(status_code=204)
+
+    @app.get("/chat/sessions")
+    def list_sessions() -> dict[str, Any]:
+        return {"sessions": [_session_summary(session) for session in storage.list_sessions_for_user(_current_user())]}
+
+    @app.post("/chat/sessions")
+    def create_session(request: CreateChatSessionRequest) -> dict[str, Any]:
+        session_id = request.session_id or f"sess-{uuid4().hex}"
+        if not _is_safe_identifier(session_id):
+            raise HTTPException(status_code=400, detail="Unsafe session id")
+        if storage.get_session(session_id) is not None:
+            raise HTTPException(status_code=409, detail="Session already exists")
+        project_id = request.project_id or DEFAULT_PROJECT_ID
+        current_user = _current_user()
+        if storage.get_project_for_user(project_id, current_user) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        workspace_path = _workspace_path_for_session(
+            user=current_user,
+            project_id=project_id,
+            session_id=session_id,
+            requested_workspace_path=request.workspace_path,
+        )
+        _ensure_workspace_dir(artifact_workspace_root, workspace_path)
+        runtime_session = make_runtime_client().create_session(
+            workspace_path=workspace_path,
+            session_id=session_id,
+        )
+        session = ChatSession(
+            id=runtime_session.get("session_id") or session_id,
+            project_id=project_id,
+            workspace_path=workspace_path if not _is_auth_disabled() else runtime_session.get("workspace_path") or workspace_path,
+        )
+        storage.save_session_for_user(session, current_user)
+        return session.to_dict()
+
+    @app.get("/chat/sessions/{session_id}")
+    def get_session(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return session.to_dict()
+
+    @app.delete("/chat/sessions/{session_id}", status_code=204)
+    def delete_session(session_id: str) -> Response:
+        if not storage.delete_session_for_user(session_id, _current_user()):
+            raise HTTPException(status_code=404, detail="Session not found")
+        return Response(status_code=204)
+
+    @app.get("/chat/sessions/{session_id}/projection")
+    def get_projection(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return build_session_projection(storage, session)
+
+    @app.get("/chat/sessions/{session_id}/events")
+    def get_events(
+        session_id: str, run_id: str | None = None, after_sequence: int = 0, limit: int = 200
+    ) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        current_user = _current_user()
+        if run_id is not None and storage.get_run_for_user(session_id, run_id, current_user) is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        try:
+            return build_events_page(
+                storage,
+                session_id=session_id,
+                run_id=run_id,
+                after_sequence=after_sequence,
+                limit=limit,
+                events=storage.list_events_for_user(session_id, current_user, run_id=run_id),
+            )
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_pagination") from None
+
+    @app.get("/chat/sessions/{session_id}/traces")
+    def get_traces(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"traces": [trace.to_dict() for trace in session.traces]}
+
+    @app.post("/chat/sessions/{session_id}/files")
+    def register_file(session_id: str, request: FileMetadataRequest) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        if not _is_safe_relative_path(request.path):
+            raise HTTPException(status_code=400, detail="Unsafe path")
+        stored = StoredFile(
+            id=f"file-{uuid4().hex}",
+            name=request.name,
+            path=request.path,
+            mime_type=request.mime_type,
+            size_bytes=request.size_bytes,
+        )
+        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        return stored.to_dict()
+
+    @app.post("/chat/sessions/{session_id}/files/upload", status_code=201)
+    def upload_file(session_id: str, request: FileUploadRequest) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        if not _is_safe_relative_path(request.path):
+            raise HTTPException(status_code=400, detail="Unsafe path")
+        try:
+            content = base64.b64decode(request.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid base64 content") from None
+        if len(content) > upload_limit_bytes:
+            raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+
+        path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, request.path)
+        if path.exists():
+            raise HTTPException(status_code=409, detail="File already exists")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        stored = StoredFile(
+            id=f"file-{uuid4().hex}",
+            name=request.name,
+            path=request.path,
+            mime_type=request.mime_type,
+            size_bytes=len(content),
+        )
+        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        return stored.to_dict()
+
+    @app.get("/chat/sessions/{session_id}/files")
+    def list_files(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"files": [file.to_dict() for file in session.files]}
+
+    @app.get("/chat/sessions/{session_id}/artifacts")
+    def list_artifacts(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"artifacts": [artifact.to_dict() for artifact in session.artifacts]}
+
+    @app.get("/chat/sessions/{session_id}/artifacts/tree")
+    def list_artifact_tree(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"tree": _artifact_tree(session.artifacts)}
+
+    @app.get("/chat/sessions/{session_id}/artifacts/{artifact_id}/preview")
+    def get_artifact_preview(session_id: str, artifact_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        return _artifact_preview(session_id, artifact, path)
+
+    @app.get("/chat/sessions/{session_id}/artifacts/{artifact_id}/content")
+    def get_artifact_content(session_id: str, artifact_id: str) -> FileResponse:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        return FileResponse(path, media_type=artifact.mime_type, filename=artifact.name)
+
+    @app.get("/chat/sessions/{session_id}/plan")
+    def get_plan(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return _plan_to_dict(session)
+
+    @app.get("/chat/sessions/{session_id}/tasks")
+    def get_tasks(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"tasks": [step.to_dict() for step in _active_plan_steps(session)]}
+
+    @app.delete("/chat/sessions/{session_id}/tasks/{task_id}", status_code=204)
+    def archive_task(session_id: str, task_id: str) -> Response:
+        _get_session_or_404(storage, session_id)
+        if not storage.archive_task_for_user(session_id, task_id, _current_user()):
+            raise HTTPException(status_code=404, detail="Task not found")
+        return Response(status_code=204)
+
+    @app.get("/chat/sessions/{session_id}/runs")
+    def list_runs(session_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        return {"runs": [run.to_dict() for run in storage.list_runs(session_id)]}
+
+    @app.post("/chat/sessions/{session_id}/runs/{run_id}/cancel", status_code=202)
+    def cancel_run(session_id: str, run_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        cancelled = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+        if cancelled is None:
+            raise HTTPException(status_code=404, detail="Running run not found")
+        event = AgentEvent(
+            type="run_cancelled",
+            session_id=session_id,
+            run_id=run_id,
+            content="Run cancelled by user.",
+            metadata={"cancelled_by": "user"},
+        )
+        sequence = len(storage.list_events(session_id, run_id)) + 1
+        storage.append_event(
+            EventRecord(
+                event_id=f"event-{uuid4().hex}",
+                run_id=run_id,
+                session_id=session_id,
+                sequence=sequence,
+                type=event.type,
+                payload=event.to_dict(),
+                metadata=dict(event.metadata or {}),
+                created_at=event.timestamp,
+            )
+        )
+        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+        return {"run": cancelled.to_dict(), "event": event.to_dict()}
+
+    @app.get("/chat/sessions/{session_id}/runs/{run_id}")
+    def get_run(session_id: str, run_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        run = storage.get_run_for_user(session_id, run_id, _current_user())
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return {
+            "run": run.to_dict(),
+            "events": [event.to_dict() for event in storage.list_events_for_user(session_id, _current_user(), run_id)],
+        }
+
+    @app.get("/chat/sessions/{session_id}/plan-approval")
+    def get_plan_approval(session_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        approval = storage.get_plan_approval(session_id)
+        return {"approval": approval.to_dict() if approval is not None else {"status": "idle"}}
+
+    @app.post("/chat/sessions/{session_id}/runs/{run_id}/plan-approval")
+    def decide_plan_approval(session_id: str, run_id: str, request: PlanApprovalDecisionRequest) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        if storage.get_run_for_user(session_id, run_id, _current_user()) is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        decision = "approved" if request.decision in {"approve", "approved"} else "rejected"
+        approval = storage.decide_plan_approval(
+            session_id,
+            request.approval_id,
+            status=decision,
+            reason=sanitize_failure_message(request.reason) if request.reason else None,
+        )
+        if approval is None:
+            current = storage.get_plan_approval(session_id)
+            if current is not None and current.approval_id == request.approval_id:
+                raise HTTPException(status_code=409, detail="Plan approval is not pending")
+            raise HTTPException(status_code=404, detail="Plan approval not found")
+        event = (
+            plan_approved(request.approval_id, session_id=session_id, run_id=run_id)
+            if decision == "approved"
+            else plan_rejected(
+                request.approval_id,
+                reason=sanitize_failure_message(request.reason) if request.reason else None,
+                session_id=session_id,
+                run_id=run_id,
+            )
+        )
+        record = _append_control_event(storage, session_id, run_id, event)
+        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+        return {"approval": approval.to_dict(), "event": record.to_dict()}
+
+    @app.post("/chat/sessions/{session_id}/replay", status_code=201)
+    def create_replay(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        replay = StoredReplay(
+            id=f"replay-{uuid4().hex}",
+            share_id=f"share-{uuid4().hex}",
+            session_id=session_id,
+            snapshot=_replay_snapshot(session, storage),
+        )
+        storage.save_replay_for_user(replay, _current_user())
+        return {
+            "id": replay.share_id,
+            "replay_id": replay.id,
+            "session_id": replay.session_id,
+            "created_at": replay.created_at,
+        }
+
+    @app.get("/replay/{share_id}")
+    def get_replay(share_id: str) -> dict[str, Any]:
+        replay = storage.get_replay(share_id)
+        if replay is None:
+            raise HTTPException(status_code=404, detail="Replay not found")
+        return replay.to_dict()
+
+    @app.get("/replay/{share_id}/view", response_class=HTMLResponse)
+    def get_replay_view(share_id: str) -> HTMLResponse:
+        replay = storage.get_replay(share_id)
+        if replay is None:
+            raise HTTPException(status_code=404, detail="Replay not found")
+        return HTMLResponse(_render_replay_html(replay.to_dict()))
+
+    @app.post("/chat/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
+    def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
+        session = _get_session_or_404(storage, session_id)
+        if not session.messages and not session.title:
+            storage.update_session_title(session_id, _title_from_message(request.message))
+        storage.add_message(session_id, StoredMessage(role="user", content=request.message))
+
+        def generate() -> Iterator[str]:
+            final_content: str | None = None
+            assistant_delta_parts: list[str] = []
+            run_id = f"run-{uuid4().hex}"
+            storage.create_run(RunRecord(id=run_id, session_id=session_id, metadata={"files": list(request.files)}))
+            sequence = 0
+            ok = True
+            error_summary: str | None = None
+            suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
+            if not suppress_lifecycle_noise:
+                started = AgentEvent(
+                    type="trace",
+                    session_id=session_id,
+                    run_id=run_id,
+                    content="Runtime request started.",
+                    metadata={"phase": "runtime_started"},
+                )
+                sequence += 1
+                storage.append_event(
+                    EventRecord(
+                        event_id=f"event-{uuid4().hex}",
+                        run_id=run_id,
+                        session_id=session_id,
+                        sequence=sequence,
+                        type=started.type,
+                        payload=started.to_dict(),
+                        metadata=dict(started.metadata or {}),
+                        created_at=started.timestamp,
+                    )
+                )
+                yield _format_sse(started)
+            if _use_fusion_orchestrator(request):
+                workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                if _use_model_tool_loop(request):
+                    orchestrator_tools = make_orchestrator_tools(session)
+                    try:
+                        orchestrator = FusionAgentOrchestrator(workspace=workspace, tools=orchestrator_tools)
+                    except TypeError as exc:
+                        if "tools" not in str(exc):
+                            raise
+                        orchestrator = FusionAgentOrchestrator(workspace=workspace)
+                else:
+                    orchestrator = FusionAgentOrchestrator(workspace=workspace)
+                runtime_events = orchestrator.stream_task(
+                    request.message,
+                    session_id=session_id,
+                    run_id=run_id,
+                    files=request.files,
+                )
+            else:
+                runtime_client = make_runtime_client()
+                # Build conversation history for multi-turn context
+                history = []
+                for msg in session.messages:
+                    history.append({"role": msg.role, "content": msg.content})
+                runtime_events = _stream_runtime_events_with_recovery(
+                    runtime_client,
+                    session=session,
+                    message=request.message,
+                    files=request.files,
+                    history=history,
+                )
+            for event in _stream_with_runtime_heartbeats(
+                runtime_events,
+                session_id=session_id,
+                run_id=run_id,
+                heartbeat_seconds=heartbeat_seconds,
+                max_seconds=runtime_budget_seconds,
+            ):
+                event = _sanitize_runtime_event(event)
+                event = _event_with_run_id(event, run_id)
+                if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
+                    continue
+                _apply_plan_event(storage, session_id, event)
+                if event.type == "artifact_created":
+                    artifact = _artifact_from_event(event)
+                    if artifact is None:
+                        unsafe = error_event(
+                            "unsafe_artifact_path",
+                            "Runtime produced an unsafe artifact path.",
+                            session_id=session_id,
+                            run_id=run_id,
+                            details={"retryable": False},
+                        )
+                        unsafe = _event_with_run_id(_sanitize_runtime_event(unsafe), run_id)
+                        sequence += 1
+                        ok = False
+                        error_summary = unsafe.content
+                        storage.append_event(
+                            EventRecord(
+                                event_id=f"event-{uuid4().hex}",
+                                run_id=run_id,
+                                session_id=session_id,
+                                sequence=sequence,
+                                type=unsafe.type,
+                                payload=unsafe.to_dict(),
+                                error_summary=error_summary,
+                                metadata=dict(unsafe.metadata or {}),
+                                created_at=unsafe.timestamp,
+                            )
+                        )
+                        storage.add_trace(session_id, StoredTrace(type="error", payload=unsafe.to_dict()))
+                        yield _format_sse(unsafe)
+                        continue
+                    storage.add_file(session_id, artifact, kind="artifact")
+                    event = AgentEvent(
+                        type=event.type,
+                        session_id=event.session_id,
+                        run_id=run_id,
+                        content=event.content,
+                        metadata={**(event.metadata or {}), **artifact.to_dict()},
+                        timestamp=event.timestamp,
+                    )
+                payload = event.to_dict()
+                sequence += 1
+                if event.type in {"error", "failure_converged"}:
+                    ok = False
+                    error_summary = (
+                        event.content or event.metadata.get("error_code")
+                        if isinstance(event.metadata, dict)
+                        else event.content
+                    )
+                if event.type == "done" and event.metadata.get("ok") is False:
+                    ok = False
+                storage.append_event(
+                    EventRecord(
+                        event_id=f"event-{uuid4().hex}",
+                        run_id=run_id,
+                        session_id=session_id,
+                        sequence=sequence,
+                        type=event.type,
+                        payload=payload,
+                        error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
+                        metadata=dict(event.metadata or {}),
+                        created_at=event.timestamp,
+                    )
+                )
+                storage.add_trace(session_id, StoredTrace(type=event.type, payload=payload))
+                if event.type == "final_answer" and event.content:
+                    final_content = event.content
+                if event.type == "assistant_delta" and event.content:
+                    assistant_delta_parts.append(event.content)
+                yield _format_sse(event)
+            assistant_content = final_content or "".join(assistant_delta_parts)
+            if assistant_content:
+                storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
+            storage.complete_run(
+                session_id,
+                run_id,
+                status="completed" if ok else "failed",
+                error_summary=error_summary,
+            )
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+
+
+def _use_fusion_orchestrator(request: ChatMessageRequest) -> bool:
+    mode = (request.mode or "").strip().lower()
+    return request.orchestrator or request.tool_loop or mode in {
+        "orchestrator",
+        "fusion_orchestrator",
+        "fusion-agent-orchestrator",
+        *MODEL_TOOL_LOOP_MODES,
+    }
+
+
+def _use_model_tool_loop(request: ChatMessageRequest) -> bool:
+    mode = (request.mode or "").strip().lower()
+    return request.tool_loop or mode in MODEL_TOOL_LOOP_MODES
+
+
+def _suppress_lifecycle_noise(request: ChatMessageRequest) -> bool:
+    return _use_model_tool_loop(request)
+
+
+
+def _fusion_web_dist_path(configured_path: str | None) -> Path | None:
+    raw = configured_path or os.environ.get("FUSION_WEB_DIST_PATH")
+    if raw:
+        path = Path(raw).resolve()
+        return path if (path / "index.html").is_file() else None
+    candidate = Path(__file__).resolve().parents[3] / "services" / "fusion_web" / "dist"
+    return candidate if (candidate / "index.html").is_file() else None
+
+
+def _react_index_response(fusion_web_dist: Path | None) -> Response:
+    if fusion_web_dist is None:
+        raise HTTPException(status_code=404, detail="React app build not found")
+    index = fusion_web_dist / "index.html"
+    if not index.is_file():
+        raise HTTPException(status_code=404, detail="React app build not found")
+    return FileResponse(index, media_type="text/html")
+
+
+def _load_executor_environments(factory: ExecutorEnvironmentsFactory | None = None) -> dict[str, Any] | None:
+    try:
+        if factory is not None:
+            return factory()
+        executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+        if not executor_url:
+            return None
+        client = ExecutorClient(executor_url)
+        environments = client.list_environments()
+        try:
+            profiles = client.list_profiles()
+        except Exception:
+            return environments
+        if isinstance(profiles, dict):
+            merged = dict(environments)
+            if isinstance(profiles.get("profiles"), list):
+                merged["profiles"] = profiles["profiles"]
+            if isinstance(profiles.get("max_output_bytes"), int):
+                merged["max_output_bytes"] = profiles["max_output_bytes"]
+            return merged
+        return environments
+    except Exception:
+        return None
+
+
+def _stream_runtime_events_with_recovery(
+    runtime_client: Any,
+    *,
+    session: ChatSession,
+    message: str,
+    files: list[str],
+    history: list[dict[str, str]] | None = None,
+) -> Iterator[AgentEvent]:
+    """Stream runtime events, recreating the shadow runtime session after service restarts.
+
+    Fusion persists sessions durably, while the shadow Biomni runtime keeps its
+    session registry in memory. After a runtime container restart, sending to an
+    existing Fusion session can return a runtime 404. Recreate that internal
+    runtime session once and retry without surfacing a false user-visible error.
+    """
+
+    event_iter = iter(runtime_client.stream_message(session.id, message, files=files, history=history))
+    try:
+        first_event = next(event_iter)
+    except StopIteration:
+        return
+
+    if not _is_missing_runtime_session_event(first_event):
+        yield first_event
+        yield from event_iter
+        return
+
+    try:
+        runtime_client.create_session(workspace_path=session.workspace_path, session_id=session.id)
+    except Exception:
+        yield first_event
+        return
+
+    yield AgentEvent(
+        type="trace",
+        session_id=session.id,
+        content="Runtime shadow session refreshed.",
+        metadata={"phase": "runtime_session_recovered"},
+    )
+    yield from runtime_client.stream_message(session.id, message, files=files, history=history)
+
+
+def _is_orchestrator_mode(agent_mode: str | None) -> bool:
+    return str(agent_mode or "").strip().lower() in {"orchestrator", "fusion_orchestrator"}
+
+
+def _ask_biomni_a1(runtime_client: Any, session: ChatSession, prompt: str) -> str:
+    final_content = ""
+    for event in runtime_client.stream_message(session.id, prompt, files=[]):
+        if event.type == "final_answer" and event.content:
+            final_content = event.content
+    return final_content
+
+
+def _is_missing_runtime_session_event(event: AgentEvent) -> bool:
+    if event.type != "error":
+        return False
+    metadata = event.metadata or {}
+    if metadata.get("error_code") != "runtime_unavailable":
+        return False
+    content = (event.content or "").lower()
+    return "404" in content or "not found" in content or "session not found" in content
+
+
+def _sanitize_runtime_event(event: AgentEvent) -> AgentEvent:
+    if event.type not in {"error", "failure_converged"}:
+        return event
+    metadata = dict(event.metadata or {})
+    for key, value in list(metadata.items()):
+        if isinstance(value, str):
+            metadata[key] = sanitize_failure_message(value)
+    content = sanitize_failure_message(event.content) if event.content else event.content
+    return AgentEvent(
+        type=event.type,
+        session_id=event.session_id,
+        run_id=event.run_id,
+        content=content,
+        metadata=metadata,
+        timestamp=event.timestamp,
+    )
+
+
+def _event_with_run_id(event: AgentEvent, run_id: str) -> AgentEvent:
+    metadata = dict(event.metadata or {})
+    if "run_id" in metadata:
+        metadata["run_id"] = run_id
+    if event.run_id == run_id and metadata == dict(event.metadata or {}):
+        return event
+    return AgentEvent(
+        type=event.type,
+        session_id=event.session_id,
+        run_id=run_id,
+        content=event.content,
+        metadata=metadata,
+        timestamp=event.timestamp,
+    )
+
+
+def _current_user() -> AuthenticatedUser:
+    user = CURRENT_AUTH_USER.get()
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user
+
+
+def _get_session_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
+    user = CURRENT_AUTH_USER.get()
+    session = storage.get_session_for_user(session_id, user) if user is not None else storage.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
+def _is_auth_disabled() -> bool:
+    return os.getenv("BIOMNI_AUTH_MODE", "disabled").strip().lower() in {"", "disabled", "off", "false", "0"}
+
+
+def _workspace_path_for_session(
+    *,
+    user: AuthenticatedUser,
+    project_id: str,
+    session_id: str,
+    requested_workspace_path: str | None,
+) -> str:
+    if _is_auth_disabled():
+        return requested_workspace_path if requested_workspace_path is not None else session_id
+    if not _is_safe_identifier(user.id):
+        raise HTTPException(status_code=400, detail="Unsafe user id")
+    return f"users/{user.id}/projects/{project_id}/sessions/{session_id}"
+
+
+def _title_from_message(message: str) -> str:
+    compact = " ".join(message.strip().split())
+    if len(compact) <= 64:
+        return compact or "Untitled session"
+    return compact[:61].rstrip() + "..."
+
+
+def _upload_limit_bytes(max_upload_bytes: int | None) -> int:
+    if max_upload_bytes is not None:
+        return max_upload_bytes
+    raw = os.environ.get("BIOMNI_MAX_UPLOAD_BYTES")
+    if not raw:
+        return DEFAULT_MAX_UPLOAD_BYTES
+    try:
+        return int(raw)
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_BYTES
+
+
+def _runtime_stream_timeout_seconds() -> int:
+    raw = os.environ.get("BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS")
+    if not raw:
+        return 600
+    try:
+        value = int(raw)
+    except ValueError:
+        return 600
+    return value if value > 0 else 600
+
+
+def _runtime_heartbeat_seconds(configured: float | None = None) -> float:
+    if configured is not None:
+        return configured if configured > 0 else 0
+    raw = os.environ.get("BIOMNI_FUSION_RUNTIME_HEARTBEAT_SECONDS")
+    if not raw:
+        return 15.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 15.0
+    return value if value > 0 else 0
+
+
+def _runtime_max_seconds(configured: float | None = None) -> float:
+    if configured is not None:
+        return configured if configured > 0 else 0
+    raw = os.environ.get("BIOMNI_FUSION_RUNTIME_MAX_SECONDS")
+    if not raw:
+        return 600.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 600.0
+    return value if value > 0 else 0
+
+
+def _stream_with_runtime_heartbeats(
+    events: Iterator[AgentEvent],
+    *,
+    session_id: str,
+    run_id: str,
+    heartbeat_seconds: float,
+    max_seconds: float = 600.0,
+) -> Iterator[AgentEvent]:
+    if heartbeat_seconds <= 0 and max_seconds <= 0:
+        yield from events
+        return
+
+    sentinel = object()
+    event_queue: queue.Queue[AgentEvent | BaseException | object] = queue.Queue()
+
+    def pump() -> None:
+        try:
+            for event in events:
+                event_queue.put(event)
+        except BaseException as exc:  # pragma: no cover - defensive path
+            event_queue.put(exc)
+        finally:
+            event_queue.put(sentinel)
+
+    thread = threading.Thread(target=pump, name=f"fusion-runtime-events-{run_id}", daemon=True)
+    thread.start()
+    started_at = time.monotonic()
+    last_event_at = started_at
+
+    while True:
+        now = time.monotonic()
+        if max_seconds > 0 and now - started_at >= max_seconds:
+            yield from _runtime_stream_timeout_events(
+                session_id=session_id,
+                run_id=run_id,
+                elapsed_seconds=now - started_at,
+                max_seconds=max_seconds,
+            )
+            return
+        timeout = heartbeat_seconds if heartbeat_seconds > 0 else 0.25
+        if max_seconds > 0:
+            timeout = max(0.001, min(timeout, max_seconds - (now - started_at)))
+        try:
+            item = event_queue.get(timeout=timeout)
+        except queue.Empty:
+            now = time.monotonic()
+            if max_seconds > 0 and now - started_at >= max_seconds:
+                yield from _runtime_stream_timeout_events(
+                    session_id=session_id,
+                    run_id=run_id,
+                    elapsed_seconds=now - started_at,
+                    max_seconds=max_seconds,
+                )
+                return
+            if heartbeat_seconds <= 0:
+                continue
+            yield AgentEvent(
+                type="trace",
+                session_id=session_id,
+                run_id=run_id,
+                content="Runtime is still working.",
+                metadata={
+                    "phase": "runtime_heartbeat",
+                    "source": "fusion_api",
+                    "elapsed_seconds": round(now - started_at, 3),
+                    "idle_seconds": round(now - last_event_at, 3),
+                },
+            )
+            continue
+
+        if item is sentinel:
+            return
+        if isinstance(item, BaseException):
+            raise item
+        last_event_at = time.monotonic()
+        yield item
+
+
+def _runtime_stream_timeout_events(
+    *,
+    session_id: str,
+    run_id: str,
+    elapsed_seconds: float,
+    max_seconds: float,
+) -> Iterator[AgentEvent]:
+    yield error_event(
+        "runtime_stream_timeout",
+        "Runtime stream exceeded the configured execution budget.",
+        session_id=session_id,
+        run_id=run_id,
+        details={
+            "retryable": False,
+            "elapsed_seconds": round(elapsed_seconds, 3),
+            "max_seconds": max_seconds,
+        },
+    )
+    yield AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
+
+
+def _get_artifact_or_404(session: ChatSession, artifact_id: str) -> StoredFile:
+    artifact = next((item for item in session.artifacts if item.id == artifact_id), None)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return artifact
+
+
+def _session_summary(session: ChatSession) -> dict[str, Any]:
+    return {
+        "id": session.id,
+        "project_id": session.project_id,
+        "workspace_path": session.workspace_path,
+        "title": session.title or session.id,
+        "message_count": len(session.messages),
+        "file_count": len(session.files),
+        "artifact_count": len(session.artifacts),
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+    }
+
+
+def _artifact_from_event(event: AgentEvent) -> StoredFile | None:
+    metadata = event.metadata or {}
+    path = str(metadata.get("path") or "")
+    if not _is_safe_relative_path(path):
+        return None
+    name = str(metadata.get("name") or "")
+    mime_type = str(metadata.get("mime_type") or "application/octet-stream")
+    try:
+        size_bytes = int(metadata.get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        size_bytes = 0
+    if not name or size_bytes < 0:
+        return None
+    return StoredFile(
+        id=f"artifact-{uuid4().hex}",
+        name=name,
+        path=path,
+        mime_type=mime_type,
+        size_bytes=size_bytes,
+    )
+
+
+def _replay_snapshot(session: ChatSession, storage: FusionStorage) -> dict[str, Any]:
+    runs = storage.list_runs(session.id)
+    run_events = storage.list_events(session.id)
+    traces = [
+        event.to_trace().to_dict() for event in run_events if not _is_internal_runtime_trace(event.to_trace())
+    ] or [trace.to_dict() for trace in session.traces]
+    return {
+        "session": session.to_dict(),
+        "messages": [message.to_dict() for message in session.messages],
+        "traces": traces,
+        "plan": _plan_to_dict(session),
+        "files": [file.to_dict() for file in session.files],
+        "artifacts": [artifact.to_dict() for artifact in session.artifacts],
+        "artifact_tree": _artifact_tree(session.artifacts),
+        "runs": [run.to_dict() for run in runs],
+        "run_events": [event.to_dict() for event in run_events],
+        "plan_approval": (
+            approval.to_dict()
+            if (approval := storage.get_plan_approval(session.id)) is not None
+            else {"status": "idle"}
+        ),
+    }
+
+
+def _plan_to_dict(session: ChatSession) -> dict[str, Any]:
+    return {"steps": [step.to_dict() for step in _active_plan_steps(session)]}
+
+
+def _is_internal_runtime_trace(trace: StoredTrace) -> bool:
+    metadata = trace.payload.get("metadata") if isinstance(trace.payload, dict) else None
+    return trace.type == "trace" and isinstance(metadata, dict) and metadata.get("phase") == "runtime_started"
+
+
+def _is_lifecycle_noise_event(event: AgentEvent) -> bool:
+    return event.type == "trace" and isinstance(event.metadata, dict) and event.metadata.get("phase") == "runtime_started"
+
+
+def _active_plan_steps(session: ChatSession) -> list[StoredPlanStep]:
+    return [step for step in session.plan_steps if step.archived_at is None]
+
+
+def _apply_plan_event(storage: FusionStorage, session_id: str, event: AgentEvent) -> None:
+    if event.type == "todo_write":
+        _apply_todo_write_event(storage, session_id, event)
+        return
+    if event.type == "plan_created":
+        steps = event.metadata.get("steps") if isinstance(event.metadata, dict) else None
+        if not isinstance(steps, list):
+            return
+        storage.replace_plan_steps(session_id, _steps_from_metadata(steps))
+        return
+    if event.type == "plan_step_started":
+        _update_plan_step_from_event(storage, session_id, event, status="running")
+        return
+    if event.type == "plan_step_completed":
+        _update_plan_step_from_event(storage, session_id, event, status="completed")
+        return
+    if event.type == "plan_step_failed":
+        error = event.metadata.get("error") if isinstance(event.metadata, dict) else None
+        _update_plan_step_from_event(storage, session_id, event, status="failed", error=str(error) if error else None)
+        return
+    if event.type == "done":
+        metadata = event.metadata if isinstance(event.metadata, dict) else {}
+        if metadata.get("ok") is True:
+            _complete_running_plan_steps(storage, session_id)
+        return
+    if event.type == "enter_plan_mode":
+        approval = _approval_from_event(session_id, event)
+        if approval is not None:
+            storage.save_plan_approval(approval)
+
+
+def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: AgentEvent) -> None:
+    metadata = event.metadata if isinstance(event.metadata, dict) else {}
+    payload = metadata.get("payload") if isinstance(metadata.get("payload"), dict) else metadata
+    if not isinstance(payload, dict):
+        return
+    if payload.get("mode") == "create":
+        steps = payload.get("steps")
+        if isinstance(steps, list):
+            storage.replace_plan_steps(session_id, _steps_from_todo_payload(steps))
+        return
+    if payload.get("mode") == "update_step":
+        try:
+            index = int(payload.get("step_num")) - 1
+        except (TypeError, ValueError):
+            return
+        session = storage.get_session(session_id)
+        if session is None or index < 0 or index >= len(session.plan_steps):
+            return
+        status = _normalize_plan_status(payload.get("status"))
+        error = payload.get("error")
+        storage.update_plan_step(
+            session_id,
+            session.plan_steps[index].id,
+            status=status,
+            error=str(error) if error else None,
+        )
+
+
+def _steps_from_metadata(steps: list[Any]) -> list[StoredPlanStep]:
+    stored: list[StoredPlanStep] = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        step_id = str(step.get("id") or f"step-{index + 1}")
+        title = str(step.get("title") or step_id)
+        status = str(step.get("status") or "pending")
+        stored.append(StoredPlanStep(id=step_id, title=title, status=status, order_index=index))
+    return stored
+
+
+def _steps_from_todo_payload(steps: list[Any]) -> list[StoredPlanStep]:
+    stored: list[StoredPlanStep] = []
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        step_id = str(step.get("id") or f"todo-{index + 1}")
+        title = str(step.get("title") or step.get("description") or step_id)
+        stored.append(
+            StoredPlanStep(
+                id=step_id,
+                title=title,
+                status=_normalize_plan_status(step.get("status")),
+                order_index=index,
+                error=str(step["error"]) if step.get("error") else None,
+            )
+        )
+    return stored
+
+
+def _normalize_plan_status(value: Any) -> str:
+    status = str(value or "pending")
+    if status == "running":
+        return "in_progress"
+    if status == "error":
+        return "failed"
+    if status in {"pending", "in_progress", "completed", "failed"}:
+        return status
+    return "pending"
+
+
+def _complete_running_plan_steps(storage: FusionStorage, session_id: str) -> None:
+    session = storage.get_session(session_id)
+    if session is None:
+        return
+    for step in _active_plan_steps(session):
+        if step.status in {"running", "in_progress"}:
+            storage.update_plan_step(session_id, step.id, status="completed", error=None)
+
+
+def _approval_from_event(session_id: str, event: AgentEvent) -> PlanApprovalRecord | None:
+    metadata = event.metadata if isinstance(event.metadata, dict) else {}
+    approval_id = metadata.get("approval_id")
+    if not approval_id or not event.run_id:
+        return None
+    steps = metadata.get("steps")
+    plan_id = metadata.get("plan_id")
+    return PlanApprovalRecord(
+        approval_id=str(approval_id),
+        session_id=session_id,
+        run_id=event.run_id,
+        plan_id=str(plan_id) if plan_id else None,
+        status="pending",
+        summary=event.content or "Review the proposed plan before continuing.",
+        steps=steps if isinstance(steps, list) else [],
+        created_at=event.timestamp,
+        updated_at=event.timestamp,
+    )
+
+
+def _append_control_event(
+    storage: FusionStorage,
+    session_id: str,
+    run_id: str,
+    event: AgentEvent,
+) -> EventRecord:
+    sequence = len(storage.list_events(session_id, run_id)) + 1
+    record = EventRecord(
+        event_id=f"event-{uuid4().hex}",
+        run_id=run_id,
+        session_id=session_id,
+        sequence=sequence,
+        type=event.type,
+        payload=event.to_dict(),
+        metadata=dict(event.metadata or {}),
+        created_at=event.timestamp,
+    )
+    storage.append_event(record)
+    return record
+
+
+def _update_plan_step_from_event(
+    storage: FusionStorage,
+    session_id: str,
+    event: AgentEvent,
+    *,
+    status: str,
+    error: str | None = None,
+) -> None:
+    step_id = event.metadata.get("step_id") if isinstance(event.metadata, dict) else None
+    if not step_id:
+        return
+    storage.update_plan_step(session_id, str(step_id), status=status, error=error)
+
+
+def _render_replay_html(replay: dict[str, Any]) -> str:
+    raw_messages = replay.get("messages")
+    messages = raw_messages if isinstance(raw_messages, list) else []
+    raw_traces = replay.get("traces")
+    traces = raw_traces if isinstance(raw_traces, list) else []
+    raw_plan = replay.get("plan")
+    plan = raw_plan if isinstance(raw_plan, dict) else {}
+    raw_plan_steps = plan.get("steps")
+    plan_steps = raw_plan_steps if isinstance(raw_plan_steps, list) else []
+    raw_files = replay.get("files")
+    files = raw_files if isinstance(raw_files, list) else []
+    raw_artifacts = replay.get("artifacts")
+    artifacts = raw_artifacts if isinstance(raw_artifacts, list) else []
+    return f"""<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Biomni Fusion Replay</title>
+    <style>
+      body {{ margin: 0; font-family: "Aptos", "Segoe UI", system-ui, sans-serif; color: #2A241F; background: #F8F3EA; }}
+      main {{ max-width: 1120px; margin: 0 auto; padding: 28px; }}
+      .hero, .panel {{ border: 1px solid rgba(77,59,43,.11); border-radius: 24px; padding: 22px; margin-bottom: 18px; background: rgba(255,250,242,.9); box-shadow: 0 18px 60px rgba(76,55,36,.08); }}
+      h1 {{ margin: 0; font-family: Georgia, serif; font-size: clamp(34px, 6vw, 64px); }}
+      h2 {{ margin: 0 0 12px; color: #4A3526; font-size: .9rem; letter-spacing: .08em; text-transform: uppercase; }}
+      .muted {{ color: #75695F; }}
+      .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
+      .item {{ border-radius: 16px; padding: 14px; margin: 10px 0; background: white; overflow-wrap: anywhere; }}
+      .role {{ font-weight: 850; color: #9B5B35; }}
+      pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
+      @media (max-width: 800px) {{ .grid {{ grid-template-columns: 1fr; }} main {{ padding: 14px; }} }}
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="hero">
+        <div class="muted">Biomni Fusion · replay</div>
+        <h1>Biomni Fusion Replay</h1>
+        <p class="muted">Session {escape(str(replay.get("session_id", "")))} · created {escape(str(replay.get("created_at", "")))}</p>
+      </section>
+      <section class="panel">
+        <h2>Messages</h2>
+        {_render_replay_messages(messages)}
+      </section>
+      <section class="panel">
+        <h2>Plan / To-Do</h2>
+        {_render_replay_plan(plan_steps)}
+      </section>
+      <section class="grid">
+        <div class="panel">
+          <h2>Trace stream</h2>
+          {_render_replay_traces(traces)}
+        </div>
+        <div class="panel">
+          <h2>Files and artifacts</h2>
+          {_render_replay_files("Files", files)}
+          {_render_replay_files("Artifacts", artifacts)}
+        </div>
+      </section>
+    </main>
+  </body>
+</html>"""
+
+
+def _render_replay_messages(messages: list[Any]) -> str:
+    if not messages:
+        return '<p class="muted">No messages captured.</p>'
+    return "".join(
+        f"""<article class="item"><div class="role">{escape(str(message.get("role", "message")))}</div><p>{escape(str(message.get("content", "")))}</p></article>"""
+        for message in messages
+        if isinstance(message, dict)
+    )
+
+
+def _render_replay_plan(steps: list[Any]) -> str:
+    if not steps:
+        return '<p class="muted">No plan captured.</p>'
+    items = "".join(
+        f"""<li><strong>{escape(str(step.get("title", "step")))}</strong> · {escape(str(step.get("status", "pending")))}</li>"""
+        for step in steps
+        if isinstance(step, dict)
+    )
+    return f"<ul>{items}</ul>"
+
+
+def _render_replay_traces(traces: list[Any]) -> str:
+    if not traces:
+        return '<p class="muted">No trace events captured.</p>'
+    return "".join(
+        f"""<article class="item"><div class="role">{escape(str(trace.get("type", "trace")))}</div><pre>{escape(json.dumps(trace.get("payload", {}), ensure_ascii=False, indent=2))}</pre></article>"""
+        for trace in traces
+        if isinstance(trace, dict)
+    )
+
+
+def _render_replay_files(title: str, files: list[Any]) -> str:
+    if not files:
+        return f'<p class="muted">{escape(title)}: none.</p>'
+    items = "".join(
+        f"""<li>{escape(str(file.get("name", "file")))} · {escape(str(file.get("path", "")))}</li>"""
+        for file in files
+        if isinstance(file, dict)
+    )
+    return f"<h2>{escape(title)}</h2><ul>{items}</ul>"
+
+
+def _artifact_tree(artifacts: list[StoredFile]) -> list[dict[str, Any]]:
+    root: dict[str, dict[str, Any]] = {}
+    for artifact in artifacts:
+        parts = artifact.path.split("/")
+        current = root
+        path_parts: list[str] = []
+        for directory in parts[:-1]:
+            path_parts.append(directory)
+            current.setdefault(
+                directory,
+                {"type": "directory", "name": directory, "path": "/".join(path_parts), "children": {}},
+            )
+            current = current[directory]["children"]
+        current[parts[-1]] = {
+            "type": "file",
+            "id": artifact.id,
+            "name": artifact.name,
+            "path": artifact.path,
+            "mime_type": artifact.mime_type,
+            "size_bytes": artifact.size_bytes,
+            "created_at": artifact.created_at,
+            "preview_kind": _preview_kind(artifact),
+        }
+    return [_finalize_tree_node(node) for _name, node in sorted(root.items())]
+
+
+def _finalize_tree_node(node: dict[str, Any]) -> dict[str, Any]:
+    if node["type"] == "directory":
+        children = node["children"]
+        return {
+            "type": "directory",
+            "name": node["name"],
+            "path": node["path"],
+            "children": [_finalize_tree_node(child) for _name, child in sorted(children.items())],
+        }
+    return node
+
+
+def _preview_kind(artifact: StoredFile) -> str:
+    return preview_kind(artifact)
+
+
+def _artifact_preview(session_id: str, artifact: StoredFile, path: Path) -> dict[str, Any]:
+    kind = _preview_kind(artifact)
+    if kind == "image":
+        return {
+            "kind": "image",
+            "name": artifact.name,
+            "content_url": _artifact_content_url(session_id, artifact.id),
+        }
+    if kind == "table":
+        delimiter = "\t" if artifact.path.lower().endswith(".tsv") else ","
+        return _table_preview(artifact.name, path, delimiter=delimiter)
+    if kind == "markdown":
+        return _text_preview(artifact.name, path, kind="markdown")
+    if _is_text_preview(artifact):
+        return _text_preview(artifact.name, path)
+    return {
+        "kind": kind,
+        "name": artifact.name,
+        "content_url": _artifact_content_url(session_id, artifact.id),
+    }
+
+
+def _artifact_content_url(session_id: str, artifact_id: str) -> str:
+    return f"/chat/sessions/{session_id}/artifacts/{artifact_id}/content"
+
+
+def _table_preview(name: str, path: Path, *, delimiter: str) -> dict[str, Any]:
+    text, bytes_truncated = _read_preview_text(path)
+    rows = list(csv.reader(StringIO(text), delimiter=delimiter))
+    if not rows:
+        return {"kind": "table", "name": name, "columns": [], "rows": [], "truncated": bytes_truncated}
+    columns = rows[0]
+    body = rows[1 : MAX_PREVIEW_ROWS + 1]
+    return {
+        "kind": "table",
+        "name": name,
+        "columns": columns,
+        "rows": body,
+        "truncated": bytes_truncated or len(rows) > MAX_PREVIEW_ROWS + 1,
+    }
+
+
+def _text_preview(name: str, path: Path, *, kind: str = "text") -> dict[str, Any]:
+    content, truncated = _read_preview_text(path)
+    return {"kind": kind, "name": name, "content": content, "truncated": truncated}
+
+
+def _read_preview_text(path: Path) -> tuple[str, bool]:
+    with path.open("rb") as handle:
+        payload = handle.read(MAX_PREVIEW_BYTES + 1)
+    truncated = len(payload) > MAX_PREVIEW_BYTES
+    payload = payload[:MAX_PREVIEW_BYTES]
+    return payload.decode("utf-8", errors="replace"), truncated
+
+
+def _is_text_preview(artifact: StoredFile) -> bool:
+    return is_text_preview(artifact)
+
+
+def _ensure_workspace_dir(root: Path, workspace_path: str) -> Path:
+    try:
+        if not workspace_path or workspace_path in {".", "./"}:
+            raise ValueError("workspace path must not collapse to root")
+        workspace = Path(workspace_path)
+        if not workspace.is_absolute():
+            workspace = root / workspace
+        workspace = workspace.resolve()
+        workspace.relative_to(root)
+        if workspace == root:
+            raise ValueError("workspace path must not resolve to root")
+    except (OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Unsafe workspace path") from None
+    try:
+        workspace.mkdir(parents=True, exist_ok=True)
+    except (FileNotFoundError, PermissionError):
+        if not root.exists():
+            return workspace
+        raise
+    return workspace
+
+
+def _safe_artifact_file(root: Path, workspace_path: str | None, artifact_path: str) -> Path:
+    try:
+        workspace = root if not workspace_path else Path(workspace_path)
+        if not workspace.is_absolute():
+            workspace = root / workspace
+        workspace = workspace.resolve()
+        workspace.relative_to(root)
+        candidate = workspace / artifact_path
+        path = candidate.resolve()
+        path.relative_to(workspace)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Unsafe artifact path") from None
+    return path
+
+
+def _safe_workspace_write_file(root: Path, workspace_path: str | None, relative_path: str) -> Path:
+    try:
+        workspace = root if not workspace_path else Path(workspace_path)
+        if not workspace.is_absolute():
+            workspace = root / workspace
+        workspace = workspace.resolve()
+        workspace.relative_to(root)
+        candidate = workspace / relative_path
+        parent = candidate.parent.resolve()
+        parent.relative_to(workspace)
+        if candidate.is_symlink():
+            raise ValueError("upload target is a symlink")
+    except (OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Unsafe path") from None
+    return candidate
+
+
+def _is_safe_relative_path(path: str) -> bool:
+    if not path or path.startswith("/") or path.startswith("~"):
+        return False
+    parts = path.replace("\\", "/").split("/")
+    return all(part not in {"", ".", ".."} for part in parts)
+
+
+def _is_safe_identifier(value: str) -> bool:
+    return bool(_SAFE_ID_RE.fullmatch(value))
+
+
+def _format_sse(event: AgentEvent) -> str:
+    return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+
+
+app = create_app()

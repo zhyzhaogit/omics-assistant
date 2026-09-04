@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import json as json_module
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from urllib import request as urllib_request
+
+Transport = Callable[..., Any]
+StreamTransport = Callable[..., Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    language: str
+    stdout: str
+    stderr: str
+    exit_code: int
+    timed_out: bool = False
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    profile_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionStreamEvent:
+    type: str
+    content: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class ExecutorClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        transport: Transport | None = None,
+        stream_transport: StreamTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._transport = transport or self._default_transport
+        self._stream_transport = stream_transport or self._default_stream_transport
+
+    def execute(
+        self,
+        *,
+        language: str,
+        profile_id: str | None = None,
+        code: str,
+        workspace_path: str,
+        timeout_seconds: int,
+    ) -> ExecutionResult:
+        payload = {
+            "language": language,
+            "code": code,
+            "workspace_path": workspace_path,
+            "timeout_seconds": timeout_seconds,
+        }
+        if profile_id:
+            payload["profile_id"] = profile_id
+        data = self._transport("POST", f"{self.base_url}/execute", json=payload)
+        response_profile_id = data.get("profile_id") or profile_id
+        return ExecutionResult(
+            language=str(data.get("language") or language),
+            profile_id=str(response_profile_id) if response_profile_id else None,
+            stdout=str(data.get("stdout") or ""),
+            stderr=str(data.get("stderr") or ""),
+            exit_code=int(data.get("exit_code") or 0),
+            timed_out=bool(data.get("timed_out")),
+            stdout_truncated=bool(data.get("stdout_truncated")),
+            stderr_truncated=bool(data.get("stderr_truncated")),
+        )
+
+    def stream_execute(
+        self,
+        *,
+        language: str,
+        profile_id: str | None = None,
+        code: str,
+        workspace_path: str,
+        timeout_seconds: int,
+    ):
+        payload = {
+            "language": language,
+            "code": code,
+            "workspace_path": workspace_path,
+            "timeout_seconds": timeout_seconds,
+        }
+        if profile_id:
+            payload["profile_id"] = profile_id
+        for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
+            if isinstance(event, ExecutionStreamEvent):
+                yield event
+                continue
+            if not isinstance(event, dict):
+                continue
+            metadata = event.get("metadata")
+            yield ExecutionStreamEvent(
+                type=str(event.get("type") or ""),
+                content=str(event["content"]) if event.get("content") is not None else None,
+                metadata=dict(metadata) if isinstance(metadata, dict) else {},
+            )
+
+    def list_environments(self) -> dict[str, Any]:
+        return self._transport("GET", f"{self.base_url}/environments")
+
+    def list_profiles(self) -> dict[str, Any]:
+        return self._transport("GET", f"{self.base_url}/profiles")
+
+    def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None) -> Any:
+        body = None
+        headers = {"Content-Type": "application/json"}
+        if json is not None:
+            body = json_module.dumps(json).encode("utf-8")
+        req = urllib_request.Request(url, data=body, headers=headers, method=method)
+        with urllib_request.urlopen(req, timeout=60) as response:  # nosec: internal executor URL configured by deployer
+            return json_module.loads(response.read().decode("utf-8"))
+
+    def _default_stream_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None):
+        body = None
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        timeout = 60
+        if json is not None:
+            timeout = int(json.get("timeout_seconds") or 60) + 10
+            body = json_module.dumps(json).encode("utf-8")
+        req = urllib_request.Request(url, data=body, headers=headers, method=method)
+        with urllib_request.urlopen(req, timeout=timeout) as response:  # nosec: internal executor URL configured by deployer
+            buffer = ""
+            for raw_line in response:
+                buffer += raw_line.decode("utf-8")
+                while "\n\n" in buffer:
+                    block, buffer = buffer.split("\n\n", 1)
+                    event = _parse_sse_block(block)
+                    if event is not None:
+                        yield event
+            event = _parse_sse_block(buffer)
+            if event is not None:
+                yield event
+
+
+def _parse_sse_block(block: str) -> dict[str, Any] | None:
+    event_type: str | None = None
+    data_lines: list[str] = []
+    for line in block.splitlines():
+        if line.startswith("event:"):
+            event_type = line.removeprefix("event:").strip()
+        elif line.startswith("data:"):
+            data_lines.append(line.removeprefix("data:").lstrip())
+    if not event_type and not data_lines:
+        return None
+    try:
+        payload = json_module.loads("\n".join(data_lines) or "{}")
+    except json_module.JSONDecodeError:
+        payload = {"type": "malformed_sse_json", "content": "\n".join(data_lines), "metadata": {}}
+    if event_type:
+        payload.setdefault("type", event_type)
+    return payload

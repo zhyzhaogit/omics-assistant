@@ -1,0 +1,521 @@
+export interface SessionSummary {
+  id: string;
+  project_id?: string;
+  workspace_path?: string | null;
+  title?: string | null;
+  message_count?: number;
+  file_count?: number;
+  artifact_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ApiProject {
+  id: string;
+  title: string;
+  description?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SessionDetail extends SessionSummary {
+  messages?: ApiMessage[];
+}
+
+export interface ApiMessage {
+  role: 'user' | 'assistant' | string;
+  content: string;
+  created_at?: string;
+}
+
+export interface ApiFile {
+  id: string;
+  name: string;
+  path: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at?: string;
+  preview_kind?: string;
+  children?: ApiFile[];
+  type?: 'file' | 'directory';
+}
+
+export interface ApiTrace {
+  type: string;
+  payload?: ApiAgentEvent;
+  created_at?: string;
+}
+
+export interface ApiPlanStep {
+  id: string;
+  title?: string;
+  status?: string;
+  error?: string | null;
+  order_index?: number;
+  created_at?: string;
+  updated_at?: string;
+  completed_at?: string | null;
+  archived_at?: string | null;
+}
+
+export interface ApiRun {
+  id: string;
+  session_id: string;
+  status: string;
+  started_at?: string;
+  ended_at?: string | null;
+  error_summary?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ApiPlanApproval {
+  approval_id?: string;
+  session_id?: string;
+  run_id?: string;
+  plan_id?: string | null;
+  status: 'idle' | 'pending' | 'approved' | 'rejected' | string;
+  summary?: string;
+  steps?: unknown[];
+  reason?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  decided_at?: string | null;
+}
+
+export interface ApiPlanApprovalDecision {
+  approval?: ApiPlanApproval;
+  event?: ApiEventRecord;
+}
+
+export interface ApiEventSummary {
+  latest_sequence_by_run?: Record<string, number>;
+  count?: number;
+}
+
+export interface ApiSessionProjection {
+  session: SessionDetail;
+  messages?: ApiMessage[];
+  runs?: ApiRun[];
+  active_run?: ApiRun | null;
+  events?: ApiEventSummary;
+  plan?: { steps?: ApiPlanStep[] };
+  files?: ApiFile[];
+  artifacts?: ApiFile[];
+  replays?: unknown[];
+}
+
+export interface ApiEventRecord {
+  event_id: string;
+  run_id: string;
+  session_id: string;
+  sequence: number;
+  type: string;
+  payload?: ApiAgentEvent;
+  metadata?: Record<string, unknown>;
+  error_summary?: string | null;
+  created_at?: string;
+}
+
+export interface ApiEventsPage {
+  events: ApiEventRecord[];
+  pagination?: {
+    after_sequence?: number;
+    limit?: number;
+    next_after_sequence?: number;
+    has_more?: boolean;
+  };
+}
+
+export interface ApiAgentEvent {
+  type: string;
+  session_id?: string;
+  run_id?: string;
+  content?: string | null;
+  metadata?: Record<string, unknown> | null;
+  timestamp?: string;
+}
+
+export interface ExecutorLanguageCapability {
+  id: 'python' | 'bash' | 'r' | string;
+  available: boolean;
+  timeout_max_seconds?: number;
+  reason?: string;
+}
+
+export interface ExecutorProfileCapability {
+  id: string;
+  language: 'python' | 'bash' | 'r' | string;
+  available: boolean;
+  description?: string;
+  packages?: string[];
+  default?: boolean;
+  timeout_max_seconds?: number;
+  reason?: string;
+}
+
+export interface ApiCapabilities {
+  fusion_api?: {
+    version?: string;
+    storage?: string;
+    ui_mode?: string;
+  };
+  runtime?: {
+    service?: string;
+    a1_available?: boolean;
+    streaming?: Record<string, unknown>;
+  };
+  executor?: {
+    service?: string;
+    browser_direct_access?: boolean;
+    languages?: ExecutorLanguageCapability[];
+    profiles?: ExecutorProfileCapability[];
+  };
+  limits?: {
+    upload_max_bytes?: number;
+    event_page_max?: number;
+    executor_output_max_bytes?: number;
+  };
+}
+
+export interface ArtifactPreview {
+  kind?: string;
+  type?: string;
+  name?: string;
+  path?: string;
+  content?: string;
+  content_url?: string;
+  columns?: unknown[];
+  rows?: unknown[];
+  truncated?: boolean;
+  url?: string;
+  [key: string]: unknown;
+}
+
+interface JsonObject {
+  [key: string]: unknown;
+}
+
+import { authenticatedFetch } from '../auth/authClient';
+import { streamSseResponse } from '../services/sseClient';
+
+const jsonHeaders = { 'Content-Type': 'application/json' };
+let activeStreamController: AbortController | null = null;
+
+export class ApiStatusError extends Error {
+  status: number;
+  detail: string;
+  retryAfter: number | null;
+
+  constructor(label: string, response: Response, detail: string) {
+    super(`${label} failed: ${response.status}${detail ? ` ${detail}` : ''}`);
+    this.name = 'ApiStatusError';
+    this.status = response.status;
+    this.detail = detail;
+    const retryAfter = Number(response.headers.get('Retry-After') ?? '');
+    this.retryAfter = Number.isFinite(retryAfter) ? retryAfter : null;
+  }
+}
+
+export function abortActiveFusionStream(): void {
+  activeStreamController?.abort();
+  activeStreamController = null;
+}
+
+function encodePathPart(value: string): string {
+  return encodeURIComponent(value);
+}
+
+function toJsonObject(value: unknown): JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {};
+}
+
+function requireArray<T>(payload: JsonObject, key: string): T[] {
+  const value = payload[key];
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+async function readJson(response: Response): Promise<JsonObject> {
+  const payload = (await response.json()) as unknown;
+  return toJsonObject(payload);
+}
+
+async function requireOk(response: Response, label: string): Promise<Response> {
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new ApiStatusError(label, response, detail);
+  }
+  return response;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  let binary = '';
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 8192;
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export class FusionClient {
+  constructor(private readonly baseUrl = '') {}
+
+  private url(path: string): string {
+    return `${this.baseUrl}${path}`;
+  }
+
+  async listSessions(): Promise<SessionSummary[]> {
+    const response = await requireOk(await authenticatedFetch(this.url('/chat/sessions')), 'Session list');
+    return requireArray<SessionSummary>(await readJson(response), 'sessions');
+  }
+
+  async listProjects(): Promise<ApiProject[]> {
+    const response = await requireOk(await authenticatedFetch(this.url('/chat/projects')), 'Project list');
+    return requireArray<ApiProject>(await readJson(response), 'projects');
+  }
+
+  async listProjectTasks(projectId: string): Promise<SessionSummary[]> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}/tasks`)),
+      'Project task list',
+    );
+    return requireArray<SessionSummary>(await readJson(response), 'tasks');
+  }
+
+  async createProject(title: string): Promise<ApiProject> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/chat/projects'), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ title }),
+      }),
+      'Project create',
+    );
+    return (await readJson(response)) as unknown as ApiProject;
+  }
+
+  async updateProject(projectId: string, title: string, description?: string): Promise<ApiProject> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}`), {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify({ title, description }),
+      }),
+      'Project update',
+    );
+    return (await readJson(response)) as unknown as ApiProject;
+  }
+
+  async deleteProject(projectId: string): Promise<void> {
+    await requireOk(await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}`), { method: 'DELETE' }), 'Project delete');
+  }
+
+  async getCapabilities(): Promise<ApiCapabilities> {
+    const response = await requireOk(await authenticatedFetch(this.url('/chat/capabilities')), 'Capabilities load');
+    return (await readJson(response)) as unknown as ApiCapabilities;
+  }
+
+  async listTemplates(): Promise<Array<{id: string; title: string; description: string; prompt: string; category: string}>> {
+    const response = await requireOk(await authenticatedFetch(this.url('/chat/templates')), 'Template list');
+    const data = await readJson(response);
+    return Array.isArray((data as Record<string, unknown>).templates) ? (data as Record<string, unknown>).templates as Array<{id: string; title: string; description: string; prompt: string; category: string}> : [];
+  }
+
+  async createTemplate(title: string, prompt: string, description?: string, category?: string): Promise<{id: string}> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/chat/templates'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, prompt, description: description ?? '', category }),
+      }),
+      'Create template',
+    );
+    return readJson(response) as Promise<{id: string}>;
+  }
+
+  async deleteTemplate(templateId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url('/chat/templates/' + encodePathPart(templateId)), { method: 'DELETE' }),
+      'Delete template',
+    );
+  }
+
+  async createSession(projectId?: string): Promise<SessionDetail> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/chat/sessions'), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(projectId ? { project_id: projectId } : {}),
+      }),
+      'Session create',
+    );
+    return (await readJson(response)) as unknown as SessionDetail;
+  }
+
+  async getSession(sessionId: string): Promise<SessionDetail> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}`)), 'Session load');
+    return (await readJson(response)) as unknown as SessionDetail;
+  }
+
+  async getProjection(sessionId: string): Promise<ApiSessionProjection> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/projection`)),
+      'Session projection load',
+    );
+    return (await readJson(response)) as unknown as ApiSessionProjection;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}`), { method: 'DELETE' }), 'Session delete');
+  }
+
+  async listEvents(sessionId: string, runId?: string, afterSequence?: number, limit?: number): Promise<ApiEventsPage> {
+    const params = new URLSearchParams();
+    if (runId) params.set('run_id', runId);
+    if (typeof afterSequence === 'number') params.set('after_sequence', String(afterSequence));
+    if (typeof limit === 'number') params.set('limit', String(limit));
+    const query = params.toString();
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/events${query ? `?${query}` : ''}`)),
+      'Event list',
+    );
+    return (await readJson(response)) as unknown as ApiEventsPage;
+  }
+
+  async listTraces(sessionId: string): Promise<ApiTrace[]> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/traces`)), 'Trace list');
+    return requireArray<ApiTrace>(await readJson(response), 'traces');
+  }
+
+  async listFiles(sessionId: string): Promise<ApiFile[]> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files`)), 'File list');
+    return requireArray<ApiFile>(await readJson(response), 'files');
+  }
+
+  async uploadFile(sessionId: string, file: File): Promise<ApiFile> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/upload`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          name: file.name,
+          path: `uploads/${file.name}`,
+          mime_type: file.type || 'application/octet-stream',
+          content_base64: arrayBufferToBase64(await file.arrayBuffer()),
+        }),
+      }),
+      'File upload',
+    );
+    return (await readJson(response)) as unknown as ApiFile;
+  }
+
+  async listArtifacts(sessionId: string): Promise<ApiFile[]> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts`)), 'Artifact list');
+    return requireArray<ApiFile>(await readJson(response), 'artifacts');
+  }
+
+  async listPlan(sessionId: string): Promise<ApiPlanStep[]> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/plan`)), 'Plan load');
+    return requireArray<ApiPlanStep>(await readJson(response), 'steps');
+  }
+
+  async archiveTask(sessionId: string, taskId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/tasks/${encodePathPart(taskId)}`), { method: 'DELETE' }),
+      'Task archive',
+    );
+  }
+
+  async listRuns(sessionId: string): Promise<ApiRun[]> {
+    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs`)), 'Run list');
+    return requireArray<ApiRun>(await readJson(response), 'runs');
+  }
+
+  async cancelRun(sessionId: string, runId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/cancel`), { method: 'POST' }),
+      'Run cancel',
+    );
+  }
+
+
+  async getPlanApproval(sessionId: string): Promise<ApiPlanApproval> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/plan-approval`)),
+      'Plan approval load',
+    );
+    return ((await readJson(response)).approval ?? { status: 'idle' }) as ApiPlanApproval;
+  }
+
+  async decidePlanApproval(
+    sessionId: string,
+    runId: string,
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    reason?: string,
+  ): Promise<ApiPlanApprovalDecision> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/plan-approval`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ approval_id: approvalId, decision, reason }),
+      }),
+      'Plan approval decision',
+    );
+    return (await readJson(response)) as unknown as ApiPlanApprovalDecision;
+  }
+
+  async previewArtifact(sessionId: string, artifactId: string): Promise<ArtifactPreview> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/preview`)),
+      'Artifact preview',
+    );
+    return (await readJson(response)) as ArtifactPreview;
+  }
+
+  artifactContentUrl(sessionId: string, artifactId: string): string {
+    return this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/content`);
+  }
+
+  async createReplay(sessionId: string): Promise<string> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/replay`), { method: 'POST', headers: jsonHeaders }),
+      'Replay create',
+    );
+    const payload = await readJson(response);
+    const shareId = String(payload.id ?? '');
+    if (!shareId) throw new Error('Replay create failed: missing share id');
+    return `/replay/${encodePathPart(shareId)}/view`;
+  }
+
+  async streamMessage(
+    sessionId: string,
+    message: string,
+    files: string[],
+    onEvent: (event: ApiAgentEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const controller = signal ? null : new AbortController();
+    const streamSignal = signal ?? controller?.signal;
+    if (controller) {
+      abortActiveFusionStream();
+      activeStreamController = controller;
+    }
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/messages`), {
+        method: 'POST',
+        headers: { ...jsonHeaders, Accept: 'text/event-stream' },
+        body: JSON.stringify({ message, files }),
+        signal: streamSignal,
+      }),
+      'SSE request',
+    );
+    try {
+      await streamSseResponse<ApiAgentEvent>(response, onEvent, streamSignal);
+    } finally {
+      if (controller && activeStreamController === controller) activeStreamController = null;
+    }
+  }
+}
+
+export const fusionClient = new FusionClient();

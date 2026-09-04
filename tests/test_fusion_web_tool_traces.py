@@ -1,0 +1,63 @@
+from pathlib import Path
+
+ROOT = Path("services/fusion_web/src")
+
+
+def read(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def test_tool_loop_traces_are_meaningful_by_default_and_runtime_noise_is_hidden():
+    reducer = read("store/reducers/traceReducer.ts")
+    chat = read("components/workspace/ChatStream.tsx")
+
+    for event_type in [
+        "tool_call_started",
+        "tool_call_log",
+        "tool_call_delta",
+        "tool_result",
+        "execution_stdout",
+        "execution_stderr",
+        "execution_completed",
+        "artifact_created",
+    ]:
+        assert event_type in reducer
+
+    for noisy_phase in [
+        "runtime_started",
+        "runtime_accepted",
+        "request_started",
+        "request_accepted",
+    ]:
+        assert noisy_phase in reducer
+
+    assert "visibleInTimeline: isTimelineTraceEvent(normalized)" in reducer
+    assert "traces.filter((trace) => trace.visibleInTimeline !== false)" in chat
+    assert "useState(false)" in chat
+    assert "defaultCollapsed" in chat
+
+
+def test_python_r_bash_tool_invocations_render_language_titles_and_group_io_details():
+    reducer = read("store/reducers/traceReducer.ts")
+    chat = read("components/workspace/ChatStream.tsx")
+
+    for tool_name in ["execute_python", "execute_r", "execute_bash"]:
+        assert tool_name in reducer
+
+    for title in ["调用 Python 执行代码", "调用 R 执行代码", "调用 Bash 执行代码"]:
+        assert title in reducer
+
+    assert "trace.eventType === \"tool_call_log\"" in chat
+    assert "trace.eventType === \"tool_call_delta\"" in chat
+    assert "exit_code" in reducer
+    assert "normalized.content" in reducer
+
+
+def test_assistant_delta_stream_keeps_single_visible_assistant_message_until_final_answer():
+    store = read("store/useBiomniStore.ts")
+    submit_body = store.split("submitMessage: async (message) => {", 1)[1].split("createReplayLink:", 1)[0]
+
+    assert "assistantContent += content" in submit_body
+    assert "last?.id === 'streaming-assistant'" in submit_body
+    assert "isPending: false" in submit_body
+    assert "state.messages.filter((candidate) => candidate.id !== 'streaming-assistant')" in submit_body

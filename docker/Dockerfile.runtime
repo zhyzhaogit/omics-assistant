@@ -1,0 +1,32 @@
+FROM local/biomni-dev:latest
+
+# Shadow runtime service image. It reuses the heavy Biomni development image so
+# A1/tools/data dependencies remain available, but starts the FastAPI runtime
+# instead of the legacy Gradio entrypoint.
+ENV BIOMNI_ENABLE_A1_TOKEN_STREAMING=true
+COPY services /opt/biomni-src/services
+COPY biomni/llm.py /opt/biomni-src/biomni/llm.py
+COPY biomni/llm_config.py /opt/biomni-src/biomni/llm_config.py
+COPY biomni/agent/a1.py /opt/biomni-src/biomni/agent/a1.py
+COPY biomni/agent/conversation_report.py /opt/biomni-src/biomni/agent/conversation_report.py
+COPY biomni/agent/events.py /opt/biomni-src/biomni/agent/events.py
+COPY biomni/agent/execution_blocks.py /opt/biomni-src/biomni/agent/execution_blocks.py
+COPY biomni/agent/execution_runner.py /opt/biomni-src/biomni/agent/execution_runner.py
+COPY biomni/agent/execution_observation.py /opt/biomni-src/biomni/agent/execution_observation.py
+COPY biomni/agent/executor_client.py /opt/biomni-src/biomni/agent/executor_client.py
+COPY biomni/agent/failure_tracker.py /opt/biomni-src/biomni/agent/failure_tracker.py
+COPY biomni/agent/gradio_rendering.py /opt/biomni-src/biomni/agent/gradio_rendering.py
+COPY biomni/agent/plan_tools.py /opt/biomni-src/biomni/agent/plan_tools.py
+COPY biomni/agent/prompt_resources.py /opt/biomni-src/biomni/agent/prompt_resources.py
+COPY biomni/agent/response_parser.py /opt/biomni-src/biomni/agent/response_parser.py
+COPY biomni/agent/retrieval_resources.py /opt/biomni-src/biomni/agent/retrieval_resources.py
+COPY biomni/agent/runtime_adapter.py /opt/biomni-src/biomni/agent/runtime_adapter.py
+COPY biomni/agent/runtime_factory.py /opt/biomni-src/biomni/agent/runtime_factory.py
+COPY biomni/agent/runtime_client.py /opt/biomni-src/biomni/agent/runtime_client.py
+COPY biomni/agent/retrieval_policy.py /opt/biomni-src/biomni/agent/retrieval_policy.py
+
+RUN /opt/conda/envs/biomni/bin/python -m pip install --no-build-isolation -e /opt/biomni-src
+
+WORKDIR /app/workspace
+EXPOSE 8001
+CMD ["/opt/conda/envs/biomni/bin/python", "-m", "uvicorn", "services.biomni_runtime.app.main:app", "--host", "0.0.0.0", "--port", "8001"]

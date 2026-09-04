@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+FRONTEND = Path("services/fusion_web/src")
+API_MAIN = Path("services/fusion_api/app/main.py")
+
+
+def read_frontend_sources() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in FRONTEND.rglob("*.ts*"))
+
+
+def read_frontend(path: str) -> str:
+    return (FRONTEND / path).read_text(encoding="utf-8")
+
+
+def test_frontend_auth_mode_routing_contract_is_explicit():
+    source = read_frontend_sources()
+
+    for token in [
+        "/auth/config",
+        "/auth/me",
+        "authMode",
+        "disabled",
+        "local",
+        "oidc-placeholder",
+        "/login",
+        "next",
+    ]:
+        assert token in source
+
+    assert "external next" in source or "same-origin" in source or "validateNext" in source
+
+
+def test_login_form_security_ux_contract_is_represented():
+    source = read_frontend_sources()
+
+    for token in [
+        'autoComplete="username"',
+        'autoComplete="current-password"',
+        "Invalid username or password",
+        "用户名或密码无效",
+        "429",
+        "Retry-After",
+    ]:
+        assert token in source
+
+    assert "disabled" in source
+    assert "countdown" in source or "retryAfter" in source
+
+
+def test_frontend_authenticated_fetch_wrapper_contract_is_represented():
+    client = read_frontend("api/fusionClient.ts")
+    source = read_frontend_sources()
+
+    for token in [
+        "credentials: 'same-origin'",
+        "X-CSRF-Token",
+        "/auth/csrf",
+        "authenticatedFetch",
+    ]:
+        assert token in source
+
+    assert "authenticatedFetch(" in client
+    assert "localStorage.setItem('auth" not in source
+    assert 'localStorage.setItem("auth' not in source
+    assert "localStorage.setItem('token" not in source
+    assert 'localStorage.setItem("token' not in source
+
+
+def test_logout_broadcast_and_user_scoped_localstorage_contract_is_represented():
+    source = read_frontend_sources()
+
+    for token in [
+        "BroadcastChannel('biomni_auth')",
+        "/auth/logout",
+        "logout",
+        "userId",
+        "localStorage",
+    ]:
+        assert token in source
+
+    assert "biomni.fusion.activeSessionId" not in source
+    assert "biomni.fusion.activeProjectId" not in source
+    assert "biomni.fusion.locale" not in source
+    assert "userScoped" in source or "storageNamespace" in source or "localStorageKeyForUser" in source
+
+
+def test_phase_three_endpoint_authorization_retrofit_is_active_in_fusion_api_main():
+    main = API_MAIN.read_text(encoding="utf-8")
+
+    required_phase_three_markers = [
+        "current_user_from_request",
+        "require_csrf_token",
+        "list_sessions_for_user(",
+        "get_session_for_user(",
+        "delete_session_for_user(",
+        "owner_user_id",
+    ]
+
+    for marker in required_phase_three_markers:
+        assert marker in main
+
+
+def test_session_expiration_modal_contract_is_represented():
+    source = read_frontend_sources()
+
+    for token in [
+        "sessionExpired",
+        "Session expired",
+        "会话已过期",
+        "biomni:auth-expired",
+        "retryAuth",
+    ]:
+        assert token in source
+
+    provider = read_frontend("components/auth/AuthProvider.tsx")
+    assert "biomni:auth-expired" in provider
+    assert "setSessionExpired(true)" in provider
+
+
+def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
+    client = read_frontend("api/fusionClient.ts")
+    store = read_frontend("store/useBiomniStore.ts")
+    provider = read_frontend("components/auth/AuthProvider.tsx")
+
+    assert "AbortController" in client
+    assert "abortActiveFusionStream" in client
+    assert "signal" in client
+    assert "streamSseResponse<ApiAgentEvent>(response, onEvent, streamSignal)" in client
+    assert "abortActiveFusionStream()" in provider
+    assert "error instanceof AuthExpiredError" in store or "error.name === 'AuthExpiredError'" in store
+    assert "composerDraft: authExpired ? trimmed" in store
+
+
+def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represented():
+    provider = read_frontend("components/auth/AuthProvider.tsx")
+    store = read_frontend("store/useBiomniStore.ts")
+    client = read_frontend("api/fusionClient.ts")
+
+    assert "biomni:auth-restored" in provider
+    assert "biomni:auth-restored" in store
+    assert "listEvents(sessionId, run.id, afterSequence, 1000)" in store
+    assert "next_after_sequence" in store
+    assert "active_run" in client
+
+
+def test_phase_six_artifact_preview_auth_and_missing_file_errors_are_distinct():
+    client = read_frontend("api/fusionClient.ts")
+    store = read_frontend("store/useBiomniStore.ts")
+
+    assert "ApiStatusError" in client
+    assert "status: number" in client
+    assert "Retry-After" in client
+    assert "Preview requires login." in store
+    assert "Artifact file missing." in store
+    assert "Artifact not found." in store
+    assert "Preview rate limited." in store

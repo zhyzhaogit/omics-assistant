@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+DEFAULT_PROJECT_ID = "biomni-general-biology"
+DEFAULT_PROJECT_TITLE = "Biomni Research"
+DEFAULT_PROJECT_DESCRIPTION = "General biomedical analysis workspace"
+DEFAULT_DISABLED_USER_ID = "user-local-dev"
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass(slots=True)
+class UserScope:
+    user_id: str = DEFAULT_DISABLED_USER_ID
+
+
+@dataclass(slots=True)
+class AuthenticatedUser:
+    id: str = DEFAULT_DISABLED_USER_ID
+    email: str | None = None
+    username: str | None = None
+    display_name: str | None = None
+
+
+@dataclass(slots=True)
+class UserRecord:
+    id: str
+    email: str | None = None
+    username: str | None = None
+    display_name: str | None = None
+    password_hash: str | None = None
+    disabled_at: str | None = None
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+
+
+@dataclass(slots=True)
+class UserSessionRecord:
+    id: str
+    user_id: str
+    csrf_token_hash: str
+    expires_at: str
+    created_at: str = field(default_factory=_now)
+    last_seen_at: str = field(default_factory=_now)
+    revoked_at: str | None = None
+    user_agent: str | None = None
+    ip_prefix: str | None = None
+
+
+@dataclass(slots=True)
+class ProjectRecord:
+    id: str
+    title: str
+    description: str | None = None
+    archived_at: str | None = None
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "description": self.description,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(slots=True)
+class StoredMessage:
+    role: str
+    content: str
+    created_at: str = field(default_factory=_now)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"role": self.role, "content": self.content, "created_at": self.created_at}
+
+
+@dataclass(slots=True)
+class StoredTrace:
+    type: str
+    payload: dict[str, Any]
+    created_at: str = field(default_factory=_now)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"type": self.type, "payload": self.payload, "created_at": self.created_at}
+
+
+@dataclass(slots=True)
+class StoredFile:
+    id: str
+    name: str
+    path: str
+    mime_type: str
+    size_bytes: int
+    created_at: str = field(default_factory=_now)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "path": self.path,
+            "mime_type": self.mime_type,
+            "size_bytes": self.size_bytes,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(slots=True)
+class StoredPlanStep:
+    id: str
+    title: str
+    status: str = "pending"
+    error: str | None = None
+    order_index: int = 0
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+    completed_at: str | None = None
+    archived_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "status": self.status,
+            "error": self.error,
+            "order_index": self.order_index,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "completed_at": self.completed_at,
+            "archived_at": self.archived_at,
+        }
+
+
+@dataclass(slots=True)
+class ChatSession:
+    id: str
+    project_id: str = DEFAULT_PROJECT_ID
+    workspace_path: str | None = None
+    title: str | None = None
+    messages: list[StoredMessage] = field(default_factory=list)
+    traces: list[StoredTrace] = field(default_factory=list)
+    files: list[StoredFile] = field(default_factory=list)
+    artifacts: list[StoredFile] = field(default_factory=list)
+    plan_steps: list[StoredPlanStep] = field(default_factory=list)
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "project_id": self.project_id,
+            "workspace_path": self.workspace_path,
+            "title": self.title or self.id,
+            "message_count": len(self.messages),
+            "messages": [message.to_dict() for message in self.messages],
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(slots=True)
+class RunRecord:
+    id: str
+    session_id: str
+    status: str = "running"
+    started_at: str = field(default_factory=_now)
+    ended_at: str | None = None
+    error_summary: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "session_id": self.session_id,
+            "status": self.status,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "error_summary": self.error_summary,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass(slots=True)
+class EventRecord:
+    event_id: str
+    run_id: str
+    session_id: str
+    sequence: int
+    type: str
+    payload: dict[str, Any]
+    error_summary: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    created_at: str = field(default_factory=_now)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "sequence": self.sequence,
+            "type": self.type,
+            "payload": self.payload,
+            "error_summary": self.error_summary,
+            "metadata": self.metadata,
+            "created_at": self.created_at,
+        }
+
+    def to_trace(self) -> StoredTrace:
+        return StoredTrace(type=self.type, payload=self.payload, created_at=self.created_at)
+
+
+@dataclass(slots=True)
+class PlanApprovalRecord:
+    approval_id: str
+    session_id: str
+    run_id: str
+    status: str
+    summary: str
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    plan_id: str | None = None
+    reason: str | None = None
+    created_at: str = field(default_factory=_now)
+    updated_at: str = field(default_factory=_now)
+    decided_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "approval_id": self.approval_id,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "plan_id": self.plan_id,
+            "status": self.status,
+            "summary": self.summary,
+            "steps": self.steps,
+            "reason": self.reason,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "decided_at": self.decided_at,
+        }
+
+
+@dataclass(slots=True)
+class StoredReplay:
+    id: str
+    share_id: str
+    session_id: str
+    snapshot: dict[str, Any]
+    created_at: str = field(default_factory=_now)
+    owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.share_id,
+            "replay_id": self.id,
+            "session_id": self.session_id,
+            "created_at": self.created_at,
+            **self.snapshot,
+        }

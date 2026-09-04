@@ -1,0 +1,257 @@
+from biomni.agent.events import AgentEvent
+from fastapi.testclient import TestClient
+from services.fusion_api.app.main import create_app
+
+
+def test_fusion_api_health_does_not_call_runtime():
+    called = []
+
+    class FakeRuntimeClient:
+        def __init__(self):
+            called.append(True)
+
+    client = TestClient(create_app(runtime_client_factory=FakeRuntimeClient))
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "biomni-fusion-api"}
+    assert called == []
+
+
+def test_fusion_api_create_session_creates_runtime_session_and_stores_local_session():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            assert workspace_path == "workspace/sess-1"
+            assert session_id == "sess-1"
+            return {"session_id": "sess-1", "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    response = client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == "sess-1"
+    assert body["workspace_path"] == "workspace/sess-1"
+    assert body["message_count"] == 0
+
+
+def test_fusion_api_rejects_duplicate_active_session_id():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    first = client.post("/chat/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/original"})
+    assert first.status_code == 200
+
+    duplicate = client.post("/chat/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/overwrite"})
+
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == "Session already exists"
+    assert client.get("/chat/sessions/sess-dup").json()["workspace_path"] == "workspace/original"
+
+
+
+
+def test_fusion_api_defaults_workspace_path_to_session_id_for_executor_ready_sessions():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            assert session_id == "sess-1"
+            assert workspace_path == "sess-1"
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    response = client.post("/chat/sessions", json={"session_id": "sess-1"})
+
+    assert response.status_code == 200
+    assert response.json()["workspace_path"] == "sess-1"
+
+
+def test_fusion_api_rejects_path_unsafe_session_id_before_runtime_creation():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            raise AssertionError("runtime should not be called for invalid session id")
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    response = client.post("/chat/sessions", json={"session_id": "bad/session"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unsafe session id"
+
+
+def test_fusion_api_rejects_workspace_path_that_collapses_to_workspace_root():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            raise AssertionError("runtime should not be called for unsafe workspace path")
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    for workspace_path in ("", "."):
+        response = client.post(
+            "/chat/sessions",
+            json={"session_id": f"sess-root-{workspace_path or 'empty'}", "workspace_path": workspace_path},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Unsafe workspace path"
+
+
+def test_fusion_api_rejects_workspace_path_that_resolves_to_workspace_root(tmp_path):
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            raise AssertionError("runtime should not be called for unsafe workspace path")
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+
+    for workspace_path in ("subdir/..", str(tmp_path)):
+        response = client.post(
+            "/chat/sessions",
+            json={"session_id": "sess-root-resolved", "workspace_path": workspace_path},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Unsafe workspace path"
+
+
+def test_fusion_api_lists_sessions_ordered_by_recent_activity():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    client.post("/chat/sessions", json={"session_id": "sess-old", "workspace_path": "workspace/old"})
+    client.post("/chat/sessions", json={"session_id": "sess-new", "workspace_path": "workspace/new"})
+    client.post(
+        "/chat/sessions/sess-old/files",
+        json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
+    )
+
+    response = client.get("/chat/sessions")
+
+    assert response.status_code == 200
+    sessions = response.json()["sessions"]
+    assert [session["id"] for session in sessions] == ["sess-old", "sess-new"]
+    assert sessions[0]["workspace_path"] == "workspace/old"
+    assert sessions[0]["file_count"] == 1
+    assert sessions[0]["artifact_count"] == 0
+    assert sessions[0]["message_count"] == 0
+
+
+def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": "sess-1", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            assert session_id == "sess-1"
+            assert message == "hello"
+            assert files == ["workspace/input.csv"]
+            yield AgentEvent(type="assistant_delta", session_id=session_id, content="working")
+            yield AgentEvent(type="final_answer", session_id=session_id, content="done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    client.post("/chat/sessions", json={"session_id": "sess-1"})
+
+    response = client.post(
+        "/chat/sessions/sess-1/messages",
+        json={"message": "hello", "files": ["workspace/input.csv"]},
+    )
+
+    assert response.status_code == 200
+    assert "event: assistant_delta" in response.text
+    assert "event: final_answer" in response.text
+    assert "event: done" in response.text
+
+    session = client.get("/chat/sessions/sess-1").json()
+    assert [message["role"] for message in session["messages"]] == ["user", "assistant"]
+    assert session["messages"][0]["content"] == "hello"
+    assert session["messages"][1]["content"] == "done"
+
+    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    assert [trace["type"] for trace in traces] == ["assistant_delta", "final_answer", "done"]
+
+
+def test_fusion_api_unknown_session_returns_404():
+    client = TestClient(create_app())
+
+    response = client.post("/chat/sessions/missing/messages", json={"message": "hello"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
+
+
+def test_fusion_api_runtime_error_event_is_persisted_as_trace():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": "sess-1", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            yield AgentEvent(type="error", session_id=session_id, content="Runtime unavailable", metadata={"error_code": "runtime_unavailable"})
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    client.post("/chat/sessions", json={"session_id": "sess-1"})
+
+    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
+
+    assert response.status_code == 200
+    assert "event: error" in response.text
+    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    assert traces[0]["type"] == "error"
+    assert traces[0]["payload"]["metadata"]["error_code"] == "runtime_unavailable"
+
+
+def test_fusion_api_create_session_creates_workspace_directory_for_executor(tmp_path):
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+
+    response = client.post("/chat/sessions", json={"session_id": "sess-1"})
+
+    assert response.status_code == 200
+    assert (tmp_path / "sess-1").is_dir()
+
+
+def test_fusion_api_stream_emits_runtime_started_trace_before_runtime_events():
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": "sess-1", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            yield AgentEvent(type="final_answer", session_id=session_id, content="done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    client.post("/chat/sessions", json={"session_id": "sess-1"})
+
+    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
+
+    assert response.text.index("event: trace") < response.text.index("event: final_answer")
+    assert "Runtime request started" in response.text
+
+
+def test_fusion_api_sets_session_title_from_first_user_message():
+    class TitleRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "sess-title", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            from biomni.agent.events import AgentEvent
+
+            yield AgentEvent(type="final_answer", session_id=session_id, content="done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: TitleRuntimeClient()))
+    client.post("/chat/sessions", json={"session_id": "sess-title"})
+
+    client.post("/chat/sessions/sess-title/messages", json={"message": "Analyze tumor counts and report top markers"})
+
+    session = client.get("/chat/sessions/sess-title").json()
+    assert session["title"] == "Analyze tumor counts and report top markers"
+    sessions = client.get("/chat/sessions").json()["sessions"]
+    assert sessions[0]["title"] == "Analyze tumor counts and report top markers"

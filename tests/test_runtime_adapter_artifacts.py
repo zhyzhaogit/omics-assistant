@@ -1,0 +1,216 @@
+from pathlib import Path
+
+from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
+
+
+class FakeA1Artifact:
+    def go_stream(self, prompt):
+        yield {"output": "Saved figure to artifacts/plot.png"}
+        yield {"output": "Wrote results to results.csv"}
+        yield {"output": "<solution>Generated files.</solution>"}
+
+
+def test_adapter_emits_artifact_events_for_paths_inside_workspace(tmp_path):
+    artifacts_dir = tmp_path / "artifacts"
+    artifacts_dir.mkdir()
+    plot = artifacts_dir / "plot.png"
+    plot.write_bytes(b"fake-png")
+    csv = tmp_path / "results.csv"
+    csv.write_text("gene,value\nBRCA1,1\n")
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1Artifact,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make files"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["name"] for event in artifact_events] == ["plot.png", "results.csv"]
+    assert artifact_events[0].metadata["path"] == "artifacts/plot.png"
+    assert artifact_events[0].metadata["mime_type"] == "image/png"
+    assert artifact_events[0].metadata["size_bytes"] == len(b"fake-png")
+    assert artifact_events[1].metadata["path"] == "results.csv"
+    assert artifact_events[1].metadata["mime_type"] == "text/csv"
+
+
+def test_adapter_does_not_emit_artifact_for_path_outside_workspace(tmp_path):
+    outside = Path("/tmp/outside-biomni-artifact.txt")
+    outside.write_text("secret")
+
+    class FakeA1Outside:
+        def go_stream(self, prompt):
+            yield {"output": f"Saved to {outside}"}
+            yield {"output": "<solution>done</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1Outside,
+        session_id="sess-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("try outside"))
+
+    assert [event.type for event in events] == ["trace", "trace", "assistant_delta", "trace", "final_answer", "done"]
+    assert events[0].metadata["phase"] == "runtime_started"
+    assert events[1].metadata["phase"] == "model_thinking"
+    assert events[3].metadata["phase"] == "no_tool_needed"
+
+
+def test_adapter_discovers_new_workspace_files_as_artifacts_even_without_path_text(tmp_path):
+    existing = tmp_path / "existing.csv"
+    existing.write_text("old")
+
+    class FakeA1WritesFile:
+        def go_stream(self, prompt):
+            (tmp_path / "results").mkdir()
+            (tmp_path / "results/markers.csv").write_text("gene,score\nA,1\n")
+            yield {"output": "Analysis completed."}
+            yield {"output": "<solution>Generated marker table.</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1WritesFile,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make marker table"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["results/markers.csv"]
+    assert artifact_events[0].metadata["name"] == "markers.csv"
+    assert artifact_events[0].metadata["mime_type"] == "text/csv"
+    assert artifact_events[0].metadata["size_bytes"] == len("gene,score\nA,1\n")
+
+
+def test_adapter_does_not_duplicate_explicit_artifact_during_workspace_discovery(tmp_path):
+    class FakeA1WritesAndReportsFile:
+        def go_stream(self, prompt):
+            (tmp_path / "plot.png").write_bytes(b"png")
+            yield {"output": "Saved figure to plot.png"}
+            yield {"output": "<solution>Generated plot.</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1WritesAndReportsFile,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make plot"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["plot.png"]
+
+
+def test_adapter_emits_artifact_when_final_answer_mentions_existing_workspace_path(tmp_path):
+    results = tmp_path / "results"
+    results.mkdir()
+    markers = results / "markers.csv"
+    markers.write_text("gene,score\nA,1\n")
+
+    class FakeA1MentionsPath:
+        def go_stream(self, prompt):
+            yield {"output": "<solution>results/markers.csv</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1MentionsPath,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("where is the marker table?"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["results/markers.csv"]
+
+
+
+
+def test_adapter_does_not_duplicate_solution_artifact_during_workspace_discovery(tmp_path):
+    class FakeA1WritesAndMentionsFileInFinalAnswer:
+        def go_stream(self, prompt):
+            (tmp_path / "results").mkdir()
+            (tmp_path / "results/markers.csv").write_text("gene,score\nBRCA1,0.98\n")
+            yield {"output": "<solution>Generated /app/workspace/results/markers.csv</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1WritesAndMentionsFileInFinalAnswer,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make marker table"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["results/markers.csv"]
+
+def test_adapter_discovers_new_workspace_artifacts_even_when_runtime_errors(tmp_path):
+    class FakeA1WritesThenFails:
+        def go_stream(self, prompt):
+            (tmp_path / "partial.csv").write_text("gene,score\nTP53,2\n")
+            raise RuntimeError("analysis failed after partial output")
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1WritesThenFails,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make partial result"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["partial.csv"]
+    assert events[-1].type == "done"
+    assert events[-1].metadata["ok"] is False
+
+
+def test_adapter_discovers_changed_workspace_artifacts_with_existing_paths(tmp_path):
+    existing = tmp_path / "results.csv"
+    existing.write_text("gene,score\nTP53,1\n")
+
+    class FakeA1UpdatesExistingFile:
+        def go_stream(self, prompt):
+            existing.write_text("gene,score\nTP53,3\n")
+            yield {"output": "<solution>Updated results.csv</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1UpdatesExistingFile,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("update result table"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert [event.metadata["path"] for event in artifact_events] == ["results.csv"]
+    assert artifact_events[0].metadata["size_bytes"] == len("gene,score\nTP53,3\n")
+
+
+def test_adapter_does_not_discover_symlink_artifact_outside_workspace(tmp_path):
+    outside = tmp_path.parent / "outside-secret.csv"
+    outside.write_text("token,secret\napi_key,should-not-leak\n")
+
+    class FakeA1CreatesSymlink:
+        def go_stream(self, prompt):
+            (tmp_path / "leaked.csv").symlink_to(outside)
+            yield {"output": "<solution>Created leaked.csv</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1CreatesSymlink,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make symlink"))
+    artifact_events = [event for event in events if event.type == "artifact_created"]
+
+    assert artifact_events == []

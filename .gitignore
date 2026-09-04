@@ -1,0 +1,47 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+
+# Frontend
+node_modules/
+services/fusion_web/dist/
+
+# Runtime data (never commit)
+data/
+data_lake/
+workspace/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.jsonl
+logs/
+scratch/
+tmp/
+
+# IDE and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Documentation output
+docs/_build/
+docs/build/
+docs/source/api/

@@ -1,0 +1,107 @@
+from biomni.agent.events import AgentEvent
+from fastapi.testclient import TestClient
+from services.fusion_api.app.main import create_app
+
+
+class FakeRuntimeClient:
+    def create_session(self, *, workspace_path=None, session_id=None):
+        return {"session_id": session_id or "sess-replay", "workspace_path": workspace_path}
+
+    def stream_message(self, session_id, message, *, files=None):
+        yield AgentEvent(type="assistant_delta", session_id=session_id, content="working")
+        yield AgentEvent(
+            type="artifact_created",
+            session_id=session_id,
+            metadata={"name": "result.csv", "path": "artifacts/result.csv", "mime_type": "text/csv", "size_bytes": 13},
+        )
+        yield AgentEvent(type="final_answer", session_id=session_id, content=f"answer: {message}")
+        yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+
+def _client(db_path=None):
+    kwargs = {"runtime_client_factory": lambda: FakeRuntimeClient()}
+    if db_path is not None:
+        kwargs["storage_path"] = str(db_path)
+    return TestClient(create_app(**kwargs))
+
+
+def _populate_session(client: TestClient) -> None:
+    client.post("/chat/sessions", json={"session_id": "sess-replay", "workspace_path": "workspace/sess-replay"})
+    client.post(
+        "/chat/sessions/sess-replay/files",
+        json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
+    )
+    response = client.post("/chat/sessions/sess-replay/messages", json={"message": "summarize"})
+    assert response.status_code == 200
+
+
+def test_fusion_api_creates_replay_snapshot_with_session_activity():
+    client = _client()
+    _populate_session(client)
+
+    create_response = client.post("/chat/sessions/sess-replay/replay")
+
+    assert create_response.status_code == 201
+    created = create_response.json()
+    assert created["id"].startswith("share-")
+    assert created["replay_id"].startswith("replay-")
+    assert created["session_id"] == "sess-replay"
+
+    replay = client.get(f"/replay/{created['id']}").json()
+    assert replay["id"] == created["id"]
+    assert replay["session_id"] == "sess-replay"
+    assert replay["session"]["workspace_path"] == "workspace/sess-replay"
+    assert [message["role"] for message in replay["messages"]] == ["user", "assistant"]
+    assert replay["messages"][1]["content"] == "answer: summarize"
+    assert [trace["type"] for trace in replay["traces"]] == [
+        "assistant_delta",
+        "artifact_created",
+        "final_answer",
+        "done",
+    ]
+    assert replay["files"][0]["path"] == "uploads/input.csv"
+    assert replay["artifacts"][0]["path"] == "artifacts/result.csv"
+
+
+def test_fusion_api_replay_persists_across_sqlite_app_restarts(tmp_path):
+    db_path = tmp_path / "fusion.sqlite3"
+    client = _client(db_path)
+    _populate_session(client)
+    created = client.post("/chat/sessions/sess-replay/replay").json()
+
+    restarted = _client(db_path)
+    replay_response = restarted.get(f"/replay/{created['id']}")
+
+    assert replay_response.status_code == 200
+    replay = replay_response.json()
+    assert replay["id"] == created["id"]
+    assert replay["messages"][0]["content"] == "summarize"
+    assert replay["traces"][2]["type"] == "final_answer"
+    assert replay["artifacts"][0]["name"] == "result.csv"
+
+
+def test_fusion_api_replay_returns_404_for_missing_session_or_share():
+    client = _client()
+
+    missing_session = client.post("/chat/sessions/missing/replay")
+    missing_share = client.get("/replay/share-missing")
+
+    assert missing_session.status_code == 404
+    assert missing_session.json()["detail"] == "Session not found"
+    assert missing_share.status_code == 404
+    assert missing_share.json()["detail"] == "Replay not found"
+
+
+def test_fusion_api_serves_replay_html_view_for_browser_sharing():
+    client = _client()
+    _populate_session(client)
+    created = client.post("/chat/sessions/sess-replay/replay").json()
+
+    response = client.get(f"/replay/{created['id']}/view")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Biomni Fusion Replay" in response.text
+    assert "answer: summarize" in response.text
+    assert "artifact_created" in response.text
+    assert "artifacts/result.csv" in response.text

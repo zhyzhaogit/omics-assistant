@@ -1,0 +1,257 @@
+import re
+from unittest.mock import MagicMock, patch
+
+from langchain_core.messages import AIMessage, HumanMessage
+
+from biomni.agent.a1 import A1
+
+
+def _make_minimal_agent() -> A1:
+    agent = A1.__new__(A1)
+    agent.module2api = {}
+    agent.data_lake_dict = {}
+    agent.library_content_dict = {}
+    agent.path = "/tmp"
+    agent.timeout_seconds = 600
+    agent._custom_tools = {}
+    agent._custom_data = {}
+    agent._custom_software = {}
+    agent.know_how_loader = MagicMock(documents={})
+    agent.llm = MagicMock()
+    return agent
+
+
+def _extract_generate_function(agent: A1):
+    captured = {}
+
+    class FakeGraph:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def add_node(self, name, fn):
+            captured[name] = fn
+
+        def add_edge(self, *args, **kwargs):
+            pass
+
+        def add_conditional_edges(self, *args, **kwargs):
+            pass
+
+        def compile(self, *args, **kwargs):
+            return self
+
+    agent.system_prompt = "system prompt"
+    with patch("biomni.agent.a1.StateGraph", FakeGraph):
+        agent.configure()
+    return captured["generate"]
+
+
+def _extract_configured_node(agent: A1, node_name: str):
+    captured = {}
+
+    class FakeGraph:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def add_node(self, name, fn):
+            captured[name] = fn
+
+        def add_edge(self, *args, **kwargs):
+            pass
+
+        def add_conditional_edges(self, *args, **kwargs):
+            pass
+
+        def compile(self, *args, **kwargs):
+            return self
+
+    agent.system_prompt = "system prompt"
+    with patch("biomni.agent.a1.StateGraph", FakeGraph):
+        agent.configure()
+    return captured[node_name]
+
+
+def test_generate_records_provider_reasoning_content_for_retry_when_no_xml_tags():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.llm.invoke.return_value = AIMessage(
+        content="思考与推理：hidden provider reasoning without tags",
+        additional_kwargs={"reasoning_content": "hidden provider reasoning without tags"},
+    )
+
+    state = {"messages": []}
+
+    new_state = generate(state)
+
+    assert new_state["next_step"] == "generate"
+    assert len(new_state["messages"]) == 2
+    assert "思考与推理" in new_state["messages"][0].content
+    assert "Each response must include" in new_state["messages"][1].content
+
+
+
+def test_generate_converges_after_repeated_missing_action_tags():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.llm.invoke.side_effect = [
+        AIMessage(content="plain answer without required tags"),
+        AIMessage(content="still missing tags"),
+        AIMessage(content="missing tags again"),
+    ]
+
+    state = {"messages": []}
+    state = generate(state)
+    assert state["next_step"] == "generate"
+
+    state = generate(state)
+
+    assert state["next_step"] == "end"
+    assert "Execution terminated due to repeated parsing errors" in state["messages"][-1].content
+
+def test_generate_extracts_numeric_solution_from_malformed_tag_feedback_response():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.llm.invoke.return_value = AIMessage(
+        content="标签”的格式；同时原任务要求最终只给出数字答案。因此在\n计划：\n[✓] 使用 <solution> 标签输出（已完成）\n<solution>4</solution>"
+    )
+
+    state = {"messages": []}
+
+    new_state = generate(state)
+
+    assert new_state["next_step"] == "end"
+    assert re.search(r"<solution>\s*4\s*</solution>", new_state["messages"][-1].content)
+
+
+def test_generate_normalizes_markdown_code_block_to_execute_tag():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.llm.invoke.return_value = AIMessage(content="```python\nprint(2 + 4)\n```")
+
+    state = {"messages": []}
+
+    new_state = generate(state)
+
+    assert new_state["next_step"] == "execute"
+    assert "<execute>" in new_state["messages"][-1].content
+    assert "print(2 + 4)" in new_state["messages"][-1].content
+
+
+def test_execute_accepts_uppercase_execute_tags_and_uses_bash_runner():
+    agent = _make_minimal_agent()
+    execute = _extract_configured_node(agent, "execute")
+
+    with patch("biomni.agent.a1.run_with_timeout", return_value="ok") as run_with_timeout:
+        new_state = execute({"messages": [AIMessage(content="<EXECUTE>#!BASH\necho ok</EXECUTE>")]})
+
+    assert new_state["messages"][-1].content == "<observation>ok</observation>"
+    runner, args = run_with_timeout.call_args.args[:2]
+    assert runner.__name__ == "run_bash_script"
+    assert args == ["echo ok"]
+
+
+def test_format_retry_message_does_not_render_as_reasoning_in_gradio():
+    agent = _make_minimal_agent()
+    agent.use_tool_retriever = False
+    agent.main_history_copy = []
+    retry_message = "Each response must include thinking process followed by either"
+
+    class FakeApp:
+        def stream(self, inputs, stream_mode, config):
+            yield {"messages": inputs["messages"] + [HumanMessage(content=retry_message)], "next_step": "generate"}
+            yield {
+                "messages": inputs["messages"]
+                + [
+                    AIMessage(
+                        content="思考与推理：需要按系统格式要求使用 <solution> 标签，同时给出计算结果。\n<solution>4</solution>"
+                    )
+                ],
+                "next_step": "end",
+            }
+
+    agent.app = FakeApp()
+
+    with patch.dict("os.environ", {"BIOMNI_EXPOSE_DEBUG_GENERATE_RESPONSE": "1"}):
+        generate_response = agent.launch_gradio_demo(require_verification=False)
+    outputs = list(
+        generate_response(
+            {"text": "Use Python to calculate 2 + 2, then give only the final numeric answer.", "files": []},
+            [],
+            [],
+        )
+    )
+
+    all_inner_messages = [msg for inner_history, _main_history in outputs for msg in inner_history]
+    assert all(retry_message not in getattr(msg, "content", "") for msg in all_inner_messages)
+    _inner_history, final_main_history = outputs[-1]
+    assert final_main_history[-1].content == "4"
+
+
+def test_gradio_hides_transient_tool_retrieval_placeholder_after_completion():
+    agent = _make_minimal_agent()
+    agent.use_tool_retriever = True
+    agent.main_history_copy = []
+    agent._prepare_resources_for_retrieval = MagicMock(return_value={})
+    agent.update_system_prompt_with_selected_resources = MagicMock()
+
+    class FakeApp:
+        def stream(self, inputs, stream_mode, config):
+            yield {
+                "messages": inputs["messages"]
+                + [AIMessage(content="Reasoning before final answer.\n<solution>Done</solution>")],
+                "next_step": "end",
+            }
+
+    agent.app = FakeApp()
+
+    with patch.dict("os.environ", {"BIOMNI_EXPOSE_DEBUG_GENERATE_RESPONSE": "1"}):
+        generate_response = agent.launch_gradio_demo(require_verification=False)
+    outputs = list(generate_response({"text": "simple question", "files": []}, [], []))
+
+    final_inner_history, final_main_history = outputs[-1]
+    assert final_main_history[-1].content == "Done"
+    assert all(
+        getattr(msg, "content", "") != "Retrieving relevant tools, data lake items, and libraries..."
+        for msg in final_inner_history
+    )
+    agent._prepare_resources_for_retrieval.assert_called_once_with("simple question")
+
+
+def test_save_conversation_history_does_not_generate_markdown_when_pdf_disabled(capsys):
+    agent = _make_minimal_agent()
+    agent.log = []
+    agent._generate_markdown_content = MagicMock(side_effect=AssertionError("should not generate markdown"))
+
+    agent.save_conversation_history("unused", save_pdf=False)
+
+    assert "PDF saving is disabled" in capsys.readouterr().out
+    agent._generate_markdown_content.assert_not_called()
+
+
+def test_a1_execute_graph_step_method_runs_bash_execution_block_directly():
+    agent = _make_minimal_agent()
+
+    with patch("biomni.agent.a1.run_with_timeout", return_value="ok") as run_with_timeout:
+        new_state = agent._execute_graph_step({"messages": [AIMessage(content="<execute>#!BASH\necho ok</execute>")]})
+
+    assert new_state["messages"][-1].content == "<observation>ok</observation>"
+    runner, args = run_with_timeout.call_args.args[:2]
+    assert runner.__name__ == "run_bash_script"
+    assert args == ["echo ok"]
+
+
+def test_a1_self_critic_graph_step_method_adds_feedback_until_round_limit():
+    agent = _make_minimal_agent()
+    agent.user_task = "answer"
+    agent.critic_count = 0
+    agent.llm.invoke.return_value = AIMessage(content="need more evidence")
+
+    state = agent._execute_self_critic_graph_step({"messages": [AIMessage(content="draft")]}, test_time_scale_round=1)
+
+    assert state["next_step"] == "generate"
+    assert agent.critic_count == 1
+    assert "need more evidence" in state["messages"][-1].content
+
+    state = agent._execute_self_critic_graph_step(state, test_time_scale_round=1)
+
+    assert state["next_step"] == "end"

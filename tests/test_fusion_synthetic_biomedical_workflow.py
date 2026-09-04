@@ -1,0 +1,155 @@
+import base64
+import json
+
+from fastapi.testclient import TestClient
+
+from services.biomni_runtime.app import main as runtime_main
+from services.executor.app.main import create_app as create_executor_app
+from services.fusion_api.app.main import create_app as create_fusion_app
+
+
+class FakeA1DifferentialExpressionWorkflow:
+    def go_stream(self, prompt):
+        code = "\n".join(
+            [
+                "import csv",
+                "from pathlib import Path",
+                "workspace = Path.cwd()",
+                "input_path = workspace / 'uploads' / 'counts.csv'",
+                "rows = list(csv.DictReader(input_path.open(encoding='utf-8')))",
+                "genes = sorted({row['gene'] for row in rows})",
+                "groups = sorted({row['group'] for row in rows})",
+                "summary_lines = [f'groups={groups}', f'genes={len(genes)}']",
+                "marker_rows = []",
+                "for gene in genes:",
+                "    tumor = [float(row['count']) for row in rows if row['gene'] == gene and row['group'] == 'tumor']",
+                "    normal = [float(row['count']) for row in rows if row['gene'] == gene and row['group'] == 'normal']",
+                "    tumor_mean = sum(tumor) / len(tumor)",
+                "    normal_mean = sum(normal) / len(normal)",
+                "    marker_rows.append({'gene': gene, 'tumor_mean': f'{tumor_mean:.2f}', 'normal_mean': f'{normal_mean:.2f}', 'delta': f'{tumor_mean - normal_mean:.2f}'})",
+                "marker_rows.sort(key=lambda row: float(row['delta']), reverse=True)",
+                "results = workspace / 'results'",
+                "results.mkdir(exist_ok=True)",
+                "with (results / 'markers.csv').open('w', newline='', encoding='utf-8') as handle:",
+                "    writer = csv.DictWriter(handle, fieldnames=['gene', 'tumor_mean', 'normal_mean', 'delta'])",
+                "    writer.writeheader()",
+                "    writer.writerows(marker_rows)",
+                "(results / 'summary.txt').write_text('\\n'.join(summary_lines), encoding='utf-8')",
+                "print('top marker', marker_rows[0]['gene'], marker_rows[0]['delta'])",
+            ]
+        )
+        yield {"output": f"<execute>\n{code}\n</execute>"}
+        yield {"output": "<solution>Synthetic differential expression workflow completed.</solution>"}
+
+
+class InProcessExecutorClient:
+    def __init__(self, executor_client):
+        self.executor_client = executor_client
+
+    def execute(self, *, language, code, workspace_path, timeout_seconds):
+        response = self.executor_client.post(
+            "/execute",
+            json={
+                "language": language,
+                "code": code,
+                "workspace_path": workspace_path,
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+        response.raise_for_status()
+        from biomni.agent.executor_client import ExecutionResult
+
+        body = response.json()
+        return ExecutionResult(
+            language=body["language"],
+            stdout=body["stdout"],
+            stderr=body["stderr"],
+            exit_code=body["exit_code"],
+            timed_out=body["timed_out"],
+            stdout_truncated=body.get("stdout_truncated", False),
+            stderr_truncated=body.get("stderr_truncated", False),
+        )
+
+
+class InProcessRuntimeClient:
+    def __init__(self, runtime_client):
+        self.runtime_client = runtime_client
+
+    def create_session(self, *, workspace_path=None, session_id=None):
+        response = self.runtime_client.post(
+            "/sessions",
+            json={"session_id": session_id, "workspace_path": workspace_path},
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def stream_message(self, session_id, message, *, files=None):
+        response = self.runtime_client.post(
+            f"/sessions/{session_id}/messages/stream",
+            json={"message": message, "files": files or []},
+        )
+        response.raise_for_status()
+        from biomni.agent.events import AgentEvent
+
+        for block in response.text.split("\n\n"):
+            if not block.strip():
+                continue
+            data = "\n".join(line.removeprefix("data: ") for line in block.splitlines() if line.startswith("data: "))
+            if not data:
+                continue
+            payload = json.loads(data)
+            yield AgentEvent(
+                type=payload["type"],
+                session_id=payload.get("session_id"),
+                run_id=payload.get("run_id"),
+                content=payload.get("content"),
+                metadata=payload.get("metadata") or {},
+                timestamp=payload["timestamp"],
+            )
+
+
+def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monkeypatch, tmp_path):
+    monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
+    monkeypatch.setenv("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "10")
+    monkeypatch.setattr(runtime_main, "create_a1_factory", lambda: FakeA1DifferentialExpressionWorkflow)
+
+    executor_client = TestClient(create_executor_app(workspace_root=str(tmp_path)))
+    monkeypatch.setattr(runtime_main, "ExecutorClient", lambda base_url: InProcessExecutorClient(executor_client))
+    runtime_client = TestClient(runtime_main.create_app())
+    fusion_client = TestClient(
+        create_fusion_app(runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client), workspace_root=str(tmp_path))
+    )
+
+    fusion_client.post("/chat/sessions", json={"session_id": "sess-bio-workflow"})
+    counts_csv = "gene,sample,group,count\nEPCAM,S1,tumor,30\nEPCAM,S2,tumor,34\nEPCAM,S3,normal,5\nEPCAM,S4,normal,7\nPTPRC,S1,tumor,8\nPTPRC,S2,tumor,9\nPTPRC,S3,normal,15\nPTPRC,S4,normal,14\n"
+    upload = fusion_client.post(
+        "/chat/sessions/sess-bio-workflow/files/upload",
+        json={
+            "name": "counts.csv",
+            "path": "uploads/counts.csv",
+            "mime_type": "text/csv",
+            "content_base64": base64.b64encode(counts_csv.encode("utf-8")).decode("ascii"),
+        },
+    )
+    assert upload.status_code == 201
+
+    stream = fusion_client.post(
+        "/chat/sessions/sess-bio-workflow/messages",
+        json={"message": "run synthetic differential expression", "files": ["uploads/counts.csv"]},
+    )
+
+    assert stream.status_code == 200
+    assert "top marker EPCAM 26.00" in stream.text
+    assert "Synthetic differential expression workflow completed." in stream.text
+    artifacts = fusion_client.get("/chat/sessions/sess-bio-workflow/artifacts").json()["artifacts"]
+    assert [artifact["path"] for artifact in artifacts] == ["results/markers.csv", "results/summary.txt"]
+    markers = next(artifact for artifact in artifacts if artifact["name"] == "markers.csv")
+    preview = fusion_client.get(f"/chat/sessions/sess-bio-workflow/artifacts/{markers['id']}/preview").json()
+    assert preview["kind"] == "table"
+    assert preview["columns"] == ["gene", "tumor_mean", "normal_mean", "delta"]
+    assert preview["rows"][0] == ["EPCAM", "32.00", "6.00", "26.00"]
+
+    replay_id = fusion_client.post("/chat/sessions/sess-bio-workflow/replay").json()["id"]
+    replay = fusion_client.get(f"/replay/{replay_id}").json()
+    assert [artifact["path"] for artifact in replay["artifacts"]] == ["results/markers.csv", "results/summary.txt"]

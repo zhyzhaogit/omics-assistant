@@ -1,0 +1,11 @@
+FROM local/biomni-dev:latest
+
+# Shadow executor service image. It exposes workspace-scoped Python/Bash/R
+# execution behind an internal HTTP boundary.
+COPY services /opt/biomni-src/services
+
+RUN /opt/conda/envs/biomni/bin/python -m pip install --no-build-isolation -e /opt/biomni-src
+
+WORKDIR /app/workspace
+EXPOSE 8010
+CMD ["/opt/conda/envs/biomni/bin/python", "-m", "uvicorn", "services.executor.app.main:app", "--host", "0.0.0.0", "--port", "8010"]

@@ -1,0 +1,1717 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import AbstractContextManager, nullcontext
+from pathlib import Path
+
+from services.fusion_api.app.main_models import (
+    DEFAULT_DISABLED_USER_ID,
+    DEFAULT_PROJECT_DESCRIPTION,
+    DEFAULT_PROJECT_ID,
+    DEFAULT_PROJECT_TITLE,
+    AuthenticatedUser,
+    ChatSession,
+    EventRecord,
+    PlanApprovalRecord,
+    ProjectRecord,
+    RunRecord,
+    StoredFile,
+    StoredMessage,
+    StoredPlanStep,
+    StoredReplay,
+    StoredTrace,
+    UserScope,
+    _now,
+)
+
+
+def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
+    if isinstance(user_scope, str):
+        return user_scope
+    if isinstance(user_scope, UserScope):
+        return user_scope.user_id
+    return user_scope.id
+
+
+class FusionStorage:
+    def save_project(self, project: ProjectRecord) -> None: ...
+    def get_project(self, project_id: str) -> ProjectRecord | None: ...
+    def list_projects(self) -> list[ProjectRecord]: ...
+    def get_project_for_user(self, project_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord | None: ...
+    def list_projects_for_user(self, user_scope: UserScope | AuthenticatedUser | str) -> list[ProjectRecord]: ...
+    def update_project(self, project_id: str, *, title: str | None = None, description: str | None = None) -> ProjectRecord | None: ...
+    def archive_project(self, project_id: str) -> bool: ...
+    def save_session(self, session: ChatSession) -> None: ...
+    def save_session_for_user(self, session: ChatSession, user_scope: UserScope | AuthenticatedUser | str) -> None: ...
+    def get_session(self, session_id: str) -> ChatSession | None: ...
+    def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None: ...
+    def list_sessions(self, project_id: str | None = None) -> list[ChatSession]: ...
+    def list_sessions_for_user(
+        self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
+    ) -> list[ChatSession]: ...
+    def add_message(self, session_id: str, message: StoredMessage) -> None: ...
+    def add_trace(self, session_id: str, trace: StoredTrace) -> None: ...
+    def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None: ...
+    def add_file_for_user(
+        self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None: ...
+    def create_run(self, run: RunRecord) -> None: ...
+    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None: ...
+    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None: ...
+    def fail_stale_running_runs(self, *, error_summary: str) -> int: ...
+    def append_event(self, event: EventRecord) -> None: ...
+    def list_runs(self, session_id: str) -> list[RunRecord]: ...
+    def get_run(self, session_id: str, run_id: str) -> RunRecord | None: ...
+    def get_run_for_user(
+        self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> RunRecord | None: ...
+    def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]: ...
+    def list_events_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+    ) -> list[EventRecord]: ...
+    def save_plan_approval(self, approval: PlanApprovalRecord) -> None: ...
+    def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None: ...
+    def decide_plan_approval(self, session_id: str, approval_id: str, *, status: str, reason: str | None = None) -> PlanApprovalRecord | None: ...
+    def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None: ...
+    def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None: ...
+    def archive_task(self, session_id: str, task_id: str) -> bool: ...
+    def archive_task_for_user(
+        self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool: ...
+    def save_replay(self, replay: StoredReplay) -> None: ...
+    def save_replay_for_user(self, replay: StoredReplay, user_scope: UserScope | AuthenticatedUser | str) -> None: ...
+    def get_replay(self, share_id: str) -> StoredReplay | None: ...
+    def delete_session(self, session_id: str) -> bool: ...
+    def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
+    def update_session_timestamp(self, session_id: str) -> None: ...
+    def update_session_title(self, session_id: str, title: str) -> None: ...
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None: ...
+    def get_user_by_username(self, username: str) -> dict[str, str] | None: ...
+    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None: ...
+    def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]: ...
+    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None: ...
+    def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]: ...
+    def get_template(self, template_id: str, owner_user_id: str | None = None) -> dict[str, str] | None: ...
+    def delete_template(self, template_id: str, owner_user_id: str) -> bool: ...
+
+
+class MemoryFusionStorage(FusionStorage):
+    def __init__(self) -> None:
+        self.projects: dict[str, ProjectRecord] = {
+            DEFAULT_PROJECT_ID: ProjectRecord(
+                id=DEFAULT_PROJECT_ID,
+                title=DEFAULT_PROJECT_TITLE,
+                description=DEFAULT_PROJECT_DESCRIPTION,
+            )
+        }
+        self.sessions: dict[str, ChatSession] = {}
+        self.replays: dict[str, StoredReplay] = {}
+        self.runs: dict[str, RunRecord] = {}
+        self.events: list[EventRecord] = []
+        self.plan_approvals: dict[str, PlanApprovalRecord] = {}
+
+    def save_project(self, project: ProjectRecord) -> None:
+        existing = self.projects.get(project.id)
+        if existing is not None:
+            project.created_at = existing.created_at
+        self.projects[project.id] = project
+
+    def get_project(self, project_id: str) -> ProjectRecord | None:
+        project = self.projects.get(project_id)
+        if project is None or project.archived_at is not None:
+            return None
+        return project
+
+    def list_projects(self) -> list[ProjectRecord]:
+        return sorted(
+            (project for project in self.projects.values() if project.archived_at is None),
+            key=lambda project: (project.created_at, project.id),
+        )
+
+    def get_project_for_user(self, project_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord | None:
+        project = self.get_project(project_id)
+        if project is None or project.owner_user_id != _user_id_from_scope(user_scope):
+            return None
+        return project
+
+    def list_projects_for_user(self, user_scope: UserScope | AuthenticatedUser | str) -> list[ProjectRecord]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        return [project for project in self.list_projects() if project.owner_user_id == owner_user_id]
+
+    def update_project(self, project_id: str, *, title: str | None = None, description: str | None = None) -> ProjectRecord | None:
+        project = self.get_project(project_id)
+        if project is None:
+            return None
+        if title is not None:
+            project.title = title
+        if description is not None:
+            project.description = description
+        project.updated_at = _now()
+        return project
+
+    def archive_project(self, project_id: str) -> bool:
+        project = self.get_project(project_id)
+        if project is None:
+            return False
+        project.archived_at = _now()
+        project.updated_at = project.archived_at
+        return True
+
+    def save_session(self, session: ChatSession) -> None:
+        if self.get_project(session.project_id) is None:
+            raise ValueError("project does not exist")
+        self.sessions[session.id] = session
+
+    def save_session_for_user(self, session: ChatSession, user_scope: UserScope | AuthenticatedUser | str) -> None:
+        session.owner_user_id = _user_id_from_scope(user_scope)
+        self.save_session(session)
+
+    def get_session(self, session_id: str) -> ChatSession | None:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return None
+        event_traces = [
+            trace for trace in (event.to_trace() for event in self.list_events(session_id)) if not _is_internal_runtime_trace(trace)
+        ]
+        if event_traces:
+            session.traces = event_traces
+        return session
+
+    def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
+        session = self.get_session(session_id)
+        if session is None or session.owner_user_id != _user_id_from_scope(user_scope):
+            return None
+        return session
+
+    def list_sessions(self, project_id: str | None = None) -> list[ChatSession]:
+        sessions = self.sessions.values()
+        if project_id is not None:
+            sessions = [session for session in sessions if session.project_id == project_id]
+        return sorted(sessions, key=lambda session: session.updated_at, reverse=True)
+
+    def list_sessions_for_user(
+        self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
+    ) -> list[ChatSession]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        return [session for session in self.list_sessions(project_id=project_id) if session.owner_user_id == owner_user_id]
+
+    def add_message(self, session_id: str, message: StoredMessage) -> None:
+        session = self.sessions[session_id]
+        session.messages.append(message)
+        session.updated_at = _now()
+
+    def add_trace(self, session_id: str, trace: StoredTrace) -> None:
+        self.sessions[session_id].traces.append(trace)
+
+    def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None:
+        session = self.sessions[session_id]
+        file.owner_user_id = session.owner_user_id
+        target = session.artifacts if kind == "artifact" else session.files
+        for index, existing in enumerate(target):
+            if existing.path == file.path:
+                target[index] = file
+                session.updated_at = _now()
+                return
+        if kind == "artifact":
+            session.artifacts.append(file)
+        else:
+            session.files.append(file)
+        session.updated_at = _now()
+
+    def add_file_for_user(
+        self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            raise ValueError("session does not belong to user")
+        self.add_file(session_id, file, kind=kind)
+
+    def create_run(self, run: RunRecord) -> None:
+        if run.id in self.runs:
+            raise ValueError("run already exists")
+        if run.session_id in self.sessions:
+            run.owner_user_id = self.sessions[run.session_id].owner_user_id
+        self.runs[run.id] = run
+        self.update_session_timestamp(run.session_id)
+
+    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
+        run = self.runs[run_id]
+        if run.session_id != session_id:
+            raise ValueError("run does not belong to session")
+        if run.status == "cancelled":
+            return
+        run.status = status
+        run.error_summary = error_summary
+        run.ended_at = _now()
+        self.update_session_timestamp(session_id)
+
+    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
+        run = self.runs.get(run_id)
+        if run is None or run.session_id != session_id or run.status != "running":
+            return None
+        run.status = "cancelled"
+        run.error_summary = error_summary
+        run.ended_at = _now()
+        approval = self.plan_approvals.get(session_id)
+        if approval is not None and approval.run_id == run_id and approval.status == "pending":
+            decided_at = run.ended_at
+            approval.status = "cancelled"
+            approval.reason = error_summary
+            approval.updated_at = decided_at
+            approval.decided_at = decided_at
+        self.update_session_timestamp(session_id)
+        return run
+
+    def fail_stale_running_runs(self, *, error_summary: str) -> int:
+        ended_at = _now()
+        count = 0
+        for run in self.runs.values():
+            if run.status == "running":
+                run.status = "failed"
+                run.error_summary = error_summary
+                run.ended_at = ended_at
+                if run.session_id in self.sessions:
+                    self.update_session_timestamp(run.session_id)
+                count += 1
+        return count
+
+    def append_event(self, event: EventRecord) -> None:
+        run = self.runs.get(event.run_id)
+        if run is None:
+            raise ValueError("run does not exist")
+        if run.session_id != event.session_id:
+            raise ValueError("event session does not match run")
+        event.owner_user_id = run.owner_user_id
+        if any(existing.event_id == event.event_id for existing in self.events):
+            raise ValueError("event_id already exists")
+        expected = len([existing for existing in self.events if existing.run_id == event.run_id]) + 1
+        if event.sequence != expected:
+            raise ValueError(f"event sequence must be {expected}")
+        self.events.append(event)
+        self.update_session_timestamp(event.session_id)
+
+    def list_runs(self, session_id: str) -> list[RunRecord]:
+        return sorted(
+            [run for run in self.runs.values() if run.session_id == session_id],
+            key=lambda run: (run.started_at, run.id),
+        )
+
+    def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
+        run = self.runs.get(run_id)
+        if run is None or run.session_id != session_id:
+            return None
+        return run
+
+    def get_run_for_user(
+        self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> RunRecord | None:
+        run = self.get_run(session_id, run_id)
+        if run is None or run.owner_user_id != _user_id_from_scope(user_scope):
+            return None
+        return run
+
+    def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
+        events = [
+            event
+            for event in self.events
+            if event.session_id == session_id and (run_id is None or event.run_id == run_id)
+        ]
+        if run_id is not None:
+            return sorted(events, key=lambda event: event.sequence)
+        return sorted(
+            events,
+            key=lambda event: (
+                self.runs[event.run_id].started_at if event.run_id in self.runs else event.created_at,
+                event.run_id,
+                event.sequence,
+            ),
+        )
+
+    def list_events_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+    ) -> list[EventRecord]:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return []
+        return self.list_events(session_id, run_id=run_id)
+
+    def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
+        self.plan_approvals[approval.session_id] = approval
+        self.update_session_timestamp(approval.session_id)
+
+    def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None:
+        return self.plan_approvals.get(session_id)
+
+    def decide_plan_approval(
+        self,
+        session_id: str,
+        approval_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+    ) -> PlanApprovalRecord | None:
+        approval = self.plan_approvals.get(session_id)
+        if approval is None or approval.approval_id != approval_id or approval.status != "pending":
+            return None
+        decided_at = _now()
+        approval.status = status
+        approval.reason = reason
+        approval.updated_at = decided_at
+        approval.decided_at = decided_at
+        self.update_session_timestamp(session_id)
+        return approval
+
+    def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None:
+        session = self.sessions[session_id]
+        session.plan_steps = steps
+        session.updated_at = _now()
+
+    def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None:
+        session = self.sessions[session_id]
+        for step in session.plan_steps:
+            if step.id == step_id and step.archived_at is None:
+                step.status = status
+                step.error = error
+                step.updated_at = _now()
+                if status in {"completed", "failed"}:
+                    step.completed_at = step.updated_at
+                session.updated_at = _now()
+                return
+
+    def archive_task(self, session_id: str, task_id: str) -> bool:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return False
+        for step in session.plan_steps:
+            if step.id == task_id and step.archived_at is None:
+                step.archived_at = _now()
+                step.updated_at = step.archived_at
+                session.updated_at = _now()
+                return True
+        return False
+
+    def archive_task_for_user(
+        self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return False
+        return self.archive_task(session_id, task_id)
+
+    def save_replay(self, replay: StoredReplay) -> None:
+        if replay.session_id in self.sessions:
+            replay.owner_user_id = self.sessions[replay.session_id].owner_user_id
+        self.replays[replay.share_id] = replay
+
+    def save_replay_for_user(self, replay: StoredReplay, user_scope: UserScope | AuthenticatedUser | str) -> None:
+        if self.get_session_for_user(replay.session_id, user_scope) is None:
+            raise ValueError("session does not belong to user")
+        replay.owner_user_id = _user_id_from_scope(user_scope)
+        self.save_replay(replay)
+
+    def get_replay(self, share_id: str) -> StoredReplay | None:
+        return self.replays.get(share_id)
+
+    def delete_session(self, session_id: str) -> bool:
+        if session_id not in self.sessions:
+            return False
+        del self.sessions[session_id]
+        self.replays = {share_id: replay for share_id, replay in self.replays.items() if replay.session_id != session_id}
+        self.runs = {run_id: run for run_id, run in self.runs.items() if run.session_id != session_id}
+        self.events = [event for event in self.events if event.session_id != session_id]
+        self.plan_approvals.pop(session_id, None)
+        return True
+
+    def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return False
+        return self.delete_session(session_id)
+
+    def update_session_timestamp(self, session_id: str) -> None:
+        self.sessions[session_id].updated_at = _now()
+
+    def update_session_title(self, session_id: str, title: str) -> None:
+        session = self.sessions[session_id]
+        session.title = title
+        session.updated_at = _now()
+
+
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None:
+        if not hasattr(self, '_users'):
+            self._users: dict[str, dict[str, str]] = {}
+        self._users[username] = {
+            'id': user_id,
+            'username': username,
+            'email': email,
+            'display_name': display_name,
+            'password_hash': password_hash,
+        }
+
+    def get_user_by_username(self, username: str) -> dict[str, str] | None:
+        if not hasattr(self, '_users'):
+            self._users: dict[str, dict[str, str]] = {}
+        return self._users.get(username)
+
+    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
+        if not hasattr(self, '_audit_log'):
+            self._audit_log: list[dict[str, str]] = []
+        self._audit_log.append({
+            'user_id': user_id,
+            'action': action,
+            'resource_type': resource_type or '',
+            'resource_id': resource_id or '',
+            'ip_address': ip_address or '',
+            'created_at': _now(),
+        })
+
+    def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]:
+        if not hasattr(self, '_audit_log'):
+            self._audit_log: list[dict[str, str]] = []
+        entries = self._audit_log
+        if user_id:
+            entries = [e for e in entries if e['user_id'] == user_id]
+        return entries[-limit:]
+
+
+    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None:
+        if not hasattr(self, '_templates'):
+            self._templates: dict[str, dict[str, str]] = {}
+        self._templates[template_id] = {
+            'id': template_id, 'owner_user_id': owner_user_id, 'title': title,
+            'description': description, 'prompt': prompt, 'category': category or '',
+            'is_builtin': 'true' if is_builtin else 'false', 'created_at': _now(), 'updated_at': _now(),
+        }
+
+    def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]:
+        if not hasattr(self, '_templates'):
+            self._templates: dict[str, dict[str, str]] = {}
+        templates = list(self._templates.values())
+        if owner_user_id:
+            templates = [t for t in templates if t['owner_user_id'] == owner_user_id or t.get('is_builtin') == 'true']
+        return templates
+
+    def get_template(self, template_id: str, owner_user_id: str | None = None) -> dict[str, str] | None:
+        if not hasattr(self, '_templates'):
+            self._templates: dict[str, dict[str, str]] = {}
+        t = self._templates.get(template_id)
+        if t is None:
+            return None
+        if owner_user_id and t['owner_user_id'] != owner_user_id and t.get('is_builtin') != 'true':
+            return None
+        return t
+
+    def delete_template(self, template_id: str, owner_user_id: str) -> bool:
+        if not hasattr(self, '_templates'):
+            self._templates: dict[str, dict[str, str]] = {}
+        t = self._templates.get(template_id)
+        if t is None or t['owner_user_id'] != owner_user_id:
+            return False
+        del self._templates[template_id]
+        return True
+
+
+class _closing_connection:
+    """Context manager that creates and properly closes a SQLite connection."""
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._conn: sqlite3.Connection | None = None
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._conn = sqlite3.connect(self._path)
+        self._conn.row_factory = sqlite3.Row
+        return self._conn
+
+    def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: Any) -> None:
+        if self._conn is not None:
+            try:
+                if exc_type is None:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+            finally:
+                self._conn.close()
+                self._conn = None
+
+
+class SQLiteFusionStorage(FusionStorage):
+    def __init__(self, path: str) -> None:
+        self.path = Path(path)
+        self._memory_conn: sqlite3.Connection | None = None
+        if str(path) == ":memory:":
+            self._memory_conn = sqlite3.connect(":memory:")
+            self._memory_conn.row_factory = sqlite3.Row
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connection_context(self) -> AbstractContextManager[sqlite3.Connection]:
+        if self._memory_conn is not None:
+            return nullcontext(self._memory_conn)
+        return _closing_connection(self.path)
+
+    def _init_db(self) -> None:
+        with self._connection_context() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL DEFAULT 'biomni-general-biology',
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    workspace_path TEXT,
+                    title TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT UNIQUE,
+                    username TEXT UNIQUE,
+                    display_name TEXT,
+                    password_hash TEXT,
+                    disabled_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS user_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    csrf_token_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    user_agent TEXT,
+                    ip_prefix TEXT
+                );
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    title TEXT NOT NULL,
+                    description TEXT,
+                    archived_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS traces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS files (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS replay_snapshots (
+                    id TEXT PRIMARY KEY,
+                    share_id TEXT NOT NULL UNIQUE,
+                    session_id TEXT NOT NULL,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    snapshot TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    ended_at TEXT,
+                    error_summary TEXT,
+                    metadata TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    event_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    sequence INTEGER NOT NULL,
+                    type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    error_summary TEXT,
+                    metadata TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(run_id, sequence)
+                );
+                CREATE TABLE IF NOT EXISTS plan_steps (
+                    session_id TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    error TEXT,
+                    order_index INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    archived_at TEXT,
+                    PRIMARY KEY (session_id, id)
+                );
+                CREATE TABLE IF NOT EXISTS plan_approvals (
+                    approval_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    plan_id TEXT,
+                    status TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    steps TEXT NOT NULL,
+                    reason TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    decided_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT,
+                    resource_id TEXT,
+                    ip_address TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS task_templates (
+                    id TEXT PRIMARY KEY,
+                    owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+                    title TEXT NOT NULL,
+                    description TEXT,
+                    prompt TEXT NOT NULL,
+                    category TEXT,
+                    is_builtin INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_templates_owner ON task_templates(owner_user_id);
+                CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, created_at);
+                CREATE INDEX IF NOT EXISTS idx_plan_steps_session ON plan_steps(session_id, order_index);
+                CREATE INDEX IF NOT EXISTS idx_replay_share ON replay_snapshots(share_id);
+                CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at);
+                CREATE INDEX IF NOT EXISTS idx_events_session_run ON events(session_id, run_id, sequence);
+                """
+            )
+            conn.execute(
+                """
+                DELETE FROM files
+                WHERE rowid NOT IN (
+                    SELECT rowid
+                    FROM (
+                        SELECT
+                            rowid,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY session_id, kind, path
+                                ORDER BY created_at DESC, id DESC
+                            ) AS rank
+                        FROM files
+                    )
+                    WHERE rank = 1
+                )
+                """
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_files_session_kind_path ON files(session_id, kind, path)"
+            )
+            plan_columns = {row["name"] for row in conn.execute("PRAGMA table_info(plan_steps)").fetchall()}
+            if "archived_at" not in plan_columns:
+                conn.execute("ALTER TABLE plan_steps ADD COLUMN archived_at TEXT")
+            project_columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "archived_at" not in project_columns:
+                conn.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
+            session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "title" not in session_columns:
+                conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
+            if "project_id" not in session_columns:
+                conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN project_id TEXT NOT NULL DEFAULT 'biomni-general-biology'"
+                )
+            self._ensure_owner_columns(conn)
+            conn.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_projects_owner_created ON projects(owner_user_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_sessions_owner_project_updated ON sessions(owner_user_id, project_id, updated_at);
+                CREATE INDEX IF NOT EXISTS idx_files_owner_session_kind ON files(owner_user_id, session_id, kind);
+                CREATE INDEX IF NOT EXISTS idx_runs_owner_session_started ON runs(owner_user_id, session_id, started_at);
+                CREATE INDEX IF NOT EXISTS idx_events_owner_session_run ON events(owner_user_id, session_id, run_id, sequence);
+                CREATE INDEX IF NOT EXISTS idx_replay_owner_session_created ON replay_snapshots(owner_user_id, session_id, created_at);
+                """
+            )
+            now = _now()
+            conn.execute(
+                """
+                INSERT INTO users(id, display_name, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
+                """,
+                (DEFAULT_DISABLED_USER_ID, "Local development user", now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO projects(id, owner_user_id, title, description, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING
+                """,
+                (
+                    DEFAULT_PROJECT_ID,
+                    DEFAULT_DISABLED_USER_ID,
+                    DEFAULT_PROJECT_TITLE,
+                    DEFAULT_PROJECT_DESCRIPTION,
+                    now,
+                    now,
+                ),
+            )
+
+    def _ensure_owner_columns(self, conn: sqlite3.Connection) -> None:
+        for table in ("projects", "sessions", "files", "runs", "events", "replay_snapshots"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "owner_user_id" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_user_id TEXT")
+            conn.execute(
+                f"UPDATE {table} SET owner_user_id = ? WHERE owner_user_id IS NULL OR owner_user_id = ''",
+                (DEFAULT_DISABLED_USER_ID,),
+            )
+
+    def save_project(self, project: ProjectRecord) -> None:
+        with self._connection_context() as conn:
+            existing = conn.execute("SELECT created_at FROM projects WHERE id = ?", (project.id,)).fetchone()
+            created_at = existing["created_at"] if existing is not None else project.created_at
+            conn.execute(
+                """
+                INSERT INTO projects(id, owner_user_id, title, description, archived_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET title=excluded.title, description=excluded.description, archived_at=NULL, updated_at=excluded.updated_at
+                """,
+                (project.id, project.owner_user_id, project.title, project.description, created_at, project.updated_at),
+            )
+
+    def get_project(self, project_id: str) -> ProjectRecord | None:
+        with self._connection_context() as conn:
+            row = conn.execute("SELECT * FROM projects WHERE id = ? AND archived_at IS NULL", (project_id,)).fetchone()
+            return _project_from_row(row) if row is not None else None
+
+    def list_projects(self) -> list[ProjectRecord]:
+        with self._connection_context() as conn:
+            return [
+                _project_from_row(row)
+                for row in conn.execute("SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at ASC, id ASC")
+            ]
+
+    def get_project_for_user(self, project_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT * FROM projects WHERE id = ? AND owner_user_id = ? AND archived_at IS NULL",
+                (project_id, owner_user_id),
+            ).fetchone()
+            return _project_from_row(row) if row is not None else None
+
+    def list_projects_for_user(self, user_scope: UserScope | AuthenticatedUser | str) -> list[ProjectRecord]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            return [
+                _project_from_row(row)
+                for row in conn.execute(
+                    "SELECT * FROM projects WHERE owner_user_id = ? AND archived_at IS NULL ORDER BY created_at ASC, id ASC",
+                    (owner_user_id,),
+                )
+            ]
+
+    def update_project(self, project_id: str, *, title: str | None = None, description: str | None = None) -> ProjectRecord | None:
+        updated_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                row = conn.execute("SELECT * FROM projects WHERE id = ? AND archived_at IS NULL", (project_id,)).fetchone()
+                if row is None:
+                    return None
+                next_title = title if title is not None else row["title"]
+                next_description = description if description is not None else row["description"]
+                conn.execute(
+                    "UPDATE projects SET title = ?, description = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+                    (next_title, next_description, updated_at, project_id),
+                )
+                return ProjectRecord(
+                    id=project_id,
+                    title=next_title,
+                    description=next_description,
+                    archived_at=None,
+                    created_at=row["created_at"],
+                    updated_at=updated_at,
+                    owner_user_id=row["owner_user_id"],
+                )
+
+    def archive_project(self, project_id: str) -> bool:
+        archived_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    "UPDATE projects SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+                    (archived_at, archived_at, project_id),
+                )
+                return result.rowcount == 1
+
+    def save_session(self, session: ChatSession) -> None:
+        with self._connection_context() as conn:
+            if conn.execute("SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (session.project_id,)).fetchone() is None:
+                raise ValueError("project does not exist")
+            conn.execute(
+                """
+                INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, owner_user_id=excluded.owner_user_id, workspace_path=excluded.workspace_path, title=COALESCE(excluded.title, sessions.title), updated_at=excluded.updated_at
+                """,
+                (
+                    session.id,
+                    session.project_id,
+                    session.owner_user_id,
+                    session.workspace_path,
+                    session.title,
+                    session.created_at,
+                    session.updated_at,
+                ),
+            )
+
+    def save_session_for_user(self, session: ChatSession, user_scope: UserScope | AuthenticatedUser | str) -> None:
+        session.owner_user_id = _user_id_from_scope(user_scope)
+        self.save_session(session)
+
+    def get_session(self, session_id: str) -> ChatSession | None:
+        with self._connection_context() as conn:
+            row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                return None
+            session = _stored_session_from_row(row)
+            session.messages = [
+                StoredMessage(role=item["role"], content=item["content"], created_at=item["created_at"])
+                for item in conn.execute(
+                    "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id", (session_id,)
+                )
+            ]
+            session.traces = [
+                StoredTrace(type=item["type"], payload=json.loads(item["payload"]), created_at=item["created_at"])
+                for item in conn.execute(
+                    "SELECT type, payload, created_at FROM traces WHERE session_id = ? ORDER BY id", (session_id,)
+                )
+            ]
+            event_traces = [
+                _event_record_from_row(item).to_trace()
+                for item in conn.execute(
+                    """
+                    SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
+                    FROM events
+                    WHERE session_id = ?
+                    ORDER BY created_at, run_id, sequence
+                    """,
+                    (session_id,),
+                )
+            ]
+            if event_traces:
+                session.traces = [trace for trace in event_traces if not _is_internal_runtime_trace(trace)]
+            files = [
+                _stored_file_from_row(item)
+                for item in conn.execute(
+                    "SELECT id, name, path, mime_type, size_bytes, created_at, owner_user_id, kind FROM files WHERE session_id = ? ORDER BY created_at, id",
+                    (session_id,),
+                )
+            ]
+            session.files = [file for file, kind in files if kind == "file"]
+            session.artifacts = [file for file, kind in files if kind == "artifact"]
+            session.plan_steps = [
+                StoredPlanStep(
+                    id=item["id"],
+                    title=item["title"],
+                    status=item["status"],
+                    error=item["error"],
+                    order_index=int(item["order_index"]),
+                    created_at=item["created_at"],
+                    updated_at=item["updated_at"],
+                    completed_at=item["completed_at"],
+                    archived_at=item["archived_at"],
+                )
+                for item in conn.execute(
+                    """
+                    SELECT id, title, status, error, order_index, created_at, updated_at, completed_at, archived_at
+                    FROM plan_steps
+                    WHERE session_id = ? AND archived_at IS NULL
+                    ORDER BY order_index ASC
+                    """,
+                    (session_id,),
+                )
+            ]
+            return session
+
+    def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE id = ? AND owner_user_id = ?",
+                (session_id, owner_user_id),
+            ).fetchone()
+        return self.get_session(session_id) if row is not None else None
+
+    def list_sessions(self, project_id: str | None = None) -> list[ChatSession]:
+        with self._connection_context() as conn:
+            if project_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC, created_at DESC, id",
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC, created_at DESC, id").fetchall()
+            sessions = [_stored_session_from_row(row) for row in rows]
+            counts = {
+                row["id"]: row
+                for row in conn.execute(
+                    """
+                    SELECT
+                        sessions.id AS id,
+                        COUNT(DISTINCT messages.id) AS message_count,
+                        COUNT(DISTINCT CASE WHEN files.kind = 'file' THEN files.id END) AS file_count,
+                        COUNT(DISTINCT CASE WHEN files.kind = 'artifact' THEN files.id END) AS artifact_count
+                    FROM sessions
+                    LEFT JOIN messages ON messages.session_id = sessions.id
+                    LEFT JOIN files ON files.session_id = sessions.id
+                    GROUP BY sessions.id
+                    """
+                )
+            }
+        for session in sessions:
+            row = counts.get(session.id)
+            if row is None:
+                continue
+            session.messages = [StoredMessage(role="", content="")] * int(row["message_count"] or 0)
+            session.files = [StoredFile(id="", name="", path="", mime_type="", size_bytes=0) for _ in range(int(row["file_count"] or 0))]
+            session.artifacts = [
+                StoredFile(id="", name="", path="", mime_type="", size_bytes=0)
+                for _ in range(int(row["artifact_count"] or 0))
+            ]
+        return sessions
+
+    def list_sessions_for_user(
+        self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
+    ) -> list[ChatSession]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            if project_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM sessions WHERE owner_user_id = ? AND project_id = ? ORDER BY updated_at DESC, created_at DESC, id",
+                    (owner_user_id, project_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM sessions WHERE owner_user_id = ? ORDER BY updated_at DESC, created_at DESC, id",
+                    (owner_user_id,),
+                ).fetchall()
+            sessions = [_stored_session_from_row(row) for row in rows]
+            counts = {
+                row["id"]: row
+                for row in conn.execute(
+                    """
+                    SELECT
+                        sessions.id AS id,
+                        COUNT(DISTINCT messages.id) AS message_count,
+                        COUNT(DISTINCT CASE WHEN files.kind = 'file' THEN files.id END) AS file_count,
+                        COUNT(DISTINCT CASE WHEN files.kind = 'artifact' THEN files.id END) AS artifact_count
+                    FROM sessions
+                    LEFT JOIN messages ON messages.session_id = sessions.id
+                    LEFT JOIN files ON files.session_id = sessions.id
+                    WHERE sessions.owner_user_id = ?
+                    GROUP BY sessions.id
+                    """,
+                    (owner_user_id,),
+                )
+            }
+        for session in sessions:
+            row = counts.get(session.id)
+            if row is None:
+                continue
+            session.messages = [StoredMessage(role="", content="")] * int(row["message_count"] or 0)
+            session.files = [StoredFile(id="", name="", path="", mime_type="", size_bytes=0) for _ in range(int(row["file_count"] or 0))]
+            session.artifacts = [
+                StoredFile(id="", name="", path="", mime_type="", size_bytes=0)
+                for _ in range(int(row["artifact_count"] or 0))
+            ]
+        return sessions
+
+    def add_message(self, session_id: str, message: StoredMessage) -> None:
+        with self._connection_context() as conn:
+            conn.execute(
+                "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                (session_id, message.role, message.content, message.created_at),
+            )
+            self._touch(conn, session_id)
+
+    def add_trace(self, session_id: str, trace: StoredTrace) -> None:
+        with self._connection_context() as conn:
+            conn.execute(
+                "INSERT INTO traces(session_id, type, payload, created_at) VALUES (?, ?, ?, ?)",
+                (session_id, trace.type, json.dumps(trace.payload, ensure_ascii=False), trace.created_at),
+            )
+
+    def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None:
+        with self._connection_context() as conn:
+            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if session is None:
+                raise KeyError(session_id)
+            owner_user_id = session["owner_user_id"]
+            conn.execute(
+                """
+                INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, kind, path) DO UPDATE SET
+                    id = excluded.id,
+                    owner_user_id = excluded.owner_user_id,
+                    name = excluded.name,
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    created_at = excluded.created_at
+                """,
+                (
+                    file.id,
+                    session_id,
+                    owner_user_id,
+                    kind,
+                    file.name,
+                    file.path,
+                    file.mime_type,
+                    file.size_bytes,
+                    file.created_at,
+                ),
+            )
+            self._touch(conn, session_id)
+
+    def add_file_for_user(
+        self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            raise ValueError("session does not belong to user")
+        self.add_file(session_id, file, kind=kind)
+
+    def create_run(self, run: RunRecord) -> None:
+        with self._connection_context() as conn:
+            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (run.session_id,)).fetchone()
+            if session is not None:
+                run.owner_user_id = session["owner_user_id"]
+            conn.execute(
+                """
+                INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run.id,
+                    run.session_id,
+                    run.owner_user_id,
+                    run.status,
+                    run.started_at,
+                    run.ended_at,
+                    run.error_summary,
+                    json.dumps(run.metadata, ensure_ascii=False),
+                ),
+            )
+            self._touch(conn, run.session_id)
+
+    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
+        ended_at = _now()
+        with self._connection_context() as conn:
+            result = conn.execute(
+                """
+                UPDATE runs
+                SET status = ?, ended_at = ?, error_summary = ?
+                WHERE id = ? AND session_id = ? AND status != 'cancelled'
+                """,
+                (status, ended_at, error_summary, run_id, session_id),
+            )
+            if result.rowcount != 1:
+                existing = conn.execute("SELECT 1 FROM runs WHERE id = ? AND session_id = ?", (run_id, session_id)).fetchone()
+                if existing is None:
+                    raise ValueError("run does not belong to session")
+                return
+            self._touch(conn, session_id)
+
+    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
+        ended_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'cancelled', ended_at = ?, error_summary = ?
+                    WHERE id = ? AND session_id = ? AND status = 'running'
+                    """,
+                    (ended_at, error_summary, run_id, session_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                conn.execute(
+                    """
+                    UPDATE plan_approvals
+                    SET status = 'cancelled', reason = ?, updated_at = ?, decided_at = ?
+                    WHERE session_id = ? AND run_id = ? AND status = 'pending'
+                    """,
+                    (error_summary, ended_at, ended_at, session_id, run_id),
+                )
+                self._touch(conn, session_id)
+                row = conn.execute(
+                    """
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    FROM runs
+                    WHERE session_id = ? AND id = ?
+                    """,
+                    (session_id, run_id),
+                ).fetchone()
+                return _run_record_from_row(row) if row is not None else None
+
+    def fail_stale_running_runs(self, *, error_summary: str) -> int:
+        ended_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                rows = conn.execute("SELECT DISTINCT session_id FROM runs WHERE status = 'running'").fetchall()
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'failed', ended_at = ?, error_summary = ?
+                    WHERE status = 'running'
+                    """,
+                    (ended_at, error_summary),
+                )
+                for row in rows:
+                    self._touch(conn, row["session_id"])
+                return int(result.rowcount or 0)
+
+    def append_event(self, event: EventRecord) -> None:
+        with self._connection_context() as conn:
+            with conn:
+                run = conn.execute("SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)).fetchone()
+                if run is None:
+                    raise ValueError("run does not exist")
+                if run["session_id"] != event.session_id:
+                    raise ValueError("event session does not match run")
+                event.owner_user_id = run["owner_user_id"]
+                expected = conn.execute(
+                    "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
+                    (event.run_id,),
+                ).fetchone()[0]
+                if event.sequence != expected:
+                    raise ValueError(f"event sequence must be {expected}")
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            event.event_id,
+                            event.run_id,
+                            event.session_id,
+                            event.owner_user_id,
+                            event.sequence,
+                            event.type,
+                            json.dumps(event.payload, ensure_ascii=False),
+                            event.error_summary,
+                            json.dumps(event.metadata, ensure_ascii=False),
+                            event.created_at,
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError("event_id or sequence already exists") from exc
+                self._touch(conn, event.session_id)
+
+    def list_runs(self, session_id: str) -> list[RunRecord]:
+        with self._connection_context() as conn:
+            return [
+                _run_record_from_row(row)
+                for row in conn.execute(
+                    """
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    FROM runs
+                    WHERE session_id = ?
+                    ORDER BY started_at, id
+                    """,
+                    (session_id,),
+                )
+            ]
+
+    def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                FROM runs
+                WHERE session_id = ? AND id = ?
+                """,
+                (session_id, run_id),
+            ).fetchone()
+            return _run_record_from_row(row) if row is not None else None
+
+    def get_run_for_user(
+        self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> RunRecord | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                FROM runs
+                WHERE session_id = ? AND id = ? AND owner_user_id = ?
+                """,
+                (session_id, run_id, owner_user_id),
+            ).fetchone()
+            return _run_record_from_row(row) if row is not None else None
+
+    def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
+        query = """
+            SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
+            FROM events
+            WHERE session_id = ?
+        """
+        params: list[str] = [session_id]
+        if run_id is not None:
+            query += " AND run_id = ?"
+            params.append(run_id)
+            query += " ORDER BY sequence"
+        else:
+            query = """
+                SELECT events.event_id, events.run_id, events.session_id, events.owner_user_id, events.sequence, events.type,
+                       events.payload, events.error_summary, events.metadata, events.created_at
+                FROM events
+                JOIN runs ON runs.id = events.run_id
+                WHERE events.session_id = ?
+                ORDER BY runs.started_at, events.run_id, events.sequence
+            """
+        with self._connection_context() as conn:
+            return [_event_record_from_row(row) for row in conn.execute(query, params)]
+
+    def list_events_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+    ) -> list[EventRecord]:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return []
+        return self.list_events(session_id, run_id=run_id)
+
+    def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
+        with self._connection_context() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO plan_approvals(
+                        approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(approval_id) DO UPDATE SET
+                        status = excluded.status,
+                        summary = excluded.summary,
+                        steps = excluded.steps,
+                        reason = excluded.reason,
+                        updated_at = excluded.updated_at,
+                        decided_at = excluded.decided_at
+                    """,
+                    (
+                        approval.approval_id,
+                        approval.session_id,
+                        approval.run_id,
+                        approval.plan_id,
+                        approval.status,
+                        approval.summary,
+                        json.dumps(approval.steps, ensure_ascii=False),
+                        approval.reason,
+                        approval.created_at,
+                        approval.updated_at,
+                        approval.decided_at,
+                    ),
+                )
+                self._touch(conn, approval.session_id)
+
+    def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                FROM plan_approvals
+                WHERE session_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            return _plan_approval_from_row(row) if row is not None else None
+
+    def decide_plan_approval(
+        self,
+        session_id: str,
+        approval_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+    ) -> PlanApprovalRecord | None:
+        decided_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE plan_approvals
+                    SET status = ?, reason = ?, updated_at = ?, decided_at = ?
+                    WHERE session_id = ? AND approval_id = ? AND status = 'pending'
+                    """,
+                    (status, reason, decided_at, decided_at, session_id, approval_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                self._touch(conn, session_id)
+                row = conn.execute(
+                    """
+                    SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                    FROM plan_approvals
+                    WHERE session_id = ? AND approval_id = ?
+                    """,
+                    (session_id, approval_id),
+                ).fetchone()
+                return _plan_approval_from_row(row) if row is not None else None
+
+    def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None:
+        with self._connection_context() as conn:
+            conn.execute("DELETE FROM plan_steps WHERE session_id = ?", (session_id,))
+            conn.executemany(
+                """
+                INSERT INTO plan_steps(
+                    session_id, id, title, status, error, order_index, created_at, updated_at, completed_at, archived_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        session_id,
+                        step.id,
+                        step.title,
+                        step.status,
+                        step.error,
+                        step.order_index,
+                        step.created_at,
+                        step.updated_at,
+                        step.completed_at,
+                        step.archived_at,
+                    )
+                    for step in steps
+                ],
+            )
+            self._touch(conn, session_id)
+
+    def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None:
+        updated_at = _now()
+        completed_at = updated_at if status in {"completed", "failed"} else None
+        with self._connection_context() as conn:
+            conn.execute(
+                """
+                UPDATE plan_steps
+                SET status = ?, error = ?, updated_at = ?, completed_at = COALESCE(?, completed_at)
+                WHERE session_id = ? AND id = ? AND archived_at IS NULL
+                """,
+                (status, error, updated_at, completed_at, session_id, step_id),
+            )
+            self._touch(conn, session_id)
+
+    def archive_task(self, session_id: str, task_id: str) -> bool:
+        archived_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE plan_steps
+                    SET archived_at = ?, updated_at = ?
+                    WHERE session_id = ? AND id = ? AND archived_at IS NULL
+                    """,
+                    (archived_at, archived_at, session_id, task_id),
+                )
+                if result.rowcount != 1:
+                    return False
+                self._touch(conn, session_id)
+                return True
+
+    def archive_task_for_user(
+        self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return False
+        return self.archive_task(session_id, task_id)
+
+    def save_replay(self, replay: StoredReplay) -> None:
+        with self._connection_context() as conn:
+            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (replay.session_id,)).fetchone()
+            if session is not None:
+                replay.owner_user_id = session["owner_user_id"]
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO replay_snapshots(id, share_id, session_id, owner_user_id, snapshot, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        replay.id,
+                        replay.share_id,
+                        replay.session_id,
+                        replay.owner_user_id,
+                        json.dumps(replay.snapshot, ensure_ascii=False),
+                        replay.created_at,
+                    ),
+                )
+
+    def save_replay_for_user(self, replay: StoredReplay, user_scope: UserScope | AuthenticatedUser | str) -> None:
+        if self.get_session_for_user(replay.session_id, user_scope) is None:
+            raise ValueError("session does not belong to user")
+        replay.owner_user_id = _user_id_from_scope(user_scope)
+        self.save_replay(replay)
+
+    def get_replay(self, share_id: str) -> StoredReplay | None:
+        with self._connection_context() as conn:
+            row = conn.execute("SELECT * FROM replay_snapshots WHERE share_id = ?", (share_id,)).fetchone()
+            if row is None:
+                return None
+            return StoredReplay(
+                id=row["id"],
+                share_id=row["share_id"],
+                session_id=row["session_id"],
+                snapshot=json.loads(row["snapshot"]),
+                created_at=row["created_at"],
+                owner_user_id=row["owner_user_id"],
+            )
+
+    def delete_session(self, session_id: str) -> bool:
+        return self._delete_session_where(session_id)
+
+    def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
+        return self._delete_session_where(session_id, owner_user_id=_user_id_from_scope(user_scope))
+
+    def _delete_session_where(self, session_id: str, *, owner_user_id: str | None = None) -> bool:
+        with self._connection_context() as conn:
+            with conn:
+                if owner_user_id is None:
+                    existing = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
+                else:
+                    existing = conn.execute(
+                        "SELECT 1 FROM sessions WHERE id = ? AND owner_user_id = ?",
+                        (session_id, owner_user_id),
+                    ).fetchone()
+                if existing is None:
+                    return False
+                for table in ("messages", "traces", "files", "plan_steps", "plan_approvals", "replay_snapshots", "events", "runs"):
+                    conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+                return True
+
+
+    def update_session_timestamp(self, session_id: str) -> None:
+        with self._connection_context() as conn:
+            self._touch(conn, session_id)
+
+    def update_session_title(self, session_id: str, title: str) -> None:
+        with self._connection_context() as conn:
+            conn.execute("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", (title, _now(), session_id))
+
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None:
+        now = _now()
+        with self._connection_context() as conn:
+            conn.execute(
+                """INSERT INTO users (id, email, username, display_name, password_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, email, username, display_name, password_hash, now, now),
+            )
+
+    def get_user_by_username(self, username: str) -> dict[str, str] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT id, email, username, display_name, password_hash FROM users WHERE username = ? AND disabled_at IS NULL",
+                (username,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row["id"],
+                "email": row["email"],
+                "username": row["username"],
+                "display_name": row["display_name"],
+                "password_hash": row["password_hash"],
+            }
+
+    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
+        with self._connection_context() as conn:
+            conn.execute(
+                "INSERT INTO audit_log (user_id, action, resource_type, resource_id, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, action, resource_type, resource_id, ip_address, _now()),
+            )
+
+    def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]:
+        with self._connection_context() as conn:
+            if user_id:
+                rows = conn.execute(
+                    "SELECT user_id, action, resource_type, resource_id, ip_address, created_at FROM audit_log WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                    (user_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT user_id, action, resource_type, resource_id, ip_address, created_at FROM audit_log ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [
+                {
+                    'user_id': row['user_id'],
+                    'action': row['action'],
+                    'resource_type': row['resource_type'] or '',
+                    'resource_id': row['resource_id'] or '',
+                    'ip_address': row['ip_address'] or '',
+                    'created_at': row['created_at'],
+                }
+                for row in rows
+            ]
+
+    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None:
+        now = _now()
+        with self._connection_context() as conn:
+            conn.execute(
+                """INSERT INTO task_templates (id, owner_user_id, title, description, prompt, category, is_builtin, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET title=?, description=?, prompt=?, category=?, updated_at=?""",
+                (template_id, owner_user_id, title, description, prompt, category, 1 if is_builtin else 0, now, now,
+                 title, description, prompt, category, now),
+            )
+
+    def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]:
+        with self._connection_context() as conn:
+            if owner_user_id:
+                rows = conn.execute(
+                    "SELECT id, owner_user_id, title, description, prompt, category, is_builtin, created_at FROM task_templates WHERE owner_user_id = ? OR is_builtin = 1 ORDER BY created_at DESC",
+                    (owner_user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, owner_user_id, title, description, prompt, category, is_builtin, created_at FROM task_templates ORDER BY created_at DESC"
+                ).fetchall()
+            return [
+                {'id': r['id'], 'owner_user_id': r['owner_user_id'], 'title': r['title'],
+                 'description': r['description'] or '', 'prompt': r['prompt'],
+                 'category': r['category'] or '', 'is_builtin': str(bool(r['is_builtin'])).lower(),
+                 'created_at': r['created_at']}
+                for r in rows
+            ]
+
+    def get_template(self, template_id: str, owner_user_id: str | None = None) -> dict[str, str] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT id, owner_user_id, title, description, prompt, category, is_builtin, created_at FROM task_templates WHERE id = ?",
+                (template_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if owner_user_id and row['owner_user_id'] != owner_user_id and not row['is_builtin']:
+                return None
+            return {'id': row['id'], 'owner_user_id': row['owner_user_id'], 'title': row['title'],
+                    'description': row['description'] or '', 'prompt': row['prompt'],
+                    'category': row['category'] or '', 'is_builtin': str(bool(row['is_builtin'])).lower(),
+                    'created_at': row['created_at']}
+
+    def delete_template(self, template_id: str, owner_user_id: str) -> bool:
+        with self._connection_context() as conn:
+            result = conn.execute(
+                "DELETE FROM task_templates WHERE id = ? AND owner_user_id = ? AND is_builtin = 0",
+                (template_id, owner_user_id),
+            )
+            return result.rowcount > 0
+
+    def _touch(self, conn: sqlite3.Connection, session_id: str) -> None:
+        conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+
+
+def _stored_file_from_row(row: sqlite3.Row) -> tuple[StoredFile, str]:
+    return (
+        StoredFile(
+            id=row["id"],
+            name=row["name"],
+            path=row["path"],
+            mime_type=row["mime_type"],
+            size_bytes=int(row["size_bytes"]),
+            created_at=row["created_at"],
+            owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+        ),
+        row["kind"],
+    )
+
+
+def _project_from_row(row: sqlite3.Row) -> ProjectRecord:
+    return ProjectRecord(
+        id=row["id"],
+        title=row["title"],
+        description=row["description"],
+        archived_at=row["archived_at"] if "archived_at" in row.keys() else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+    )
+
+
+def _stored_session_from_row(row: sqlite3.Row) -> ChatSession:
+    return ChatSession(
+        id=row["id"],
+        project_id=row["project_id"] if "project_id" in row.keys() else DEFAULT_PROJECT_ID,
+        workspace_path=row["workspace_path"],
+        title=row["title"] if "title" in row.keys() else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+    )
+
+
+def _run_record_from_row(row: sqlite3.Row) -> RunRecord:
+    return RunRecord(
+        id=row["id"],
+        session_id=row["session_id"],
+        status=row["status"],
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        error_summary=row["error_summary"],
+        metadata=json.loads(row["metadata"]),
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+    )
+
+
+def _event_record_from_row(row: sqlite3.Row) -> EventRecord:
+    return EventRecord(
+        event_id=row["event_id"],
+        run_id=row["run_id"],
+        session_id=row["session_id"],
+        sequence=int(row["sequence"]),
+        type=row["type"],
+        payload=json.loads(row["payload"]),
+        error_summary=row["error_summary"],
+        metadata=json.loads(row["metadata"]),
+        created_at=row["created_at"],
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+    )
+
+
+def _plan_approval_from_row(row: sqlite3.Row) -> PlanApprovalRecord:
+    steps = json.loads(row["steps"])
+    return PlanApprovalRecord(
+        approval_id=row["approval_id"],
+        session_id=row["session_id"],
+        run_id=row["run_id"],
+        plan_id=row["plan_id"],
+        status=row["status"],
+        summary=row["summary"],
+        steps=steps if isinstance(steps, list) else [],
+        reason=row["reason"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        decided_at=row["decided_at"],
+    )
+
+
+def _is_internal_runtime_trace(trace: StoredTrace) -> bool:
+    metadata = trace.payload.get("metadata") if isinstance(trace.payload, dict) else None
+    return trace.type == "trace" and isinstance(metadata, dict) and metadata.get("phase") == "runtime_started"

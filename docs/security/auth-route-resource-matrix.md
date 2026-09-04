@@ -1,0 +1,46 @@
+# Biomni Fusion auth route/resource matrix
+
+Status: Phase 0 contract. This matrix is the acceptance source for future endpoint authorization retrofit. "Current exposure" documents the pre-auth implementation; "Target contract" is the required behavior after the relevant phase lands.
+
+| Method | Route | Current exposure | Target contract | Owner scope | CSRF | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| GET | `/health` | public | public | not user-owned | not required | Liveness/readiness only. |
+| GET | `/auth/config` | planned | public | not user-owned | not required | Returns mode, CSRF requirement, OIDC placeholder URL, and registration flag. |
+| GET | `/auth/session` | planned | public silent session probe | current user when authenticated | not required | Returns `authenticated=false` instead of 401 so login route guards do not emit browser console noise. |
+| GET | `/auth/me` | planned | authenticated or disabled-mode dummy user | current user | not required | Returns anonymous/401 in local mode without valid session. |
+| GET | `/auth/csrf` | planned | public before login and authenticated after login | session-scoped token | not required | Issues token for cookie-authenticated mutations. |
+| POST | `/auth/login` | planned | public credential exchange | session creation | CSRF required | Generic failure body; 429 includes Retry-After. |
+| POST | `/auth/logout` | planned | authenticated | current session | CSRF required | Revokes current server-side session and clears cookie. |
+| POST | `/auth/logout-all` | planned | authenticated | all sessions for current user | CSRF required | Revokes all user sessions; used by account/security UI. |
+| GET | `/chat/capabilities` | public/global | protected | owner-scoped current-user capability view | not required | Must not leak internal executor URL. |
+| GET | `/chat/projects` | public/global | protected | owner-scoped project list | not required | User sees only owned projects. |
+| POST | `/chat/projects` | public/global mutation | protected | owner-scoped project create | CSRF required | New project owner is current user. |
+| PATCH | `/chat/projects/{project_id}` | public/global mutation | protected | owner-scoped project update | CSRF required | Cross-user project id returns 404. |
+| DELETE | `/chat/projects/{project_id}` | public/global mutation | protected | owner-scoped project delete | CSRF required | Cross-user project id returns 404. |
+| GET | `/chat/projects/{project_id}/tasks` | public/global | protected | owner-scoped project task list | not required | Derives ownership from project. |
+| GET | `/chat/sessions` | public/global | protected | owner-scoped session list | not required | Optional project filter must also be owner-scoped. |
+| POST | `/chat/sessions` | public/global mutation | protected | owner-scoped session create | CSRF required | Auth modes compute workspace path server-side. |
+| GET | `/chat/sessions/{session_id}` | public/global | protected | owner-scoped session read | not required | Cross-user session id returns 404. |
+| DELETE | `/chat/sessions/{session_id}` | public/global mutation | protected | owner-scoped session delete | CSRF required | Does not delete physical workspace files in this plan. |
+| GET | `/chat/sessions/{session_id}/projection` | public/global | protected | owner-scoped projection | not required | Hydrates messages, runs, files, artifacts, plan, replays for owner only. |
+| GET | `/chat/sessions/{session_id}/events` | public/global | protected | owner-scoped event list | not required | `run_id` filter must belong to same session/user. |
+| GET | `/chat/sessions/{session_id}/traces` | public/global | protected | owner-scoped trace list | not required | Derives ownership from session. |
+| POST | `/chat/sessions/{session_id}/files` | public/global mutation | protected | owner-scoped file registration | CSRF required | Path metadata must remain within authorized workspace. |
+| POST | `/chat/sessions/{session_id}/files/upload` | public/global mutation | protected | owner-scoped file upload | CSRF required | Upload target is server-computed owner workspace. |
+| GET | `/chat/sessions/{session_id}/files` | public/global | protected | owner-scoped file list | not required | Derives ownership from session. |
+| GET | `/chat/sessions/{session_id}/artifacts` | public/global | protected | owner-scoped artifact list | not required | Derives from session/files. |
+| GET | `/chat/sessions/{session_id}/artifacts/tree` | public/global | protected | owner-scoped artifact tree | not required | File-system traversal remains contained. |
+| GET | `/chat/sessions/{session_id}/artifacts/{artifact_id}/preview` | public/global | protected | owner-scoped artifact preview | not required | Owner check precedes path resolution. |
+| GET | `/chat/sessions/{session_id}/artifacts/{artifact_id}/content` | public/global | protected | owner-scoped artifact content | not required | Owner check precedes file read. |
+| GET | `/chat/sessions/{session_id}/plan` | public/global | protected | owner-scoped plan read | not required | Derives from session. |
+| GET | `/chat/sessions/{session_id}/tasks` | public/global | protected | owner-scoped task read | not required | Derives from session. |
+| DELETE | `/chat/sessions/{session_id}/tasks/{task_id}` | public/global mutation | protected | owner-scoped task archive | CSRF required | Cross-user task/session returns 404. |
+| GET | `/chat/sessions/{session_id}/runs` | public/global | protected | owner-scoped run list | not required | Derives from session. |
+| POST | `/chat/sessions/{session_id}/runs/{run_id}/cancel` | public/global mutation | protected | owner-scoped run cancel | CSRF required | Run must belong to session and user. |
+| GET | `/chat/sessions/{session_id}/runs/{run_id}` | public/global | protected | owner-scoped run read | not required | Cross-user run returns 404. |
+| GET | `/chat/sessions/{session_id}/plan-approval` | public/global | protected | owner-scoped plan approval read | not required | Derives from session/run. |
+| POST | `/chat/sessions/{session_id}/runs/{run_id}/plan-approval` | public/global mutation | protected | owner-scoped plan approval write | CSRF required | Run must belong to current user. |
+| POST | `/chat/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
+| POST | `/chat/sessions/{session_id}/messages` | public/global mutation/SSE | protected | owner-scoped message send and SSE stream | CSRF required | User cannot stream into another user's session. |
+| GET | `/replay/{share_id}` | public | public sanitized replay | share-id scoped, not owner-scoped | not required | Only sanitized, revocable public snapshot is visible. |
+| GET | `/replay/{share_id}/view` | public | public sanitized replay view | share-id scoped, not owner-scoped | not required | Static HTML wrapper for sanitized snapshot. |

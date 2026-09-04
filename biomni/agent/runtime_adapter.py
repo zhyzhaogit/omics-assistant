@@ -1,0 +1,855 @@
+from __future__ import annotations
+
+import hashlib
+import mimetypes
+import re
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from biomni.agent.events import (
+    AgentEvent,
+    artifact_created,
+    enter_plan_mode,
+    error_event,
+    exit_plan_mode,
+    final_answer,
+    todo_write,
+)
+from biomni.agent.failure_tracker import FailureTracker, sanitize_failure_message
+from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
+from biomni.agent.response_parser import A1_REPEATED_PARSING_ERROR_MESSAGE
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
+    from biomni.agent.retrieval_policy import RetrievalPolicy
+
+_SOLUTION_RE = re.compile(r"<solution>(.*?)</solution>", re.IGNORECASE | re.DOTALL)
+_EXECUTE_RE = re.compile(r"<execute>(.*?)</execute>", re.IGNORECASE | re.DOTALL)
+_OBSERVATION_RE = re.compile(r"^(?:Observation|Output|Result)\s*:\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_OBSERVATION_TAG_RE = re.compile(r"<observation>(.*?)</observation>", re.IGNORECASE | re.DOTALL)
+_AI_MESSAGE_HEADER_RE = re.compile(r"^=+\s*Ai Message\s*=+\s*", re.IGNORECASE)
+_HUMAN_MESSAGE_HEADER_RE = re.compile(r"^=+\s*(?:Human|System) Message\s*=+", re.IGNORECASE)
+_ARTIFACT_PATH_RE = re.compile(
+    r"(?:Saved|Wrote|Generated|Created|Exported)(?:\s+\w+){0,4}\s+(?:to|at)\s+([^\s]+)",
+    re.IGNORECASE,
+)
+_WORKSPACE_PATH_RE = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,12})(?![\w/.-])")
+_SECRET_RE = re.compile(
+    r"(?i)(api[_-]?key|secret[_-]?key|token|password)\s*=\s*[^\s,;]+"
+)
+_EXPLICIT_EXECUTION_REQUEST_RE = re.compile(
+    r"(?i)(使用|用|通过|调用|运行|执行|run|execute|use)\s*(python|r语言|r\b|bash|shell|代码|code)"
+    r"|(python|r语言|r\b|bash|shell)\s*(计算|运行|执行|run|execute|code)",
+)
+_WORKSPACE_ARTIFACT_HASH_MAX_BYTES = 16 * 1024 * 1024
+
+_INTERNAL_RETRY_MARKERS = (
+    "Each response must include",
+    "Please retry with the required format",
+    "标签解析失败",
+    "format retry",
+)
+
+_DEFAULT_EXECUTOR_PROFILES = {
+    "python": "python-general",
+    "bash": "bash-general",
+    "r": "r-base",
+}
+
+
+def is_internal_retry_text(text: str | None) -> bool:
+    if not text:
+        return False
+    return any(marker in text for marker in _INTERNAL_RETRY_MARKERS)
+
+
+def extract_legacy_solution(text: str | None) -> str | None:
+    if not text:
+        return None
+    matches = _SOLUTION_RE.findall(text)
+    for match in reversed(matches):
+        cleaned = match.strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def extract_legacy_execute(text: str | None) -> str | None:
+    if not text:
+        return None
+    matches = _EXECUTE_RE.findall(text)
+    for match in reversed(matches):
+        cleaned = match.strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def extract_legacy_observation(text: str | None) -> str | None:
+    if not text:
+        return None
+    tag_matches = _OBSERVATION_TAG_RE.findall(text)
+    for match in reversed(tag_matches):
+        cleaned = match.strip()
+        if cleaned:
+            return cleaned
+    stripped = text.strip()
+    match = _OBSERVATION_RE.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return None
+
+
+def clean_legacy_console_text(text: str | None) -> str | None:
+    if not text:
+        return text
+    stripped = text.strip()
+    if _HUMAN_MESSAGE_HEADER_RE.match(stripped):
+        return None
+    return _AI_MESSAGE_HEADER_RE.sub("", stripped).strip() or None
+
+
+def sanitize_error_message(message: str) -> str:
+    return sanitize_failure_message(_SECRET_RE.sub("<redacted>", message))
+
+
+def reinforce_explicit_execution_request(message: str) -> str:
+    """Expose executor capability context to A1 without taking over decisions.
+
+    The Fusion runtime must not hard-code user-intent shortcuts such as
+    deterministic arithmetic execution. Instead, it gives A1 a concise tool
+    availability note; A1 remains responsible for deciding whether to emit
+    ``<execute>`` or answer directly.
+    """
+    if not _EXPLICIT_EXECUTION_REQUEST_RE.search(message):
+        return message
+    return (
+        "可用工具说明：如果你判断需要真实代码执行或可复现验证，可以输出 "
+        "<execute>...</execute> 调用运行时提供的 Python/R/Bash 执行器；"
+        "如果你判断无需工具，也可以直接回答。请不要声称已执行未实际执行的代码。\n\n"
+        f"用户请求：{message}"
+    )
+
+
+class BiomniRuntimeAdapter:
+    """Thin event-stream adapter around legacy Biomni A1.
+
+    The adapter intentionally starts with coarse mapping from A1.go_stream output to
+    stable AgentEvent objects. Later phases can replace the internals with richer
+    parser/tool/executor events without changing API/UI contracts.
+    """
+
+    def __init__(
+        self,
+        *,
+        a1_factory: Callable[[], Any],
+        session_id: str,
+        run_id: str | None = None,
+        workspace_path: str | None = None,
+        retrieval_policy: RetrievalPolicy | None = None,
+        failure_tracker: FailureTracker | None = None,
+        executor_client: Any | None = None,
+        executor_language: str = "python",
+        executor_profile_id: str | None = None,
+        executor_timeout_seconds: int = 60,
+    ) -> None:
+        if not session_id:
+            raise ValueError("session_id is required")
+        self._a1_factory = a1_factory
+        self._a1: Any | None = None
+        self.session_id = session_id
+        self.run_id = run_id
+        self.workspace_path = workspace_path
+        self.retrieval_policy = retrieval_policy
+        self.failure_tracker = failure_tracker or FailureTracker()
+        self.executor_client = executor_client
+        self.executor_language = executor_language
+        self.executor_profile_id = executor_profile_id or _DEFAULT_EXECUTOR_PROFILES.get(executor_language, executor_language)
+        self.executor_timeout_seconds = executor_timeout_seconds
+
+    @property
+    def a1(self) -> Any:
+        if self._a1 is None:
+            self._a1 = self._a1_factory()
+        return self._a1
+
+    def stream_message(
+        self,
+        message: str,
+        *,
+        files: Sequence[str] | None = None,
+        history: list[dict[str, str]] | None = None,
+    ) -> Iterator[AgentEvent]:
+        if not message or not message.strip():
+            raise ValueError("message is required")
+
+        workspace_before = self._workspace_file_snapshot()
+        emitted_artifact_paths: set[str] = set()
+        tool_event_seen = False
+        tool_call_count = 0
+        MAX_TOOL_CALLS_BEFORE_WARNING = 8
+
+        yield AgentEvent(
+            type="trace",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content="Runtime request accepted.",
+            metadata={"phase": "runtime_started"},
+        )
+
+        if files:
+            yield AgentEvent(
+                type="trace",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content="Input files attached.",
+                metadata={"files": list(files)},
+            )
+
+        ok = True
+        try:
+            yield AgentEvent(
+                type="trace",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content="Biomni A1 is thinking.",
+                metadata={"phase": "model_thinking"},
+            )
+            yield from self._emit_retrieval_events(message)
+            a1_message = reinforce_explicit_execution_request(message)
+            for step in self._stream_a1_steps(a1_message, history=history):
+                structured_event = self._map_structured_step(step)
+                if structured_event is not None:
+                    if structured_event.type in {
+                        "tool_call_started",
+                        "tool_result",
+                        "execution_started",
+                        "execution_stdout",
+                        "execution_stderr",
+                        "execution_completed",
+                    }:
+                        tool_event_seen = True
+                        if structured_event.type == "tool_call_started":
+                            tool_call_count += 1
+                            if tool_call_count == MAX_TOOL_CALLS_BEFORE_WARNING:
+                                yield AgentEvent(
+                                    type="trace",
+                                    session_id=self.session_id,
+                                    run_id=self.run_id,
+                                    content=f"Agent has made {tool_call_count} tool calls. Consider providing your best answer with uncertainty caveats.",
+                                    metadata={"phase": "tool_loop_warning", "count": tool_call_count},
+                                )
+                    if structured_event.type in {"error", "failure_converged"}:
+                        ok = False
+                    if structured_event.type == "final_answer" and not tool_event_seen:
+                        yield AgentEvent(
+                            type="trace",
+                            session_id=self.session_id,
+                            run_id=self.run_id,
+                            content="No tool call was needed before the final answer.",
+                            metadata={"phase": "no_tool_needed"},
+                        )
+                    yield structured_event
+                    if structured_event.type == "tool_call_started" and self.executor_client is not None:
+                        for executor_event in self._emit_executor_events(
+                            structured_event.content or "",
+                            tool_metadata=structured_event.metadata,
+                        ):
+                            if executor_event.type == "execution_completed" and executor_event.metadata.get("ok") is False:
+                                ok = False
+                            yield executor_event
+                    continue
+
+                text = clean_legacy_console_text(self._extract_output_text(step))
+                if not text or is_internal_retry_text(text):
+                    continue
+
+                plan_tool_events, text = self._map_plan_tool_call_outputs(text)
+                yield from plan_tool_events
+                if not text:
+                    continue
+
+                event = self._map_legacy_output(text)
+                if event is not None:
+                    if event.type in {"tool_call_started", "tool_result", "execution_started", "execution_completed"}:
+                        tool_event_seen = True
+                    if event.type in {"error", "failure_converged"}:
+                        ok = False
+                    if event.type == "final_answer" and not tool_event_seen:
+                        yield AgentEvent(
+                            type="trace",
+                            session_id=self.session_id,
+                            run_id=self.run_id,
+                            content="No tool call was needed before the final answer.",
+                            metadata={"phase": "no_tool_needed"},
+                        )
+                    yield event
+                    if event.type == "tool_call_started" and self.executor_client is not None:
+                        for executor_event in self._emit_executor_events(event.content or ""):
+                            if executor_event.type == "execution_completed" and executor_event.metadata.get("ok") is False:
+                                ok = False
+                            yield executor_event
+                artifact_event = self._map_artifact_output(text)
+                if artifact_event is not None:
+                    emitted_artifact_paths.add(str(artifact_event.metadata.get("path") or ""))
+                    yield artifact_event
+        except Exception as exc:  # pragma: no cover - covered by behavior tests
+            ok = False
+            safe_message = sanitize_error_message(str(exc)) or "Biomni runtime failed."
+            yield error_event(
+                "runtime_error",
+                safe_message,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details={"retryable": False},
+            )
+            failure = self.failure_tracker.record(
+                "runtime_error",
+                safe_message,
+                context={"scope": self.session_id},
+            )
+            if failure.converged:
+                yield AgentEvent(
+                    type="failure_converged",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    content=f"Repeated {failure.error_code} occurred {failure.count} times.",
+                    metadata={
+                        "error_code": failure.error_code,
+                        "fingerprint": failure.fingerprint,
+                        "count": failure.count,
+                        "recommendation": "Stop retrying this exact path; inspect configuration, credentials, network, or tool availability.",
+                    },
+                )
+        finally:
+            if sys.exc_info()[0] is not GeneratorExit:
+                for artifact_event in self._discover_workspace_artifacts(workspace_before, emitted_artifact_paths):
+                    yield artifact_event
+                if ok:
+                    self.failure_tracker.reset(scope=self.session_id)
+                yield AgentEvent(
+                    type="done",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    metadata={"ok": ok},
+                )
+
+    def _stream_a1_steps(self, message: str, history: list[dict[str, str]] | None = None) -> Iterator[Any]:
+        event_stream = getattr(self.a1, "go_stream_events", None)
+        if callable(event_stream):
+            yield from event_stream(message, history=history)
+            return
+        yield from self.a1.go_stream(message, history=history)
+
+    def _map_structured_step(self, step: Any) -> AgentEvent | None:
+        if not isinstance(step, dict) or "type" not in step:
+            return None
+        event_type = step.get("type")
+        if event_type not in {
+            "assistant_delta",
+            "todo_write",
+            "enter_plan_mode",
+            "exit_plan_mode",
+            "tool_call_started",
+            "tool_result",
+            "execution_started",
+            "execution_stdout",
+            "execution_stderr",
+            "execution_completed",
+            "artifact_created",
+            "trace",
+            "final_answer",
+            "error",
+            "failure_converged",
+        }:
+            return None
+        content = step.get("content")
+        metadata = step.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        if event_type == "todo_write":
+            payload = metadata.get("payload") if isinstance(metadata.get("payload"), dict) else metadata
+            return todo_write(dict(payload), session_id=self.session_id, run_id=self.run_id)
+        if event_type == "enter_plan_mode":
+            steps = metadata.get("steps") if isinstance(metadata.get("steps"), list) else []
+            approval_id = str(metadata.get("approval_id") or "")
+            plan_id = metadata.get("plan_id")
+            return enter_plan_mode(
+                summary=str(content or metadata.get("summary") or "Review the proposed plan before continuing."),
+                steps=steps,
+                approval_id=approval_id,
+                plan_id=str(plan_id) if plan_id else None,
+                session_id=self.session_id,
+                run_id=self.run_id,
+            )
+        if event_type == "exit_plan_mode":
+            return exit_plan_mode(
+                str(metadata.get("approval_id") or ""),
+                session_id=self.session_id,
+                run_id=self.run_id,
+            )
+        if event_type == "final_answer":
+            return final_answer(str(content or ""), session_id=self.session_id, run_id=self.run_id)
+        if event_type == "error":
+            error_code = str(metadata.get("error_code") or "runtime_error")
+            return error_event(
+                error_code,
+                sanitize_error_message(str(content or "Biomni runtime failed.")),
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details=metadata,
+            )
+        return AgentEvent(
+            type=event_type,
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content=str(content) if content is not None else None,
+            metadata=metadata,
+        )
+
+    def _emit_executor_events(self, code: str, *, tool_metadata: dict[str, Any] | None = None) -> Iterator[AgentEvent]:
+        action_id = f"action-{uuid4().hex}"
+        language, profile_id = self._executor_config_for_tool(tool_metadata)
+        if not self.workspace_path:
+            yield AgentEvent(
+                type="trace",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content="External executor skipped because no workspace path is configured.",
+                metadata={
+                    "phase": "executor_skipped",
+                    "reason": "workspace_path_missing",
+                    "action_id": action_id,
+                    "run_id": self.run_id,
+                    "retryable": False,
+                },
+            )
+            return
+
+        stream_execute = getattr(self.executor_client, "stream_execute", None)
+        if callable(stream_execute):
+            yield from self._emit_streaming_executor_events(code, action_id, language=language, profile_id=profile_id)
+            return
+
+        yield AgentEvent(
+            type="execution_started",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content=code,
+            metadata={
+                "action_id": action_id,
+                "run_id": self.run_id,
+                "language": language,
+                "profile_id": profile_id,
+                "workspace_path": self.workspace_path,
+                "timeout_seconds": self.executor_timeout_seconds,
+            },
+        )
+        result = self._execute_code(code, language=language, profile_id=profile_id)
+        ok = result.exit_code == 0 and not result.timed_out
+        result_profile_id = getattr(result, "profile_id", None) or profile_id
+        stdout = self._sanitize_executor_text(result.stdout)
+        stderr = self._sanitize_executor_text(result.stderr)
+        completed_metadata = {
+            "action_id": action_id,
+            "run_id": self.run_id,
+            "language": result.language,
+            "profile_id": result_profile_id,
+            "exit_code": result.exit_code,
+            "timed_out": result.timed_out,
+            "ok": ok,
+            "stdout_truncated": getattr(result, "stdout_truncated", False),
+            "stderr_truncated": getattr(result, "stderr_truncated", False),
+        }
+        yield AgentEvent(
+            type="execution_completed",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            metadata=completed_metadata,
+        )
+        yield AgentEvent(
+            type="tool_result",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content=stdout if ok or stdout else stderr,
+            metadata={
+                **completed_metadata,
+                "tool_name": "executor",
+                "stderr": stderr,
+            },
+        )
+
+    def _emit_streaming_executor_events(
+        self,
+        code: str,
+        action_id: str,
+        *,
+        language: str,
+        profile_id: str,
+    ) -> Iterator[AgentEvent]:
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        completed_metadata: dict[str, Any] | None = None
+        saw_started = False
+        for raw_event in self.executor_client.stream_execute(
+            language=language,
+            profile_id=profile_id,
+            code=code,
+            workspace_path=self.workspace_path,
+            timeout_seconds=self.executor_timeout_seconds,
+        ):
+            event_type = str(getattr(raw_event, "type", "") if not isinstance(raw_event, dict) else raw_event.get("type", ""))
+            if event_type not in {"execution_started", "execution_stdout", "execution_stderr", "execution_completed", "error"}:
+                continue
+            content = getattr(raw_event, "content", None) if not isinstance(raw_event, dict) else raw_event.get("content")
+            raw_metadata = getattr(raw_event, "metadata", None) if not isinstance(raw_event, dict) else raw_event.get("metadata")
+            metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
+            metadata.update(
+                {
+                    "action_id": action_id,
+                    "run_id": self.run_id,
+                    "language": metadata.get("language") or language,
+                    "profile_id": metadata.get("profile_id") or profile_id,
+                }
+            )
+            metadata = self._sanitize_metadata(metadata)
+            if event_type == "execution_started":
+                if saw_started:
+                    continue
+                saw_started = True
+                yield AgentEvent(
+                    type="execution_started",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    content=str(content) if content is not None else code,
+                    metadata={
+                        **metadata,
+                        "workspace_path": self.workspace_path,
+                        "timeout_seconds": self.executor_timeout_seconds,
+                    },
+                )
+                continue
+            if event_type == "error":
+                yield error_event(
+                    str(metadata.get("error_code") or "executor_error"),
+                    sanitize_error_message(str(content or "Executor stream failed.")),
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    details=metadata,
+                )
+                continue
+            if event_type == "execution_stdout":
+                if content:
+                    content = sanitize_error_message(str(content))
+                    stdout_parts.append(str(content))
+                metadata["stream"] = "stdout"
+            if event_type == "execution_stderr":
+                if content:
+                    content = sanitize_error_message(str(content))
+                    stderr_parts.append(str(content))
+                metadata["stream"] = "stderr"
+            if event_type == "execution_completed":
+                completed_metadata = metadata
+            yield AgentEvent(
+                type=event_type,
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=str(content) if content is not None else None,
+                metadata=metadata,
+            )
+        if completed_metadata is None:
+            completed_metadata = {
+                "action_id": action_id,
+                "run_id": self.run_id,
+                "language": language,
+                "profile_id": profile_id,
+                "exit_code": -1,
+                "timed_out": False,
+                "ok": False,
+            }
+            yield AgentEvent(
+                type="execution_completed",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                metadata=completed_metadata,
+            )
+        ok = bool(completed_metadata.get("ok", completed_metadata.get("exit_code") == 0 and not completed_metadata.get("timed_out")))
+        yield AgentEvent(
+            type="tool_result",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content="".join(stdout_parts) if ok or stdout_parts else "".join(stderr_parts),
+            metadata={
+                **completed_metadata,
+                "tool_name": "executor",
+                "stderr": "".join(stderr_parts),
+                "ok": ok,
+            },
+        )
+
+    def _executor_config_for_tool(self, tool_metadata: dict[str, Any] | None = None) -> tuple[str, str]:
+        tool_name = ""
+        if isinstance(tool_metadata, dict):
+            tool_name = str(tool_metadata.get("tool_name") or tool_metadata.get("name") or "")
+        normalized = tool_name.replace("-", "_").lower()
+        if normalized in {"execute_python", "python"}:
+            language = "python"
+        elif normalized in {"execute_bash", "bash", "execute_shell", "shell"}:
+            language = "bash"
+        elif normalized in {"execute_r", "r"}:
+            language = "r"
+        else:
+            language = self.executor_language
+        profile_id = _DEFAULT_EXECUTOR_PROFILES.get(language, language)
+        if language == self.executor_language:
+            profile_id = self.executor_profile_id
+        return language, profile_id
+
+    def _sanitize_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        sanitized: dict[str, Any] = {}
+        for key, value in metadata.items():
+            if isinstance(value, str):
+                if re.search(r"(?i)(api[_-]?key|secret[_-]?key|token|password)", str(key)):
+                    sanitized[key] = "<redacted>"
+                else:
+                    sanitized[key] = sanitize_error_message(value)
+                continue
+            sanitized[key] = value
+        return sanitized
+
+    def _sanitize_executor_text(self, text: str | None) -> str:
+        if not text:
+            return ""
+        return sanitize_error_message(text)
+
+    def _map_plan_tool_call_outputs(self, text: str) -> tuple[list[AgentEvent], str]:
+        events: list[AgentEvent] = []
+        for plan_call in extract_plan_tool_calls(text):
+            name = plan_call.name
+            normalized_name = name.replace("_", "").replace("-", "").lower()
+            arguments = plan_call.arguments
+            if normalized_name == "todowrite":
+                todo_payload = arguments.get("payload") if isinstance(arguments.get("payload"), dict) else arguments
+                events.append(todo_write(dict(todo_payload), session_id=self.session_id, run_id=self.run_id))
+                continue
+            if normalized_name in {"enterplanmode", "planmode"}:
+                steps = arguments.get("steps") if isinstance(arguments.get("steps"), list) else []
+                approval_id = str(arguments.get("approval_id") or arguments.get("approvalId") or "")
+                plan_id = arguments.get("plan_id") or arguments.get("planId")
+                events.append(
+                    enter_plan_mode(
+                        summary=str(
+                            arguments.get("summary")
+                            or arguments.get("content")
+                            or "Review the proposed plan before continuing."
+                        ),
+                        steps=steps,
+                        approval_id=approval_id,
+                        plan_id=str(plan_id) if plan_id else None,
+                        session_id=self.session_id,
+                        run_id=self.run_id,
+                    )
+                )
+                continue
+            if normalized_name == "exitplanmode":
+                approval_id = str(arguments.get("approval_id") or arguments.get("approvalId") or "")
+                events.append(exit_plan_mode(approval_id, session_id=self.session_id, run_id=self.run_id))
+        return events, remove_plan_tool_calls(text)
+
+    def _execute_code(self, code: str, *, language: str, profile_id: str) -> Any:
+        try:
+            return self.executor_client.execute(
+                language=language,
+                profile_id=profile_id,
+                code=code,
+                workspace_path=self.workspace_path,
+                timeout_seconds=self.executor_timeout_seconds,
+            )
+        except TypeError as exc:
+            if "profile_id" not in str(exc):
+                raise
+            return self.executor_client.execute(
+                language=language,
+                code=code,
+                workspace_path=self.workspace_path,
+                timeout_seconds=self.executor_timeout_seconds,
+            )
+
+    def _extract_output_text(self, step: Any) -> str:
+        if isinstance(step, dict):
+            value = step.get("output") or step.get("content") or step.get("message") or ""
+            return str(value)
+        return str(step)
+
+    def _emit_retrieval_events(self, message: str) -> Iterator[AgentEvent]:
+        if self.retrieval_policy is None:
+            return
+        for kind, method_name in (("tools", "retrieve_tools"), ("data_lake", "retrieve_data_lake")):
+            retriever = getattr(self.a1, method_name, None)
+            if not callable(retriever):
+                continue
+            yield AgentEvent(
+                type="retrieval_started",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=f"Retrieving {kind}.",
+                metadata={"kind": kind},
+            )
+            result = self.retrieval_policy.get_or_load(kind, query=message, loader=lambda retriever=retriever: retriever(message))
+            yield AgentEvent(
+                type="retrieval_completed",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=f"Retrieved {len(result.items)} {kind} item(s).",
+                metadata={
+                    "kind": kind,
+                    "count": len(result.items),
+                    "cache_hit": result.cache_hit,
+                    "cache_key": result.key,
+                },
+            )
+
+    def _map_artifact_output(self, text: str) -> AgentEvent | None:
+        if not self.workspace_path:
+            return None
+        candidate = self._extract_artifact_candidate(text)
+        if not candidate:
+            return None
+        candidate = candidate.strip().strip("'\".,;:)")
+        workspace = Path(self.workspace_path).resolve()
+        candidate_path = Path(candidate)
+        if not candidate_path.is_absolute():
+            candidate_path = workspace / candidate_path
+        try:
+            resolved = candidate_path.resolve()
+            resolved.relative_to(workspace)
+        except (OSError, ValueError):
+            return None
+        if not resolved.is_file():
+            return None
+        relative = resolved.relative_to(workspace).as_posix()
+        mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+        return artifact_created(
+            name=resolved.name,
+            path=relative,
+            mime_type=mime_type,
+            size_bytes=resolved.stat().st_size,
+            session_id=self.session_id,
+            run_id=self.run_id,
+        )
+
+    def _extract_artifact_candidate(self, text: str) -> str | None:
+        match = _ARTIFACT_PATH_RE.search(text)
+        if match:
+            return match.group(1)
+        solution = extract_legacy_solution(text)
+        search_text = solution or text
+        path_match = _WORKSPACE_PATH_RE.search(search_text)
+        return path_match.group(1) if path_match else None
+
+    def _workspace_file_snapshot(self) -> dict[str, tuple[int, int, str | None]]:
+        workspace = self._resolved_workspace()
+        if workspace is None:
+            return {}
+        return {
+            path.relative_to(workspace).as_posix(): self._workspace_file_signature(path)
+            for path in self._iter_workspace_artifact_files(workspace)
+        }
+
+    def _discover_workspace_artifacts(
+        self,
+        before: dict[str, tuple[int, int, str | None]],
+        emitted_artifact_paths: set[str],
+    ) -> Iterator[AgentEvent]:
+        workspace = self._resolved_workspace()
+        if workspace is None:
+            return
+        current = {path.relative_to(workspace).as_posix(): path for path in self._iter_workspace_artifact_files(workspace)}
+        changed_paths = {
+            relative
+            for relative, path in current.items()
+            if relative not in before or self._workspace_file_signature(path) != before[relative]
+        }
+        for relative in sorted(changed_paths - emitted_artifact_paths):
+            path = current[relative]
+            mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            yield artifact_created(
+                name=path.name,
+                path=relative,
+                mime_type=mime_type,
+                size_bytes=path.stat().st_size,
+                session_id=self.session_id,
+                run_id=self.run_id,
+            )
+
+    def _workspace_file_signature(self, path: Path) -> tuple[int, int, str | None]:
+        stat = path.stat()
+        digest = None
+        if stat.st_size <= _WORKSPACE_ARTIFACT_HASH_MAX_BYTES:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return stat.st_size, stat.st_mtime_ns, digest
+
+    def _iter_workspace_artifact_files(self, workspace: Path) -> Iterator[Path]:
+        for path in workspace.rglob("*"):
+            try:
+                if not path.is_file():
+                    continue
+                path.resolve().relative_to(workspace)
+            except (OSError, ValueError):
+                continue
+            yield path
+
+    def _resolved_workspace(self) -> Path | None:
+        if not self.workspace_path:
+            return None
+        try:
+            workspace = Path(self.workspace_path).resolve()
+        except OSError:
+            return None
+        if not workspace.is_dir():
+            return None
+        return workspace
+
+    def _map_legacy_output(self, text: str) -> AgentEvent | None:
+        if A1_REPEATED_PARSING_ERROR_MESSAGE in text:
+            return error_event(
+                "a1_parsing_error",
+                sanitize_error_message(text),
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details={"retryable": False},
+            )
+
+        solution = extract_legacy_solution(text)
+        if solution is not None:
+            return final_answer(solution, session_id=self.session_id, run_id=self.run_id)
+
+        execute = extract_legacy_execute(text)
+        if execute is not None:
+            return AgentEvent(
+                type="tool_call_started",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=execute,
+                metadata={"tool_name": "legacy_execute", "legacy_protocol": "xml_execute"},
+            )
+
+        observation = extract_legacy_observation(text)
+        if observation is not None:
+            return AgentEvent(
+                type="tool_result",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=observation,
+                metadata={"tool_name": "legacy_execute", "ok": True},
+            )
+
+        return AgentEvent(
+            type="assistant_delta",
+            session_id=self.session_id,
+            run_id=self.run_id,
+            content=text,
+        )
