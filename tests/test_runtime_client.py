@@ -70,6 +70,21 @@ def test_runtime_client_invalid_json_maps_to_protocol_error():
     assert events[0].metadata["error_code"] == "protocol_error"
 
 
+def test_runtime_client_includes_history_only_when_provided():
+    calls = []
+
+    def transport(method, url, json=None, stream=False):
+        calls.append(json)
+        return 'event: done\ndata: {"type":"done","metadata":{"ok":true}}\n\n'
+
+    client = BiomniRuntimeClient("http://runtime:8001", transport=transport)
+    history = [{"role": "user", "content": "earlier"}]
+
+    list(client.stream_message("sess-1", "follow-up", history=history))
+
+    assert calls == [{"message": "follow-up", "files": [], "history": history}]
+
+
 def test_runtime_client_network_error_maps_to_runtime_unavailable():
     def transport(method, url, json=None, stream=False):
         raise OSError("connection refused OPENAI_API_KEY=secret")

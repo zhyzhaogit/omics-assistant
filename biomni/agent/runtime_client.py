@@ -86,10 +86,13 @@ class BiomniRuntimeClient:
         history: list[dict[str, str]] | None = None,
     ) -> Iterator[AgentEvent]:
         try:
+            payload: dict[str, Any] = {"message": message, "files": files or []}
+            if history is not None:
+                payload["history"] = history
             raw = self._transport(
                 "POST",
                 f"{self.base_url}/sessions/{session_id}/messages/stream",
-                json={"message": message, "files": files or [], "history": history or []},
+                json=payload,
                 stream=True,
             )
             if isinstance(raw, str):

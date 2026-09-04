@@ -1,20 +1,20 @@
 from __future__ import annotations
 
+import inspect
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
-
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
 from biomni.agent.runtime_factory import create_a1_factory
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 
 class CreateSessionRequest(BaseModel):
@@ -134,7 +134,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         workspace_path=runtime_session.workspace_path,
                     )
                     runtime_session.adapter = adapter
-                for event in adapter.stream_message(request.message, files=request.files, history=request.history):
+                for event in _stream_adapter_message(adapter, request.message, files=request.files, history=request.history):
                     yield _format_sse(event)
                     if event.type == "error":
                         ok = False
@@ -175,3 +175,25 @@ def _format_sse(event: AgentEvent) -> str:
 
 
 app = create_app()
+
+
+def _stream_adapter_message(
+    adapter: Any,
+    message: str,
+    *,
+    files: list[str],
+    history: list[dict[str, str]],
+) -> Iterator[AgentEvent]:
+    """Pass history to current adapters without breaking legacy adapter implementations."""
+
+    stream_message = adapter.stream_message
+    try:
+        parameters = inspect.signature(stream_message).parameters.values()
+        accepts_history = any(
+            parameter.name == "history" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters
+        )
+    except (TypeError, ValueError):
+        accepts_history = True
+    if accepts_history:
+        return stream_message(message, files=files, history=history)
+    return stream_message(message, files=files)

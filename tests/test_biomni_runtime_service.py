@@ -1,6 +1,6 @@
 from biomni.agent.events import AgentEvent
-from services.biomni_runtime.app.main import create_app
 from fastapi.testclient import TestClient
+from services.biomni_runtime.app.main import create_app
 
 
 def test_health_does_not_initialize_adapter():
@@ -66,6 +66,28 @@ def test_stream_message_unknown_session_returns_404():
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Session not found"
+
+
+def test_stream_message_passes_history_to_current_adapter():
+    class HistoryAdapter:
+        def __init__(self):
+            self.histories = []
+
+        def stream_message(self, message, *, files=None, history=None):
+            self.histories.append(history)
+            yield AgentEvent(type="done", session_id="sess-1", metadata={"ok": True})
+
+    adapter = HistoryAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-1"})
+
+    response = client.post(
+        "/sessions/sess-1/messages/stream",
+        json={"message": "follow-up", "history": [{"role": "user", "content": "earlier"}]},
+    )
+
+    assert response.status_code == 200
+    assert adapter.histories == [[{"role": "user", "content": "earlier"}]]
 
 
 def test_stream_message_adapter_exception_becomes_sanitized_error_sse_event():
