@@ -128,6 +128,18 @@ def _redact_secret_for_display(value: str | None) -> str | None:
     return "*" * 8 + value[-4:]
 
 
+def _conversation_messages(history: list[dict[str, str]] | None) -> list[BaseMessage]:
+    messages: list[BaseMessage] = []
+    for entry in history or []:
+        role = entry.get("role", "")
+        content = entry.get("content", "")
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        elif role == "assistant":
+            messages.append(AIMessage(content=content))
+    return messages
+
+
 class AgentState(TypedDict):
     messages: list[BaseMessage]
     next_step: str | None
@@ -1443,7 +1455,7 @@ Each library is listed with its description to help you understand its functiona
 
         return selected_resources_names
 
-    def go(self, prompt):
+    def go(self, prompt, *, history: list[dict[str, str]] | None = None):
         """Execute the agent with the given prompt.
 
         Args:
@@ -1457,16 +1469,7 @@ Each library is listed with its description to help you understand its functiona
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
             self.update_system_prompt_with_selected_resources(selected_resources_names)
 
-        # Build message list with conversation history
-        messages: list[BaseMessage] = []
-        if history:
-            for h in history:
-                role = h.get("role", "")
-                content_text = h.get("content", "")
-                if role == "user":
-                    messages.append(HumanMessage(content=content_text))
-                elif role == "assistant":
-                    messages.append(AIMessage(content=content_text))
+        messages = _conversation_messages(history)
         messages.append(HumanMessage(content=prompt))
 
         inputs = {"messages": messages, "next_step": None}
@@ -1506,7 +1509,9 @@ Each library is listed with its description to help you understand its functiona
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
             self.update_system_prompt_with_selected_resources(selected_resources_names)
 
-        inputs = {"messages": [HumanMessage(content=prompt)], "next_step": None}
+        messages = _conversation_messages(history)
+        messages.append(HumanMessage(content=prompt))
+        inputs = {"messages": messages, "next_step": None}
         config = {"recursion_limit": 50, "configurable": {"thread_id": 42}}
         self.log = []
 
@@ -1535,7 +1540,7 @@ Each library is listed with its description to help you understand its functiona
         stable tool/final-answer mapping.
         """
         if os.getenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", "").lower() not in {"1", "true", "yes", "on"}:
-            yield from self.go_stream(prompt)
+            yield from self.go_stream(prompt, history=history)
             return
 
         self.critic_count = 0
@@ -1546,15 +1551,7 @@ Each library is listed with its description to help you understand its functiona
             self.update_system_prompt_with_selected_resources(selected_resources_names)
 
         # Build message list with conversation history
-        messages: list[BaseMessage] = []
-        if history:
-            for h in history:
-                role = h.get("role", "")
-                content_text = h.get("content", "")
-                if role == "user":
-                    messages.append(HumanMessage(content=content_text))
-                elif role == "assistant":
-                    messages.append(AIMessage(content=content_text))
+        messages = _conversation_messages(history)
         messages.append(HumanMessage(content=prompt))
 
         inputs = {"messages": messages, "next_step": None}

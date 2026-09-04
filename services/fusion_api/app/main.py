@@ -638,7 +638,6 @@ def create_app(
         if not session.messages and not session.title:
             storage.update_session_title(session_id, _title_from_message(request.message))
         history = [{"role": message.role, "content": message.content} for message in session.messages]
-        history.append({"role": "user", "content": request.message})
         storage.add_message(session_id, StoredMessage(role="user", content=request.message))
 
         def generate() -> Iterator[str]:

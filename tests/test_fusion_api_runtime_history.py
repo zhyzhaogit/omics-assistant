@@ -27,7 +27,7 @@ class LegacyRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
-def test_sqlite_runtime_receives_persisted_conversation_and_current_prompt(tmp_path):
+def test_sqlite_runtime_receives_completed_conversation_separate_from_current_prompt(tmp_path):
     runtime = HistoryRuntimeClient()
     client = TestClient(create_app(runtime_client_factory=lambda: runtime, storage_path=str(tmp_path / "fusion.sqlite3")))
     assert client.post("/chat/sessions", json={"session_id": "sess-history"}).status_code == 200
@@ -36,11 +36,10 @@ def test_sqlite_runtime_receives_persisted_conversation_and_current_prompt(tmp_p
     assert client.post("/chat/sessions/sess-history/messages", json={"message": "second"}).status_code == 200
 
     assert runtime.histories == [
-        [{"role": "user", "content": "first"}],
+        [],
         [
             {"role": "user", "content": "first"},
             {"role": "assistant", "content": "answer: first"},
-            {"role": "user", "content": "second"},
         ],
     ]
 

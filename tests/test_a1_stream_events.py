@@ -1,6 +1,5 @@
-from langchain_core.messages import AIMessage
-
 from biomni.agent.a1 import A1
+from langchain_core.messages import AIMessage
 
 
 class FakeChunk:
@@ -23,9 +22,11 @@ class FakeStreamingGraph:
 class FakeValuesGraph:
     def __init__(self):
         self.stream_mode = None
+        self.inputs = None
 
     def stream(self, inputs, *, stream_mode=None, config=None):
         self.stream_mode = stream_mode
+        self.inputs = inputs
         yield {"messages": [AIMessage(content="<solution>stable</solution>")]}
 
 
@@ -36,9 +37,22 @@ def test_a1_go_stream_events_defaults_to_stable_values_streaming_when_token_stre
     agent.use_tool_retriever = False
     agent.app = graph
 
-    events = list(agent.go_stream_events("hello"))
+    events = list(
+        agent.go_stream_events(
+            "hello",
+            history=[
+                {"role": "user", "content": "earlier question"},
+                {"role": "assistant", "content": "earlier answer"},
+            ],
+        )
+    )
 
     assert graph.stream_mode == "values"
+    assert [message.content for message in graph.inputs["messages"]] == [
+        "earlier question",
+        "earlier answer",
+        "hello",
+    ]
     assert events[0]["output"]
     assert "<solution>stable</solution>" in events[0]["output"]
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import mimetypes
 import re
 import sys
@@ -340,9 +341,9 @@ class BiomniRuntimeAdapter:
     def _stream_a1_steps(self, message: str, history: list[dict[str, str]] | None = None) -> Iterator[Any]:
         event_stream = getattr(self.a1, "go_stream_events", None)
         if callable(event_stream):
-            yield from event_stream(message, history=history)
+            yield from _call_stream_with_optional_history(event_stream, message, history)
             return
-        yield from self.a1.go_stream(message, history=history)
+        yield from _call_stream_with_optional_history(self.a1.go_stream, message, history)
 
     def _map_structured_step(self, step: Any) -> AgentEvent | None:
         if not isinstance(step, dict) or "type" not in step:
@@ -853,3 +854,18 @@ class BiomniRuntimeAdapter:
             run_id=self.run_id,
             content=text,
         )
+
+
+def _call_stream_with_optional_history(stream: Any, message: str, history: list[dict[str, str]] | None) -> Iterator[Any]:
+    """Use conversation history when the installed A1 stream API supports it."""
+
+    try:
+        parameters = inspect.signature(stream).parameters.values()
+        accepts_history = any(
+            parameter.name == "history" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters
+        )
+    except (TypeError, ValueError):
+        accepts_history = True
+    if accepts_history:
+        return stream(message, history=history)
+    return stream(message)

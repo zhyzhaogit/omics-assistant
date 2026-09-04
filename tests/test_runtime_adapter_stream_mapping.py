@@ -19,6 +19,15 @@ class FakeA1FinalOnly:
         yield {"output": "<solution>Hello.</solution>"}
 
 
+class FakeA1WithHistory:
+    def __init__(self):
+        self.histories = []
+
+    def go_stream(self, prompt, *, history=None):
+        self.histories.append(history)
+        yield {"output": "<solution>Hello.</solution>"}
+
+
 class FakeA1StructuredTokenStream:
     def go_stream(self, prompt):  # pragma: no cover - should not be used when richer stream exists
         raise AssertionError("adapter should prefer go_stream_events")
@@ -112,6 +121,17 @@ def test_adapter_emits_no_tool_progress_for_direct_final_answers():
     assert types.index("trace") < types.index("final_answer")
     assert events[-2].type == "final_answer"
     assert events[-2].content == "Hello."
+
+
+def test_adapter_passes_history_to_current_a1_stream_api():
+    a1 = FakeA1WithHistory()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: a1, session_id="sess-1", run_id="run-1")
+    history = [{"role": "user", "content": "earlier question"}]
+
+    events = list(adapter.stream_message("follow-up", history=history))
+
+    assert a1.histories == [history]
+    assert events[-1].metadata["ok"] is True
 
 
 def test_adapter_prefers_structured_a1_token_stream_before_final_answer():
