@@ -17,9 +17,9 @@ class KnowHowLoader:
 
         """
         if know_how_dir is None:
-            # Default to the know_how directory in the package
-            current_dir = Path(__file__).parent
-            know_how_dir = str(current_dir)
+            # BIOMNI_KNOW_HOW_DIR points at an installed skill library
+            # (see scripts/install_skills.py); fall back to package docs.
+            know_how_dir = os.getenv("BIOMNI_KNOW_HOW_DIR") or str(current_dir)
 
         self.know_how_dir = know_how_dir
         self.documents = {}

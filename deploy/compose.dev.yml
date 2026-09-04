@@ -44,6 +44,10 @@ x-execution-volumes: &execution-volumes
     source: ${BIOMNI_DATA_PATH:-/media/zzy/WinToUSB/biomni-portable-deploy/app/data}
     target: /app/data
     read_only: true
+  - type: bind
+    source: ../.runtime/know_how
+    target: /opt/biomni-knowhow
+    read_only: true
 
 services:
   executor-r-base:
@@ -113,6 +117,7 @@ services:
       <<: *python-environment
       BIOMNI_PATH: /app/data
       BIOMNI_DATA_PATH: /app/data
+      BIOMNI_KNOW_HOW_DIR: /opt/biomni-knowhow
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"

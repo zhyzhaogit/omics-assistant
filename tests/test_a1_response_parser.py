@@ -45,23 +45,19 @@ def test_normalize_a1_model_response_content_closes_solution_and_think_and_wraps
     assert normalize_a1_model_response_content("```python\nprint(2)\n```") == "<execute>print(2)</execute>"
 
 
-def test_missing_action_tag_recovery_prompts_once_then_converges():
-    from langchain_core.messages import AIMessage, HumanMessage
-
+def test_missing_action_tag_recovery_always_prompts_to_regenerate():
     from biomni.agent.response_parser import choose_a1_missing_action_tag_recovery
 
-    next_step, feedback = choose_a1_missing_action_tag_recovery([])
+    next_step, feedback = choose_a1_missing_action_tag_recovery()
     assert next_step == "generate"
     assert "Each response must include" in feedback
 
-    next_step, feedback = choose_a1_missing_action_tag_recovery(
-        [
-            AIMessage(content="plain answer"),
-            HumanMessage(content="Each response must include thinking process followed by either <execute> or <solution> tag. But there are no tags in the current response."),
-        ]
-    )
-    assert next_step == "end"
-    assert "Execution terminated due to repeated parsing errors" in feedback
+    # A prior format retry must not terminate the run: long tool loops lose
+    # minutes of productive work to a single slipped tag. The generate-node
+    # call cap remains the termination guard.
+    next_step, feedback = choose_a1_missing_action_tag_recovery()
+    assert next_step == "generate"
+    assert "Each response must include" in feedback
 
 
 def test_missing_action_tag_recovery_counts_legacy_no_tag_messages():

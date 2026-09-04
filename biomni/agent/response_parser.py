@@ -107,10 +107,14 @@ def count_a1_format_retry_messages(messages: Sequence[Any]) -> int:
     return sum(1 for message in messages if is_a1_format_retry_message(message))
 
 
-def choose_a1_missing_action_tag_recovery(messages: Sequence[Any]) -> tuple[A1NextStep, str]:
-    """Return the next graph step and feedback for a missing A1 action tag."""
-    if count_a1_format_retry_messages(messages) >= 1:
-        return "end", A1_REPEATED_PARSING_ERROR_MESSAGE
+def choose_a1_missing_action_tag_recovery() -> tuple[A1NextStep, str]:
+    """Return the next graph step and feedback for a missing A1 action tag.
+
+    Format slips always route back to generation with feedback; the
+    generate-node call cap (MAX_GENERATE_CALLS) is the termination guard.
+    Ending the run on the second slip discarded minutes of productive tool
+    work whenever a model echoed executor observations instead of tags.
+    """
     return "generate", A1_FORMAT_RETRY_INSTRUCTION
 
 
