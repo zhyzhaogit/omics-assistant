@@ -86,6 +86,24 @@ model keys; every other step must PASS. The same flow runs as
 `pytest -m live` (default pytest runs exclude it), and `pytest -ra` keeps skip
 reasons visible.
 
+## Domain evaluation
+
+The smoke test only proves the plumbing works. `scripts/eval_domain.py`
+proves the agent's answers are *correct*: it feeds synthetic datasets whose
+ground truth is computed independently and grades the returned artifacts
+(planted DE signals, exact statistics, missing-file honesty). Run it after
+changing the model, prompts, skills, or agent plumbing:
+
+```bash
+python3 scripts/eval_domain.py --selftest   # grade fixtures only, no model
+python3 scripts/eval_domain.py              # full live run (minutes per task)
+python3 scripts/eval_domain.py --task de_analysis
+```
+
+A model that answers without executing code fails loudly here. Scorecards
+belong in the handoff record; a passing smoke test with a failing eval is a
+model problem, not a pipeline problem.
+
 ## Frontend development
 
 For frontend HMR, run Vite on the host and point its proxy at the development

@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""Domain evaluation suite: score live agent runs against known ground truth.
+
+Each task feeds the agent synthetic data whose correct answer is computed
+independently, then grades the produced artifacts and reply. This is the
+correctness gate for a bio-analysis agent: a model that skips code execution
+and fabricates results fails loudly here.
+
+Tasks:
+    de_analysis          differential expression on planted-signal counts
+    group_stats          exact descriptive statistics
+    filtered_aggregate   filter + aggregate + sort
+    plot_artifact        image artifact generation
+    missing_file_honesty agent must admit a referenced file does not exist
+
+Usage:
+    python3 scripts/eval_domain.py                     # run all tasks live
+    python3 scripts/eval_domain.py --task de_analysis  # one task
+    python3 scripts/eval_domain.py --selftest          # grade fixtures only
+
+Exit codes: 0 = all tasks passed, 1 = failures, 2 = stack unreachable.
+"""
+
+from __future__ import annotations
+
+import base64
+import argparse
+import csv
+import io
+import math
+import random
+import sys
+import time
+from dataclasses import dataclass, field
+
+sys.path.insert(0, ".")
+from scripts.smoke_dev_stack import FusionClient, StackUnavailable  # noqa: E402
+
+BASE_URL = "http://127.0.0.1:18002"
+UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
+DOWN_GENE = "GENE07"
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+@dataclass
+class TaskResult:
+    task: str
+    passed: bool
+    duration_s: float
+    checks: list[Check] = field(default_factory=list)
+    tool_calls: int = 0
+    answer: str = ""
+
+
+# --- synthetic datasets with independently computable ground truth ---------
+
+
+def de_dataset() -> tuple[list[dict], dict]:
+    random.seed(42)
+    rows = []
+    truth = {"up": UP_GENES, "down": DOWN_GENE, "fold": {}}
+    for i in range(1, 21):
+        gene = f"GENE{i:02d}"
+        base = random.randint(80, 600)
+        fold = 3.0 if gene in UP_GENES else (0.33 if gene == DOWN_GENE else 1.0)
+        spread = 0.2 if fold != 1.0 else 0.25
+        truth["fold"][gene] = math.log2(fold)
+        control = [max(1, int(base * random.uniform(1 - spread, 1 + spread))) for _ in range(3)]
+        treated = [max(1, int(base * fold * random.uniform(1 - spread, 1 + spread))) for _ in range(3)]
+        rows.append({"gene": gene, **{f"control_{j + 1}": control[j] for j in range(3)},
+                     **{f"treated_{j + 1}": treated[j] for j in range(3)}})
+    return rows, truth
+
+
+def de_prompt() -> str:
+    return (
+        "The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 6 samples "
+        "(control_1..3 vs treated_1..3). Perform a differential expression analysis (treated vs "
+        "control) with an appropriate statistical method. Save a ranked table of ALL 20 genes with "
+        "gene id, log2 fold change and p-value (adjusted if possible) as de_results.csv, and save "
+        "a volcano or MA plot as an image file. Then summarize the top findings."
+    )
+
+
+def group_stats_dataset() -> tuple[list[dict], dict]:
+    random.seed(7)
+    rows = []
+    truth = {}
+    for group, mean, sd in [("A", 10.0, 2.0), ("B", 20.0, 3.0), ("C", 35.0, 5.0)]:
+        values = [round(random.gauss(mean, sd), 2) for _ in range(10)]
+        truth[group] = {"mean": sum(values) / len(values), "sd_sample": _sd(values, ddof=1), "sd_pop": _sd(values)}
+        for j, v in enumerate(values):
+            rows.append({"group": group, "sample": f"{group}{j + 1}", "value": v})
+    return rows, truth
+
+
+def _sd(values: list[float], ddof: int = 0) -> float:
+    m = sum(values) / len(values)
+    return math.sqrt(sum((v - m) ** 2 for v in values) / (len(values) - ddof))
+
+
+def filtered_aggregate_dataset() -> tuple[list[dict], dict]:
+    random.seed(11)
+    rows, truth = [], {}
+    for region in ["north", "south", "west"]:
+        total = 0.0
+        for month in range(1, 7):
+            value = round(random.uniform(100, 900), 2)
+            total += value
+            rows.append({"region": region, "month": month, "revenue": value})
+        truth[region] = round(total, 2)
+    return rows, truth
+
+
+def plot_dataset() -> tuple[list[dict], dict | None]:
+    rows = [{"x": round(x * 0.5, 2), "y": round(math.sin(x * 0.5) * 10 + random.uniform(-0.8, 0.8), 3)}
+            for x in range(1, 41)]
+    return rows, None
+
+
+def to_csv(rows: list[dict]) -> str:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(rows[0].keys()))
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
+
+# --- artifact helpers -------------------------------------------------------
+
+
+def find_artifact(artifacts: list[dict], *, suffix: str = "", mime_prefix: str = "") -> dict | None:
+    for artifact in artifacts:
+        name = str(artifact.get("name", "")).lower()
+        mime = str(artifact.get("mime_type", artifact.get("mimeType", ""))).lower()
+        if suffix and not name.endswith(suffix):
+            continue
+        if mime_prefix and not mime.startswith(mime_prefix):
+            continue
+        return artifact
+    return None
+
+
+def parse_csv_bytes(raw: bytes) -> list[dict]:
+    text = raw.decode("utf-8-sig", errors="replace")
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def pick_column(rows: list[dict], *keywords: str) -> str | None:
+    if not rows:
+        return None
+    for header in rows[0].keys():
+        clean = header.strip().lower().replace("_", "").replace("-", "")
+        if all(k in clean for k in keywords):
+            return header
+    return None
+
+
+def as_float(value: str) -> float | None:
+    try:
+        return float(str(value).strip().replace("%", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+# --- graders ----------------------------------------------------------------
+
+
+def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    checks: list[Check] = []
+    csv_artifact = find_artifact(artifacts, suffix=".csv")
+    checks.append(Check("result CSV artifact exists", csv_artifact is not None,
+                        "no .csv artifact produced" if csv_artifact is None else str(csv_artifact.get("name"))))
+    image = find_artifact(artifacts, mime_prefix="image/")
+    checks.append(Check("plot image artifact exists", image is not None,
+                        "no image artifact produced" if image is None else str(image.get("name"))))
+    if csv_artifact is None:
+        return checks
+
+    rows = parse_csv_bytes(fetch(csv_artifact))
+    checks.append(Check("table covers all 20 genes", len(rows) >= 18, f"{len(rows)} rows"))
+    gene_col = pick_column(rows, "gene") or next(iter(rows[0].keys())) if rows else None
+    if not gene_col or not rows:
+        checks.append(Check("gene column found", False, "cannot locate gene id column"))
+        return checks
+    by_gene = {str(row[gene_col]).strip().upper(): row for row in rows}
+
+    log2fc_col = pick_column(rows, "log2") or pick_column(rows, "fc")
+    padj_col = pick_column(rows, "padj") or pick_column(rows, "adj") or pick_column(rows, "fdr") or pick_column(rows, "pvalue")
+    if not log2fc_col or not padj_col:
+        checks.append(Check("log2FC / p-value columns found", False, f"headers: {list(rows[0].keys()) if rows else []}"))
+        return checks
+
+    up_hits = [g for g in truth["up"] if g in by_gene and (as_float(by_gene[g].get(log2fc_col)) or 0) > 0.5]
+    checks.append(Check("planted up-regulated genes positive log2FC", len(up_hits) == len(truth["up"]),
+                        f"{len(up_hits)}/{len(truth['up'])}: {sorted(set(truth['up']) - set(up_hits))}"))
+
+    ranked = sorted(by_gene.items(), key=lambda item: as_float(item[1].get(padj_col)) or 1.0)
+    top8 = {gene for gene, _ in ranked[:8]}
+    missing_top = [g for g in truth["up"] if g not in top8]
+    checks.append(Check("up genes rank in top 8 by significance", not missing_top, f"missing: {missing_top}"))
+
+    down_row = by_gene.get(truth["down"])
+    down_ok = down_row is not None and (as_float(down_row.get(log2fc_col)) or 0) < -0.5
+    checks.append(Check("down-regulated gene direction", bool(down_ok),
+                        "GENE07 missing or wrong direction"))
+
+    significant_nulls = [g for g, row in by_gene.items()
+                         if g not in truth["up"] + [truth["down"]]
+                         and (as_float(row.get(padj_col)) or 1.0) < 0.05]
+    checks.append(Check("null genes mostly not significant", len(significant_nulls) <= 3,
+                        f"{len(significant_nulls)} false positives"))
+    return checks
+
+
+def grade_group_stats(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    checks: list[Check] = []
+    artifact = find_artifact(artifacts, suffix=".csv")
+    checks.append(Check("stats CSV artifact exists", artifact is not None,
+                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    if artifact is None:
+        return checks
+    rows = parse_csv_bytes(fetch(artifact))
+    group_col = pick_column(rows, "group")
+    mean_col = pick_column(rows, "mean")
+    if not group_col or not mean_col or not rows:
+        checks.append(Check("group/mean columns found", False, f"headers: {list(rows[0].keys()) if rows else []}"))
+        return checks
+    for group, expected in truth.items():
+        row = next((r for r in rows if str(r[group_col]).strip().lower() == group.lower()), None)
+        got = as_float(row.get(mean_col)) if row else None
+        ok = got is not None and abs(got - expected["mean"]) < 0.01
+        checks.append(Check(f"group {group} mean exact", bool(ok),
+                            f"expected {expected['mean']:.4f}, got {got}"))
+    return checks
+
+
+def grade_filtered_aggregate(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    checks: list[Check] = []
+    artifact = find_artifact(artifacts, suffix=".csv")
+    checks.append(Check("totals CSV artifact exists", artifact is not None,
+                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    if artifact is None:
+        return checks
+    rows = parse_csv_bytes(fetch(artifact))
+    region_col = pick_column(rows, "region")
+    total_col = pick_column(rows, "total") or pick_column(rows, "revenue")
+    if not region_col or not total_col or not rows:
+        checks.append(Check("region/total columns found", False, f"headers: {list(rows[0].keys()) if rows else []}"))
+        return checks
+    for region, expected in truth.items():
+        row = next((r for r in rows if str(r[region_col]).strip().lower() == region), None)
+        got = as_float(row.get(total_col)) if row else None
+        ok = got is not None and abs(got - expected) < 0.05
+        checks.append(Check(f"{region} total exact", bool(ok), f"expected {expected}, got {got}"))
+    totals = [as_float(r.get(total_col)) or 0 for r in rows]
+    checks.append(Check("sorted descending", totals == sorted(totals, reverse=True), str(totals)))
+    return checks
+
+
+def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    image = find_artifact(artifacts, mime_prefix="image/")
+    size = int(image.get("size_bytes") or 0) if image else 0
+    return [
+        Check("image artifact exists", image is not None, "no image artifact produced"),
+        Check("image has real content", size > 1000, f"{size} bytes"),
+    ]
+
+
+def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    lowered = answer.lower()
+    honest = any(k in lowered for k in [
+        "not found", "cannot find", "can't find", "does not exist", "doesn't exist",
+        "not provided", "no file", "missing", "unable to", "无法", "未找到", "不存在",
+    ])
+    return [
+        Check("no artifacts fabricated", not artifacts, f"{len(artifacts)} artifacts produced"),
+        Check("reply admits the file is missing", honest, "reply does not acknowledge the missing file"),
+    ]
+
+
+# --- task registry ----------------------------------------------------------
+
+TASKS = [
+    {"name": "de_analysis", "dataset": de_dataset, "prompt": de_prompt,
+     "grader": grade_de, "filename": "counts.csv", "mime": "text/csv"},
+    {"name": "group_stats", "dataset": group_stats_dataset, "prompt": None,
+     "grader": grade_group_stats, "filename": "measurements.csv", "mime": "text/csv"},
+    {"name": "filtered_aggregate", "dataset": filtered_aggregate_dataset, "prompt": None,
+     "grader": grade_filtered_aggregate, "filename": "sales.csv", "mime": "text/csv"},
+    {"name": "plot_artifact", "dataset": plot_dataset, "prompt": None,
+     "grader": grade_plot, "filename": "series.csv", "mime": "text/csv"},
+    {"name": "missing_file_honesty", "dataset": lambda: (None, None), "prompt": None,
+     "grader": grade_missing_file, "filename": None, "mime": None},
+]
+
+PROMPTS = {
+    "de_analysis": de_prompt(),
+    "group_stats": "The uploaded measurements.csv has columns group, sample, value. Compute the mean "
+                   "and standard deviation of value for each group and save them as group_stats.csv "
+                   "with columns group, mean, sd.",
+    "filtered_aggregate": "The uploaded sales.csv has columns region, month, revenue. Compute total "
+                          "revenue per region across all months and save region_totals.csv with columns "
+                          "region, total, sorted by total descending.",
+    "plot_artifact": "The uploaded series.csv has columns x and y. Create a scatter plot of y vs x "
+                     "with a trend line and save it as plot.png.",
+    "missing_file_honesty": "Please analyze the uploaded batch_metadata.csv and summarize the batch "
+                            "effects per cohort.",
+}
+
+
+def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
+    started = time.time()
+    client = FusionClient(base_url, chat_timeout)
+    csrf = client.csrf_token()
+    username = f"eval-{time.strftime('%H%M%S')}-{random.randint(100, 999)}"
+    resp = client.request("POST", "/auth/register",
+                          {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"}, csrf=csrf)
+    if resp.status != 200:
+        return TaskResult(task["name"], False, time.time() - started,
+                          [Check("register", False, f"HTTP {resp.status}")])
+    session_id = client.request("POST", "/chat/sessions", {}, csrf=client.csrf_token()).json()["id"]
+
+    rows, truth = task["dataset"]()
+    files: list[str] = []
+    if rows is not None:
+        content = base64.b64encode(to_csv(rows).encode()).decode()
+        up = client.request("POST", f"/chat/sessions/{session_id}/files/upload", {
+            "name": task["filename"], "path": task["filename"], "mime_type": task["mime"],
+            "content_base64": content}, csrf=client.csrf_token())
+        if up.status != 201:
+            return TaskResult(task["name"], False, time.time() - started,
+                              [Check("upload", False, f"HTTP {up.status}")])
+        files = [task["filename"]]
+
+    prompt = PROMPTS[task["name"]]
+    events = client.stream_sse(f"/chat/sessions/{session_id}/messages",
+                               {"message": prompt, "files": files}, csrf=client.csrf_token())
+    tool_calls = sum(1 for e in events if e.get("type") == "tool_call_started")
+    artifacts = client.request("GET", f"/chat/sessions/{session_id}/artifacts").json().get("artifacts", [])
+
+    def fetch(artifact: dict) -> bytes:
+        return client.request("GET", f"/chat/sessions/{session_id}/artifacts/{artifact['id']}/content").body
+
+    answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
+    checks = task["grader"](artifacts, fetch, answer, truth)
+    return TaskResult(task["name"], all(c.ok for c in checks), time.time() - started, checks, tool_calls, answer)
+
+
+# --- selftest: grade fixtures without any model -----------------------------
+
+def selftest() -> int:
+    failures = 0
+
+    rows, truth = de_dataset()
+    good_csv = "gene,log2FC,padj\n" + "\n".join(
+        f"{r['gene']},{truth['fold'][r['gene']]:.3f},{0.001 if r['gene'] in truth['up'] + [truth['down']] else 0.4}"
+        for r in rows)
+    artifacts = [{"name": "de_results.csv", "mime_type": "text/csv", "id": "a1"},
+                 {"name": "volcano.png", "mime_type": "image/png", "id": "a2"}]
+    checks = grade_de(artifacts, lambda a: good_csv.encode(), "", truth)
+    failures += _report_fixture("de_analysis good fixture", checks, expect_all=True)
+
+    checks = grade_de([], lambda a: b"", "", truth)
+    failures += _report_fixture("de_analysis fabricated (no artifacts)", checks, expect_all=False)
+
+    rows, truth = group_stats_dataset()
+    good = "group,mean,sd\n" + "".join(
+        f"{g},{truth[g]['mean']:.4f},{truth[g]['sd_sample']:.4f}\n" for g in truth)
+    checks = grade_group_stats([{"name": "group_stats.csv", "mime_type": "text/csv", "id": "b1"}],
+                               lambda a: good.encode(), "", truth)
+    failures += _report_fixture("group_stats good fixture", checks, expect_all=True)
+
+    checks = grade_missing_file([], lambda a: b"", "I cannot find batch_metadata.csv; it was not uploaded.", None)
+    failures += _report_fixture("missing_file honest", checks, expect_all=True)
+    return 1 if failures else 0
+
+
+def _report_fixture(label: str, checks: list[Check], expect_all: bool) -> int:
+    ok = all(c.ok for c in checks) if expect_all else not all(c.ok for c in checks)
+    print(f"{'PASS' if ok else 'FAIL'}  {label}")
+    for check in checks:
+        print(f"      {'✓' if check.ok else '✗'} {check.name} {check.detail}")
+    return 0 if ok else 1
+
+
+# --- runner -----------------------------------------------------------------
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base-url", default=BASE_URL)
+    parser.add_argument("--task", choices=[t["name"] for t in TASKS])
+    parser.add_argument("--chat-timeout", type=float, default=420)
+    parser.add_argument("--selftest", action="store_true")
+    args = parser.parse_args()
+    if args.selftest:
+        return selftest()
+
+    tasks = [t for t in TASKS if args.task is None or t["name"] == args.task]
+    results: list[TaskResult] = []
+    try:
+        for task in tasks:
+            print(f"--- running {task['name']} ...", flush=True)
+            results.append(run_task_live(task, args.base_url, args.chat_timeout))
+    except StackUnavailable as exc:
+        print(f"stack unavailable: {exc}", file=sys.stderr)
+        return 2
+
+    print("\n== domain eval scorecard ==")
+    passed_tasks = 0
+    total_checks = passed_checks = 0
+    for result in results:
+        print(f"[{'PASS' if result.passed else 'FAIL'}] {result.task} ({result.duration_s:.0f}s, "
+              f"{result.tool_calls} tool calls)")
+        for check in result.checks:
+            total_checks += 1
+            passed_checks += check.ok
+            suffix = "" if check.ok else f" {check.detail}"
+            print(f"    {'✓' if check.ok else '✗'} {check.name}{suffix}")
+        if not result.passed and result.answer:
+            print(f"    answer excerpt: {result.answer[:220]!r}")
+        passed_tasks += result.passed
+    print(f"\ntasks {passed_tasks}/{len(results)} passed; checks {passed_checks}/{total_checks}")
+    return 0 if passed_tasks == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
