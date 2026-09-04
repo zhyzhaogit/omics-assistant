@@ -149,3 +149,48 @@ VITE_BIOMNI_API_TARGET=http://127.0.0.1:18002 \
    回合 SKIP 即因模型密钥缺失）；旧密钥视为失效。
 2. 生产迁移窗口决策；决策前 portable 仍是唯一生产基线。
 3. 公网/多租户前：HTTPS、`BIOMNI_COOKIE_SECURE=true`、OIDC、访问隔离审计。
+
+## 2026-09-05 会话记录（模型接入与官方技能库）
+
+对照官方商业化 Biomni 的能力档案与官方 skills 包（93 个领域技能），完成
+两件事：模型端点接入 + 官方技能库接管为 know-how 层。全部经真实端到端
+验证，默认门禁 `602 passed, 2 skipped, 1 deselected`。
+
+本次变更提交：
+
+- `ba81c42`/`0f812e3` 之后：`.env` 填入 OpenAI 兼容端点（Custom 源强制走
+  chat completions，避免 gpt-* 误入 Responses API）；温度 0.2。
+- `bc166e2` 附件上下文注入：此前上传文件只发 trace 事件、A1 从不知道文件
+  路径，模型必然凭空编造分析。现附件路径进 prompt 并强制"先执行代码"。
+  实测将幻觉转为真实执行或诚实拒绝。
+- `0f812e3` 官方技能库接管：`scripts/install_skills.py` 将 92 个官方技能
+  （SKILL.md 扁平化，两个同名 sgrna-design 去重）装入 `.runtime/know_how/`，
+  compose 只读挂载到 `/opt/biomni-knowhow`，`KnowHowLoader` 经
+  `BIOMNI_KNOW_HOW_DIR` 加载；A1 每消息检索只注入相关技能全文，机制与官方
+  Skill 系统等价。
+- `0f812e3` 格式失误恢复策略：缺 `<execute>/<solution>` 标签从"两次即终止"
+  改为持续反馈重生成（终止交给既有 MAX_GENERATE_CALLS 上限）。实测曾把
+  grok-4.5 数分钟真实工具工作毁于第二次格式失误。
+- `8c0c0e5` `scripts/probe_de_analysis.py`：差异表达试金石，区分"真执行"
+  与"编造结果"，是模型评测矩阵的种子。
+- `9f53c14` 修正三处仍断言旧裸端口的 compose 契约测试。
+
+模型矩阵（同一试金石实测，上游为第三方 OpenAI 兼容代理）：
+
+| 模型 | 行为 | 结论 |
+|---|---|---|
+| grok-4.5 | 真实执行代码、探测环境（发现 pydeseq2）、不编造 | **唯一合规，当前唯一默认**；上游凭据池 429 冷却中 |
+| gpt-5.4-mini / gpt-5.4 / gpt-5.5 | 跳过执行，编造"已完成分析" | 不可用于分析任务 |
+| grok-4.20-fast | 只写计划不执行 | 不可用 |
+| glm-5.1 / kimi / deepseek / minimax | 上游 CodeBuddy 401 | 代理侧损坏 |
+
+遗留（下一会话优先）：
+
+1. grok-4.5 配额恢复后重跑 `python3 scripts/probe_de_analysis.py`，目标：
+   de_results.csv + 图像产物真实生成（管道已验证到执行层，缺最后一步）。
+2. 上游模型均不理想时的备选：自有 API 直连强模型，或在适配层加执行前
+   校验（未实现，勿在无评测前加）。
+3. R 代码在 python 执行器内跑（模型代码问题，非路由问题）；r-base 路由
+   本身可用，待真实 R 任务验证。
+
+portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
