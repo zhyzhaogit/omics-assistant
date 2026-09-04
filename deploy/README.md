@@ -27,6 +27,11 @@ Stop only this development project with:
 docker compose -f deploy/compose.dev.yml down
 ```
 
+`docker-compose.fusion.yml` is a compatibility-only shadow stack for legacy
+automation. Its services are gated behind the `legacy-shadow` profile, use the
+ignored `.runtime/legacy-shadow-workspace/` directory, and bind ports 8002,
+8010, and 8011; do not run it beside the portable production stack.
+
 For frontend HMR, run Vite on the host and point its proxy at the development
 port. A separate `npm ci` uses about 168 MB but avoids writing caches into the
 read-only migration baseline:
