@@ -73,7 +73,7 @@ export function handleTodoWrite(steps: PlanStepState[], payload: TodoWritePayloa
 
 export function handlePlanStepEvent(steps: PlanStepState[], event: AgentEvent): PlanStepState[] {
   const metadata = event.metadata ?? {};
-  if (event.type === 'done') {
+  if (event.type === 'done' && metadata.ok === true) {
     return completeAllNonTerminalSteps(steps);
   }
   if (event.type === 'todo_write') {

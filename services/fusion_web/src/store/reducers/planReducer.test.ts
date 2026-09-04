@@ -75,11 +75,11 @@ describe('handlePlanStepEvent with done', () => {
     expect(result.every((s) => s.status === 'completed')).toBe(true);
   });
 
-  it('completes steps even when ok is not true', () => {
+  it('keeps unfinished steps when the run did not succeed', () => {
     const steps = [step('a', 'in_progress'), step('b', 'pending')];
     const doneEvent = { type: 'done' as const, metadata: {} };
     const result = handlePlanStepEvent(steps, doneEvent);
-    expect(result[0].status).toBe('completed');
-    expect(result[1].status).toBe('completed');
+    expect(result[0].status).toBe('in_progress');
+    expect(result[1].status).toBe('pending');
   });
 });

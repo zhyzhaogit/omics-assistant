@@ -22,7 +22,7 @@ import { AuthExpiredError } from '../auth/authClient';
 import { type AgentEvent, type ArtifactRecord, type PlanApprovalState, type PlanApprovalStep, type TaskStatus, type TraceRecord, normalizeTaskStatus } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
 import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
-import { completeAllNonTerminalSteps, handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
+import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
 import { appendTraceFromEvent, handleTraceUpdate } from './reducers/traceReducer';
 
 export type { TaskStatus } from '../domain/agentEvents';
@@ -944,12 +944,11 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       const liveArtifacts = get().artifacts;
       const livePlanSteps = get().planSteps;
       const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
-      const finalPlanSteps = planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps;
       set({
         sessions,
         runs: runs.map(mapRun),
         artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
-        planSteps: completeAllNonTerminalSteps(finalPlanSteps),
+        planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
         isStreaming: false,
         statusText: 'Ready',
       });

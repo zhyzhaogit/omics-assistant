@@ -21,13 +21,13 @@ htmlcov/
 
 # Frontend
 node_modules/
-services/fusion_web/node_modules
+services/fusion_web/node_modules/
 services/fusion_web/dist/
 
 # Runtime data (never commit)
 data/
 data_lake/
-workspace/
+/workspace/
 .runtime/
 *.sqlite3
 *.sqlite3-*
