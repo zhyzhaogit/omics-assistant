@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+pytestmark = pytest.mark.e2e
+
 playwright = pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import expect, sync_playwright
 
