@@ -31,7 +31,7 @@ services:
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_EXECUTOR_PROFILE_ID: r-base
     ports:
-      - "8011:8011"
+      - "127.0.0.1:8011:8011"
     healthcheck:
       test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=5).read()"]
       interval: 10s
@@ -50,7 +50,7 @@ services:
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011
     ports:
-      - "8010:8010"
+      - "127.0.0.1:8010:8010"
     depends_on:
       executor-r-base:
         condition: service_healthy
@@ -110,7 +110,7 @@ services:
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_FUSION_DB_PATH: /app/workspace/fusion.sqlite3
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     depends_on:
       biomni-runtime:
         condition: service_healthy

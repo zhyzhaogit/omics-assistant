@@ -72,6 +72,22 @@ automation. Its services are gated behind the `legacy-shadow` profile, use the
 ignored `.runtime/legacy-shadow-workspace/` directory, and bind ports 8002,
 8010, and 8011; do not run it beside the portable production stack.
 
+## Smoke test
+
+With the stack running, verify the full user flow (register, default project,
+session, upload, chat, logout) from the repository root:
+
+```bash
+python3 scripts/smoke_dev_stack.py
+```
+
+Model-dependent turns report SKIP with the runtime error while `.env` has no
+model keys; every other step must PASS. The same flow runs as
+`pytest -m live` (default pytest runs exclude it), and `pytest -ra` keeps skip
+reasons visible.
+
+## Frontend development
+
 For frontend HMR, run Vite on the host and point its proxy at the development
 port. A separate `npm ci` uses about 168 MB but avoids writing caches into the
 read-only migration baseline:

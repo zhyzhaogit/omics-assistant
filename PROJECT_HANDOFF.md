@@ -1,0 +1,151 @@
+# Biomni Next 项目交接
+
+本文记录 2026-09-05 的可接手状态。`biomni-next` 是在不影响既有
+`biomni-portable-*` 服务的前提下，为 Biomni 做的渐进式重构与开发环境；
+它不是一次已完成的生产切换。
+
+## 目标、边界与架构
+
+目标是让首次注册/登录的用户直接进入可用的隔离项目，不必知道“手动创建
+Project”。保持现有技术栈：React/Vite Web UI → Fusion API (FastAPI) →
+Runtime → Executor/R-base Executor。不要大爆炸重写。
+
+- 仓库：`/media/zzy/WinToUSB/biomni-next`，当前分支为 `main`。
+- 开发状态仅写入被忽略的 `.runtime/workspace/` 和 `.runtime/db/`。
+- 数据湖来自 portable 部署，开发 Compose 以只读方式挂载；不要复制约 14 GB
+  数据湖、镜像归档、`node_modules`、真实 `.env` 或密钥。
+- Executor 只能看到工作区和只读数据湖；Fusion API 的 SQLite 数据库单独挂载，
+  不应把数据库或认证/模型密钥暴露给执行器。
+- `biomni-portable-*` 是回滚基线。不得为本项目停止、重启、修改或覆盖它。
+
+## 当前运行状态
+
+开发 Compose 项目名为 `biomni-next-dev`，Fusion API 只绑定
+`127.0.0.1:18002`。本次交接前已确认四个开发服务和四个 portable 基线服务均
+为 healthy，且 `GET /health` 返回 `{"status":"ok","service":"biomni-fusion-api"}`。
+
+```bash
+cd /media/zzy/WinToUSB/biomni-next
+docker compose -f deploy/compose.dev.yml ps
+curl --fail http://127.0.0.1:18002/health
+docker compose -f deploy/compose.dev.yml up -d   # 只启动开发栈
+docker compose -f deploy/compose.dev.yml down    # 只停止开发栈
+```
+
+先阅读 `deploy/README.md`。`docker-compose.fusion.yml` 是旧自动化的
+`legacy-shadow` 兼容栈，默认不启动；它占用 8002/8010/8011，不能与 portable
+栈并行运行。
+
+## 已完成改造
+
+- 认证成功时幂等创建、返回并隔离每位用户的默认项目，修复首次 Session 创建
+  的 `404 Project not found`，并兼容旧前端项目名。
+- 注册、并发同名注册、登录状态更新和跨 API 重建后的会话均有回归覆盖。
+- Session 与 CSRF token 只以 SHA-256 哈希保存到 SQLite；支持 7 天可配置 TTL、
+  过期清理、当前会话退出及当前用户全端退出。
+- Runtime/Fusion/Adapter 保持新旧 `history` 协议兼容，多轮对话不会重复发送
+  当前用户消息。
+- 已纳入遗漏的 workspace 前端组件；工具轨迹默认折叠，并在 API 投影滞后时
+  保留前端实时计划和产物状态。
+
+关键提交依次包括：`fc2bd2f`（轻量基线）、`967635c`（默认项目）、`f99cb9a`
+（认证）、`47c5806`/`6f76b4b`/`5066127`（运行时兼容）、`0e12a1b`
+（开发/兼容 Compose）和 `9b13f86`（前端状态）。
+
+## 配置、安全与数据保留
+
+从 `.env.example` 复制为未跟踪的 `.env`，只在其中填写真实模型端点和密钥。
+曾有 API 密钥出现在对话内容中：应立即在供应商侧轮换，旧密钥视为失效；不要
+将密钥、密码、Cookie、数据库或日志提交/粘贴到文档。
+
+本地认证仅适合本机开发。公开或多用户部署前，使用 HTTPS，设置
+`BIOMNI_COOKIE_SECURE=true`，移除 Compose 中的后备本地密码，并优先接入
+OIDC 或受控反向代理认证。需制定 `.runtime/db/fusion-dev.sqlite3` 与用户
+工作区的备份、恢复和保留期限；不要在未审查影响时清理 Docker volume。
+
+目标磁盘本次可用空间约 103 GiB；前端 `node_modules` 约 156 MiB。开发时监控
+`.runtime/`、Docker 日志和镜像缓存，优先做只读空间审计或 build-cache 清理，
+不要删除运行容器、命名镜像、volume 或数据湖。
+
+## 开发、测试与下一阶段
+
+后端历史验证为 `600 passed, 2 skipped`（跳过项因测试镜像不含 Node）；前端曾
+通过 typecheck、33 个测试和 production build。改动后至少运行：
+
+```bash
+cd services/fusion_web
+npm run typecheck && npm test -- --run && npm run build
+
+# 在仓库根目录；使用现有本地镜像，不拉取或构建大镜像
+docker run --rm --network none -e BIOMNI_ENABLE_A1_TOKEN_STREAMING=false \
+  -e PYTHONPATH=/work:/compat -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD:/work:ro" -v /usr/lib/python3.12/unittest:/compat/unittest:ro \
+  -w /work --entrypoint /opt/conda/envs/biomni/bin/python \
+  local/biomni-fusion-api:latest -m pytest -p no:cacheprovider -q tests
+```
+
+后端源码是只读挂载并由 Uvicorn reload 监视；前端不是如此。Fusion API 在开发
+Compose 中仍提供镜像内的 `dist`，修改 `services/fusion_web/src/` 后请在宿主机
+运行 Vite 做 UI 验证，而不要误以为容器会自动更新前端页面：
+
+```bash
+npm --prefix services/fusion_web ci --no-audit --no-fund
+VITE_BIOMNI_API_TARGET=http://127.0.0.1:18002 \
+  npm --prefix services/fusion_web run dev
+```
+
+正式发布前应将已验证的前端 `dist` 制作进专用镜像或采用等价的受控发布流程。
+
+接手优先级：
+
+1. 轮换已暴露密钥，建立未跟踪 `.env` 和 SQLite/工作区备份策略。
+2. 将开发 Compose 的本地密码改为仅由 `.env` 显式提供，并做首次注册、登录、
+   创建会话、多轮聊天、上传/产物和退出的端到端烟测。
+3. 决定生产迁移窗口；迁移前备份 portable 数据库/工作区，在 shadow 环境验证，
+   再切换。未完成此步骤前，继续把 portable 视为唯一生产基线。
+4. 若面对公网或多租户，先完成认证、HTTPS、备份恢复演练和访问隔离审计；不要
+   把当前开发栈直接暴露到公网。
+
+每次交接或发布应记录提交号、Compose 服务状态、健康检查、测试输出、数据库
+备份位置（不含凭据）以及是否保持 portable 容器不变。记录模板见
+`docs/handoff-record-template.md`。
+
+## 2026-09-05 接手记录（第一批维护）
+
+核实基线：dev 4 服务 + portable 4 基线 healthy；后端默认门禁
+`600 passed, 2 skipped`；前端 typecheck、33 个测试、production build 全绿；
+`/media/zzy/WinToUSB` 可用约 103 GiB。
+
+本次变更提交：
+
+- `ba81c42` 认证凭据显式化：fusion-api 与 biomni-runtime 一致地经 env_file
+  读取根目录 `.env`（required: true），移除 compose 后备本地密码；经
+  `BIOMNI_ALLOW_REGISTER=true` 打开 dev 注册（此前 fusion-api 不传该变量，
+  dev 栈实际无法注册）。验证：新密码登录 200，旧后备密码 401，/auth/config
+  显示 registration_enabled=true。本批重启的仅是 dev 栈的 biomni-runtime 与
+  fusion-api。
+- `e850068` 备份机制：`scripts/backup_dev.py`（SQLite 在线 backup API +
+  workspace 快照 + MANIFEST 校验和；保留 7 份日备 + 4 份周备），用法与恢复
+  演练写在 `deploy/README.md`。已执行首次备份并演练恢复：
+  `integrity_check ok`，14 张表行数与在线库一致。
+- `461ef51` 烟测与测试分层：`scripts/smoke_dev_stack.py` 驱动
+  注册→默认项目→会话→上传→两轮对话→产物→退出→再登录→全端退出；模型回合
+  在密钥缺失时降级为 SKIP 并附原因。pytest 增加 `live`/`e2e` markers，默认
+  门禁为 `-m "not live"`，`pytest -m live` 需 dev 栈在跑（docker 需
+  `--network host`）。conftest 修复一个环境泄漏：`biomni/agent/a1.py` 在
+  导入期 `load_dotenv(".env", override=False)`，`.env` 存在时曾使全套测试
+  假性 401 失败；conftest 现显式钉住测试所依赖的认证环境。
+- 本次：legacy-shadow compose 的 8002/8010/8011 端口改绑 127.0.0.1，防止
+  误启用时 0.0.0.0 暴露或与 portable 的 8002 抢绑；本文档入库。
+
+本次验证：默认门禁 `600 passed, 2 skipped, 1 deselected`；`pytest -m live`
+1 passed（docker `--network host`）；`scripts/smoke_dev_stack.py` 12/12 步
+通过、2 步 SKIP（模型密钥缺失）。备份位置
+`.runtime/backups/20260905T013255/`。portable 容器零接触。
+
+待办（优先级自上而下）：
+
+1. 在供应商侧轮换已暴露密钥，并把新端点/密钥填入未跟踪 `.env`（当前聊天
+   回合 SKIP 即因模型密钥缺失）；旧密钥视为失效。
+2. 生产迁移窗口决策；决策前 portable 仍是唯一生产基线。
+3. 公网/多租户前：HTTPS、`BIOMNI_COOKIE_SECURE=true`、OIDC、访问隔离审计。

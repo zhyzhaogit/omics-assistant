@@ -20,7 +20,13 @@
 </a>
 </p>
 
-
+> **Note (biomni-next).** This repository is the incremental refactor of the
+> portable Biomni deployment, not the upstream original. Start with
+> [`PROJECT_HANDOFF.md`](PROJECT_HANDOFF.md) for goals, boundaries, and the
+> current state; [`deploy/README.md`](deploy/README.md) covers the development
+> stack, backups, and the smoke test; refactor plans live under
+> [`docs/plans/`](docs/plans/). The rest of this README describes upstream
+> Biomni.
 
 # Biomni: A General-Purpose Biomedical AI Agent
 
