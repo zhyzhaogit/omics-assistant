@@ -193,4 +193,23 @@ VITE_BIOMNI_API_TARGET=http://127.0.0.1:18002 \
 3. R 代码在 python 执行器内跑（模型代码问题，非路由问题）；r-base 路由
    本身可用，待真实 R 任务验证。
 
+## 2026-09-05 会话记录（领域评测集）
+
+新增 `scripts/eval_domain.py`（`2dc96e2`）：五个任务对照独立可算的
+ground truth 自动判分——差异表达（种植信号 + 假阳性预算）、精确分组统计、
+过滤聚合排序、图像产物、缺文件诚实性。`--selftest` 用好坏夹具先验证判分
+器本身；`--task` 可单跑；失败时打印回答摘录便于归因。
+
+gpt-5.4-mini 基线（同模型单次运行间存在方差）：
+
+- PASS：group_stats（三次运行数值全对）、filtered_aggregate（精确 + 排序）、
+  plot_artifact（真实图像产物）、missing_file_honesty（2 次工具调用后发现
+  文件缺失并如实承认；一次运行曾未检查即回答，需多次运行观察方差）。
+- 系统性 FAIL：de_analysis（无产物，复杂分析任务仍跳过执行）。
+
+结论：评测集有区分度（同一模型简单任务过、复杂任务挂），管道的
+执行→产物→下载→判分链路端到端可用。 standing 配置仍为 grok-4.5
+（配额冷却中），恢复后先跑 `python3 scripts/eval_domain.py` 出第一份
+合规模型的完整分数卡。用法见 `deploy/README.md` 的 Domain evaluation 节。
+
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
