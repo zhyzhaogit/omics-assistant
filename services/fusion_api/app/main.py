@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
+import inspect
 import json
 import logging
 import os
@@ -636,6 +637,8 @@ def create_app(
         session = _get_session_or_404(storage, session_id)
         if not session.messages and not session.title:
             storage.update_session_title(session_id, _title_from_message(request.message))
+        history = [{"role": message.role, "content": message.content} for message in session.messages]
+        history.append({"role": "user", "content": request.message})
         storage.add_message(session_id, StoredMessage(role="user", content=request.message))
 
         def generate() -> Iterator[str]:
@@ -689,10 +692,6 @@ def create_app(
                 )
             else:
                 runtime_client = make_runtime_client()
-                # Build conversation history for multi-turn context
-                history = []
-                for msg in session.messages:
-                    history.append({"role": msg.role, "content": msg.content})
                 runtime_events = _stream_runtime_events_with_recovery(
                     runtime_client,
                     session=session,
@@ -880,7 +879,7 @@ def _stream_runtime_events_with_recovery(
     runtime session once and retry without surfacing a false user-visible error.
     """
 
-    event_iter = iter(runtime_client.stream_message(session.id, message, files=files, history=history))
+    event_iter = iter(_runtime_stream_message(runtime_client, session.id, message, files=files, history=history))
     try:
         first_event = next(event_iter)
     except StopIteration:
@@ -903,7 +902,31 @@ def _stream_runtime_events_with_recovery(
         content="Runtime shadow session refreshed.",
         metadata={"phase": "runtime_session_recovered"},
     )
-    yield from runtime_client.stream_message(session.id, message, files=files, history=history)
+    yield from _runtime_stream_message(runtime_client, session.id, message, files=files, history=history)
+
+
+def _runtime_stream_message(
+    runtime_client: Any,
+    session_id: str,
+    message: str,
+    *,
+    files: list[str],
+    history: list[dict[str, str]] | None,
+) -> Iterator[AgentEvent]:
+    """Call current Runtime clients with history and legacy clients without it."""
+
+    stream_message = runtime_client.stream_message
+    kwargs: dict[str, Any] = {"files": files}
+    try:
+        parameters = inspect.signature(stream_message).parameters.values()
+        accepts_history = any(
+            parameter.name == "history" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters
+        )
+    except (TypeError, ValueError):
+        accepts_history = True
+    if accepts_history:
+        kwargs["history"] = history
+    return stream_message(session_id, message, **kwargs)
 
 
 def _is_orchestrator_mode(agent_mode: str | None) -> bool:
