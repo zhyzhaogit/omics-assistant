@@ -220,7 +220,19 @@ class BiomniRuntimeAdapter:
                 metadata={"phase": "model_thinking"},
             )
             yield from self._emit_retrieval_events(message)
-            a1_message = reinforce_explicit_execution_request(message)
+            if files:
+                attached = "\n".join(f"- {name}" for name in files)
+                a1_message = (
+                    "Execution context: the user attached session files (paths relative to "
+                    "the executor workspace root). Their contents are ONLY visible by "
+                    "executing code with <execute>; you cannot read them otherwise. You MUST "
+                    "start by emitting <execute> code that reads and analyzes the attached "
+                    "files. Do NOT emit <solution> until code has actually run on these "
+                    "files, and never invent data, file paths, or statistics. Attached "
+                    f"files:\n{attached}\n\n{message}"
+                )
+            else:
+                a1_message = reinforce_explicit_execution_request(message)
             for step in self._stream_a1_steps(a1_message, history=history):
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:

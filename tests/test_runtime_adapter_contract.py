@@ -40,6 +40,26 @@ def test_adapter_accepts_file_metadata_in_stream_message_trace():
     assert events[-2].type == "final_answer"
 
 
+def test_attached_files_are_injected_into_the_a1_prompt():
+    fake = FakeA1RecordsPrompt()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-1")
+
+    list(adapter.stream_message("analyze", files=["workspace/input.csv"]))
+
+    assert "workspace/input.csv" in fake.prompts[0]
+    assert "analyze" in fake.prompts[0]
+    assert "<execute>" in fake.prompts[0]
+
+
+def test_prompt_without_files_is_forwarded_unchanged():
+    fake = FakeA1RecordsPrompt()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-1")
+
+    list(adapter.stream_message("analyze"))
+
+    assert fake.prompts == ["analyze"]
+
+
 def test_adapter_rejects_empty_prompt():
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1RecordsPrompt, session_id="sess-1")
 
