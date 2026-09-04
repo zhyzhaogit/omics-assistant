@@ -108,7 +108,7 @@ services:
     image: local/biomni-runtime:latest
     env_file:
       - path: ../.env
-        required: false
+        required: true
     environment:
       <<: *python-environment
       BIOMNI_PATH: /app/data
@@ -142,12 +142,11 @@ services:
   fusion-api:
     <<: *python-service
     image: local/biomni-fusion-api:latest
+    env_file:
+      - path: ../.env
+        required: true
     environment:
       <<: *python-environment
-      BIOMNI_AUTH_MODE: ${BIOMNI_AUTH_MODE:-local}
-      BIOMNI_LOCAL_USERNAME: ${BIOMNI_LOCAL_USERNAME:-biomni-dev}
-      BIOMNI_LOCAL_PASSWORD: ${BIOMNI_LOCAL_PASSWORD:-biomni-dev-only}
-      BIOMNI_LOCAL_DISPLAY_NAME: ${BIOMNI_LOCAL_DISPLAY_NAME:-Biomni Developer}
       BIOMNI_RUNTIME_URL: http://biomni-runtime:8001
       BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: ${BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS:-1200}
       BIOMNI_FUSION_RUNTIME_MAX_SECONDS: ${BIOMNI_FUSION_RUNTIME_MAX_SECONDS:-1200}

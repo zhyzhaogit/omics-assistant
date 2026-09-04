@@ -6,10 +6,16 @@ under `/opt/biomni-next`; secrets and `.runtime/` are not exposed through the
 source mount. Development writes go to the ignored `.runtime/workspace`
 directory, and the API database has a separate `.runtime/db` mount.
 
+A root `.env` file is required: `fusion-api` and `biomni-runtime` both read it
+via `env_file`, and there is no fallback local password. Copy the template,
+then set a strong `BIOMNI_LOCAL_PASSWORD` (never commit this file). Keep model
+API keys commented out until the previously exposed credentials have been
+rotated on the provider side. Executors never receive `.env` values.
+
 ```bash
 cd /media/zzy/WinToUSB/biomni-next
 mkdir -p .runtime/workspace .runtime/db
-cp .env.example .env
+cp .env.example .env   # then edit: local password, model keys after rotation
 docker compose -f deploy/compose.dev.yml up -d
 ```
 
