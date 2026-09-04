@@ -33,6 +33,40 @@ Stop only this development project with:
 docker compose -f deploy/compose.dev.yml down
 ```
 
+## Backups
+
+`.runtime/db/fusion-dev.sqlite3` and `.runtime/workspace/` hold all persistent
+development state and have no other copy. Back them up before changes that
+touch the database schema, authentication, or storage, and run one routine
+backup per working day while the stack sees use:
+
+```bash
+python3 scripts/backup_dev.py                 # backup + retention (7 daily, 4 weekly)
+python3 scripts/backup_dev.py --dry-run       # show what retention would prune
+```
+
+Backups are timestamped directories under the ignored `.runtime/backups/`,
+each with the database copied through the SQLite online backup API (safe while
+the stack runs), a `workspace.tar.gz` snapshot, and a `MANIFEST.txt` with
+sizes and SHA-256 checksums. They never contain `.env` or other credentials.
+
+Verify a backup before trusting it — copy `fusion-dev.sqlite3` out of the
+backup directory and check it, then drop the copy:
+
+```bash
+python3 - <<'EOF'
+import sqlite3
+con = sqlite3.connect("path/to/restored/fusion-dev.sqlite3")
+assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+print("backup verified")
+EOF
+```
+
+Restoring over a live stack requires stopping the development stack first
+(`docker compose -f deploy/compose.dev.yml down`), replacing
+`.runtime/db/fusion-dev.sqlite3` and the workspace contents, then starting
+the stack again. Never restore into the portable production stack.
+
 `docker-compose.fusion.yml` is a compatibility-only shadow stack for legacy
 automation. Its services are gated behind the `legacy-shadow` profile, use the
 ignored `.runtime/legacy-shadow-workspace/` directory, and bind ports 8002,
