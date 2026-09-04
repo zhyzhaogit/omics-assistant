@@ -27,7 +27,7 @@ def test_root_fusion_compose_defines_executor_shadow_service_and_runtime_env():
     assert "dockerfile: docker/Dockerfile.executor" in compose
     assert "local/biomni-executor:latest" in compose
     assert "BIOMNI_WORKSPACE_ROOT: /app/workspace" in compose
-    assert '"8010:8010"' in compose
+    assert '"127.0.0.1:8010:8010"' in compose
     assert "BIOMNI_EXECUTOR_URL: http://executor:8010" in compose
     assert "BIOMNI_EXECUTOR_TIMEOUT_SECONDS: 60" in compose
 
@@ -52,6 +52,6 @@ def test_root_fusion_compose_defines_r_base_executor_runner():
     assert "container_name: biomni-executor-r-base-shadow" in compose
     assert "dockerfile: docker/Dockerfile.executor-r-base" in compose
     assert "local/biomni-executor-r-base:latest" in compose
-    assert '"8011:8011"' in compose
+    assert '"127.0.0.1:8011:8011"' in compose
     assert "BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011" in compose
     assert "executor-r-base:" in compose and "condition: service_healthy" in compose

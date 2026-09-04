@@ -42,6 +42,6 @@ def test_root_fusion_compose_defines_fusion_api_shadow_service():
     assert "BIOMNI_RUNTIME_URL: http://biomni-runtime:8001" in compose
     assert "BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: 1200" in compose
     assert "BIOMNI_FUSION_RUNTIME_MAX_SECONDS: 1200" in compose
-    assert '"8002:8002"' in compose
+    assert '"127.0.0.1:8002:8002"' in compose
     assert "biomni-runtime:" in compose
     assert "depends_on:" in compose

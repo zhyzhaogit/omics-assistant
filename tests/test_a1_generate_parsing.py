@@ -90,7 +90,7 @@ def test_generate_records_provider_reasoning_content_for_retry_when_no_xml_tags(
 
 
 
-def test_generate_converges_after_repeated_missing_action_tags():
+def test_generate_keeps_regenerating_after_repeated_missing_action_tags():
     agent = _make_minimal_agent()
     generate = _extract_generate_function(agent)
     agent.llm.invoke.side_effect = [
@@ -102,11 +102,14 @@ def test_generate_converges_after_repeated_missing_action_tags():
     state = {"messages": []}
     state = generate(state)
     assert state["next_step"] == "generate"
+    assert "Each response must include" in state["messages"][-1].content
 
     state = generate(state)
 
-    assert state["next_step"] == "end"
-    assert "Execution terminated due to repeated parsing errors" in state["messages"][-1].content
+    # Repeated format slips stay non-fatal: the run regenerates with feedback
+    # and only the generate-call cap ends it.
+    assert state["next_step"] == "generate"
+    assert "Execution terminated" not in state["messages"][-1].content
 
 def test_generate_extracts_numeric_solution_from_malformed_tag_feedback_response():
     agent = _make_minimal_agent()
