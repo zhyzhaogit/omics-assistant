@@ -5,15 +5,17 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from services.fusion_api.app.main_models import AuthenticatedUser
+from services.fusion_api.app.main_models import AuthenticatedUser, UserSessionRecord
 
 SESSION_COOKIE_NAME = "biomni_session"
 CSRF_COOKIE_NAME = "biomni_csrf"
@@ -30,6 +32,7 @@ _LOGIN_FAILURE_LIMIT = 5
 _LOGIN_RETRY_AFTER_SECONDS = 60
 _PASSWORD_ITERATIONS = 100_000
 _PASSWORD_MIN_LENGTH = 8
+_DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 
 
 def _hash_password(password: str) -> str:
@@ -88,7 +91,6 @@ class LocalAuthUser:
 
 
 def install_auth_routes(app: FastAPI) -> None:
-    app.state.auth_sessions = {}
     app.state.auth_csrf_tokens = set()
     app.state.auth_login_failures = {}
     router = APIRouter(prefix="/auth", tags=["auth"])
@@ -108,8 +110,7 @@ def install_auth_routes(app: FastAPI) -> None:
         mode = _auth_mode()
         if mode == "disabled":
             return {"authenticated": True, "mode": mode, "user": dict(_DEFAULT_DISABLED_USER)}
-        session_id = request.cookies.get(SESSION_COOKIE_NAME)
-        user = app.state.auth_sessions.get(session_id or "")
+        user = _authenticated_user(app, request)
         if user is None:
             raise HTTPException(status_code=401, detail="Not authenticated")
         return {"authenticated": True, "mode": mode, "user": user}
@@ -119,24 +120,27 @@ def install_auth_routes(app: FastAPI) -> None:
         mode = _auth_mode()
         if mode == "disabled":
             return {"authenticated": True, "mode": mode, "user": dict(_DEFAULT_DISABLED_USER)}
-        session_id = request.cookies.get(SESSION_COOKIE_NAME)
-        user = app.state.auth_sessions.get(session_id or "")
+        user = _authenticated_user(app, request)
         if user is None:
             return {"authenticated": False, "mode": mode, "user": None}
         return {"authenticated": True, "mode": mode, "user": user}
 
     @router.get("/csrf")
-    def csrf(response: Response) -> dict[str, str]:
+    def csrf(request: Request, response: Response) -> dict[str, str]:
         # Cap CSRF token set to prevent unbounded growth
         if len(app.state.auth_csrf_tokens) > 1000:
             app.state.auth_csrf_tokens.clear()
         token = uuid4().hex
         app.state.auth_csrf_tokens.add(token)
+        session_token = request.cookies.get(SESSION_COOKIE_NAME)
+        if session_token:
+            _storage(app).update_user_session_csrf(_hash_token(session_token), _hash_token(token))
         response.set_cookie(
             CSRF_COOKIE_NAME,
             token,
             httponly=False,
             samesite="lax",
+            secure=_cookie_secure(),
         )
         return {"csrf_token": token}
 
@@ -153,13 +157,25 @@ def install_auth_routes(app: FastAPI) -> None:
         if retry_after is not None:
             raise _rate_limited(retry_after)
 
-        # Try database-backed user first
         storage = getattr(app.state, "storage", None)
-        db_user = None
-        if storage is not None:
-            db_user = storage.get_user_by_username(payload.username)
-
-        if db_user is not None:
+        if storage is None:
+            raise HTTPException(status_code=500, detail="Storage not available")
+        local_user = _local_user()
+        if _local_identifier_matches(local_user, payload.username):
+            if not hmac.compare_digest(payload.password, local_user.password):
+                _record_login_failure(app, payload.username)
+                raise HTTPException(status_code=401, detail=_GENERIC_CREDENTIAL_ERROR)
+            _clear_login_failures(app, payload.username)
+            user_dict = local_user.public_dict()
+            if not storage.upsert_user(
+                user_id=local_user.id,
+                username=local_user.username,
+                email=local_user.email,
+                display_name=local_user.display_name,
+                password_hash=_hash_password(local_user.password),
+            ):
+                raise HTTPException(status_code=500, detail="Local auth user conflicts with an existing account")
+        elif (db_user := storage.get_user_by_username(payload.username)) is not None:
             if not _verify_password(payload.password, db_user["password_hash"]):
                 _record_login_failure(app, payload.username)
                 raise HTTPException(status_code=401, detail=_GENERIC_CREDENTIAL_ERROR)
@@ -171,27 +187,12 @@ def install_auth_routes(app: FastAPI) -> None:
                 "display_name": db_user.get("display_name", db_user["username"]),
             }
         else:
-            # Fall back to env-var single user
-            user = _local_user()
-            if not _credentials_match(user, payload):
-                _record_login_failure(app, payload.username)
-                raise HTTPException(status_code=401, detail=_GENERIC_CREDENTIAL_ERROR)
-            _clear_login_failures(app, payload.username)
-            user_dict = user.public_dict()
+            _record_login_failure(app, payload.username)
+            raise HTTPException(status_code=401, detail=_GENERIC_CREDENTIAL_ERROR)
 
-        storage = getattr(app.state, "storage", None)
-        if storage is None:
-            raise HTTPException(status_code=500, detail="Storage not available")
         storage.ensure_default_project(user_dict["id"])
 
-        session_id = uuid4().hex
-        app.state.auth_sessions[session_id] = user_dict
-        response.set_cookie(
-            SESSION_COOKIE_NAME,
-            session_id,
-            httponly=True,
-            samesite="lax",
-        )
+        _start_auth_session(app, request, response, user_dict)
         return {"authenticated": True, "mode": mode, "user": user_dict}
 
     @router.post("/register")
@@ -218,33 +219,28 @@ def install_auth_routes(app: FastAPI) -> None:
 
         user_id = f"user-{uuid4().hex[:12]}"
         password_hash = _hash_password(payload.password)
-        storage.create_user(
+        created = storage.create_user(
             user_id=user_id,
             username=payload.username,
             email=f"{payload.username}@biomni.local",
             display_name=payload.display_name,
             password_hash=password_hash,
         )
+        if not created:
+            raise HTTPException(status_code=409, detail="Username already taken")
         storage.ensure_default_project(user_id)
 
         # Audit log
         _client_ip = request.client.host if request.client else None
         storage.record_audit(user_id, "register", "user", user_id, ip_address=_client_ip)
 
-        session_id = uuid4().hex
         user_dict = {
             "id": user_id,
             "email": f"{payload.username}@biomni.local",
             "username": payload.username,
             "display_name": payload.display_name,
         }
-        app.state.auth_sessions[session_id] = user_dict
-        response.set_cookie(
-            SESSION_COOKIE_NAME,
-            session_id,
-            httponly=True,
-            samesite="lax",
-        )
+        _start_auth_session(app, request, response, user_dict)
         return {"authenticated": True, "mode": mode, "user": user_dict}
 
     @router.post("/logout", status_code=204)
@@ -253,8 +249,8 @@ def install_auth_routes(app: FastAPI) -> None:
         _require_csrf(app, request, mode)
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
         if session_id:
-            app.state.auth_sessions.pop(session_id, None)
-        response.delete_cookie(SESSION_COOKIE_NAME, httponly=True, samesite="lax")
+            _storage(app).revoke_user_session(_hash_token(session_id))
+        response.delete_cookie(SESSION_COOKIE_NAME, httponly=True, samesite="lax", secure=_cookie_secure())
         response.status_code = 204
         return response
 
@@ -262,12 +258,88 @@ def install_auth_routes(app: FastAPI) -> None:
     def logout_all(request: Request, response: Response) -> Response:
         mode = _auth_mode()
         _require_csrf(app, request, mode)
-        app.state.auth_sessions.clear()
-        response.delete_cookie(SESSION_COOKIE_NAME, httponly=True, samesite="lax")
+        user = current_user_from_request(request)
+        _storage(app).revoke_user_sessions_for_user(user.id)
+        response.delete_cookie(SESSION_COOKIE_NAME, httponly=True, samesite="lax", secure=_cookie_secure())
         response.status_code = 204
         return response
 
     app.include_router(router)
+
+
+def _storage(app: FastAPI) -> Any:
+    storage = getattr(app.state, "storage", None)
+    if storage is None:
+        raise HTTPException(status_code=500, detail="Storage not available")
+    return storage
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _session_ttl_seconds() -> int:
+    raw = os.environ.get("BIOMNI_AUTH_SESSION_TTL_SECONDS", str(_DEFAULT_SESSION_TTL_SECONDS))
+    try:
+        ttl = int(raw)
+    except ValueError:
+        ttl = _DEFAULT_SESSION_TTL_SECONDS
+    return max(60, ttl)
+
+
+def _cookie_secure() -> bool:
+    return os.environ.get("BIOMNI_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _start_auth_session(
+    app: FastAPI,
+    request: Request,
+    response: Response,
+    user: dict[str, str],
+) -> None:
+    raw_session_token = secrets.token_urlsafe(32)
+    csrf_token = request.cookies.get(CSRF_COOKIE_NAME, "")
+    now = datetime.now(UTC)
+    ttl_seconds = _session_ttl_seconds()
+    _storage(app).save_user_session(
+        UserSessionRecord(
+            id=_hash_token(raw_session_token),
+            user_id=user["id"],
+            csrf_token_hash=_hash_token(csrf_token),
+            created_at=now.isoformat(),
+            last_seen_at=now.isoformat(),
+            expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat(),
+            user_agent=request.headers.get("user-agent"),
+            ip_prefix=request.client.host if request.client else None,
+        )
+    )
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        raw_session_token,
+        max_age=ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(),
+    )
+
+
+def _authenticated_user(app: FastAPI, request: Request) -> dict[str, str] | None:
+    raw_session_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not raw_session_token:
+        return None
+    session = _storage(app).get_user_session(_hash_token(raw_session_token))
+    if session is None:
+        return None
+    db_user = _storage(app).get_user_by_id(session.user_id)
+    if db_user is not None:
+        return {
+            "id": db_user["id"],
+            "email": db_user.get("email", ""),
+            "username": db_user.get("username", ""),
+            "display_name": db_user.get("display_name", "") or db_user.get("username", ""),
+        }
+    local_user = _local_user()
+    return local_user.public_dict() if local_user.id == session.user_id else None
 
 
 def _auth_mode() -> str:
@@ -290,12 +362,14 @@ def _require_csrf(app: FastAPI, request: Request, mode: str) -> None:
         return
     header_token = request.headers.get(CSRF_HEADER_NAME)
     cookie_token = request.cookies.get(CSRF_COOKIE_NAME)
-    if (
-        not header_token
-        or not cookie_token
-        or not hmac.compare_digest(header_token, cookie_token)
-        or header_token not in app.state.auth_csrf_tokens
-    ):
+    tokens_match = bool(header_token and cookie_token and hmac.compare_digest(header_token, cookie_token))
+    transient_valid = bool(header_token and header_token in app.state.auth_csrf_tokens)
+    persistent_valid = False
+    raw_session_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if header_token and raw_session_token:
+        session = _storage(app).get_user_session(_hash_token(raw_session_token))
+        persistent_valid = bool(session and hmac.compare_digest(session.csrf_token_hash, _hash_token(header_token)))
+    if not tokens_match or not (transient_valid or persistent_valid):
         raise HTTPException(status_code=403, detail="CSRF token missing or invalid")
 
 
@@ -318,10 +392,8 @@ def _safe_user_id_fragment(value: str) -> str:
     return fragment or "user"
 
 
-def _credentials_match(user: LocalAuthUser, payload: LoginRequest) -> bool:
-    identifier_matches = hmac.compare_digest(payload.username, user.username) or hmac.compare_digest(payload.username, user.email)
-    password_matches = hmac.compare_digest(payload.password, user.password)
-    return identifier_matches and password_matches
+def _local_identifier_matches(user: LocalAuthUser, identifier: str) -> bool:
+    return hmac.compare_digest(identifier, user.username) or hmac.compare_digest(identifier, user.email)
 
 
 def _login_failure_key(username: str) -> str:
@@ -363,8 +435,7 @@ def current_user_from_request(request: Request) -> AuthenticatedUser:
     mode = _auth_mode()
     if mode == "disabled":
         return AuthenticatedUser(**dict(_DEFAULT_DISABLED_USER))
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    user = request.app.state.auth_sessions.get(session_id or "")
+    user = _authenticated_user(request.app, request)
     if user is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     return AuthenticatedUser(

@@ -16,6 +16,7 @@ AUTH_ENDPOINTS = {
     ("GET", "/auth/me"),
     ("GET", "/auth/csrf"),
     ("POST", "/auth/login"),
+    ("POST", "/auth/register"),
     ("POST", "/auth/logout"),
     ("POST", "/auth/logout-all"),
 }

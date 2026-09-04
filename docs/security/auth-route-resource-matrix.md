@@ -10,6 +10,7 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/auth/me` | planned | authenticated or disabled-mode dummy user | current user | not required | Returns anonymous/401 in local mode without valid session. |
 | GET | `/auth/csrf` | planned | public before login and authenticated after login | session-scoped token | not required | Issues token for cookie-authenticated mutations. |
 | POST | `/auth/login` | planned | public credential exchange | session creation | CSRF required | Generic failure body; 429 includes Retry-After. |
+| POST | `/auth/register` | planned | public when registration is enabled | session creation | CSRF required | Duplicate usernames return 409, including concurrent registration attempts. |
 | POST | `/auth/logout` | planned | authenticated | current session | CSRF required | Revokes current server-side session and clears cookie. |
 | POST | `/auth/logout-all` | planned | authenticated | all sessions for current user | CSRF required | Revokes all user sessions; used by account/security UI. |
 | GET | `/chat/capabilities` | public/global | protected | owner-scoped current-user capability view | not required | Must not leak internal executor URL. |
@@ -18,6 +19,9 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | PATCH | `/chat/projects/{project_id}` | public/global mutation | protected | owner-scoped project update | CSRF required | Cross-user project id returns 404. |
 | DELETE | `/chat/projects/{project_id}` | public/global mutation | protected | owner-scoped project delete | CSRF required | Cross-user project id returns 404. |
 | GET | `/chat/projects/{project_id}/tasks` | public/global | protected | owner-scoped project task list | not required | Derives ownership from project. |
+| GET | `/chat/templates` | public/global | protected | owner-scoped template list | not required | Includes built-in templates and templates owned by the current user. |
+| POST | `/chat/templates` | public/global mutation | protected | owner-scoped template create | CSRF required | New template owner is the current user. |
+| DELETE | `/chat/templates/{template_id}` | public/global mutation | protected | owner-scoped template delete | CSRF required | Cross-user or built-in template ids return 404. |
 | GET | `/chat/sessions` | public/global | protected | owner-scoped session list | not required | Optional project filter must also be owner-scoped. |
 | POST | `/chat/sessions` | public/global mutation | protected | owner-scoped session create | CSRF required | Auth modes compute workspace path server-side. |
 | GET | `/chat/sessions/{session_id}` | public/global | protected | owner-scoped session read | not required | Cross-user session id returns 404. |

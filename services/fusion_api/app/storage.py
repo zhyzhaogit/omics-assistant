@@ -24,6 +24,7 @@ from services.fusion_api.app.main_models import (
     StoredReplay,
     StoredTrace,
     UserScope,
+    UserSessionRecord,
     _now,
     default_project_id_for_user,
 )
@@ -90,8 +91,15 @@ class FusionStorage:
     def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def update_session_timestamp(self, session_id: str) -> None: ...
     def update_session_title(self, session_id: str, title: str) -> None: ...
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None: ...
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool: ...
+    def upsert_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool: ...
     def get_user_by_username(self, username: str) -> dict[str, str] | None: ...
+    def get_user_by_id(self, user_id: str) -> dict[str, str] | None: ...
+    def save_user_session(self, session: UserSessionRecord) -> None: ...
+    def get_user_session(self, session_id: str) -> UserSessionRecord | None: ...
+    def update_user_session_csrf(self, session_id: str, csrf_token_hash: str) -> bool: ...
+    def revoke_user_session(self, session_id: str) -> bool: ...
+    def revoke_user_sessions_for_user(self, user_id: str) -> int: ...
     def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None: ...
     def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]: ...
     def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None: ...
@@ -115,6 +123,8 @@ class MemoryFusionStorage(FusionStorage):
         self.runs: dict[str, RunRecord] = {}
         self.events: list[EventRecord] = []
         self.plan_approvals: dict[str, PlanApprovalRecord] = {}
+        self._users: dict[str, dict[str, str]] = {}
+        self._user_sessions: dict[str, UserSessionRecord] = {}
 
     def ensure_default_project(self, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord:
         owner_user_id = _user_id_from_scope(user_scope)
@@ -455,9 +465,9 @@ class MemoryFusionStorage(FusionStorage):
         session.updated_at = _now()
 
 
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None:
-        if not hasattr(self, '_users'):
-            self._users: dict[str, dict[str, str]] = {}
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
+        if username in self._users or any(user["id"] == user_id or user["email"] == email for user in self._users.values()):
+            return False
         self._users[username] = {
             'id': user_id,
             'username': username,
@@ -465,11 +475,72 @@ class MemoryFusionStorage(FusionStorage):
             'display_name': display_name,
             'password_hash': password_hash,
         }
+        return True
+
+    def upsert_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
+        if any(
+            user["id"] != user_id and (existing_username == username or user["email"] == email)
+            for existing_username, user in self._users.items()
+        ):
+            return False
+        for existing_username, user in list(self._users.items()):
+            if user["id"] == user_id and existing_username != username:
+                del self._users[existing_username]
+        self._users[username] = {
+            "id": user_id,
+            "username": username,
+            "email": email,
+            "display_name": display_name,
+            "password_hash": password_hash,
+        }
+        return True
 
     def get_user_by_username(self, username: str) -> dict[str, str] | None:
-        if not hasattr(self, '_users'):
-            self._users: dict[str, dict[str, str]] = {}
         return self._users.get(username)
+
+    def get_user_by_id(self, user_id: str) -> dict[str, str] | None:
+        return next((user for user in self._users.values() if user["id"] == user_id), None)
+
+    def save_user_session(self, session: UserSessionRecord) -> None:
+        now = _now()
+        self._user_sessions = {
+            session_id: stored_session
+            for session_id, stored_session in self._user_sessions.items()
+            if stored_session.expires_at > now
+        }
+        self._user_sessions[session.id] = session
+
+    def get_user_session(self, session_id: str) -> UserSessionRecord | None:
+        session = self._user_sessions.get(session_id)
+        if session is None or session.revoked_at is not None or session.expires_at <= _now():
+            return None
+        session.last_seen_at = _now()
+        return session
+
+    def update_user_session_csrf(self, session_id: str, csrf_token_hash: str) -> bool:
+        session = self.get_user_session(session_id)
+        if session is None:
+            return False
+        session.csrf_token_hash = csrf_token_hash
+        return True
+
+    def revoke_user_session(self, session_id: str) -> bool:
+        session = self._user_sessions.get(session_id)
+        if session is None or session.revoked_at is not None:
+            return False
+        session.revoked_at = _now()
+        return True
+
+    def revoke_user_sessions_for_user(self, user_id: str) -> int:
+        revoked_at = _now()
+        sessions = [
+            session
+            for session in self._user_sessions.values()
+            if session.user_id == user_id and session.revoked_at is None
+        ]
+        for session in sessions:
+            session.revoked_at = revoked_at
+        return len(sessions)
 
     def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
         if not hasattr(self, '_audit_log'):
@@ -716,6 +787,7 @@ class SQLiteFusionStorage(FusionStorage):
                 CREATE INDEX IF NOT EXISTS idx_templates_owner ON task_templates(owner_user_id);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, created_at);
+                CREATE INDEX IF NOT EXISTS idx_user_sessions_user_active ON user_sessions(user_id, revoked_at, expires_at);
                 CREATE INDEX IF NOT EXISTS idx_plan_steps_session ON plan_steps(session_id, order_index);
                 CREATE INDEX IF NOT EXISTS idx_replay_share ON replay_snapshots(share_id);
                 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at);
@@ -1560,14 +1632,37 @@ class SQLiteFusionStorage(FusionStorage):
         with self._connection_context() as conn:
             conn.execute("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", (title, _now(), session_id))
 
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> None:
+    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
         now = _now()
         with self._connection_context() as conn:
-            conn.execute(
-                """INSERT INTO users (id, email, username, display_name, password_hash, created_at, updated_at)
+            result = conn.execute(
+                """INSERT OR IGNORE INTO users (id, email, username, display_name, password_hash, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (user_id, email, username, display_name, password_hash, now, now),
             )
+            return result.rowcount == 1
+
+    def upsert_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
+        now = _now()
+        with self._connection_context() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, email, username, display_name, password_hash, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        email = excluded.email,
+                        username = excluded.username,
+                        display_name = excluded.display_name,
+                        password_hash = excluded.password_hash,
+                        disabled_at = NULL,
+                        updated_at = excluded.updated_at
+                    """,
+                    (user_id, email, username, display_name, password_hash, now, now),
+                )
+            except sqlite3.IntegrityError:
+                return False
+            return True
 
     def get_user_by_username(self, username: str) -> dict[str, str] | None:
         with self._connection_context() as conn:
@@ -1584,6 +1679,92 @@ class SQLiteFusionStorage(FusionStorage):
                 "display_name": row["display_name"],
                 "password_hash": row["password_hash"],
             }
+
+    def get_user_by_id(self, user_id: str) -> dict[str, str] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT id, email, username, display_name, password_hash FROM users WHERE id = ? AND disabled_at IS NULL",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row["id"],
+                "email": row["email"],
+                "username": row["username"],
+                "display_name": row["display_name"],
+                "password_hash": row["password_hash"],
+            }
+
+    def save_user_session(self, session: UserSessionRecord) -> None:
+        with self._connection_context() as conn:
+            conn.execute("DELETE FROM user_sessions WHERE expires_at <= ?", (_now(),))
+            conn.execute(
+                """
+                INSERT INTO user_sessions(
+                    id, user_id, csrf_token_hash, created_at, last_seen_at,
+                    expires_at, revoked_at, user_agent, ip_prefix
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session.id,
+                    session.user_id,
+                    session.csrf_token_hash,
+                    session.created_at,
+                    session.last_seen_at,
+                    session.expires_at,
+                    session.revoked_at,
+                    session.user_agent,
+                    session.ip_prefix,
+                ),
+            )
+
+    def get_user_session(self, session_id: str) -> UserSessionRecord | None:
+        now = _now()
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM user_sessions
+                WHERE id = ? AND revoked_at IS NULL AND expires_at > ?
+                """,
+                (session_id, now),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE id = ?", (now, session_id))
+            session = _user_session_from_row(row)
+            session.last_seen_at = now
+            return session
+
+    def update_user_session_csrf(self, session_id: str, csrf_token_hash: str) -> bool:
+        now = _now()
+        with self._connection_context() as conn:
+            result = conn.execute(
+                """
+                UPDATE user_sessions SET csrf_token_hash = ?, last_seen_at = ?
+                WHERE id = ? AND revoked_at IS NULL AND expires_at > ?
+                """,
+                (csrf_token_hash, now, session_id, now),
+            )
+            return result.rowcount == 1
+
+    def revoke_user_session(self, session_id: str) -> bool:
+        revoked_at = _now()
+        with self._connection_context() as conn:
+            result = conn.execute(
+                "UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (revoked_at, session_id),
+            )
+            return result.rowcount == 1
+
+    def revoke_user_sessions_for_user(self, user_id: str) -> int:
+        revoked_at = _now()
+        with self._connection_context() as conn:
+            result = conn.execute(
+                "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                (revoked_at, user_id),
+            )
+            return result.rowcount
 
     def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
         with self._connection_context() as conn:
@@ -1685,6 +1866,20 @@ def _stored_file_from_row(row: sqlite3.Row) -> tuple[StoredFile, str]:
             owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
         ),
         row["kind"],
+    )
+
+
+def _user_session_from_row(row: sqlite3.Row) -> UserSessionRecord:
+    return UserSessionRecord(
+        id=row["id"],
+        user_id=row["user_id"],
+        csrf_token_hash=row["csrf_token_hash"],
+        created_at=row["created_at"],
+        last_seen_at=row["last_seen_at"],
+        expires_at=row["expires_at"],
+        revoked_at=row["revoked_at"],
+        user_agent=row["user_agent"],
+        ip_prefix=row["ip_prefix"],
     )
 
 
