@@ -208,8 +208,33 @@ gpt-5.4-mini 基线（同模型单次运行间存在方差）：
 - 系统性 FAIL：de_analysis（无产物，复杂分析任务仍跳过执行）。
 
 结论：评测集有区分度（同一模型简单任务过、复杂任务挂），管道的
-执行→产物→下载→判分链路端到端可用。 standing 配置仍为 grok-4.5
-（配额冷却中），恢复后先跑 `python3 scripts/eval_domain.py` 出第一份
-合规模型的完整分数卡。用法见 `deploy/README.md` 的 Domain evaluation 节。
+执行→产物→下载→判分链路端到端可用。用法见 `deploy/README.md` 的
+Domain evaluation 节。
+
+## 2026-09-05 会话记录（固定 gpt-5.6-luna 与执行强制机制）
+
+按用户决定固定上游模型为 `gpt-5.6-luna`。首轮评测 1/5（4/5 任务零工具
+调用、自信编造"已保存 xx.csv"）。三项机制迭代后 best-of-2 达到 3/5，
+且 **de_analysis 首次闭环**（某轮 3 次真实工具调用，产物齐全、种植的
+6 个上调基因全部进显著性 top-8、方向正确、假阳性 ≤3）：
+
+- `518b6ea` 两项图级防护（模型无关）：附件任务设置 require_execution，
+  零执行轮的 `<solution>` 被打回重生成（预算 2 次，超限放行）；
+  `determine_a1_next_step` 改为 execute 优先于 solution——混合响应的代码
+  不再被静默丢弃（此前模型用"占位 execute + 编造 solution"绕过）。
+- `e6868bf` 执行器环境缺陷修复：`local/biomni-*` 镜像的 conda 环境缺
+  stdlib `unittest`，statsmodels/pydeseq2 导入即炸（此前 grok 撞到的
+  同款错误）。compose 挂载宿主机 unittest 到 site-packages；镜像重建前
+  有效。`de_analysis` 曾因此无法使用 DESeq2 类方法。
+- `cf1c3d5` 评测 `--runs N`：该模型同任务运行间方差极大（capability 与
+  reliability 分离，best-of-N 报告通过率）。
+
+gpt-5.6-luna 分数卡（best-of-2）：de_analysis ✓(1/2)、group_stats ✓(1/2)、
+missing_file_honesty ✓(2/2)、filtered_aggregate ✗(0/2，编造带假数字的
+markdown 表)、plot_artifact ✗(0/2)。定性：能力具备、可靠性差，同一个
+任务可在"真实执行"与"编造"之间摇摆——上生产前必须依赖评测多次采样。
+
+遗留：filtered_aggregate / plot_artifact 在该模型上的稳定性；grok-4.5
+配额恢复后的对照分数卡；镜像重建后撤掉 unittest 挂载。
 
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
