@@ -48,6 +48,13 @@ x-execution-volumes: &execution-volumes
     source: ../.runtime/know_how
     target: /opt/biomni-knowhow
     read_only: true
+  # The local/biomni-* images ship a conda env missing the stdlib unittest
+  # package; statsmodels and pydeseq2 import it. Borrow the host's stdlib
+  # (pure Python, compatible across 3.11/3.12) until images are rebuilt.
+  - type: bind
+    source: /usr/lib/python3.12/unittest
+    target: /opt/conda/envs/biomni/lib/python3.11/site-packages/unittest
+    read_only: true
 
 services:
   executor-r-base:
