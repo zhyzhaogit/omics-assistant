@@ -46,6 +46,34 @@ def _extract_generate_function(agent: A1):
     return captured["generate"]
 
 
+def _extract_execute_function(agent: A1):
+    import inspect as _inspect
+    from unittest.mock import patch as _patch
+
+    captured = {}
+
+    class FakeGraph:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def add_node(self, name, fn):
+            captured[name] = fn
+
+        def add_edge(self, *args, **kwargs):
+            pass
+
+        def add_conditional_edges(self, *args, **kwargs):
+            pass
+
+        def compile(self, *args, **kwargs):
+            return self
+
+    agent.system_prompt = "system prompt"
+    with _patch("biomni.agent.a1.StateGraph", FakeGraph):
+        agent.configure()
+    return captured["execute"]
+
+
 def _extract_configured_node(agent: A1, node_name: str):
     captured = {}
 
@@ -133,6 +161,48 @@ def test_generate_blocks_solution_before_any_execution_when_required():
     agent._execution_mandates = 2
     state = generate(state)
     assert state["next_step"] == "end"
+
+
+def test_generate_serves_execution_mandate_on_tagless_fabrication():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.require_execution = True
+    agent._execution_rounds = 0
+    agent._execution_mandates = 0
+    agent.llm.invoke.side_effect = [
+        AIMessage(content="Computed the group-wise mean and saved group_stats.csv."),
+        AIMessage(content="The aggregated file was saved as region_totals.csv with totals."),
+    ]
+
+    state = {"messages": []}
+    state = generate(state)
+
+    # Tagless answers narrating results must receive the execution mandate,
+    # not the generic format-retry feedback.
+    assert state["next_step"] == "generate"
+    assert "no code has been executed" in state["messages"][-1].content
+
+    state = generate(state)
+    assert state["next_step"] == "generate"
+    assert "no code has been executed" in state["messages"][-1].content
+
+
+def test_forced_end_reports_error_when_execution_never_happened():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.require_execution = True
+    agent._execution_rounds = 0
+    agent._execution_mandates = 2
+    agent.llm.invoke.return_value = AIMessage(content="Still no tags, results are ready though.")
+
+    state = {"messages": []}
+    for _ in range(11):  # MAX_GENERATE_CALLS is 10; the next call terminates.
+        state = generate(state)
+
+    from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
+    assert state["next_step"] == "end"
+    assert state["messages"][-1].content == A1_EXECUTION_NEVER_HAPPENED_MESSAGE
+    assert "<solution>" not in state["messages"][-1].content
 
 
 def test_generate_accepts_solution_after_execution_when_required():

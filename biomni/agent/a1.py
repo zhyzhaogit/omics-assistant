@@ -152,6 +152,11 @@ A1_MANDATORY_EXECUTION_FEEDBACK = (
     "is available."
 )
 
+A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
+    "Execution terminated without any code execution. The attached files were never read, so no "
+    "analysis results can be reported. Please retry the request."
+)
+
 
 class A1:
     def __init__(
@@ -1319,6 +1324,15 @@ Each library is listed with its description to help you understand its functiona
 
             # Force solution if agent has been looping too long
             if generate_call_count > MAX_GENERATE_CALLS:
+                # A run that never executed code on attached files must not end
+                # with a fabricated "results" answer; surface an explicit error.
+                if (
+                    getattr(self, "require_execution", False)
+                    and getattr(self, "_execution_rounds", 0) == 0
+                ):
+                    state["messages"].append(AIMessage(content=A1_EXECUTION_NEVER_HAPPENED_MESSAGE))
+                    state["next_step"] = "end"
+                    return state
                 # Extract the last AI message content if available
                 last_ai_content = ""
                 for msg in reversed(state["messages"]):
@@ -1362,10 +1376,11 @@ Each library is listed with its description to help you understand its functiona
             if (
                 getattr(self, "require_execution", False)
                 and next_step == "end"
-                and "<solution>" in msg
                 and getattr(self, "_execution_rounds", 0) == 0
                 and getattr(self, "_execution_mandates", 0) < 2
             ):
+                # Any end without execution — <solution>, plan/control-plane
+                # tool calls, or otherwise — is premature on a data task.
                 self._execution_mandates = getattr(self, "_execution_mandates", 0) + 1
                 state["messages"].append(HumanMessage(content=A1_MANDATORY_EXECUTION_FEEDBACK))
                 state["next_step"] = "generate"
@@ -1374,7 +1389,19 @@ Each library is listed with its description to help you understand its functiona
                 state["next_step"] = next_step
             else:
                 print("parsing error...")
-                next_step, feedback_message = choose_a1_missing_action_tag_recovery()
+                if (
+                    getattr(self, "require_execution", False)
+                    and getattr(self, "_execution_rounds", 0) == 0
+                    and getattr(self, "_execution_mandates", 0) < 2
+                ):
+                    # Tagless answers that narrate results are the same
+                    # fabrication as an early <solution>; serve the execution
+                    # mandate instead of the generic format retry.
+                    self._execution_mandates = getattr(self, "_execution_mandates", 0) + 1
+                    next_step, feedback_message = "generate", A1_MANDATORY_EXECUTION_FEEDBACK
+                    print("execution mandate served for tagless response")
+                else:
+                    next_step, feedback_message = choose_a1_missing_action_tag_recovery()
                 state["next_step"] = next_step
                 if next_step == "end":
                     print("Detected repeated parsing errors, ending conversation")
@@ -1385,7 +1412,19 @@ Each library is listed with its description to help you understand its functiona
 
         def execute(state: AgentState) -> AgentState:
             self._execution_rounds = getattr(self, "_execution_rounds", 0) + 1
-            return self._execute_graph_step(state)
+            # Local (in-runtime) execution must see the session workspace, or
+            # uploads in users/<id>/... are invisible and outputs litter the
+            # workspace root. chdir is process-global; restored afterwards.
+            workspace = getattr(self, "session_workspace_path", None)
+            previous_cwd = None
+            if workspace and os.path.isdir(workspace):
+                previous_cwd = os.getcwd()
+                os.chdir(workspace)
+            try:
+                return self._execute_graph_step(state)
+            finally:
+                if previous_cwd is not None:
+                    os.chdir(previous_cwd)
 
         def execute_self_critic(state: AgentState) -> AgentState:
             return self._execute_self_critic_graph_step(state, test_time_scale_round=test_time_scale_round)

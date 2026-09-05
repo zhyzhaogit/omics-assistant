@@ -20,6 +20,7 @@ from biomni.agent.events import (
 )
 from biomni.agent.failure_tracker import FailureTracker, sanitize_failure_message
 from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
+from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
 from biomni.agent.response_parser import A1_REPEATED_PARSING_ERROR_MESSAGE
 
 if TYPE_CHECKING:
@@ -234,6 +235,8 @@ class BiomniRuntimeAdapter:
             else:
                 a1_message = reinforce_explicit_execution_request(message)
             self.a1.require_execution = bool(files)
+            if self.workspace_path:
+                self.a1.session_workspace_path = self.workspace_path
             for step in self._stream_a1_steps(a1_message, history=history):
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:
@@ -828,6 +831,14 @@ class BiomniRuntimeAdapter:
         return workspace
 
     def _map_legacy_output(self, text: str) -> AgentEvent | None:
+        if A1_EXECUTION_NEVER_HAPPENED_MESSAGE in text:
+            return error_event(
+                "a1_execution_skipped",
+                sanitize_error_message(text),
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details={"retryable": True},
+            )
         if A1_REPEATED_PARSING_ERROR_MESSAGE in text:
             return error_event(
                 "a1_parsing_error",
