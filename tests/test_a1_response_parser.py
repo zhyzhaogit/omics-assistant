@@ -5,6 +5,7 @@ def test_response_parser_routes_legacy_and_plan_control_tags():
     assert determine_a1_next_step("<execute>print(1)</execute>") == "execute"
     assert determine_a1_next_step("```python\nprint(1)\n```") == "execute"
     assert determine_a1_next_step("<solution>done</solution>") == "end"
+    assert determine_a1_next_step("<execute>print(1)</execute><solution>done</solution>") == "execute"
     assert (
         determine_a1_next_step(
             '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":[{"title":"QC"}]}}</tool_call>'

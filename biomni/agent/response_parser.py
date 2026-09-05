@@ -34,10 +34,13 @@ A1_REPEATED_PARSING_ERROR_MESSAGE = (
 
 def determine_a1_next_step(message: str) -> A1NextStep | None:
     """Return A1's next graph edge for a normalized model response."""
-    if _SOLUTION_RE.search(message):
-        return "end"
+    # Execute wins over solution: a response carrying both tags is malformed,
+    # and silently dropping the code in favour of the solution claim produced
+    # "results" that were never computed.
     if _EXECUTE_RE.search(message) or _CODE_BLOCK_RE.search(message):
         return "execute"
+    if _SOLUTION_RE.search(message):
+        return "end"
     if is_plan_tool_call(message):
         return "end"
     if _THINK_RE.search(message):

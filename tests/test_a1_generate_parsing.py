@@ -111,6 +111,44 @@ def test_generate_keeps_regenerating_after_repeated_missing_action_tags():
     assert state["next_step"] == "generate"
     assert "Execution terminated" not in state["messages"][-1].content
 
+
+def test_generate_blocks_solution_before_any_execution_when_required():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.require_execution = True
+    agent._execution_rounds = 0
+    agent._execution_mandates = 0
+    agent.llm.invoke.return_value = AIMessage(
+        content="Analysis complete. <solution>DESeq2 found 6 significant genes.</solution>"
+    )
+
+    state = {"messages": []}
+    state = generate(state)
+
+    assert state["next_step"] == "generate"
+    assert "no code has been executed" in state["messages"][-1].content
+
+    # After the mandate budget is spent the model's answer goes through.
+    state = {"messages": []}
+    agent._execution_mandates = 2
+    state = generate(state)
+    assert state["next_step"] == "end"
+
+
+def test_generate_accepts_solution_after_execution_when_required():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent.require_execution = True
+    agent._execution_rounds = 1
+    agent._execution_mandates = 0
+    agent.llm.invoke.return_value = AIMessage(
+        content="<solution>Results from the executed analysis.</solution>"
+    )
+
+    state = {"messages": []}
+    state = generate(state)
+    assert state["next_step"] == "end"
+
 def test_generate_extracts_numeric_solution_from_malformed_tag_feedback_response():
     agent = _make_minimal_agent()
     generate = _extract_generate_function(agent)

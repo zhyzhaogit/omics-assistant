@@ -233,6 +233,7 @@ class BiomniRuntimeAdapter:
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
+            self.a1.require_execution = bool(files)
             for step in self._stream_a1_steps(a1_message, history=history):
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:

@@ -145,6 +145,14 @@ class AgentState(TypedDict):
     next_step: str | None
 
 
+A1_MANDATORY_EXECUTION_FEEDBACK = (
+    "Your reply presented results, but no code has been executed on the attached files in this "
+    "session. Results without execution are not acceptable. Emit <execute> code that reads the "
+    "attached files and performs the analysis; emit <solution> only after real execution output "
+    "is available."
+)
+
+
 class A1:
     def __init__(
         self,
@@ -1351,6 +1359,17 @@ Each library is listed with its description to help you understand its functiona
             state["messages"].append(AIMessage(content=msg.strip()))
 
             next_step = determine_a1_next_step(msg)
+            if (
+                getattr(self, "require_execution", False)
+                and next_step == "end"
+                and "<solution>" in msg
+                and getattr(self, "_execution_rounds", 0) == 0
+                and getattr(self, "_execution_mandates", 0) < 2
+            ):
+                self._execution_mandates = getattr(self, "_execution_mandates", 0) + 1
+                state["messages"].append(HumanMessage(content=A1_MANDATORY_EXECUTION_FEEDBACK))
+                state["next_step"] = "generate"
+                return state
             if next_step:
                 state["next_step"] = next_step
             else:
@@ -1365,6 +1384,7 @@ Each library is listed with its description to help you understand its functiona
             return state
 
         def execute(state: AgentState) -> AgentState:
+            self._execution_rounds = getattr(self, "_execution_rounds", 0) + 1
             return self._execute_graph_step(state)
 
         def execute_self_critic(state: AgentState) -> AgentState:
@@ -1464,6 +1484,8 @@ Each library is listed with its description to help you understand its functiona
         """
         self.critic_count = 0
         self.user_task = prompt
+        self._execution_rounds = 0
+        self._execution_mandates = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1504,6 +1526,8 @@ Each library is listed with its description to help you understand its functiona
         """
         self.critic_count = 0
         self.user_task = prompt
+        self._execution_rounds = 0
+        self._execution_mandates = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1545,6 +1569,8 @@ Each library is listed with its description to help you understand its functiona
 
         self.critic_count = 0
         self.user_task = prompt
+        self._execution_rounds = 0
+        self._execution_mandates = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
