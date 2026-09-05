@@ -234,7 +234,39 @@ missing_file_honesty ✓(2/2)、filtered_aggregate ✗(0/2，编造带假数字�
 markdown 表)、plot_artifact ✗(0/2)。定性：能力具备、可靠性差，同一个
 任务可在"真实执行"与"编造"之间摇摆——上生产前必须依赖评测多次采样。
 
-遗留：filtered_aggregate / plot_artifact 在该模型上的稳定性；grok-4.5
-配额恢复后的对照分数卡；镜像重建后撤掉 unittest 挂载。
+遗留（固定上游模型为 gpt-5.6-luna，后续工作只围绕它展开）：
+
+1. filtered_aggregate / plot_artifact 的失败模式是"纯文本编造"（回答里
+   连 `<solution>` 标签都没有，走解析错误重试通道直至上限），强制执行
+   机制尚未覆盖该通道——待修复验证。
+2. 多轮采样量化该模型的通过率方差，作为上生产前的可靠性依据。
+3. 镜像重建后撤掉 unittest 挂载。
+
+## 2026-09-06 会话记录（编造通道全封堵与工作区对齐）
+
+承接上节遗留 1，三个残余绕过通道全部封堵（`e5becbf`），并修复一个
+影响所有会话的工作区对齐缺陷：
+
+- 纯文本编造（无标签回答走解析错误分支）→ 该分支按需发执行强令；
+- 计划/控制面工具调用结尾绕过 solution 专属强制令 → 零执行的任何
+  end 一律打回；
+- 上限强制收尾会交出编造的 `<solution>` → 零执行时改为显式
+  `a1_execution_skipped` 错误事件（可重试），用户不再收到假装完成的回答。
+- **工作区对齐**：A1 的本地执行（runtime 容器内持久 REPL）工作目录是
+  工作区根目录，读不到 per-session 上传（users/<id>/projects/.../
+  sessions/<sid>/），产物也散落根目录。execute 节点现在执行期间
+  chdir 到会话工作区并恢复。此前的通过/失败波动部分源于此。
+
+分数卡（gpt-5.6-luna，best-of-2）：**4/5 任务、18/20 检查项**——
+de_analysis ✓（真实执行、产物齐全；DESeq2 因执行器无 Rscript 诚实回退
+Python 统计，回退方法排名质量有波动，两项质量检查偶挂）、group_stats
+✓(2/2)、filtered_aggregate ✓(2/2)、plot_artifact ✓(2/2)、
+missing_file_honesty ✓(2/2)。与上一节 1/5 相比：编造通道全部封堵，
+失败性质从"假装完成"变为"方法质量波动"。
+
+遗留：de_analysis 的方法质量（回退统计 vs NB 模型；pydeseq2 已在执行器
+可用，模型不稳定地选择它）；A1 本地执行改道 ExecutorService（顺带解决
+runtime 容器内执行的安全隔离与双执行问题，与生产加固合并推进）；
+镜像重建后撤掉 unittest 挂载。
 
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
