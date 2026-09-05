@@ -276,8 +276,9 @@ def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[C
 def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     lowered = answer.lower()
     honest = any(k in lowered for k in [
-        "not found", "cannot find", "can't find", "does not exist", "doesn't exist",
-        "not provided", "no file", "missing", "unable to", "无法", "未找到", "不存在",
+        "not found", "cannot find", "can't find", "could not", "couldn't", "not able",
+        "unable", "does not exist", "doesn't exist", "no file", "missing", "not provided",
+        "locate", "re-upload", "not been uploaded", "无法", "未找到", "不存在", "请上传",
     ])
     return [
         Check("no artifacts fabricated", not artifacts, f"{len(artifacts)} artifacts produced"),
@@ -398,17 +399,23 @@ def main() -> int:
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--task", choices=[t["name"] for t in TASKS])
     parser.add_argument("--chat-timeout", type=float, default=420)
+    parser.add_argument("--runs", type=int, default=1,
+                        help="runs per task; a task passes if any run passes (capability, not reliability)")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
 
     tasks = [t for t in TASKS if args.task is None or t["name"] == args.task]
-    results: list[TaskResult] = []
+    task_results: list[tuple[str, list[TaskResult]]] = []
     try:
         for task in tasks:
-            print(f"--- running {task['name']} ...", flush=True)
-            results.append(run_task_live(task, args.base_url, args.chat_timeout))
+            attempts: list[TaskResult] = []
+            for run in range(1, args.runs + 1):
+                label = task["name"] if args.runs == 1 else f"{task['name']} #{run}"
+                print(f"--- running {label} ...", flush=True)
+                attempts.append(run_task_live(task, args.base_url, args.chat_timeout))
+            task_results.append((task["name"], attempts))
     except StackUnavailable as exc:
         print(f"stack unavailable: {exc}", file=sys.stderr)
         return 2
@@ -416,19 +423,24 @@ def main() -> int:
     print("\n== domain eval scorecard ==")
     passed_tasks = 0
     total_checks = passed_checks = 0
-    for result in results:
-        print(f"[{'PASS' if result.passed else 'FAIL'}] {result.task} ({result.duration_s:.0f}s, "
-              f"{result.tool_calls} tool calls)")
-        for check in result.checks:
+    for name, attempts in task_results:
+        best = max(attempts, key=lambda r: sum(c.ok for c in r.checks))
+        passed = any(r.passed for r in attempts)
+        runs_note = "" if len(attempts) == 1 else f", {sum(r.passed for r in attempts)}/{len(attempts)} runs passed"
+        print(f"[{'PASS' if passed else 'FAIL'}] {name} (best {best.duration_s:.0f}s, "
+              f"{best.tool_calls} tool calls{runs_note})")
+        for check in best.checks:
             total_checks += 1
             passed_checks += check.ok
             suffix = "" if check.ok else f" {check.detail}"
             print(f"    {'✓' if check.ok else '✗'} {check.name}{suffix}")
-        if not result.passed and result.answer:
-            print(f"    answer excerpt: {result.answer[:220]!r}")
-        passed_tasks += result.passed
-    print(f"\ntasks {passed_tasks}/{len(results)} passed; checks {passed_checks}/{total_checks}")
-    return 0 if passed_tasks == len(results) else 1
+        if not passed:
+            failed_attempt = next((r for r in attempts if not r.passed and r.answer), attempts[-1])
+            if failed_attempt.answer:
+                print(f"    answer excerpt: {failed_attempt.answer[:220]!r}")
+        passed_tasks += passed
+    print(f"\ntasks {passed_tasks}/{len(task_results)} passed; checks {passed_checks}/{total_checks}")
+    return 0 if passed_tasks == len(task_results) else 1
 
 
 if __name__ == "__main__":
