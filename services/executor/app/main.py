@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.metadata
 import os
 import json as json_module
 import queue
@@ -53,6 +54,7 @@ class EnvironmentsResponse(BaseModel):
 
 DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
 TRUNCATION_MARKER = "\n[truncated]\n"
+_r_packages_cache: dict[str, list[str]] = {}
 
 
 def create_app(*, workspace_root: str | None = None, max_output_bytes: int | None = None) -> FastAPI:
@@ -77,6 +79,48 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
             "profiles": [profile.public_dict() for profile in _execution_profiles()],
             "max_output_bytes": output_limit,
         }
+
+    @app.get("/environment")
+    def environment() -> dict[str, object]:
+        """Self-describe the executors' real package inventory.
+
+        The agent's system prompt filters its library catalog against this, so
+        the model never steers toward packages the environment cannot provide.
+        """
+        python_packages = sorted(
+            {distribution.metadata["Name"].lower() for distribution in importlib.metadata.distributions()
+             if distribution.metadata.get("Name")}
+        )
+        r_packages = _r_packages_probe()
+        return {"python": python_packages, "r": r_packages, "r_available": r_packages is not None}
+
+    def _r_packages_probe() -> list[str] | None:
+        """List R packages via the r-base runner, cached process-wide."""
+        cached = _r_packages_cache.get("value")
+        if cached is not None:
+            return cached
+        runner_url = next(
+            (profile.runner_url for profile in _execution_profiles() if profile.runner_url), None
+        )
+        if not runner_url:
+            return None
+        probe_workspace = root / "environment-probe"
+        probe_workspace.mkdir(parents=True, exist_ok=True)
+        probe_request = ExecuteRequest(
+            language="r",
+            code="cat(paste(sort(rownames(installed.packages())), collapse='\\n'))",
+            workspace_path=str(probe_workspace),
+            timeout_seconds=300,
+        )
+        try:
+            result = _forward_execute(runner_url, probe_request, "r-base")
+        except Exception:  # noqa: BLE001 - a failed probe just means "unknown R inventory"
+            return None
+        if result.exit_code != 0:
+            return None
+        packages = sorted({line.strip().lower() for line in result.stdout.splitlines() if line.strip()})
+        _r_packages_cache["value"] = packages
+        return packages
 
     @app.post("/execute", response_model=ExecuteResponse)
     def execute(request: ExecuteRequest) -> ExecuteResponse:

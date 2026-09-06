@@ -74,17 +74,25 @@ class A1RuntimeConfig:
         }
 
 
-def create_a1_factory(test_factory: Callable[[], Any] | None = None) -> Callable[[], Any]:
+def create_a1_factory(
+    test_factory: Callable[[], Any] | None = None,
+    available_libraries: frozenset[str] | None = None,
+) -> Callable[[], Any]:
     """Create an A1 factory from environment variables.
 
     `OPENAI_API_KEY` style names are intentionally not used here. The runtime
     keeps Biomni's existing `BIOMNI_*` configuration contract, including custom
-    OpenAI-compatible endpoints.
+    OpenAI-compatible endpoints. ``available_libraries`` is the executor's
+    reported package inventory (lower-cased); when provided, A1 filters its
+    library catalog to packages the environment actually has.
     """
     if test_factory is not None:
         return test_factory
 
     def factory() -> A1:
-        return A1(**A1RuntimeConfig.from_env().to_a1_kwargs())
+        kwargs = A1RuntimeConfig.from_env().to_a1_kwargs()
+        if available_libraries is not None:
+            kwargs["available_libraries"] = available_libraries
+        return A1(**kwargs)
 
     return factory

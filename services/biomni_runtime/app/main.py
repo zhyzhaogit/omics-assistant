@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
+import threading
+import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +45,36 @@ class RuntimeSession:
 
 AdapterFactory = Callable[..., Any]
 
+_available_libraries: dict[str, frozenset[str] | None] = {}
+_environment_thread_started = False
+
+
+def _fetch_available_libraries() -> frozenset[str] | None:
+    """Fetch the executor's real package inventory once (background thread).
+
+    The agent's library catalog is filtered against this inventory, so the
+    model is never steered toward packages the environment cannot provide.
+    A failed probe returns None and leaves the catalog untouched.
+    """
+    executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+    if not executor_url:
+        return None
+    try:
+        with urllib_request.urlopen(f"{executor_url}/environment", timeout=330) as response:
+            report = json.loads(response.read().decode("utf-8"))
+        names = {str(name).lower() for group in ("python", "r") for name in (report.get(group) or [])}
+        return frozenset(names)
+    except Exception:  # noqa: BLE001 - unknown inventory must not break the runtime
+        return None
+
+
+def _start_environment_inventory_thread() -> None:
+    global _environment_thread_started
+    if _environment_thread_started:
+        return
+    _environment_thread_started = True
+    threading.Thread(target=lambda: _available_libraries.setdefault("value", _fetch_available_libraries()), daemon=True).start()
+
 
 def _default_adapter_factory(
     *,
@@ -52,8 +85,13 @@ def _default_adapter_factory(
     executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
     executor_timeout = int(os.environ.get("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "60"))
     adapter_workspace_path = _resolve_runtime_workspace_path(workspace_path)
+    _start_environment_inventory_thread()
+    # Only pass the inventory when it was actually reported; a zero-argument
+    # factory (tests monkeypatch this seam) keeps working otherwise.
+    available = _available_libraries.get("value")
+    a1_factory = create_a1_factory(available_libraries=available) if available is not None else create_a1_factory()
     return BiomniRuntimeAdapter(
-        a1_factory=create_a1_factory(),
+        a1_factory=a1_factory,
         session_id=session_id,
         run_id=run_id,
         workspace_path=adapter_workspace_path,

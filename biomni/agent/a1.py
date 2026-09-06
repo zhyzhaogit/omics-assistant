@@ -158,6 +158,22 @@ A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
 )
 
 
+def filter_library_catalog(catalog: dict[str, str], available_libraries: set[str] | None) -> dict[str, str]:
+    """Drop catalog entries the execution environment cannot provide.
+
+    ``available_libraries`` is the executor's reported inventory (lower-cased
+    names). ``None`` means the inventory is unknown and the catalog passes
+    through untouched.
+    """
+    if available_libraries is None:
+        return catalog
+    return {
+        name: description
+        for name, description in catalog.items()
+        if name.lower() in available_libraries
+    }
+
+
 class A1:
     def __init__(
         self,
@@ -170,6 +186,7 @@ class A1:
         api_key: str | None = None,
         commercial_mode: bool | None = None,
         expected_data_lake_files: list | None = None,
+        available_libraries: set[str] | None = None,
     ):
         """Initialize the biomni agent.
 
@@ -182,6 +199,10 @@ class A1:
             base_url: Base URL for custom model serving (e.g., "http://localhost:8000/v1")
             api_key: API key for the custom LLM
             commercial_mode: If True, excludes datasets that require commercial licenses or are non-commercial only
+            available_libraries: Lower-cased package names the execution environment actually
+                provides (reported by the executor service). When set, the library catalog is
+                filtered to this inventory so the model is never steered toward unavailable
+                packages.
 
         """
         # Use default_config values for unspecified parameters
@@ -216,6 +237,17 @@ class A1:
         self.data_lake_dict = data_lake_dict
         self.library_content_dict = library_content_dict
         self.commercial_mode = commercial_mode
+        self.available_libraries = available_libraries
+        if available_libraries is not None:
+            # The executor reported its real package inventory; drop catalog
+            # entries the environment cannot provide (e.g. R packages missing
+            # from the r-base image) so the model is never steered toward them.
+            before = len(self.library_content_dict)
+            self.library_content_dict = filter_library_catalog(self.library_content_dict, available_libraries)
+            print(
+                f"🧭 Library catalog filtered by executor inventory: "
+                f"{before} -> {len(self.library_content_dict)} entries"
+            )
 
         # Display configuration in a nice, readable format
         print("\n" + "=" * 50)

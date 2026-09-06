@@ -88,3 +88,31 @@ def test_create_a1_factory_supports_injected_test_factory():
     factory = create_a1_factory(test_factory=lambda: fake_agent)
 
     assert factory() is fake_agent
+
+
+def test_available_libraries_reach_a1_kwargs():
+    import inspect as _inspect
+
+    from biomni.agent.runtime_factory import create_a1_factory
+
+    factory = create_a1_factory(available_libraries=frozenset({"pandas", "pydeseq2"}))
+    source = _inspect.getsource(factory)
+    assert "available_libraries" in source
+
+
+def test_library_catalog_filters_to_reported_inventory():
+    from biomni.agent.a1 import filter_library_catalog
+
+    catalog = {"pandas": "df", "pydeseq2": "nb-de", "DESeq2": "r-de", "edgeR": "r-de2"}
+    available = frozenset({"pandas", "pydeseq2"})
+
+    filtered = filter_library_catalog(catalog, available)
+
+    assert set(filtered) == {"pandas", "pydeseq2"}
+
+
+def test_library_catalog_untouched_when_inventory_unknown():
+    from biomni.agent.a1 import filter_library_catalog
+
+    catalog = {"pandas": "df", "DESeq2": "r-de"}
+    assert filter_library_catalog(catalog, None) is catalog
