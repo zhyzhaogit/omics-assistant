@@ -176,6 +176,13 @@ services:
         source: ../services
         target: /opt/biomni-next/services
         read_only: true
+      # Serve the freshly built frontend (npm run build in
+      # services/fusion_web) instead of the image's stale dist; the image
+      # rebuild will fold this back in.
+      - type: bind
+        source: ../services/fusion_web/dist
+        target: /opt/biomni-src/services/fusion_web/dist
+        read_only: true
       - type: bind
         source: ../.runtime/workspace
         target: /app/workspace

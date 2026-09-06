@@ -834,7 +834,10 @@ def _react_index_response(fusion_web_dist: Path | None) -> Response:
     index = fusion_web_dist / "index.html"
     if not index.is_file():
         raise HTTPException(status_code=404, detail="React app build not found")
-    return FileResponse(index, media_type="text/html")
+    # The app shell must never be cached: a cached index.html keeps loading the
+    # old hashed bundle after a deploy, silently reverting the product for the
+    # user. Hashed assets under /assets keep their immutable caching.
+    return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 def _load_executor_environments(factory: ExecutorEnvironmentsFactory | None = None) -> dict[str, Any] | None:
