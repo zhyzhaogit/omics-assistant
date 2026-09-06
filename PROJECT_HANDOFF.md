@@ -269,4 +269,36 @@ missing_file_honesty ✓(2/2)。与上一节 1/5 相比：编造通道全部封�
 runtime 容器内执行的安全隔离与双执行问题，与生产加固合并推进）；
 镜像重建后撤掉 unittest 挂载。
 
+## 2026-09-06 会话记录（执行架构改道：A1 委托 ExecutorService）
+
+整体判断后的架构收敛：A1 此前在 runtime 容器内**本地执行**模型代码
+（持久 REPL）——runtime 进程环境里有模型 API 密钥（模型代码可
+`os.environ` 直接读出），且适配器会把同一 `<execute>` 块再向
+ExecutorService 执行一遍（双重执行、工作目录不一致、产物散落根目录，
+本节与上一节的大量波动均源于此）。本次改道（`dcbbc4a` + `207aba6`）：
+
+- ExecutorService 新增会话级持久执行：`/execute[|/stream]` 接受
+  `session_key`，python 代码在执行器进程内按会话命名空间执行
+  （LRU 上限 32、会话锁、超时看护、MPL Agg），与旧本地 REPL 语义一致但
+  进程内无任何凭据。r/bash 仍为无状态子进程，r 经 r-base runner 转发。
+- A1 execute 节点改为委托执行：python/r/bash 三个 runner 经
+  `ExecutorClient.stream_execute(session_key=会话, workspace_path=会话
+  工作区)` 执行，执行器事件经 `_pending_executor_events` 由适配器转发，
+  适配器在委托模式下不再二次执行。测试假件经能力探测
+  （`_delegating_runner`）保留旧路径。
+- 回退：executor_client 缺失（测试/极端部署）时自动回到本地执行。
+
+验证：门禁 `609 passed, 2 skipped, 1 deselected`；live 评测
+（gpt-5.6-luna，best-of-2）**4/5 任务、19/20 检查项**，与双执行基线持平
+——de_analysis ✓（真实执行、产物齐全；本轮模型未选 pydeseq2，回退统计
+13 个假阳性挂掉假阳性检查，属方法质量问题）、group_stats ✓(2/2)、
+filtered_aggregate ✓(2/2)、plot_artifact ✓(2/2)、missing_file_honesty
+✓(2/2)。runtime 容器不再执行模型代码。
+
+遗留：de_analysis 方法质量（引导模型稳定使用 pydeseq2，可用技能注入或
+提示强化）；eval 的 tool_call 计数在委托路径下失真（显示 0，实际有执行，
+可改从 execution_started 计数）；镜像重建后撤掉 unittest 挂载；
+ExecutorService 的进程内执行仍共享 chdir（沙箱化/子进程 REPL 为生产
+加固项）。
+
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
