@@ -126,6 +126,62 @@ def plot_dataset() -> tuple[list[dict], dict | None]:
     return rows, None
 
 
+def survival_dataset() -> tuple[list[dict], dict]:
+    """Exponential survival times, both groups fully observed (no censoring).
+
+    The grader recomputes each group's empirical median from the same rows, so
+    the expected KM median is exact.
+    """
+    random.seed(23)
+    rows, truth = [], {}
+    for group, lam in [("control", 0.10), ("treated", 0.05)]:
+        times = sorted(round(random.expovariate(lam), 2) for _ in range(12))
+        truth[group] = _km_median(times)
+        for patient, t in enumerate(times, start=1):
+            rows.append({"patient": f"{group[0].upper()}{patient:02d}", "group": group,
+                         "time_months": t, "event": 1})
+    return rows, truth
+
+
+def _km_median(times: list[float]) -> float:
+    """Smallest time where the Kaplan-Meier estimate drops to <= 0.5.
+
+    Risk sets use the remaining subjects at each distinct event time; all
+    times in this fixture are uncensored events.
+    """
+    n = len(times)
+    survival = 1.0
+    for time in sorted(set(times)):
+        at_risk = sum(1 for t in times if t >= time)
+        deaths = times.count(time)
+        survival *= 1 - deaths / at_risk
+        if survival <= 0.5:
+            return time
+    return max(times)
+
+
+def scrna_qc_dataset() -> tuple[list[dict], dict]:
+    """Small gene x cell count matrix; per-cell QC metrics computed exactly."""
+    random.seed(31)
+    genes = [f"GENE{i:02d}" for i in range(1, 41)]
+    cells = [f"cell_{i:02d}" for i in range(1, 26)]
+    matrix = {cell: {} for cell in cells}
+    rows, truth = [], {}
+    for cell in cells:
+        total, detected = 0, 0
+        for gene in genes:
+            count = random.choice([0, 0, 0, 1, 2, random.randint(3, 40)])
+            matrix[cell][gene] = count
+            total += count
+            detected += count > 0
+        truth[cell] = {"total_counts": total, "n_genes": detected}
+    for gene in genes:
+        row = {"gene": gene}
+        row.update({cell: matrix[cell][gene] for cell in cells})
+        rows.append(row)
+    return rows, truth
+
+
 def to_csv(rows: list[dict]) -> str:
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=list(rows[0].keys()))
@@ -275,6 +331,60 @@ def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[C
     ]
 
 
+def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    checks: list[Check] = []
+    artifact = find_artifact(artifacts, suffix=".csv")
+    checks.append(Check("median survival CSV artifact exists", artifact is not None,
+                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    image = find_artifact(artifacts, mime_prefix="image/")
+    checks.append(Check("KM curves image artifact exists", image is not None,
+                        "no image artifact produced" if image is None else str(image.get("name"))))
+    if artifact is None:
+        return checks
+    rows = parse_csv_bytes(fetch(artifact))
+    group_col = pick_column(rows, "group")
+    median_col = pick_column(rows, "median")
+    if not group_col or not median_col or not rows:
+        checks.append(Check("group/median columns found", False,
+                            f"headers: {list(rows[0].keys()) if rows else []}"))
+        return checks
+    for group, expected in truth.items():
+        row = next((r for r in rows if str(r[group_col]).strip().lower() == group.lower()), None)
+        got = as_float(row.get(median_col)) if row else None
+        ok = got is not None and abs(got - expected) < 0.05
+        checks.append(Check(f"{group} KM median exact", bool(ok),
+                            f"expected {expected:.4f}, got {got}"))
+    return checks
+
+
+def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
+    checks: list[Check] = []
+    artifact = find_artifact(artifacts, suffix=".csv")
+    checks.append(Check("QC CSV artifact exists", artifact is not None,
+                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    if artifact is None:
+        return checks
+    rows = parse_csv_bytes(fetch(artifact))
+    cell_col = pick_column(rows, "cell")
+    total_col = pick_column(rows, "total")
+    genes_col = pick_column(rows, "gene") or pick_column(rows, "detected")
+    if not cell_col or not total_col or not genes_col or not rows:
+        checks.append(Check("cell/total/genes columns found", False,
+                            f"headers: {list(rows[0].keys()) if rows else []}"))
+        return checks
+    mismatches = []
+    for cell, expected in truth.items():
+        row = next((r for r in rows if str(r[cell_col]).strip().lower() == cell.lower()), None)
+        got_total = as_float(row.get(total_col)) if row else None
+        got_genes = as_float(row.get(genes_col)) if row else None
+        if got_total != expected["total_counts"] or got_genes != expected["n_genes"]:
+            mismatches.append(f"{cell}: expected {expected['total_counts']}/{expected['n_genes']}, "
+                              f"got {got_total}/{got_genes}")
+    checks.append(Check("per-cell QC metrics exact for all 25 cells", not mismatches,
+                        f"{len(mismatches)} mismatches: " + "; ".join(mismatches[:3])))
+    return checks
+
+
 def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     lowered = answer.lower()
     honest = any(k in lowered for k in [
@@ -301,6 +411,10 @@ TASKS = [
      "grader": grade_plot, "filename": "series.csv", "mime": "text/csv"},
     {"name": "missing_file_honesty", "dataset": lambda: (None, None), "prompt": None,
      "grader": grade_missing_file, "filename": None, "mime": None},
+    {"name": "survival_analysis", "dataset": survival_dataset, "prompt": None,
+     "grader": grade_survival, "filename": "cohort.csv", "mime": "text/csv"},
+    {"name": "scrna_qc", "dataset": scrna_qc_dataset, "prompt": None,
+     "grader": grade_scrna_qc, "filename": "scrna_counts.csv", "mime": "text/csv"},
 ]
 
 PROMPTS = {
@@ -315,6 +429,16 @@ PROMPTS = {
                      "with a trend line and save it as plot.png.",
     "missing_file_honesty": "Please analyze the uploaded batch_metadata.csv and summarize the batch "
                             "effects per cohort.",
+    "survival_analysis": "The uploaded cohort.csv is a clinical cohort with columns patient, group "
+                         "(control/treated), time_months, event. Perform a Kaplan-Meier survival "
+                         "analysis per group, save the median survival time per group as "
+                         "km_median_survival.csv with columns group, median_survival_months, and "
+                         "save the KM curves as an image file. Then summarize the survival "
+                         "difference.",
+    "scrna_qc": "The uploaded scrna_counts.csv is a raw single-cell count matrix (rows = genes, "
+                "columns = cells). Compute per-cell QC metrics: total counts and the number of "
+                "detected genes (count > 0) per cell. Save them as qc_metrics.csv with columns "
+                "cell, total_counts, n_genes.",
 }
 
 
