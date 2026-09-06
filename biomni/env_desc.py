@@ -123,6 +123,7 @@ library_content_dict = {
     "matplotlib": "[Python Package] A comprehensive library for creating static, animated, and interactive visualizations in Python.",
     "seaborn": "[Python Package] A statistical data visualization library based on matplotlib with a high-level interface for drawing attractive statistical graphics.",
     "statsmodels": "[Python Package] A Python module for statistical modeling and econometrics, including descriptive statistics and estimation of statistical models.",
+    "pydeseq2": "[Python Package] The Python implementation of the DESeq2 method: negative-binomial differential expression analysis on raw RNA-seq counts with size-factor normalization and Wald tests. Use it for treated-vs-control count matrices instead of hand-rolled t-tests.",
     "pymc3": "[Python Package] A Python package for Bayesian statistical modeling and probabilistic machine learning.",
     # "pystan": "[Python Package] A Python interface to Stan, a platform for statistical modeling and high-performance statistical computation.",
     "umap-learn": "[Python Package] Uniform Manifold Approximation and Projection, a dimension reduction technique.",

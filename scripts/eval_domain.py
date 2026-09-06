@@ -56,6 +56,8 @@ class TaskResult:
     checks: list[Check] = field(default_factory=list)
     tool_calls: int = 0
     answer: str = ""
+    session_id: str = ""
+    artifacts: list[str] = field(default_factory=list)
 
 
 # --- synthetic datasets with independently computable ground truth ---------
@@ -343,7 +345,9 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     prompt = PROMPTS[task["name"]]
     events = client.stream_sse(f"/chat/sessions/{session_id}/messages",
                                {"message": prompt, "files": files}, csrf=client.csrf_token())
-    tool_calls = sum(1 for e in events if e.get("type") == "tool_call_started")
+    # Delegated runs surface execution_started per executed block; the legacy
+    # tool_call_started mapping is emitted alongside and would double-count.
+    tool_calls = sum(1 for e in events if e.get("type") == "execution_started")
     artifacts = client.request("GET", f"/chat/sessions/{session_id}/artifacts").json().get("artifacts", [])
 
     def fetch(artifact: dict) -> bytes:
@@ -351,7 +355,9 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
     checks = task["grader"](artifacts, fetch, answer, truth)
-    return TaskResult(task["name"], all(c.ok for c in checks), time.time() - started, checks, tool_calls, answer)
+    return TaskResult(task["name"], all(c.ok for c in checks), time.time() - started, checks, tool_calls, answer,
+                      session_id=session_id,
+                      artifacts=[f"{a.get('name')} ({a.get('mime_type')}, {a.get('size_bytes')}B)" for a in artifacts])
 
 
 # --- selftest: grade fixtures without any model -----------------------------
@@ -435,6 +441,8 @@ def main() -> int:
             suffix = "" if check.ok else f" {check.detail}"
             print(f"    {'✓' if check.ok else '✗'} {check.name}{suffix}")
         if not passed:
+            for attempt in attempts:
+                print(f"    session {attempt.session_id}: artifacts {attempt.artifacts or '(none)'}")
             failed_attempt = next((r for r in attempts if not r.passed and r.answer), attempts[-1])
             if failed_attempt.answer:
                 print(f"    answer excerpt: {failed_attempt.answer[:220]!r}")
