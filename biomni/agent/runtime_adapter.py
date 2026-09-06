@@ -221,6 +221,7 @@ class BiomniRuntimeAdapter:
                 metadata={"phase": "model_thinking"},
             )
             yield from self._emit_retrieval_events(message)
+            workspace_inventory = self._session_workspace_inventory()
             if files:
                 attached = "\n".join(f"- {name}" for name in files)
                 a1_message = (
@@ -231,6 +232,15 @@ class BiomniRuntimeAdapter:
                     "files. Do NOT emit <solution> until code has actually run on these "
                     "files, and never invent data, file paths, or statistics. Attached "
                     f"files:\n{attached}\n\n{message}"
+                )
+            elif workspace_inventory:
+                listing = "\n".join(f"- {name}" for name in workspace_inventory)
+                a1_message = (
+                    "Execution context: the session workspace contains these files (paths "
+                    "relative to the executor workspace root). If the task mentions or needs "
+                    "any of them, read them with executed code via <execute> before drawing "
+                    "conclusions; their contents are not otherwise visible to you and must "
+                    f"never be invented:\n{listing}\n\n{message}"
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
@@ -866,6 +876,29 @@ class BiomniRuntimeAdapter:
         if not workspace.is_dir():
             return None
         return workspace
+
+    def _session_workspace_inventory(self, *, max_depth: int = 2, max_entries: int = 30) -> list[str]:
+        """Relative paths of files currently in the session workspace.
+
+        This is what the model needs to reference user data that was uploaded
+        in earlier turns without being attached to the current message. Depth
+        and count are capped so a cluttered workspace cannot flood the prompt.
+        """
+        workspace = self._resolved_workspace()
+        if workspace is None:
+            return []
+        names: list[str] = []
+        try:
+            for path in sorted(workspace.rglob("*")):
+                relative = path.relative_to(workspace)
+                if len(relative.parts) > max_depth or not path.is_file():
+                    continue
+                names.append(relative.as_posix())
+                if len(names) >= max_entries:
+                    break
+        except OSError:
+            return []
+        return names
 
     def _map_legacy_output(self, text: str) -> AgentEvent | None:
         if A1_EXECUTION_NEVER_HAPPENED_MESSAGE in text:

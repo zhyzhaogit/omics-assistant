@@ -137,3 +137,40 @@ def test_delegated_executions_surface_without_reexecution():
     assert "execution_stdout" in types
     assert "execution_completed" in types
     assert a1._pending_executor_events is None
+
+
+def test_workspace_inventory_injected_when_no_files_attached(tmp_path):
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "series.csv").write_text("x,y\n1,2\n")
+    (tmp_path / "notes.txt").write_text("hi")
+
+    class FakeA1RecordsPrompt:
+        def __init__(self):
+            self.prompts = []
+
+        def go_stream(self, prompt):
+            self.prompts.append(prompt)
+            yield {"output": "<solution>ok</solution>"}
+
+    fake = FakeA1RecordsPrompt()
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=lambda: fake,
+        session_id="sess-1",
+        workspace_path=str(tmp_path),
+    )
+
+    list(adapter.stream_message("analyze the series data"))
+
+    assert "inputs/series.csv" in fake.prompts[0]
+    assert "notes.txt" in fake.prompts[0]
+    assert "analyze the series data" in fake.prompts[0]
+
+
+def test_workspace_inventory_absent_without_workspace():
+    class FakeA1RecordsPrompt:
+        def go_stream(self, prompt):
+            yield {"output": "<solution>ok</solution>"}
+
+    adapter = BiomniRuntimeAdapter(a1_factory=FakeA1RecordsPrompt, session_id="sess-1")
+    events = list(adapter.stream_message("hello"))
+    assert events[-2].type == "final_answer"
