@@ -301,4 +301,21 @@ filtered_aggregate ✓(2/2)、plot_artifact ✓(2/2)、missing_file_honesty
 ExecutorService 的进程内执行仍共享 chdir（沙箱化/子进程 REPL 为生产
 加固项）。
 
+## 2026-09-06 会话记录（领域评测首次全绿）
+
+承接上节遗留：库目录（`env_desc.library_content_dict`）此前列有 DESeq2/
+edgeR（R 侧，python 执行器不可用）却没有已安装的 pydeseq2，导致 DE 任务
+在"失败的 R 探测"与"手搓 t 检验"之间摇摆（`43b0d9d` 修正 + eval 的执行
+计数改按 `execution_started`，委托路径下一块代码计一次）。
+
+分数卡（gpt-5.6-luna，best-of-2）：**5/5 任务、20/20 检查项，且每项
+2/2 轮全过**——de_analysis 7/7（PyDESeq2 负二项模型、6 个种植上调基因
+全部进 top-8、方向正确、零假阳性、结果表 + 图像产物齐全）、group_stats、
+filtered_aggregate、plot_artifact、missing_file_honesty 均 2/2。失败
+性质已从"编造"收敛为"无"：所有任务都是真实执行、可验证的正确结果。
+
+遗留：多任务多轮的可靠性长时间观测（当前方差仅来自单日样本）；镜像
+重建后撤掉 unittest 挂载；ExecutorService 进程内执行的沙箱化（子进程
+REPL，生产加固项）；skills 包商用许可确认（用户侧）。
+
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
