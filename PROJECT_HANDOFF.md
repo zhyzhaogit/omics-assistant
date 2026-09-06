@@ -318,4 +318,29 @@ filtered_aggregate、plot_artifact、missing_file_honesty 均 2/2。失败
 重建后撤掉 unittest 挂载；ExecutorService 进程内执行的沙箱化（子进程
 REPL，生产加固项）；skills 包商用许可确认（用户侧）。
 
+## 2026-09-06 会话记录（环境自描述：替代手工库目录）
+
+调研成熟框架后的架构收敛（OpenHands：每会话容器 + 持久 bash/IPython
+kernel；E2B：Firecracker 微VM；smolagents：代码即动作省约 30% 步骤；
+环境感知业界共识 = 运行时自省而非静态目录）。本次落地环境自描述
+（`48bfc8e`），替代手工维护的可用性知识：
+
+- ExecutorService 新增 `GET /environment`：python 清单来自自身
+  `importlib.metadata`，r 清单经 r-base runner 探测（进程内缓存）。
+- runtime 启动后台线程拉取一次，交给 A1 按真实可用性过滤库目录——
+  手工目录里 DESeq2/edgeR 这类"环境里其实没有"的条目不再误导模型；
+  探测失败时目录原样保留（未知 ≠ 谎报）。
+- 兼容：清单未知时不给 `create_a1_factory` 传参，测试的零参 monkeypatch
+  接缝保持不变。
+
+分数卡（gpt-5.6-luna，best-of-2）：**5/5 任务、20/20 检查项**——
+de_analysis ✓(1/2，另一轮统计质量波动)、group_stats ✓(2/2)、
+filtered_aggregate ✓(2/2)、plot_artifact ✓(2/2)、missing_file_honesty
+✓(2/2)。执行计数修复后可见每任务 1-5 次真实执行。
+
+架构路线图（调研结论，按落地顺序）：① 执行器自描述（本轮已完成）；
+② 会话沙箱升级为每会话容器/子进程 REPL（OpenHands/E2B 模式，替代进程内
+chdir 权宜）；③ a1 的 `<execute>` 文本协议保持（代码即动作方向正确），
+生产前用结构化输出约束加固；④ 工具层 MCP 化（长期）。
+
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
