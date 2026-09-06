@@ -1192,10 +1192,57 @@ Each library is listed with its description to help you understand its functiona
 
         return formatted_prompt
 
+    def _delegating_runner(self, language: str, profile_id: str):
+        """Build a runner that executes via the executor service instead of
+        the runtime process. Model-generated code must not run where
+        credentials live, and the executor scopes the workspace per session.
+        Executor events are stashed for the adapter, which surfaces them as
+        execution events instead of re-running the code."""
+
+        def runner(code: str) -> str:
+            stdout_parts: list[str] = []
+            stderr_parts: list[str] = []
+            exit_code = 0
+            events: list[dict[str, Any]] = []
+            for raw in self.executor_client.stream_execute(
+                language=language,
+                profile_id=profile_id,
+                code=code,
+                workspace_path=getattr(self, "session_workspace_path", "") or "",
+                timeout_seconds=self.timeout_seconds,
+                session_key=getattr(self, "session_key", None),
+            ):
+                payload = raw if isinstance(raw, dict) else {"type": raw.type, "content": raw.content, "metadata": raw.metadata}
+                events.append(payload)
+                event_type = payload.get("type")
+                content = payload.get("content") or ""
+                if event_type == "execution_stdout":
+                    stdout_parts.append(content)
+                elif event_type == "execution_stderr":
+                    stderr_parts.append(content)
+                elif event_type == "execution_completed":
+                    metadata = payload.get("metadata") or {}
+                    exit_code = int(metadata.get("exit_code") or 0)
+            self._pending_executor_events = events
+            output = "".join(stdout_parts)
+            if exit_code != 0:
+                errors = "".join(stderr_parts).strip()
+                output = (output + "\n" + errors).strip() or f"Execution failed with exit code {exit_code}."
+            return output
+
+        return runner
+
     def _execute_graph_step(self, state: AgentState) -> AgentState:
         last_message = state["messages"][-1].content
         execution_block = extract_a1_execution_block(last_message)
         if execution_block:
+            executor_client = getattr(self, "executor_client", None)
+            delegating = (
+                getattr(self, "delegate_execution", False)
+                and executor_client is not None
+                and bool(getattr(self, "session_workspace_path", None))
+            )
+
             def before_python_execution() -> None:
                 # Clear any previous plots before execution
                 self._clear_execution_plots()
@@ -1207,9 +1254,9 @@ Each library is listed with its description to help you understand its functiona
                 execution_block,
                 timeout_seconds=self.timeout_seconds,
                 run_with_timeout_fn=run_with_timeout,
-                python_runner=run_python_repl,
-                r_runner=run_r_code,
-                bash_runner=run_bash_script,
+                python_runner=self._delegating_runner("python", "python-general") if delegating else run_python_repl,
+                r_runner=self._delegating_runner("r", "r-base") if delegating else run_r_code,
+                bash_runner=self._delegating_runner("bash", "bash-general") if delegating else run_bash_script,
                 before_python=before_python_execution,
             )
 

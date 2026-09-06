@@ -79,6 +79,7 @@ class ExecutorClient:
         code: str,
         workspace_path: str,
         timeout_seconds: int,
+        session_key: str | None = None,
     ):
         payload = {
             "language": language,
@@ -88,6 +89,8 @@ class ExecutorClient:
         }
         if profile_id:
             payload["profile_id"] = profile_id
+        if session_key:
+            payload["session_key"] = session_key
         for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
             if isinstance(event, ExecutionStreamEvent):
                 yield event

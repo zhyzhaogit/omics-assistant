@@ -237,7 +237,36 @@ class BiomniRuntimeAdapter:
             self.a1.require_execution = bool(files)
             if self.workspace_path:
                 self.a1.session_workspace_path = self.workspace_path
+            if self.executor_client is not None and hasattr(self.a1, "_delegating_runner"):
+                # Only the real A1 knows how to delegate; test doubles keep
+                # the adapter-side execution path.
+                self.a1.executor_client = self.executor_client
+                self.a1.session_key = self.session_id
+                self.a1.delegate_execution = True
             for step in self._stream_a1_steps(a1_message, history=history):
+                pending = getattr(self.a1, "_pending_executor_events", None)
+                if pending:
+                    # The execute node delegated this round to the executor
+                    # service; surface its events instead of re-running code.
+                    self.a1._pending_executor_events = None
+                    for payload in pending:
+                        mapped = self._map_structured_step(payload)
+                        if mapped is None:
+                            continue
+                        if mapped.type in {
+                            "tool_call_started",
+                            "tool_result",
+                            "execution_started",
+                            "execution_stdout",
+                            "execution_stderr",
+                            "execution_completed",
+                        }:
+                            tool_event_seen = True
+                        if mapped.type in {"error", "failure_converged"}:
+                            ok = False
+                        if mapped.type == "execution_completed" and mapped.metadata.get("ok") is False:
+                            ok = False
+                        yield mapped
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:
                     if structured_event.type in {
@@ -270,7 +299,11 @@ class BiomniRuntimeAdapter:
                             metadata={"phase": "no_tool_needed"},
                         )
                     yield structured_event
-                    if structured_event.type == "tool_call_started" and self.executor_client is not None:
+                    if (
+                        structured_event.type == "tool_call_started"
+                        and self.executor_client is not None
+                        and not getattr(self.a1, "delegate_execution", False)
+                    ):
                         for executor_event in self._emit_executor_events(
                             structured_event.content or "",
                             tool_metadata=structured_event.metadata,
@@ -304,7 +337,11 @@ class BiomniRuntimeAdapter:
                             metadata={"phase": "no_tool_needed"},
                         )
                     yield event
-                    if event.type == "tool_call_started" and self.executor_client is not None:
+                    if (
+                        event.type == "tool_call_started"
+                        and self.executor_client is not None
+                        and not getattr(self.a1, "delegate_execution", False)
+                    ):
                         for executor_event in self._emit_executor_events(event.content or ""):
                             if executor_event.type == "execution_completed" and executor_event.metadata.get("ok") is False:
                                 ok = False

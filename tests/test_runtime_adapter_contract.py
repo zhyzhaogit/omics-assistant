@@ -94,3 +94,46 @@ def test_is_internal_retry_text_detects_known_retry_markers(text):
 
 def test_is_internal_retry_text_allows_normal_answer():
     assert not is_internal_retry_text("BRCA1 helps repair DNA damage.")
+
+
+def test_delegated_executions_surface_without_reexecution():
+    class FakeA1Delegates:
+        def __init__(self):
+            self.calls = []
+
+        def _delegating_runner(self, language, profile_id):
+            return lambda code: ""
+
+        def go_stream(self, prompt):
+            yield {"output": "<execute>print(1)</execute>"}
+            self._pending_executor_events = [
+                {"type": "execution_started", "content": "print(1)", "metadata": {"language": "python"}},
+                {"type": "execution_stdout", "content": "1\n", "metadata": {"stream": "stdout"}},
+                {"type": "execution_completed", "metadata": {"exit_code": 0, "ok": True}},
+            ]
+            yield {"output": "<observation>1\n</observation>"}
+
+    class FakeExecutorClient:
+        def __init__(self):
+            self.stream_calls = 0
+
+        def stream_execute(self, **kwargs):
+            self.stream_calls += 1
+            yield {"type": "execution_completed", "metadata": {"exit_code": 0, "ok": True}}
+
+    a1 = FakeA1Delegates()
+    executor = FakeExecutorClient()
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=lambda: a1,
+        session_id="sess-1",
+        executor_client=executor,
+    )
+
+    events = list(adapter.stream_message("run", files=["input.csv"]))
+
+    assert executor.stream_calls == 0, "delegated rounds must not re-execute"
+    types = [event.type for event in events]
+    assert "execution_started" in types
+    assert "execution_stdout" in types
+    assert "execution_completed" in types
+    assert a1._pending_executor_events is None
