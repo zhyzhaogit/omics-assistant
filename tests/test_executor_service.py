@@ -348,3 +348,41 @@ def test_executor_service_routes_r_base_profile_to_configured_runner(monkeypatch
     assert calls[0][0] == "http://executor-r-base:8011/execute"
     assert '"profile_id": "r-base"' in calls[0][1]
     assert calls[0][2] == 10
+
+
+def test_session_execution_persists_state_per_session(tmp_path):
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    payload = {"language": "python", "code": "x = 21 * 2", "workspace_path": str(workspace),
+               "timeout_seconds": 10, "session_key": "sess-1"}
+    first = client.post("/execute", json=payload)
+    assert first.status_code == 200
+    assert first.json()["exit_code"] == 0
+
+    second = client.post("/execute", json={**payload, "code": "print(x)"})
+    assert second.status_code == 200
+    body = second.json()
+    assert body["exit_code"] == 0
+    assert "42" in body["stdout"]
+
+    other = client.post("/execute", json={**payload, "session_key": "sess-2", "code": "print(x)"})
+    body = other.json()
+    assert body["exit_code"] == 1
+    assert "NameError" in body["stderr"]
+
+
+def test_session_execution_stream_reports_persisted_output(tmp_path):
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    payload = {"language": "python", "code": "total = 3 + 4", "workspace_path": str(workspace),
+               "timeout_seconds": 10, "session_key": "stream-1"}
+    assert client.post("/execute", json=payload).status_code == 200
+
+    stream = client.post("/execute/stream", json={**payload, "code": "print(total)"})
+    assert stream.status_code == 200
+    assert "7" in stream.text
+    assert "execution_completed" in stream.text

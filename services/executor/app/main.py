@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
+from services.executor.app.sessions import execute_in_session
 
 
 class ExecuteRequest(BaseModel):
@@ -25,6 +26,7 @@ class ExecuteRequest(BaseModel):
     code: str = Field(min_length=1)
     workspace_path: str = Field(min_length=1)
     timeout_seconds: int = Field(default=60, ge=1, le=3600)
+    session_key: str | None = Field(default=None, min_length=1)
 
 
 class ExecuteResponse(BaseModel):
@@ -82,6 +84,16 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
         if profile.runner_url:
             return _forward_execute(profile.runner_url, request, profile.id)
         workspace = _safe_workspace_path(root, request.workspace_path)
+        if request.language == "python" and request.session_key:
+            result = execute_in_session(
+                request.session_key,
+                request.code,
+                workspace,
+                request.timeout_seconds,
+                output_limit,
+                _truncate_output,
+            )
+            return ExecuteResponse(**result)
         command = _command_for(request.language, request.code)
         try:
             completed = subprocess.run(  # nosec: code execution is this internal service's purpose and is workspace-scoped
@@ -133,6 +145,16 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
                 media_type="text/event-stream",
             )
         workspace = _safe_workspace_path(root, request.workspace_path)
+        if request.language == "python" and request.session_key:
+            return StreamingResponse(
+                _stream_session_execute(
+                    request=request,
+                    profile_id=profile.id,
+                    workspace=workspace,
+                    output_limit=output_limit,
+                ),
+                media_type="text/event-stream",
+            )
         command = _command_for(request.language, request.code)
         return StreamingResponse(
             _stream_local_execute(
@@ -409,6 +431,53 @@ def _stream_local_execute(
                 "ok": exit_code == 0 and not timed_out,
                 "stdout_truncated": stdout_truncated,
                 "stderr_truncated": stderr_truncated,
+            },
+        },
+    )
+
+
+def _stream_session_execute(
+    *,
+    request: ExecuteRequest,
+    profile_id: str,
+    workspace: Path,
+    output_limit: int,
+) -> Iterator[str]:
+    metadata = _base_execution_metadata(request, profile_id)
+    yield _format_sse(
+        "execution_started",
+        {"type": "execution_started", "content": request.code, "metadata": metadata},
+    )
+    result = execute_in_session(
+        request.session_key or "",
+        request.code,
+        workspace,
+        request.timeout_seconds,
+        output_limit,
+        _truncate_output,
+    )
+    for stream_name in ("stdout", "stderr"):
+        content = result.get(stream_name) or ""
+        if content:
+            yield _format_sse(
+                f"execution_{stream_name}",
+                {
+                    "type": f"execution_{stream_name}",
+                    "content": content,
+                    "metadata": {"stream": stream_name, **metadata},
+                },
+            )
+    yield _format_sse(
+        "execution_completed",
+        {
+            "type": "execution_completed",
+            "metadata": {
+                **metadata,
+                "exit_code": result["exit_code"],
+                "timed_out": result["timed_out"],
+                "ok": result["exit_code"] == 0 and not result["timed_out"],
+                "stdout_truncated": result["stdout_truncated"],
+                "stderr_truncated": result["stderr_truncated"],
             },
         },
     )
