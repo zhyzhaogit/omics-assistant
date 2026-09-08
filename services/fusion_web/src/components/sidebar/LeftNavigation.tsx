@@ -5,6 +5,8 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Separator } from "../ui/separator";
 import { useBiomniStore } from "../../store/useBiomniStore";
 import { type Locale, type I18nKey, useI18n } from "../../i18n";
+import { summarizeTaskTitle } from "../../utils/taskTitler";
+import { UserFooter } from "./UserFooter";
 interface SidebarTask {
   id: string;
   title?: string | null;
@@ -50,7 +52,7 @@ function BiomniLogo() {
   );
 }
 function formatSidebarTaskTitle(task: SidebarTask): string {
-  return task.title?.trim() || task.id;
+  return summarizeTaskTitle(task.title, task.id);
 }
 function formatTaskMeta(task: SidebarTask, locale: Locale, t: (key: I18nKey, values?: Record<string, string | number>) => string): string {
   const messageCount = task.message_count ?? 0;
@@ -304,6 +306,7 @@ export function LeftNavigation() {
           </ul>
         </section>
       </ScrollArea>
+      <UserFooter />
     </aside>
   );
 }

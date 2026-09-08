@@ -1029,9 +1029,51 @@ def _workspace_path_for_session(
 
 def _title_from_message(message: str) -> str:
     compact = " ".join(message.strip().split())
-    if len(compact) <= 64:
-        return compact or "Untitled session"
-    return compact[:61].rstrip() + "..."
+    if not compact:
+        return "Untitled session"
+
+    cleaned = compact
+    for prefix in [
+        r"^(?:请(?:帮我|协助|指导|完成|执行|进行|做|对)?|帮我(?:做一下|分析一下|运行一下|执行一下)?|麻烦(?:帮我)?|我想(?:要)?|需要(?:对|进行)?|进行一次|执行一次|开始一次|关于|针对)\s*",
+        r"^(?:任务[:：]|要求[:：]|分析目标[:：]|[0-9]+[、.．:]\s*)+",
+        r"^(?:please\s+(?:help\s+me\s+)?(?:to\s+)?(?:do|run|perform|execute|analyze|generate|create)?|can\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|could\s+you|i\s+want\s+to|i\s+need\s+to|run\s+a|perform\s+a)\s+",
+    ]:
+        cleaned = re.sub(prefix, "", cleaned, flags=re.IGNORECASE).strip()
+
+    lower = cleaned.lower()
+    if any(k in lower for k in ["deseq2", "deseq", "pydeseq2", "差异表达", "deg"]) and any(k in lower for k in ["bulk", "rna-seq", "rnaseq", "转录组", "counts", "表达量", "表达矩阵"]):
+        return "Bulk RNA-seq DESeq2 差异表达分析"
+    if any(k in lower for k in ["deseq2", "pydeseq2", "deseq"]) and any(k in lower for k in ["火山图", "volcano", "热图", "heatmap"]):
+        return "DESeq2 差异表达与可视化分析"
+    if any(k in lower for k in ["deseq2", "pydeseq2"]):
+        return "DESeq2 差异基因表达分析"
+    if any(k in lower for k in ["差异表达", "差异基因"]):
+        return "转录组差异基因表达分析"
+
+    if any(k in lower for k in ["单细胞", "scrna", "single-cell", "scanpy", "seurat", "anndata"]) and any(k in lower for k in ["聚类", "降维", "cluster", "umap", "tsne", "marker"]):
+        return "单细胞 RNA-seq 降维聚类分析"
+    if any(k in lower for k in ["单细胞", "scrna", "single-cell", "scanpy", "seurat"]):
+        return "单细胞转录组数据处理与分析"
+
+    if any(k in lower for k in ["生存分析", "survival", "kaplan-meier", "km", "cox", "log-rank", "logrank"]):
+        return "临床队列 Kaplan-Meier 生存分析"
+
+    if any(k in lower for k in ["crispr", "cas9", "grna", "sgrna", "靶点", "引物", "primer"]):
+        return "CRISPR 靶点识别与引物设计"
+
+    if any(k in lower for k in ["gsea", "enrichr", "clusterprofiler", "kegg", "go富集", "通路富集", "功能富集"]):
+        return "基因功能与生物通路富集分析"
+
+    first_sent = re.split(r"[。！？!?\n]", cleaned)[0].strip()
+    first_sent = re.sub(r"[,，;；:：\s]+$", "", first_sent)
+    if 4 <= len(first_sent) <= 28:
+        return first_sent
+    if len(first_sent) > 28:
+        first_clause = re.split(r"[,，;；]", first_sent)[0].strip()
+        if 6 <= len(first_clause) <= 26:
+            return first_clause
+        return first_sent[:24].rstrip() + "..."
+    return first_sent or "Untitled session"
 
 
 def _upload_limit_bytes(max_upload_bytes: int | None) -> int:

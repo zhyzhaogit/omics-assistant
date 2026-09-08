@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { Sparkles, User } from "lucide-react";
 import { Accordion } from "../ui/accordion";
 import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
@@ -530,10 +530,10 @@ export function ChatStream() {
   }, [focusedStepId, showTraces, turns]);
 
   return (
-    <ScrollArea className="flex-1 px-5 py-4">
-      <div className="w-full space-y-4">
+    <ScrollArea className="flex-1 px-4 py-4 md:px-6">
+      <div className="mx-auto w-full max-w-4xl space-y-6">
         {visibleTraceCount > 0 ? (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-xs px-3.5 py-2 text-[13px] text-slate-600 shadow-2xs">
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
               <button
                 type="button"
@@ -611,28 +611,35 @@ export function ChatStream() {
             </div>
           )
         ) : null}
-        <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-4">
+        <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-6">
           {turns.map((turn) => (
-            <section key={turn.id} className="space-y-3">
+            <section key={turn.id} className="space-y-4">
               {turn.user ? (
-                <article className="rounded-md bg-slate-100 px-3 py-2">
-                  <div className="mb-1 font-mono text-[11px] uppercase tracking-wide text-slate-400">
-                    {t("user")}
+                <article className="rounded-2xl border border-slate-200/90 bg-slate-100/90 p-4 shadow-2xs transition-all hover:border-slate-300">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-600">
+                        <User className="h-3 w-3" />
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        {t("user")}
+                      </span>
+                    </div>
                   </div>
-                  <p className="text-[14px] leading-6 text-slate-900">
+                  <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-slate-200">
                     {turn.user.content}
                   </p>
                 </article>
               ) : null}
 
               {/* Interleaved Timeline: turn.user -> turn.traces -> turn.assistants */}
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 {turn.streamNodes.map((item) => {
                   if (item.kind === "trace") {
                     if (!showTraces) return null;
                     const trace = item.trace;
                     return (
-                      <div key={item.id} className="my-2 pl-1">
+                      <div key={item.id} className="my-2 pl-2 sm:pl-3">
                         <TracePanel
                           trace={trace}
                           focused={focusedStepId === trace.stepId}
@@ -645,23 +652,32 @@ export function ChatStream() {
                   }
 
                   return (
-                    <article key={item.id} className="px-1 py-1">
-                      <div className="mb-1 font-mono text-[11px] uppercase tracking-wide text-slate-400">
-                        {t("assistant")}
+                    <article key={item.id} className="rounded-2xl border border-slate-200/70 bg-white/80 p-4 shadow-2xs backdrop-blur-xs">
+                      <div className="mb-2 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
+                            <Sparkles className="h-3 w-3" />
+                          </div>
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                            {t("assistant")}
+                          </span>
+                        </div>
                       </div>
                       {item.message.isPending && !item.message.content ? (
                         <div
-                          className="flex items-center gap-2 text-[14px] leading-6 text-slate-500"
+                          className="flex items-center gap-2 py-1 text-[14px] leading-6 text-slate-500"
                           aria-label={t("generatingResponse")}
                         >
                           <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
                           <span>{t("generatingResponse")}</span>
                         </div>
                       ) : (
-                        <MarkdownRenderer
-                          content={item.message.content}
-                          density="chat"
-                        />
+                        <div className="text-[14px] leading-relaxed text-slate-800">
+                          <MarkdownRenderer
+                            content={item.message.content}
+                            density="chat"
+                          />
+                        </div>
                       )}
                     </article>
                   );
