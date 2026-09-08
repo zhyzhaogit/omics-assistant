@@ -41,7 +41,7 @@ x-execution-volumes: &execution-volumes
     source: ../.runtime/workspace
     target: /app/workspace
   - type: bind
-    source: ${BIOMNI_DATA_PATH:-/media/zzy/WinToUSB/biomni-portable-deploy/app/data}
+    source: ${BIOMNI_DATA_PATH:-../../biomni-portable-deploy/app/data}
     target: /app/data
     read_only: true
   - type: bind

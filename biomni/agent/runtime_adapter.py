@@ -222,6 +222,13 @@ class BiomniRuntimeAdapter:
             )
             yield from self._emit_retrieval_events(message)
             workspace_inventory = self._session_workspace_inventory()
+            # Report saved outputs by bare file name; internal absolute paths
+            # are server details that must not leak into user-facing replies.
+            naming_note = (
+                "When you save an output file, refer to it in your reply by its "
+                "bare file name only (e.g. de_results.csv) — never print absolute "
+                "server paths."
+            )
             if files:
                 attached = "\n".join(f"- {name}" for name in files)
                 a1_message = (
@@ -230,7 +237,8 @@ class BiomniRuntimeAdapter:
                     "executing code with <execute>; you cannot read them otherwise. You MUST "
                     "start by emitting <execute> code that reads and analyzes the attached "
                     "files. Do NOT emit <solution> until code has actually run on these "
-                    "files, and never invent data, file paths, or statistics. Attached "
+                    "files, and never invent data, file paths, or statistics. "
+                    f"{naming_note} Attached "
                     f"files:\n{attached}\n\n{message}"
                 )
             elif workspace_inventory:
@@ -240,7 +248,8 @@ class BiomniRuntimeAdapter:
                     "relative to the executor workspace root). If the task mentions or needs "
                     "any of them, read them with executed code via <execute> before drawing "
                     "conclusions; their contents are not otherwise visible to you and must "
-                    f"never be invented:\n{listing}\n\n{message}"
+                    f"never be invented. {naming_note} Session "
+                    f"files:\n{listing}\n\n{message}"
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)

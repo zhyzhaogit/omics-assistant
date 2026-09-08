@@ -421,3 +421,36 @@ MiB（会话命名空间累积导入科学栈）、r-base ≤85 MiB。
 助手回答暴露内部绝对路径（商用前映射为用户可读产物名）。
 
 portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周）。
+
+## 2026-09-08 会话记录（工作区迁移闭环、浏览器级调试与优化方案）
+
+针对工作区从外置盘 `/media/zzy/WinToUSB/` 迁移至本地 NVMe `/home/zzy/biomni-workspace/`
+后的一系列状态进行端到端闭环排查、修复与验证：
+
+1. **已知小缺陷闭环修复**：
+   - 登录后 URL 不同步：`services/fusion_web/src/components/auth/AuthProvider.tsx`
+     修改 `validateNext` 回退至 `/app`，浏览器端实测登录后地址栏无缝同步为 `/app/`。
+   - 内部绝对路径泄露：`biomni/agent/runtime_adapter.py` 注入 `naming_note`，
+     约束智能体在汇报产物时仅使用纯文件名（如 `de_results.csv`）。
+2. **数据湖挂载缺陷修复（Errno 30 根因封堵）**：
+   - **缺陷**：首次在 Web 输入框发送消息时报错 `[Errno 30] Read-only file system: '/app/data/biomni_data'`。
+     根因为 `deploy/compose.dev.yml` 默认回退路径仍硬编码旧外置盘绝对路径，且容器未重建，
+     导致 `/app/data` 挂载为空只读目录，A1 初始化检查目录时内核直接报错拦截。
+   - **修复**：`deploy/compose.dev.yml` 默认路径升级为相对路径
+     `${BIOMNI_DATA_PATH:-../../biomni-portable-deploy/app/data}`，`--force-recreate`
+     拉起后完整 14GB 数据湖正确只读挂载，对话测试恢复正常流式响应。
+3. **真实浏览器 DevTools 端到端调试**：
+   - 通过 Chrome 9222 远程调试通道驱动真实浏览器，走完访问拦截 → 注册切换 →
+     登录认证 → URL 同步 → 项目/会话加载 → 国际化切换全流程。
+   - 13 个网络请求全部 200 OK，控制台零 JS 报错，4 张全高清状态截图归档（`debug_*.png`）。
+4. **全套自动化测试回归**：
+   - 后端离线门禁：`614 passed, 2 skipped, 1 deselected`（30 秒全绿）。
+   - 前端检验：typecheck 通过、33 个单元测试全过、production build 编译成功。
+   - 运行栈端到端烟测：`python3 scripts/smoke_dev_stack.py` 全部 **12/12 步通过，0 跳过**。
+   - 领域任务真实计算评测：`python3 scripts/eval_domain.py --task group_stats` 
+     **4/4 检查全过**（真实工具调用、真实 CSV 产物落盘、Ground Truth 数值完全精确）。
+5. **系统性优化方案归档**：
+   - 输出详尽规划文档 `docs/plans/ui-and-business-logic-optimization-plan.md`，
+     涵盖空状态引导卡片、输入框 Sans 字体与高度自适应、产物预览 Tab 化收拢、
+     大文件 Multipart 流式直写与 Executor 真实进程 Cancel 中断机制。
+

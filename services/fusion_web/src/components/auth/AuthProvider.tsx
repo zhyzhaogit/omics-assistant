@@ -32,13 +32,15 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function validateNext(value: string | null): string {
-  if (!value) return '/';
+  // The dashboard lives under /app; a missing or unsafe next must never
+  // fall back to the bare root (which only redirect-hops to /app).
+  if (!value) return '/app';
   try {
     const decoded = decodeURIComponent(value);
-    if (!decoded.startsWith('/') || decoded.startsWith('//')) return '/';
+    if (!decoded.startsWith('/') || decoded.startsWith('//')) return '/app';
     return decoded;
   } catch {
-    return '/';
+    return '/app';
   }
 }
 
