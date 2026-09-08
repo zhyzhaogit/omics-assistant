@@ -173,4 +173,47 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(title).toBe('🐍 Python 数据计算与建模');
     });
   });
+
+  describe('Initial State & Loading Handling', () => {
+    it('renders conversation loading skeleton during initial load without flashing quick start', () => {
+      useBiomniStore.setState({
+        messages: [],
+        traces: [],
+        isLoading: true,
+        sessions: [],
+        hasSeenOnboarding: false,
+      });
+      render(<ChatStream />);
+      expect(screen.getByTestId('chat-loading-skeleton')).toBeInTheDocument();
+      expect(screen.getByText('正在加载对话记录…')).toBeInTheDocument();
+      expect(screen.queryByTestId('onboarding-guide')).not.toBeInTheDocument();
+    });
+
+    it('renders clean empty workspace state when customer has seen onboarding', () => {
+      useBiomniStore.setState({
+        messages: [],
+        traces: [],
+        isLoading: false,
+        sessions: [],
+        hasSeenOnboarding: true,
+      });
+      render(<ChatStream />);
+      expect(screen.getByTestId('empty-workspace-state')).toBeInTheDocument();
+      expect(screen.getByText('开始新的生物信息分析')).toBeInTheDocument();
+      expect(screen.queryByTestId('onboarding-guide')).not.toBeInTheDocument();
+    });
+
+    it('renders onboarding guide for brand new customer with 0 sessions', () => {
+      useBiomniStore.setState({
+        messages: [],
+        traces: [],
+        isLoading: false,
+        sessions: [],
+        hasSeenOnboarding: false,
+      });
+      render(<ChatStream />);
+      expect(screen.getByTestId('onboarding-guide')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-workspace-state')).not.toBeInTheDocument();
+    });
+  });
 });

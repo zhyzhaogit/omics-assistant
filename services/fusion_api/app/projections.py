@@ -13,6 +13,7 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
     latest_sequence_by_run: dict[str, int] = {}
     for event in events:
         latest_sequence_by_run[event.run_id] = max(latest_sequence_by_run.get(event.run_id, 0), event.sequence)
+    plan_approval = storage.get_plan_approval(session.id)
     return {
         "session": session.to_dict(),
         "messages": [message.to_dict() for message in session.messages],
@@ -20,6 +21,7 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
         "active_run": _active_run(runs),
         "events": {"latest_sequence_by_run": latest_sequence_by_run, "count": len(events)},
         "plan": {"steps": [step.to_dict() for step in _active_plan_steps(session)]},
+        "plan_approval": plan_approval.to_dict() if plan_approval else None,
         "files": [file.to_dict() for file in session.files],
         "artifacts": [artifact.to_dict() for artifact in session.artifacts],
         "replays": [],

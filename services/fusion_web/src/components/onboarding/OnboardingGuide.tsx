@@ -60,10 +60,12 @@ export function OnboardingGuide() {
   const { t, locale } = useI18n();
   const messages = useBiomniStore((s) => s.messages);
   const setComposerDraft = useBiomniStore((s) => s.setComposerDraft);
+  const dismissOnboarding = useBiomniStore((s) => s.dismissOnboarding);
 
   if (dismissed || messages.length > 0) return null;
 
   const handleSelectTemplate = (template: TemplateItem) => {
+    dismissOnboarding();
     const prompt = locale === 'en' ? template.promptEn : template.promptZh;
     setComposerDraft(prompt);
     const textarea = document.querySelector<HTMLTextAreaElement>(
@@ -72,6 +74,11 @@ export function OnboardingGuide() {
     if (textarea) {
       textarea.focus();
     }
+  };
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    dismissOnboarding();
   };
 
   return (
@@ -93,7 +100,7 @@ export function OnboardingGuide() {
         </div>
         <button
           type="button"
-          onClick={() => setDismissed(true)}
+          onClick={handleDismiss}
           aria-label={t('closePreviewAria')}
           className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
         >

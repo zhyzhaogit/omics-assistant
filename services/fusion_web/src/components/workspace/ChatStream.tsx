@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
 import { Accordion } from "../ui/accordion";
 import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
@@ -496,6 +497,9 @@ export function ChatStream() {
   const traces = useBiomniStore((state) => state.traces);
   const planSteps = useBiomniStore((state) => state.planSteps);
   const focusedStepId = useBiomniStore((state) => state.focusedStepId);
+  const isLoading = useBiomniStore((state) => state.isLoading);
+  const sessions = useBiomniStore((state) => state.sessions);
+  const hasSeenOnboarding = useBiomniStore((state) => state.hasSeenOnboarding);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),
@@ -574,7 +578,39 @@ export function ChatStream() {
             </div>
           </div>
         ) : null}
-        {turns.length === 0 ? <OnboardingGuide /> : null}
+        {turns.length === 0 ? (
+          isLoading ? (
+            <div
+              data-testid="chat-loading-skeleton"
+              className="mx-auto my-auto flex flex-col items-center justify-center py-20 text-center"
+            >
+              <div className="flex items-center gap-2.5 rounded-full bg-slate-100 px-4 py-2 text-xs font-medium text-slate-500 shadow-2xs animate-pulse">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+                {t("loadingConversation")}
+              </div>
+            </div>
+          ) : !hasSeenOnboarding && sessions.length === 0 ? (
+            <OnboardingGuide />
+          ) : (
+            <div
+              data-testid="empty-workspace-state"
+              className="mx-auto my-auto flex flex-col items-center justify-center py-20 text-center"
+            >
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-white p-3 shadow-xs ring-1 ring-slate-900/5 text-slate-400">
+                <Sparkles className="h-6 w-6 text-emerald-600" />
+              </div>
+              <h3 className="text-sm font-semibold text-slate-800">
+                {t("emptySessionTitle")}
+              </h3>
+              <p className="mt-1 max-w-sm text-xs text-slate-500 leading-relaxed">
+                {t("emptySessionSubtitle")}
+              </p>
+            </div>
+          )
+        ) : null}
         <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-4">
           {turns.map((turn) => (
             <section key={turn.id} className="space-y-3">

@@ -47,4 +47,12 @@ describe('OnboardingGuide', () => {
     expect(screen.getByText('Quick Start')).toBeInTheDocument();
     expect(screen.getByText('Bulk RNA-seq DE Analysis (DESeq2)')).toBeInTheDocument();
   });
+
+  it('dismisses guide and sets hasSeenOnboarding when close button is clicked', () => {
+    render(<OnboardingGuide />);
+    const closeButton = screen.getByLabelText('关闭结果预览');
+    fireEvent.click(closeButton);
+    expect(useBiomniStore.getState().hasSeenOnboarding).toBe(true);
+    expect(screen.queryByTestId('onboarding-guide')).not.toBeInTheDocument();
+  });
 });

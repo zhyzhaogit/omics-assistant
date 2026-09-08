@@ -123,12 +123,15 @@ interface BiomniState {
   approvePlan: () => Promise<void>;
   rejectPlan: (reason?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
+  hasSeenOnboarding: boolean;
+  dismissOnboarding: () => void;
 }
 
 const demoSessionId = 'fusion-deseq2-demo';
 const BIOMNI_ACTIVE_SESSION_KEY = 'activeSessionId';
 const BIOMNI_ACTIVE_PROJECT_KEY = 'activeProjectId';
 const BIOMNI_LOCALE_KEY = 'locale';
+const BIOMNI_HAS_SEEN_ONBOARDING_KEY = 'biomni.has_seen_onboarding';
 const DEFAULT_LOCALE: Locale = 'zh';
 
 const deseq2Artifacts: Artifact[] = [
@@ -243,6 +246,24 @@ function persistLocale(locale: Locale): void {
     localStorage.setItem(localStorageKeyForUser(BIOMNI_LOCALE_KEY, userScopedStorageUserId()), locale);
   } catch {
     // localStorage may be blocked in hardened browsers; locale persistence is best-effort.
+  }
+}
+
+function readStoredHasSeenOnboarding(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(localStorageKeyForUser(BIOMNI_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function persistHasSeenOnboarding(seen: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(localStorageKeyForUser(BIOMNI_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()), seen ? 'true' : 'false');
+  } catch {
+    // localStorage may be blocked in hardened browsers; onboarding persistence is best-effort.
   }
 }
 
@@ -479,20 +500,23 @@ async function listAllRunEvents(sessionId: string, runs: ApiRun[]): Promise<ApiE
     const page = await fusionClient.listEvents(sessionId, undefined, undefined, 1000);
     return sortEventRecords(page.events ?? []);
   }
-  const events: ApiEventRecord[] = [];
-  for (const run of runs) {
-    let afterSequence = 0;
-    let page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
-    events.push(...(page.events ?? []));
-    while (page.pagination?.has_more) {
-      const nextAfterSequence = page.pagination.next_after_sequence;
-      if (typeof nextAfterSequence !== 'number' || nextAfterSequence <= afterSequence) break;
-      afterSequence = nextAfterSequence;
-      page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
+  const perRunEvents = await Promise.all(
+    runs.map(async (run) => {
+      const events: ApiEventRecord[] = [];
+      let afterSequence = 0;
+      let page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
       events.push(...(page.events ?? []));
-    }
-  }
-  return sortEventRecords(events);
+      while (page.pagination?.has_more) {
+        const nextAfterSequence = page.pagination.next_after_sequence;
+        if (typeof nextAfterSequence !== 'number' || nextAfterSequence <= afterSequence) break;
+        afterSequence = nextAfterSequence;
+        page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
+        events.push(...(page.events ?? []));
+      }
+      return events;
+    }),
+  );
+  return sortEventRecords(perRunEvents.flat());
 }
 
 function previewToText(preview: unknown): string {
@@ -549,7 +573,9 @@ async function refreshSessionProjection(sessionId: string) {
     : projectedRuns;
   const [events, planApproval] = await Promise.all([
     listAllRunEvents(sessionId, runs),
-    fusionClient.getPlanApproval(sessionId),
+    projection.plan_approval !== undefined
+      ? Promise.resolve(projection.plan_approval)
+      : fusionClient.getPlanApproval(sessionId),
   ]);
   const session = { ...projection.session, messages: projection.messages ?? projection.session.messages };
   const traces = events.map(mapEventRecordToTrace);
@@ -573,9 +599,12 @@ function previewErrorMessage(error: unknown): string {
   return 'Preview unavailable.';
 }
 
+let inFlightHydration: Promise<void> | null = null;
+
 export const useBiomniStore = create<BiomniState>((set, get) => ({
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
+  hasSeenOnboarding: readStoredHasSeenOnboarding(),
   locale: readStoredLocale(),
   projectTasksExpanded: false,
   projects: [],
@@ -599,6 +628,10 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   artifactPreview: { kind: 'empty' },
   planApproval: { status: 'idle' },
   focusedStepId: null,
+  dismissOnboarding: () => {
+    persistHasSeenOnboarding(true);
+    set({ hasSeenOnboarding: true });
+  },
   setLocale: (locale) => {
     persistLocale(locale);
     set({ locale });
@@ -706,44 +739,99 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       planSteps: handlePlanStepEvent(state.planSteps, { type: 'plan_step_started', metadata: { step_id: id } }),
     })),
   hydrateFromApi: async () => {
-    set({ isLoading: true, statusText: 'Loading sessions', errorMessage: null });
-    try {
-      const [projectsPayload, capabilities] = await Promise.all([
-        fusionClient.listProjects(),
-        fusionClient.getCapabilities().catch(() => null),
-      ]);
-      const projects = projectsPayload.map(mapProject);
-      const storedActiveProjectId = readStoredActiveProjectId();
-      const preferredProjectId = storedActiveProjectId ?? get().activeProjectId;
-      const activeProjectId = projects.find((project) => project.id === preferredProjectId)?.id ?? projects[0]?.id ?? defaultProject.id;
-      const sessions = projects.length > 0 ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions()) : await fusionClient.listSessions();
-      persistActiveProjectId(activeProjectId);
-      set({ projects, activeProjectId: activeProjectId, sessions, capabilities, isLoading: false, statusText: 'Ready' });
-      const storedActiveId = readStoredActiveSessionId();
-      const activeId = storedActiveId ?? get().activeSessionId;
-      const target = sessions.find((session) => session.id === activeId)?.id ?? sessions[0]?.id;
-      if (target) {
-        await get().switchSession(target);
-      } else {
-        clearActiveSessionId();
-        set({
-          activeSessionId: '',
-          messages: [],
-          traces: [],
-          cloudFiles: [],
-          pendingMessageFiles: [],
-          artifacts: [],
-          planSteps: [],
-          runs: [],
-          replayUrl: null,
-          artifactPreview: { kind: 'empty' },
-          focusedStepId: null,
-          planApproval: { status: 'idle' },
-        });
+    if (inFlightHydration) return inFlightHydration;
+    inFlightHydration = (async () => {
+      set({ isLoading: true, statusText: 'Loading sessions', errorMessage: null });
+      try {
+        const storedActiveId = readStoredActiveSessionId();
+        const storedActiveProjectId = readStoredActiveProjectId();
+
+        const prefetchSessionPromise = (storedActiveId && !isDemoSession(storedActiveId))
+          ? refreshSessionProjection(storedActiveId).catch(() => null)
+          : null;
+
+        const [projectsPayload, capabilities] = await Promise.all([
+          fusionClient.listProjects(),
+          fusionClient.getCapabilities().catch(() => null),
+        ]);
+        const projects = projectsPayload.map(mapProject);
+        const preferredProjectId = storedActiveProjectId ?? get().activeProjectId;
+        const activeProjectId = projects.find((project) => project.id === preferredProjectId)?.id ?? projects[0]?.id ?? defaultProject.id;
+        const sessions = projects.length > 0
+          ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions())
+          : await fusionClient.listSessions();
+        persistActiveProjectId(activeProjectId);
+
+        if (sessions.length > 0) {
+          persistHasSeenOnboarding(true);
+        }
+
+        const activeId = storedActiveId ?? get().activeSessionId;
+        const target = sessions.find((session) => session.id === activeId)?.id ?? sessions[0]?.id;
+        if (target) {
+          if (target === storedActiveId && prefetchSessionPromise) {
+            const prefetched = await prefetchSessionPromise;
+            if (prefetched) {
+              const { session, traces, files, artifacts, planSteps, runs, planApproval } = prefetched;
+              const targetProjectId = session.project_id ?? activeProjectId;
+              persistActiveProjectId(targetProjectId);
+              persistActiveSessionId(session.id);
+              set({
+                projects,
+                activeProjectId: activeProjectId,
+                sessions,
+                capabilities,
+                hasSeenOnboarding: true,
+                activeSessionId: session.id,
+                messages: (session.messages ?? []).map(mapMessage).filter((message): message is ChatMessage => message !== null),
+                traces,
+                cloudFiles: files.map(mapFileToArtifact),
+                pendingMessageFiles: [],
+                artifacts: dedupeArtifactsByPath(artifacts.map(mapFileToArtifact)),
+                planSteps: planSteps.map(mapPlanStep),
+                runs: runs.map(mapRun),
+                isLoading: false,
+                statusText: 'Ready',
+                replayUrl: null,
+                artifactPreview: { kind: 'empty' },
+                focusedStepId: null,
+                planApproval: planApprovalFromApi(planApproval),
+              });
+              return;
+            }
+          }
+          set({ projects, activeProjectId: activeProjectId, sessions, capabilities });
+          await get().switchSession(target);
+        } else {
+          clearActiveSessionId();
+          set({
+            projects,
+            activeProjectId: activeProjectId,
+            sessions,
+            capabilities,
+            activeSessionId: '',
+            messages: [],
+            traces: [],
+            cloudFiles: [],
+            pendingMessageFiles: [],
+            artifacts: [],
+            planSteps: [],
+            runs: [],
+            isLoading: false,
+            statusText: 'Ready',
+            replayUrl: null,
+            artifactPreview: { kind: 'empty' },
+            focusedStepId: null,
+            planApproval: { status: 'idle' },
+          });
+        }
+      } catch (error) {
+        set({ isLoading: false, statusText: 'Offline demo', errorMessage: error instanceof Error ? error.message : String(error) });
       }
-    } catch (error) {
-      set({ isLoading: false, statusText: 'Offline demo', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
+    })().finally(() => {
+      inFlightHydration = null;
+    });
+    return inFlightHydration;
   },
   startNewSession: () => {
     clearActiveSessionId();
@@ -874,7 +962,9 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       isPending: true,
       pendingLabel: '正在生成回答…',
     };
+    persistHasSeenOnboarding(true);
     set((state) => ({
+      hasSeenOnboarding: true,
       composerDraft: '',
       composerHistory: state.composerHistory[state.composerHistory.length - 1] === trimmed ? state.composerHistory : [...state.composerHistory, trimmed].slice(-50),
       composerHistoryCursor: null,

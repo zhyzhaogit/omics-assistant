@@ -404,20 +404,27 @@ def create_app(
 
     @app.get("/chat/sessions/{session_id}/events")
     def get_events(
-        session_id: str, run_id: str | None = None, after_sequence: int = 0, limit: int = 200
+        session_id: str,
+        run_id: str | None = None,
+        after_sequence: int = 0,
+        limit: int = 200,
+        exclude_deltas: bool = False,
     ) -> dict[str, Any]:
         _get_session_or_404(storage, session_id)
         current_user = _current_user()
         if run_id is not None and storage.get_run_for_user(session_id, run_id, current_user) is None:
             raise HTTPException(status_code=404, detail="Run not found")
         try:
+            events = storage.list_events_for_user(session_id, current_user, run_id=run_id)
+            if exclude_deltas:
+                events = [event for event in events if event.type != "assistant_delta"]
             return build_events_page(
                 storage,
                 session_id=session_id,
                 run_id=run_id,
                 after_sequence=after_sequence,
                 limit=limit,
-                events=storage.list_events_for_user(session_id, current_user, run_id=run_id),
+                events=events,
             )
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid_pagination") from None

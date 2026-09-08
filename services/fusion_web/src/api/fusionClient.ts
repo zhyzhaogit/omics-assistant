@@ -99,6 +99,7 @@ export interface ApiSessionProjection {
   active_run?: ApiRun | null;
   events?: ApiEventSummary;
   plan?: { steps?: ApiPlanStep[] };
+  plan_approval?: ApiPlanApproval | null;
   files?: ApiFile[];
   artifacts?: ApiFile[];
   replays?: unknown[];
@@ -369,11 +370,18 @@ export class FusionClient {
     await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}`), { method: 'DELETE' }), 'Session delete');
   }
 
-  async listEvents(sessionId: string, runId?: string, afterSequence?: number, limit?: number): Promise<ApiEventsPage> {
+  async listEvents(
+    sessionId: string,
+    runId?: string,
+    afterSequence?: number,
+    limit?: number,
+    excludeDeltas = true,
+  ): Promise<ApiEventsPage> {
     const params = new URLSearchParams();
     if (runId) params.set('run_id', runId);
     if (typeof afterSequence === 'number') params.set('after_sequence', String(afterSequence));
     if (typeof limit === 'number') params.set('limit', String(limit));
+    if (excludeDeltas) params.set('exclude_deltas', 'true');
     const query = params.toString();
     const response = await requireOk(
       await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/events${query ? `?${query}` : ''}`)),
