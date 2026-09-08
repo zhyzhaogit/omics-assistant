@@ -16,11 +16,16 @@ type ChatMessageView = {
   pendingLabel?: string;
 };
 
+export type TimelineItem =
+  | { kind: "message"; id: string; message: ChatMessageView; createdAt?: string }
+  | { kind: "trace"; id: string; trace: TracePanelRecord; createdAt?: string };
+
 type ConversationTurn = {
   id: string;
   user: ChatMessageView | null;
   assistants: ChatMessageView[];
   traces: TracePanelRecord[];
+  timelineItems: TimelineItem[];
 };
 
 function parsedTime(value: string | undefined): number | null {
@@ -102,6 +107,7 @@ function buildConversationTurns(messages: ChatMessageView[], traces: TracePanelR
         user: message,
         assistants: [],
         traces: [],
+        timelineItems: [],
       };
       turns.push(currentTurn);
       continue;
@@ -113,6 +119,7 @@ function buildConversationTurns(messages: ChatMessageView[], traces: TracePanelR
         user: null,
         assistants: [],
         traces: [],
+        timelineItems: [],
       };
       turns.push(currentTurn);
     }
@@ -143,6 +150,36 @@ function buildConversationTurns(messages: ChatMessageView[], traces: TracePanelR
     turns[targetIndex >= 0 ? targetIndex : turns.length - 1].traces.push(trace);
   });
 
+  // Interleave assistants and traces chronologically into a unified timeline
+  turns.forEach((turn) => {
+    const items: TimelineItem[] = [
+      ...turn.assistants.map((msg) => ({
+        kind: "message" as const,
+        id: `msg-${msg.id}`,
+        message: msg,
+        createdAt: msg.createdAt,
+      })),
+      ...turn.traces.map((tr) => ({
+        kind: "trace" as const,
+        id: tr.id,
+        trace: tr,
+        createdAt: tr.createdAt,
+      })),
+    ];
+
+    items.sort((a, b) => {
+      const timeA = parsedTime(a.createdAt) ?? Number.MIN_SAFE_INTEGER;
+      const timeB = parsedTime(b.createdAt) ?? Number.MIN_SAFE_INTEGER;
+      if (timeA !== timeB) return timeA - timeB;
+      if (a.kind !== b.kind) {
+        return a.kind === "message" ? -1 : 1;
+      }
+      return a.id.localeCompare(b.id);
+    });
+
+    turn.timelineItems = items;
+  });
+
   return turns;
 }
 
@@ -168,71 +205,64 @@ export function ChatStream() {
   const focusedStepId = useBiomniStore((state) => state.focusedStepId);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const turns = useMemo(() => buildConversationTurns(messages, traces, t), [messages, traces, t]);
-  const [showTraces, setShowTraces] = useState(false);
   const [expandedTraceIds, setExpandedTraceIds] = useState<string[]>([]);
   const visibleTraceCount = turns.reduce((count, turn) => count + turn.traces.length, 0);
   const traceIds = turns.flatMap((turn) => turn.traces.map((trace) => trace.id));
+
   const copyTraces = () => {
     void navigator.clipboard.writeText(formatTraceClipboard(traces, t));
   };
+
   useEffect(() => {
     if (!focusedStepId) return;
-    if (!showTraces) {
-      setShowTraces(true);
-      return;
-    }
     const target = turns.flatMap((turn) => turn.traces).find((trace) => trace.stepId === focusedStepId);
     if (!target) return;
+    setExpandedTraceIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
     traceRefs.current[target.id]?.scrollIntoView({
       block: "center",
       behavior: "smooth",
     });
-  }, [focusedStepId, showTraces, turns]);
+  }, [focusedStepId, turns]);
+
   return (
     <ScrollArea className="flex-1 px-5 py-4">
       <div className="w-full space-y-4">
         {visibleTraceCount > 0 ? (
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-600">
-            <button
-              type="button"
-              aria-label={showTraces ? t("hideTraces") : t("showTraces")}
-              className="font-medium text-slate-800 hover:text-slate-950"
-              onClick={() => setShowTraces((value) => !value)}
-            >
-              {showTraces ? t("hideTraces") : `${t("showTraces")} (${visibleTraceCount})`}
-            </button>
+            <div className="flex items-center gap-1.5 font-medium text-slate-700">
+              <span>{t("conversationTracesAria")}</span>
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">
+                {visibleTraceCount}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
-              {showTraces ? (
-                <>
-                  <button
-                    type="button"
-                    aria-label={t("copyTraces")}
-                    className="font-medium text-slate-600 hover:text-slate-950"
-                    onClick={copyTraces}
-                  >
-                    {t("copyTraces")}
-                  </button>
-                  <span className="text-slate-300">/</span>
-                  <button
-                    type="button"
-                    aria-label={t("expandAll")}
-                    className="font-medium text-slate-600 hover:text-slate-950"
-                    onClick={() => setExpandedTraceIds(traceIds)}
-                  >
-                    {t("expandAll")}
-                  </button>
-                  <span className="text-slate-300">/</span>
-                  <button
-                    type="button"
-                    aria-label={t("collapseAll")}
-                    className="font-medium text-slate-600 hover:text-slate-950"
-                    onClick={() => setExpandedTraceIds([])}
-                  >
-                    {t("collapseAll")}
-                  </button>
-                </>
-              ) : null}
-              <span className="font-mono text-[11px] text-slate-500">{t("defaultCollapsed")}</span>
+              <button
+                type="button"
+                aria-label={t("copyTraces")}
+                className="font-medium text-slate-600 hover:text-slate-950 transition-colors"
+                onClick={copyTraces}
+              >
+                {t("copyTraces")}
+              </button>
+              <span className="text-slate-300">/</span>
+              <button
+                type="button"
+                aria-label={t("expandAll")}
+                className="font-medium text-slate-600 hover:text-slate-950 transition-colors"
+                onClick={() => setExpandedTraceIds(traceIds)}
+              >
+                {t("expandAll")}
+              </button>
+              <span className="text-slate-300">/</span>
+              <button
+                type="button"
+                aria-label={t("collapseAll")}
+                className="font-medium text-slate-600 hover:text-slate-950 transition-colors"
+                onClick={() => setExpandedTraceIds([])}
+              >
+                {t("collapseAll")}
+              </button>
+              <span className="font-mono text-[11px] text-slate-400">({t("defaultCollapsed")})</span>
             </div>
           </div>
         ) : null}
@@ -251,36 +281,46 @@ export function ChatStream() {
                 </article>
               ) : null}
 
-              {showTraces && turn.traces.length > 0 ? (
-                <div className="space-y-2" aria-label={t("conversationTracesAria")}>
-                  {turn.traces.map((trace) => (
-                    <TracePanel
-                      key={trace.id}
-                      trace={trace}
-                      focused={focusedStepId === trace.stepId}
-                      setRef={(node) => {
-                        traceRefs.current[trace.id] = node;
-                      }}
-                    />
-                  ))}
-                </div>
-              ) : null}
+              {/* Interleaved Timeline: Conversation + Collapsible Trace + Conversation */}
+              <div className="space-y-3">
+                {turn.timelineItems.map((item) => {
+                  if (item.kind === "trace") {
+                    return (
+                      <div key={item.id} className="my-2 pl-1">
+                        <TracePanel
+                          trace={item.trace}
+                          focused={focusedStepId === item.trace.stepId}
+                          setRef={(node) => {
+                            traceRefs.current[item.trace.id] = node;
+                          }}
+                        />
+                      </div>
+                    );
+                  }
 
-              {turn.assistants.map((message) => (
-                <article key={message.id} className="px-1 py-1">
-                  <div className="mb-1 font-mono text-[11px] uppercase tracking-wide text-slate-400">
-                    {t("assistant")}
-                  </div>
-                  {message.isPending && !message.content ? (
-                    <div className="flex items-center gap-2 text-[14px] leading-6 text-slate-500" aria-label={t("generatingResponse")}>
-                      <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
-                      <span>{t("generatingResponse")}</span>
-                    </div>
-                  ) : (
-                    <MarkdownRenderer content={message.content} density="chat" />
-                  )}
-                </article>
-              ))}
+                  return (
+                    <article key={item.id} className="px-1 py-1">
+                      <div className="mb-1 font-mono text-[11px] uppercase tracking-wide text-slate-400">
+                        {t("assistant")}
+                      </div>
+                      {item.message.isPending && !item.message.content ? (
+                        <div
+                          className="flex items-center gap-2 text-[14px] leading-6 text-slate-500"
+                          aria-label={t("generatingResponse")}
+                        >
+                          <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
+                          <span>{t("generatingResponse")}</span>
+                        </div>
+                      ) : (
+                        <MarkdownRenderer
+                          content={item.message.content}
+                          density="chat"
+                        />
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
             </section>
           ))}
         </Accordion>
