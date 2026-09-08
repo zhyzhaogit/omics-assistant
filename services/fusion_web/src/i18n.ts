@@ -125,6 +125,10 @@ const translations = {
     codeCopied: '已复制',
     previewArtifactTooltip: '点击在右侧查看产物预览',
     executeScript: '执行脚本',
+    executedCode: '执行代码',
+    consoleOutput: '控制台输出与日志',
+    codeLines: '{count} 行代码',
+    generatedArtifacts: '生成产物:',
   },
   en: {
     logoSubtitle: 'bio agent',
@@ -248,6 +252,10 @@ const translations = {
     codeCopied: 'Copied',
     previewArtifactTooltip: 'Click to preview artifact in side panel',
     executeScript: 'Execution script',
+    executedCode: 'Executed code',
+    consoleOutput: 'Console output & logs',
+    codeLines: '{count} lines',
+    generatedArtifacts: 'Artifacts:',
   },
 } as const;
 

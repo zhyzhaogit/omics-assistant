@@ -44,7 +44,7 @@ function getArtifactFileType(filename: string): "image" | "table" | "data" {
   return "data";
 }
 
-function ArtifactFilePill({
+export function ArtifactFilePill({
   filename,
   href,
 }: {

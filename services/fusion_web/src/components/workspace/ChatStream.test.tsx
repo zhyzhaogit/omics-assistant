@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ChatStream } from './ChatStream';
+import {
+  ChatStream,
+  deriveActionTitle,
+  extractCodeContent,
+  extractArtifactFilenames,
+} from './ChatStream';
 import { useBiomniStore } from '../../store/useBiomniStore';
 
 describe('ChatStream Timeline Interleaving', () => {
@@ -102,5 +107,70 @@ describe('ChatStream Timeline Interleaving', () => {
     // 点击 trace2 展开 trace2
     fireEvent.click(trace2El);
     expect(screen.getByText('12 significant DEGs found')).toBeInTheDocument();
+  });
+
+  describe('extractCodeContent', () => {
+    it('extracts code from XML execute tags', () => {
+      const xml = '<execute>\nimport pandas as pd\ndf = pd.read_csv("data.csv")\n</execute>';
+      expect(extractCodeContent(xml)).toBe('import pandas as pd\ndf = pd.read_csv("data.csv")');
+    });
+
+    it('extracts code from JSON arguments payload', () => {
+      const json = JSON.stringify({ code: 'import numpy as np\nprint("hello")' });
+      expect(extractCodeContent(json)).toBe('import numpy as np\nprint("hello")');
+    });
+
+    it('handles raw code scripts directly', () => {
+      const script = 'print("raw python code")';
+      expect(extractCodeContent(script)).toBe('print("raw python code")');
+    });
+  });
+
+  describe('extractArtifactFilenames', () => {
+    it('extracts valid artifact filenames and filters out code and config files', () => {
+      const text = 'Saved plot to results/volcano_plot.png and expression matrix to data/counts.csv and model.rds. Also referenced index.ts and package.json.';
+      const artifacts = extractArtifactFilenames(text);
+      expect(artifacts).toContain('volcano_plot.png');
+      expect(artifacts).toContain('counts.csv');
+      expect(artifacts).toContain('model.rds');
+      expect(artifacts).not.toContain('index.ts');
+      expect(artifacts).not.toContain('package.json');
+    });
+  });
+
+  describe('deriveActionTitle', () => {
+    it('prioritizes associated plan step title', () => {
+      const planSteps = [
+        { id: 'todo-1', description: '生成模拟 Bulk RNA-seq 表达矩阵' },
+      ];
+      const title = deriveActionTitle(
+        { stepId: 'todo-1', rawContent: '# Step 1: code here' },
+        planSteps
+      );
+      expect(title).toBe('🔢 生成模拟 Bulk RNA-seq 表达矩阵');
+    });
+
+    it('extracts leading code comment when no plan step matches', () => {
+      const code = '# 1. 模拟 1000 个基因在 6 个样本中的 Count 表达矩阵\nimport numpy as np';
+      const title = deriveActionTitle({ rawContent: code });
+      expect(title).toBe('🔢 1. 模拟 1000 个基因在 6 个样本中的 Count 表达矩阵');
+    });
+
+    it('identifies PyDESeq2 differential expression via bioinformatics heuristics', () => {
+      const code = 'from pydeseq2.dds import DeseqDataSet\nfrom pydeseq2.ds import DeseqStats\ndds = DeseqDataSet(...)';
+      const title = deriveActionTitle({ rawContent: code });
+      expect(title).toBe('🧬 差异表达分析：运行 PyDESeq2 负二项模型拟合');
+    });
+
+    it('identifies Volcano plot via bioinformatics heuristics', () => {
+      const code = 'import matplotlib.pyplot as plt\nplt.scatter(log2fc, -np.log10(pvalue))\nplt.savefig("volcano_plot.png")';
+      const title = deriveActionTitle({ rawContent: code });
+      expect(title).toBe('📊 绘制差异表达火山图 (Volcano Plot)');
+    });
+
+    it('falls back cleanly to tool language without technical protocol terms', () => {
+      const title = deriveActionTitle({ toolName: 'execute_python' });
+      expect(title).toBe('🐍 Python 数据计算与建模');
+    });
   });
 });

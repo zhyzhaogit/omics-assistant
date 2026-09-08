@@ -51,6 +51,12 @@ export interface TraceRecord {
   rawContent?: string | null;
   metadata?: Record<string, unknown>;
   visibleInTimeline?: boolean;
+  code?: string | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  language?: string;
+  codeLineCount?: number;
+  artifactNames?: string[];
 }
 
 export interface ArtifactRecord {
