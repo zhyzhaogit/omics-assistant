@@ -119,6 +119,12 @@ const translations = {
     clickToSort: '点击列头排序',
     zoomImage: '放大原图',
     openInNewTab: '新标签页打开',
+    expandCode: '展开过程代码',
+    collapseCode: '收起过程代码',
+    copyCode: '复制代码',
+    codeCopied: '已复制',
+    previewArtifactTooltip: '点击在右侧查看产物预览',
+    executeScript: '执行脚本',
   },
   en: {
     logoSubtitle: 'bio agent',
@@ -236,6 +242,12 @@ const translations = {
     clickToSort: 'Click to sort',
     zoomImage: 'Zoom image',
     openInNewTab: 'Open in new tab',
+    expandCode: 'Expand code',
+    collapseCode: 'Collapse code',
+    copyCode: 'Copy code',
+    codeCopied: 'Copied',
+    previewArtifactTooltip: 'Click to preview artifact in side panel',
+    executeScript: 'Execution script',
   },
 } as const;
 

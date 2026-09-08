@@ -1,0 +1,115 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { useBiomniStore } from '../../store/useBiomniStore';
+
+describe('MarkdownRenderer', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders multiline code blocks collapsed by default in chat density', () => {
+    const markdown = `
+Here is the code:
+\`\`\`python
+import pandas as pd
+import numpy as np
+df = pd.DataFrame({'a': [1, 2, 3]})
+print(df)
+\`\`\`
+`;
+    render(<MarkdownRenderer content={markdown} density="chat" />);
+
+    // Collapsible container is present
+    const collapsible = screen.getByTestId('collapsible-code-block');
+    expect(collapsible).toBeInTheDocument();
+    expect(screen.getByText('PYTHON')).toBeInTheDocument();
+    expect(screen.getByText(/4 lines/i)).toBeInTheDocument();
+
+    // In collapsed state, code text inside pre is not yet rendered
+    expect(screen.queryByText(/import pandas as pd/)).not.toBeInTheDocument();
+
+    // Click to expand
+    fireEvent.click(collapsible.querySelector('[role="button"]')!);
+    expect(screen.getByText(/import pandas as pd/)).toBeInTheDocument();
+
+    // Click again to collapse
+    fireEvent.click(collapsible.querySelector('[role="button"]')!);
+    expect(screen.queryByText(/import pandas as pd/)).not.toBeInTheDocument();
+  });
+
+  it('converts <execute> tags to collapsible code blocks', () => {
+    const raw = `
+Before execution
+<execute>
+#!R
+library(DESeq2)
+res <- results(dds)
+</execute>
+After execution
+`;
+    render(<MarkdownRenderer content={raw} density="chat" />);
+
+    expect(screen.getByTestId('collapsible-code-block')).toBeInTheDocument();
+    expect(screen.getByText('R')).toBeInTheDocument();
+    expect(screen.getByText('Before execution')).toBeInTheDocument();
+    expect(screen.getByText('After execution')).toBeInTheDocument();
+  });
+
+  it('renders artifact filenames as blue clickable pills and triggers preview on click', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useBiomniStore.setState({
+      previewArtifactByName: previewSpy,
+    });
+
+    const content = '差异分析已生成 `de_results.csv` 以及火山图 `volcano.png`。';
+    render(<MarkdownRenderer content={content} density="chat" />);
+
+    const pills = screen.getAllByTestId('artifact-file-pill');
+    expect(pills).toHaveLength(2);
+
+    expect(screen.getByText('de_results.csv')).toBeInTheDocument();
+    expect(screen.getByText('volcano.png')).toBeInTheDocument();
+
+    // Click the pill
+    fireEvent.click(pills[0]);
+    expect(previewSpy).toHaveBeenCalledWith('de_results.csv');
+  });
+
+  it('renders bare filenames in prose as clickable pills', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useBiomniStore.setState({
+      previewArtifactByName: previewSpy,
+    });
+
+    const content = '结果已保存至 summary_report.md 文件中。';
+    render(<MarkdownRenderer content={content} density="chat" />);
+
+    const pill = screen.getByTestId('artifact-file-pill');
+    expect(pill).toBeInTheDocument();
+    expect(screen.getByText('summary_report.md')).toBeInTheDocument();
+  });
+
+  it('allows copying code from collapsible code block', async () => {
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, {
+      clipboard: {
+        writeText: writeTextSpy,
+      },
+    });
+
+    const markdown = `
+\`\`\`bash
+echo "Testing Biomni Next"
+ls -la
+\`\`\`
+`;
+    render(<MarkdownRenderer content={markdown} density="chat" />);
+
+    const copyBtn = screen.getByTestId('copy-code-button');
+    fireEvent.click(copyBtn);
+
+    expect(writeTextSpy).toHaveBeenCalledWith('echo "Testing Biomni Next"\nls -la');
+    expect(await screen.findByText('已复制')).toBeInTheDocument();
+  });
+});

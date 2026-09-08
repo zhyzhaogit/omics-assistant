@@ -1,5 +1,18 @@
+import { useMemo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileSpreadsheet,
+  FileText,
+  Image,
+  Terminal,
+} from "lucide-react";
+import { useBiomniStore } from "../../store/useBiomniStore";
+import { useI18n } from "../../i18n";
 
 type MarkdownDensity = "chat" | "preview" | "compact";
 
@@ -15,42 +28,205 @@ function densityClass(density: MarkdownDensity): string {
   return "biomni-markdown-chat";
 }
 
-const markdownComponents: Components = {
-  h1: ({ ...props }) => <h1 {...props} />,
-  h2: ({ ...props }) => <h2 {...props} />,
-  h3: ({ ...props }) => <h3 {...props} />,
-  h4: ({ ...props }) => <h4 {...props} />,
-  p: ({ ...props }) => <p {...props} />,
-  strong: ({ ...props }) => <strong {...props} />,
-  em: ({ ...props }) => <em {...props} />,
-  ul: ({ ...props }) => <ul {...props} />,
-  ol: ({ ...props }) => <ol {...props} />,
-  li: ({ ...props }) => <li {...props} />,
-  blockquote: ({ ...props }) => <blockquote {...props} />,
-  hr: ({ ...props }) => <hr {...props} />,
-  table: ({ ...props }) => (
-    <div className="biomni-markdown-table-wrap">
-      <table {...props} />
+const ARTIFACT_EXT_REGEX =
+  /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html)$/i;
+
+function isArtifactFilename(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.includes(" ") || trimmed.length > 80) return false;
+  return ARTIFACT_EXT_REGEX.test(trimmed);
+}
+
+function getArtifactFileType(filename: string): "image" | "table" | "data" {
+  const lower = filename.toLowerCase();
+  if (/\.(png|jpe?g|svg|gif|webp)$/.test(lower)) return "image";
+  if (/\.(csv|tsv|parquet|xlsx|xls)$/.test(lower)) return "table";
+  return "data";
+}
+
+function ArtifactFilePill({
+  filename,
+  href,
+}: {
+  filename: string;
+  href?: string;
+}) {
+  const { t } = useI18n();
+  const previewArtifactByName = useBiomniStore(
+    (state) => state.previewArtifactByName
+  );
+  const type = getArtifactFileType(filename);
+  const Icon =
+    type === "image" ? Image : type === "table" ? FileSpreadsheet : FileText;
+
+  const handleClick = async (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const found = await previewArtifactByName(filename);
+    if (!found && href && !href.startsWith("#")) {
+      window.open(href, "_blank", "noreferrer,noopener");
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      data-testid="artifact-file-pill"
+      data-filename={filename}
+      onClick={handleClick}
+      className="inline-flex items-center gap-1 px-2 py-0.5 my-0.5 mx-0.5 rounded text-blue-700 bg-blue-50/90 border border-blue-200/90 hover:bg-blue-100 hover:text-blue-900 hover:border-blue-400 font-medium text-[12px] transition-colors cursor-pointer shadow-2xs align-baseline group select-none"
+      title={t("previewArtifactTooltip")}
+      aria-label={`预览产物 ${filename}`}
+    >
+      <Icon className="h-3 w-3 flex-shrink-0 text-blue-600 group-hover:text-blue-800" />
+      <span className="font-mono text-[12px] underline decoration-blue-300 underline-offset-2 group-hover:decoration-blue-700">
+        {filename}
+      </span>
+    </button>
+  );
+}
+
+function CollapsibleCodeBlock({
+  language,
+  code,
+  defaultExpanded = false,
+}: {
+  language?: string;
+  code: string;
+  defaultExpanded?: boolean;
+}) {
+  const { t } = useI18n();
+  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const [copied, setCopied] = useState(false);
+
+  const cleanCode = code.replace(/\n$/, "");
+  const lines = cleanCode.split("\n");
+  const lineCount = lines.length;
+  const displayLang = language ? language.toUpperCase() : "SCRIPT";
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(cleanCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore clipboard error
+    }
+  };
+
+  return (
+    <div
+      data-testid="collapsible-code-block"
+      className="my-2.5 rounded-lg border border-slate-200 bg-slate-50/80 overflow-hidden text-[13px] font-sans shadow-2xs"
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setIsExpanded((prev) => !prev)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setIsExpanded((prev) => !prev);
+          }
+        }}
+        className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-slate-100/90 select-none transition-colors border-b border-transparent data-[open=true]:border-slate-200"
+        data-open={isExpanded}
+        aria-expanded={isExpanded}
+      >
+        <div className="flex items-center gap-2 text-slate-700 min-w-0">
+          {isExpanded ? (
+            <ChevronDown className="h-4 w-4 text-slate-500 shrink-0 transition-transform" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-slate-500 shrink-0 transition-transform" />
+          )}
+          <Terminal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+          <span className="font-semibold text-slate-800 text-[11px] px-1.5 py-0.5 rounded bg-slate-200/80 tracking-wide font-mono shrink-0">
+            {displayLang}
+          </span>
+          <span className="text-slate-500 text-xs font-mono shrink-0">
+            {lineCount} {lineCount === 1 ? "line" : "lines"}
+          </span>
+          <span className="text-slate-400 text-xs truncate hidden sm:inline">
+            {isExpanded ? `(${t("collapseCode")})` : `(${t("expandCode")})`}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0 ml-2">
+          <button
+            type="button"
+            data-testid="copy-code-button"
+            onClick={handleCopy}
+            className="flex items-center gap-1 px-2 py-0.5 text-xs text-slate-600 hover:text-slate-900 rounded hover:bg-slate-200/70 transition cursor-pointer"
+            title={t("copyCode")}
+            aria-label={t("copyCode")}
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <span className="text-emerald-600 font-medium">
+                  {t("codeCopied")}
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-slate-500" />
+                <span>{t("copyCode")}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+      {isExpanded ? (
+        <div className="border-t border-slate-200 bg-slate-950 text-slate-100 p-3 overflow-x-auto text-[12px] font-mono leading-relaxed max-h-[500px]">
+          <pre className="p-0 m-0 bg-transparent text-slate-100 font-mono">
+            <code>{cleanCode}</code>
+          </pre>
+        </div>
+      ) : null}
     </div>
-  ),
-  thead: ({ ...props }) => <thead {...props} />,
-  tbody: ({ ...props }) => <tbody {...props} />,
-  tr: ({ ...props }) => <tr {...props} />,
-  th: ({ ...props }) => <th {...props} />,
-  td: ({ ...props }) => <td {...props} />,
-  pre: ({ ...props }) => <pre {...props} />,
-  code: ({ className, ...props }) => (
-    <code className={className} {...props} />
-  ),
-  a: ({ href, ...props }) => (
-    <a
-      href={href}
-      target={href?.startsWith("#") ? undefined : "_blank"}
-      rel={href?.startsWith("#") ? undefined : "noreferrer noopener"}
-      {...props}
-    />
-  ),
-};
+  );
+}
+
+function preprocessMarkdown(raw: string): string {
+  if (!raw) return "";
+
+  // 1. 将 <execute> ... </execute> 转换为 Markdown 代码块
+  let text = raw.replace(/<execute>([\s\S]*?)<\/execute>/gi, (_, code) => {
+    const trimmed = code.trim();
+    let lang = "python";
+    if (/^#!(?:R|r)/.test(trimmed)) {
+      lang = "r";
+    } else if (/^#!(?:BASH|bash|\/bin\/bash|\/bin\/sh)/.test(trimmed)) {
+      lang = "bash";
+    }
+    return `\n\n\`\`\`${lang}\n${trimmed}\n\`\`\`\n\n`;
+  });
+
+  // 2. 将 <think> ... </think> 转换为原生 HTML details 折叠块
+  text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_, thought) => {
+    return `\n\n<details className="biomni-think-details border border-slate-200 rounded p-2 my-2 bg-slate-50 text-xs text-slate-600"><summary className="cursor-pointer font-medium text-slate-700 select-none">思考过程</summary>\n\n${thought.trim()}\n\n</details>\n\n`;
+  });
+
+  // 3. 将裸露的生信产物文件名包裹为反引号行内代码，以便渲染为可点击交互药丸
+  const codeBlocks: string[] = [];
+  const masked = text.replace(
+    /(```[\s\S]*?```|`[^`\n]+`|\[[^\]]+\]\([^\)]+\))/g,
+    (match) => {
+      codeBlocks.push(match);
+      return `___MASKED_BLOCK_${codeBlocks.length - 1}___`;
+    }
+  );
+
+  const highlighted = masked.replace(
+    /(?<![a-zA-Z0-9_\/.\-])([a-zA-Z0-9_\-]+\.(?:csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html))(?![a-zA-Z0-9_\/.\-])/gi,
+    "`$1`"
+  );
+
+  return highlighted.replace(
+    /___MASKED_BLOCK_(\d+)___/g,
+    (_, idx) => codeBlocks[Number(idx)]
+  );
+}
 
 export function MarkdownRenderer({
   content,
@@ -61,14 +237,94 @@ export function MarkdownRenderer({
     .filter(Boolean)
     .join(" ");
 
+  const processedContent = useMemo(() => preprocessMarkdown(content), [content]);
+
+  const components: Components = useMemo(
+    () => ({
+      h1: ({ ...props }) => <h1 {...props} />,
+      h2: ({ ...props }) => <h2 {...props} />,
+      h3: ({ ...props }) => <h3 {...props} />,
+      h4: ({ ...props }) => <h4 {...props} />,
+      p: ({ ...props }) => <p {...props} />,
+      strong: ({ ...props }) => <strong {...props} />,
+      em: ({ ...props }) => <em {...props} />,
+      ul: ({ ...props }) => <ul {...props} />,
+      ol: ({ ...props }) => <ol {...props} />,
+      li: ({ ...props }) => <li {...props} />,
+      blockquote: ({ ...props }) => <blockquote {...props} />,
+      hr: ({ ...props }) => <hr {...props} />,
+      table: ({ ...props }) => (
+        <div className="biomni-markdown-table-wrap">
+          <table {...props} />
+        </div>
+      ),
+      thead: ({ ...props }) => <thead {...props} />,
+      tbody: ({ ...props }) => <tbody {...props} />,
+      tr: ({ ...props }) => <tr {...props} />,
+      th: ({ ...props }) => <th {...props} />,
+      td: ({ ...props }) => <td {...props} />,
+      pre: ({ children }) => <>{children}</>,
+      code: ({ className, children, ...props }) => {
+        const match = /language-(\w+)/.exec(className || "");
+        const rawContent = String(children).replace(/\n$/, "");
+        const isMultiline = rawContent.includes("\n") || Boolean(match);
+
+        if (isMultiline) {
+          return (
+            <CollapsibleCodeBlock
+              language={match ? match[1] : undefined}
+              code={rawContent}
+              defaultExpanded={density === "preview"}
+            />
+          );
+        }
+
+        if (isArtifactFilename(rawContent)) {
+          return <ArtifactFilePill filename={rawContent} />;
+        }
+
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        );
+      },
+      a: ({ href, children, ...props }) => {
+        const text = typeof children === "string" ? children.trim() : "";
+        if (isArtifactFilename(text)) {
+          return <ArtifactFilePill filename={text} href={href} />;
+        }
+        if (href) {
+          const lastSegment = href.split("/").pop() || "";
+          if (isArtifactFilename(lastSegment)) {
+            return <ArtifactFilePill filename={lastSegment} href={href} />;
+          }
+        }
+        return (
+          <a
+            href={href}
+            target={href?.startsWith("#") ? undefined : "_blank"}
+            rel={href?.startsWith("#") ? undefined : "noreferrer noopener"}
+            {...props}
+          >
+            {children}
+          </a>
+        );
+      },
+    }),
+    [density]
+  );
+
   return (
     <div className={rootClassName}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        components={markdownComponents}
-        allowElement={(element) => !["script", "style"].includes(element.tagName)}
+        components={components}
+        allowElement={(element) =>
+          !["script", "style"].includes(element.tagName)
+        }
       >
-        {content}
+        {processedContent}
       </ReactMarkdown>
     </div>
   );

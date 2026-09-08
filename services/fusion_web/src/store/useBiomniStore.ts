@@ -117,6 +117,7 @@ interface BiomniState {
   submitMessage: (message: string) => Promise<void>;
   createReplayLink: () => Promise<void>;
   previewArtifact: (artifactId: string) => Promise<void>;
+  previewArtifactByName: (filename: string) => Promise<boolean>;
   clearArtifactPreview: () => void;
   archivePlanStep: (stepId: string) => Promise<void>;
   approvePlan: () => Promise<void>;
@@ -998,6 +999,21 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         errorMessage: error instanceof Error ? error.message : String(error),
       });
     }
+  },
+  previewArtifactByName: async (filename: string) => {
+    const trimmed = filename.trim();
+    if (!trimmed) return false;
+    const clean = trimmed.split('/').pop()?.toLowerCase();
+    if (!clean) return false;
+    const match = get().artifacts.find((item) => {
+      const itemBase = item.filename.trim().split('/').pop()?.toLowerCase();
+      return itemBase === clean || item.filename.toLowerCase() === trimmed.toLowerCase();
+    });
+    if (match) {
+      await get().previewArtifact(match.id);
+      return true;
+    }
+    return false;
   },
   clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
   archivePlanStep: async (stepId) => {
