@@ -112,6 +112,13 @@ const translations = {
     templateTarget: 'CRISPR 靶点与引物设计',
     templateTargetDesc: '序列靶区检索 → PAM 识别 → 脱靶评分与引物生成',
     useTemplate: '使用模板',
+    fullscreen: '全屏查看',
+    exitFullscreen: '退出全屏',
+    filterPlaceholder: '搜索基因名或关键词…',
+    rowsCount: '行',
+    clickToSort: '点击列头排序',
+    zoomImage: '放大原图',
+    openInNewTab: '新标签页打开',
   },
   en: {
     logoSubtitle: 'bio agent',
@@ -222,6 +229,13 @@ const translations = {
     templateTarget: 'CRISPR Target & Primer Design',
     templateTargetDesc: 'Target search → PAM recognition → Off-target scoring & primers',
     useTemplate: 'Use template',
+    fullscreen: 'Fullscreen',
+    exitFullscreen: 'Exit fullscreen',
+    filterPlaceholder: 'Filter genes or keywords…',
+    rowsCount: 'rows',
+    clickToSort: 'Click to sort',
+    zoomImage: 'Zoom image',
+    openInNewTab: 'Open in new tab',
   },
 } as const;
 

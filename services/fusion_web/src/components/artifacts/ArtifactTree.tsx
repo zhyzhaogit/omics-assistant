@@ -1,9 +1,17 @@
+import { useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Database,
   Download as DownloadIcon,
+  ExternalLink,
   Eye,
   Image,
+  Maximize2,
   NotebookTabs,
+  Search,
+  X,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
@@ -79,6 +87,219 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
     </li>
   );
 }
+function TableArtifactPreview({
+  columns = [],
+  rows = [],
+  truncated,
+  expanded,
+}: {
+  columns?: string[];
+  rows?: string[][];
+  truncated?: boolean;
+  expanded?: boolean;
+}) {
+  const { t } = useI18n();
+  const [filterQuery, setFilterQuery] = useState("");
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const filteredRows = useMemo(() => {
+    let result = rows;
+    if (filterQuery.trim()) {
+      const q = filterQuery.toLowerCase();
+      result = result.filter((row) =>
+        row.some((cell) => cell.toLowerCase().includes(q)),
+      );
+    }
+    if (sortCol !== null) {
+      result = [...result].sort((a, b) => {
+        const valA = a[sortCol] ?? "";
+        const valB = b[sortCol] ?? "";
+        const numA = Number(valA);
+        const numB = Number(valB);
+        if (!isNaN(numA) && !isNaN(numB)) {
+          return sortAsc ? numA - numB : numB - numA;
+        }
+        return sortAsc ? valA.localeCompare(valB) : valB.localeCompare(valA);
+      });
+    }
+    return result;
+  }, [rows, filterQuery, sortCol, sortAsc]);
+
+  const handleSort = (idx: number) => {
+    if (sortCol === idx) {
+      if (sortAsc) {
+        setSortAsc(false);
+      } else {
+        setSortCol(null);
+        setSortAsc(true);
+      }
+    } else {
+      setSortCol(idx);
+      setSortAsc(true);
+    }
+  };
+
+  return (
+    <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
+      {expanded ? (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="relative flex-1">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t("filterPlaceholder")}
+              className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
+            />
+          </div>
+          <span className="shrink-0 text-[11px] text-slate-500">
+            {filteredRows.length} / {rows.length} {t("rowsCount")}
+          </span>
+        </div>
+      ) : null}
+      <div
+        className={`artifact-preview-table overflow-auto rounded-md border border-slate-200 bg-slate-50 ${
+          expanded ? "flex-1" : "max-h-40"
+        }`}
+      >
+        <table className="w-full border-collapse font-mono text-[12px] text-slate-700">
+          <thead className="sticky top-0 bg-slate-100 text-slate-900 z-10">
+            <tr>
+              {columns.map((column, colIdx) => (
+                <th
+                  key={column}
+                  onClick={() => handleSort(colIdx)}
+                  className="cursor-pointer select-none border-b border-slate-200 px-2.5 py-1.5 text-left font-medium hover:bg-slate-200/80 transition"
+                  title={t("clickToSort")}
+                >
+                  <div className="flex items-center gap-1">
+                    <span>{column}</span>
+                    {sortCol === colIdx ? (
+                      sortAsc ? (
+                        <ArrowUp className="h-3 w-3 text-slate-600" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3 text-slate-600" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-2.5 w-2.5 text-slate-300 opacity-40 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filteredRows.map((row, rowIndex) => (
+              <tr key={`${rowIndex}-${row.join("|")}`} className="odd:bg-white hover:bg-slate-100/50">
+                {row.map((cell, cellIndex) => (
+                  <td
+                    key={`${cellIndex}-${cell}`}
+                    className="border-b border-slate-100 px-2.5 py-1"
+                  >
+                    {filterQuery.trim() && cell.toLowerCase().includes(filterQuery.toLowerCase()) ? (
+                      <mark className="bg-amber-100 text-amber-900 rounded-xs px-0.5">{cell}</mark>
+                    ) : (
+                      cell
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {truncated ? (
+          <p className="px-2 py-1 font-mono text-[10px] text-slate-400">
+            {t("previewTruncated")}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ImageArtifactPreview({
+  contentUrl,
+  name,
+  expanded,
+}: {
+  contentUrl: string;
+  name?: string;
+  expanded?: boolean;
+}) {
+  const { t } = useI18n();
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  return (
+    <>
+      <div
+        className={`group relative rounded-md border border-slate-200 bg-slate-50 p-2 ${
+          expanded ? "flex h-full flex-col items-center justify-center overflow-auto" : ""
+        }`}
+      >
+        <img
+          className={`artifact-preview-image w-full rounded object-contain cursor-zoom-in transition hover:opacity-95 ${
+            expanded ? "max-h-[calc(100%-36px)]" : "max-h-40"
+          }`}
+          src={contentUrl}
+          alt={name ?? t("artifactPreviewAlt")}
+          onClick={() => setLightboxOpen(true)}
+        />
+        {expanded ? (
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(true)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-xs hover:bg-slate-50 transition"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>{t("zoomImage")}</span>
+            </button>
+            <a
+              href={contentUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-xs hover:bg-slate-50 transition"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>{t("openInNewTab")}</span>
+            </a>
+          </div>
+        ) : null}
+      </div>
+
+      {lightboxOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs p-6"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <div
+            className="relative max-h-full max-w-full overflow-auto rounded-lg bg-white p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between border-b border-slate-100 px-2 pb-1.5">
+              <span className="text-xs font-medium text-slate-700">{name ?? t("artifactPreviewAlt")}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={contentUrl}
+              alt={name ?? t("artifactPreviewAlt")}
+              className="max-h-[80vh] max-w-[85vw] object-contain rounded"
+            />
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function ArtifactPreviewPanel({
   preview,
   expanded = false,
@@ -89,52 +310,21 @@ export function ArtifactPreviewPanel({
   const { t } = useI18n();
   if (preview.kind === "table") {
     return (
-      <div className={`artifact-preview-table overflow-auto rounded-md border border-slate-200 bg-slate-50 ${expanded ? "h-full" : "max-h-40"}`}>
-        <table className="w-full border-collapse font-mono text-[12px] text-slate-700">
-          <thead className="sticky top-0 bg-slate-100 text-slate-900">
-            <tr>
-              {(preview.columns ?? []).map((column) => (
-                <th
-                  key={column}
-                  className="border-b border-slate-200 px-2 py-1 text-left font-medium"
-                >
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {(preview.rows ?? []).map((row, rowIndex) => (
-              <tr key={`${rowIndex}-${row.join("|")}`} className="odd:bg-white">
-                {row.map((cell, cellIndex) => (
-                  <td
-                    key={`${cellIndex}-${cell}`}
-                    className="border-b border-slate-100 px-2 py-1"
-                  >
-                    {cell}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {preview.truncated ? (
-          <p className="px-2 py-1 font-mono text-[10px] text-slate-400">
-            {t("previewTruncated")}
-          </p>
-        ) : null}
-      </div>
+      <TableArtifactPreview
+        columns={preview.columns}
+        rows={preview.rows}
+        truncated={preview.truncated}
+        expanded={expanded}
+      />
     );
   }
   if (preview.kind === "image" && preview.contentUrl) {
     return (
-      <div className={`rounded-md border border-slate-200 bg-slate-50 p-2 ${expanded ? "flex h-full items-center justify-center overflow-auto" : ""}`}>
-        <img
-          className={`artifact-preview-image w-full rounded object-contain ${expanded ? "max-h-full" : "max-h-40"}`}
-          src={preview.contentUrl}
-          alt={preview.name ?? t("artifactPreviewAlt")}
-        />
-      </div>
+      <ImageArtifactPreview
+        contentUrl={preview.contentUrl}
+        name={preview.name}
+        expanded={expanded}
+      />
     );
   }
   if (preview.kind === "markdown") {
