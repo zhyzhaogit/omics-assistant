@@ -531,7 +531,7 @@ export function ChatStream() {
 
   return (
     <ScrollArea className="flex-1 px-4 py-4 md:px-6">
-      <div className="mx-auto w-full max-w-4xl space-y-6">
+      <div className="w-full space-y-6">
         {visibleTraceCount > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-xs px-3.5 py-2 text-[13px] text-slate-600 shadow-2xs">
             <div className="flex items-center gap-1.5 font-medium text-slate-700">
@@ -582,7 +582,7 @@ export function ChatStream() {
           isLoading ? (
             <div
               data-testid="chat-loading-skeleton"
-              className="mx-auto my-auto flex flex-col items-center justify-center py-20 text-center"
+              className="my-auto flex flex-col items-center justify-center py-20 text-center"
             >
               <div className="flex items-center gap-2.5 rounded-full bg-slate-100 px-4 py-2 text-xs font-medium text-slate-500 shadow-2xs animate-pulse">
                 <span className="relative flex h-2 w-2">
@@ -597,7 +597,7 @@ export function ChatStream() {
           ) : (
             <div
               data-testid="empty-workspace-state"
-              className="mx-auto my-auto flex flex-col items-center justify-center py-20 text-center"
+              className="my-auto flex flex-col items-center justify-center py-20 text-center"
             >
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-white p-3 shadow-xs ring-1 ring-slate-900/5 text-slate-400">
                 <Sparkles className="h-6 w-6 text-emerald-600" />
@@ -613,27 +613,27 @@ export function ChatStream() {
         ) : null}
         <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-6">
           {turns.map((turn) => (
-            <section key={turn.id} className="space-y-4">
+            <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
-                <article className="rounded-2xl border border-slate-200/90 bg-slate-100/90 p-4 shadow-2xs transition-all hover:border-slate-300">
-                  <div className="mb-2 flex items-center justify-between">
+                <article className="border-l-3 border-emerald-600 bg-slate-50/80 pl-3.5 pr-4 py-2.5 rounded-r-xl shadow-2xs hover:bg-slate-100/70 transition-colors">
+                  <div className="mb-1 flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-600">
+                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-700">
                         <User className="h-3 w-3" />
                       </div>
-                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
                         {t("user")}
                       </span>
                     </div>
                   </div>
-                  <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-slate-200">
+                  <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-emerald-100">
                     {turn.user.content}
                   </p>
                 </article>
               ) : null}
 
               {/* Interleaved Timeline: turn.user -> turn.traces -> turn.assistants */}
-              <div className="space-y-3.5">
+              <div className="space-y-3">
                 {turn.streamNodes.map((item) => {
                   if (item.kind === "trace") {
                     if (!showTraces) return null;
@@ -652,8 +652,8 @@ export function ChatStream() {
                   }
 
                   return (
-                    <article key={item.id} className="rounded-2xl border border-slate-200/70 bg-white/80 p-4 shadow-2xs backdrop-blur-xs">
-                      <div className="mb-2 flex items-center justify-between">
+                    <article key={item.id} className="rounded-xl border border-slate-200/70 bg-white p-5 shadow-2xs">
+                      <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
                         <div className="flex items-center gap-2">
                           <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
                             <Sparkles className="h-3 w-3" />

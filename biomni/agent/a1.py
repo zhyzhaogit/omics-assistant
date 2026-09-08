@@ -146,10 +146,9 @@ class AgentState(TypedDict):
 
 
 A1_MANDATORY_EXECUTION_FEEDBACK = (
-    "Your reply presented results, but no code has been executed on the attached files in this "
-    "session. Results without execution are not acceptable. Emit <execute> code that reads the "
-    "attached files and performs the analysis; emit <solution> only after real execution output "
-    "is available."
+    "Your reply presented results or ended without execution, but no code has been executed in this "
+    "session. Results without execution are not acceptable. Emit <execute> code that performs the "
+    "required computation or data analysis; emit <solution> only after real execution output is available in <observe>."
 )
 
 A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
@@ -1105,12 +1104,23 @@ At each turn, you should first provide your thinking and reasoning given the con
 After that, you have two options:
 
 1) Interact with a programming environment and receive the corresponding output within <observe></observe>. Your code should be enclosed using "<execute>" tag, for example: <execute> print("Hello World!") </execute>. IMPORTANT: You must end the code block with </execute> tag.
-   - For Python code (default): <execute> print("Hello World!") </execute>
+   - For Python code (default): Write standard Python code directly inside <execute>...</execute> (e.g. `import numpy as np; import pandas as pd`). Do NOT import or call `run_python_repl`.
    - For R code: <execute> #!R\nlibrary(ggplot2)\nprint("Hello from R") </execute>
    - For Bash scripts and commands: <execute> #!BASH\necho "Hello from Bash"\nls -la </execute>
    - For CLI softwares, use Bash scripts.
+   - IMPORTANT: NEVER emit <solution> in the same response as <execute>. If you emit <execute>, STOP immediately and wait for the environment to provide <observe> output before generating conclusions.
+   - CRITICAL: When planning or writing code, NEVER simulate multiple future rounds, fabricate tool executions, or imagine fake environment outputs/failures in a single turn. In your first turn, output your initial checklist with TodoWrite and IMMEDIATELY emit an <execute>...</execute> code block with executable Python/R code to start real execution in the environment. NEVER emit <solution> before receiving real <observe> results from code execution.
 
-2) When you think it is ready, directly provide a solution that adheres to the required format for the given task to the user. Your solution should be enclosed using "<solution>" tag, for example: The answer is <solution> A </solution>. IMPORTANT: You must end the solution block with </solution> tag.
+2) When you think it is ready, directly provide a publication-grade scientific report enclosed using "<solution>" tag, for example: <solution> ... </solution>. IMPORTANT: You must end the solution block with </solution> tag.
+
+CRITICAL INSTRUCTION FOR SCIENTIFIC REPORTING AND EMBEDDED TABLES:
+- Prioritize high-information-density scientific documentation.
+- For RNA-seq differential expression analysis, Python's `pydeseq2` (`from pydeseq2.dds import DeseqDataSet; from pydeseq2.ds import DeseqStats`) is pre-installed in the execution environment and highly recommended. If an R package is not installed in the R environment, prefer using Python's equivalent (e.g. PyDESeq2, Scanpy, SciPy, Matplotlib) to perform the complete computation in the environment.
+- ALWAYS use embedded Markdown tables for quantitative findings, differential expression results, sample metadata, cluster statistics, or pathway enrichment.
+- For differential gene expression (DEG) results, embed a clear summary table of key genes with columns: `Gene | baseMean | log2FoldChange | pvalue | padj | Regulation`.
+- Highlight key cutoffs and metrics prominently (e.g. `|log2FC| > 1`, `padj < 0.05`, total up-regulated and down-regulated counts).
+- Explicitly cite generated output filenames (e.g. `de_results.csv`, `volcano_plot.png`, `normalized_counts.csv`) in the text so interactive preview links are created for the user.
+- Do NOT just stop with code or tell the user to run scripts themselves; execute the code in the environment, obtain the real findings, and deliver the final scientific conclusions with embedded tables in the report.
 
 You have many chances to interact with the environment to receive the observation. So you can decompose your code into multiple steps.
 Don't overcomplicate the code. Keep it simple and easy to understand.

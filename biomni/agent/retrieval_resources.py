@@ -108,6 +108,9 @@ def build_retrieval_resource_inventory(
 ) -> dict[str, list[Any]]:
     """Build the resource inventory passed to A1's prompt-based retriever."""
     all_tools = tool_registry.tools if tool_registry is not None and hasattr(tool_registry, "tools") else []
+    all_tools = [
+        t for t in all_tools if getattr(t, "name", t.get("name") if isinstance(t, dict) else "") != "run_python_repl"
+    ]
 
     data_lake_path = os.path.join(biomni_data_path, "data_lake")
     data_lake_items = [os.path.basename(path) for path in glob.glob(os.path.join(data_lake_path, "*"))]

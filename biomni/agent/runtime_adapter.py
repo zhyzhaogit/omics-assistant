@@ -129,9 +129,10 @@ def reinforce_explicit_execution_request(message: str) -> str:
     if not _EXPLICIT_EXECUTION_REQUEST_RE.search(message):
         return message
     return (
-        "可用工具说明：如果你判断需要真实代码执行或可复现验证，可以输出 "
-        "<execute>...</execute> 调用运行时提供的 Python/R/Bash 执行器；"
-        "如果你判断无需工具，也可以直接回答。请不要声称已执行未实际执行的代码。\n\n"
+        "可用工具说明：当前计算环境配备了 Python / R / Bash 的真实代码执行容器，"
+        "已预装 PyDESeq2、Scanpy、SciPy、Pandas、Matplotlib 等生信分析依赖库。\n"
+        "若用户请求需要进行计算分析并生成产物文件，请输出包含真实代码的 <execute>...</execute> 块调用执行器完成运算与文件导出。"
+        "严禁在未获得执行器返回的真实 <observe> 结果前提前输出 <solution> 或虚构运行步骤。\n\n"
         f"用户请求：{message}"
     )
 
@@ -212,6 +213,8 @@ class BiomniRuntimeAdapter:
             )
 
         ok = True
+        failure_converged_seen = False
+        last_execution_ok: bool | None = None
         try:
             yield AgentEvent(
                 type="trace",
@@ -253,7 +256,12 @@ class BiomniRuntimeAdapter:
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
-            self.a1.require_execution = bool(files)
+            requires_exec = (
+                bool(files)
+                or bool(workspace_inventory)
+                or bool(_EXPLICIT_EXECUTION_REQUEST_RE.search(message))
+            )
+            self.a1.require_execution = requires_exec
             if self.workspace_path:
                 self.a1.session_workspace_path = self.workspace_path
             if self.executor_client is not None and hasattr(self.a1, "_delegating_runner"):
@@ -281,7 +289,10 @@ class BiomniRuntimeAdapter:
                             "execution_completed",
                         }:
                             tool_event_seen = True
-                        if mapped.type in {"error", "failure_converged"}:
+                        if mapped.type == "failure_converged":
+                            failure_converged_seen = True
+                            ok = False
+                        elif mapped.type == "error":
                             ok = False
                         if mapped.type == "execution_completed" and mapped.metadata.get("ok") is False:
                             ok = False
@@ -307,8 +318,16 @@ class BiomniRuntimeAdapter:
                                     content=f"Agent has made {tool_call_count} tool calls. Consider providing your best answer with uncertainty caveats.",
                                     metadata={"phase": "tool_loop_warning", "count": tool_call_count},
                                 )
-                    if structured_event.type in {"error", "failure_converged"}:
+                    if structured_event.type == "failure_converged":
+                        failure_converged_seen = True
                         ok = False
+                    elif structured_event.type == "error":
+                        ok = False
+                    if structured_event.type == "final_answer":
+                        if failure_converged_seen or last_execution_ok is False:
+                            ok = False
+                        elif last_execution_ok is True:
+                            ok = True
                     if structured_event.type == "final_answer" and not tool_event_seen:
                         yield AgentEvent(
                             type="trace",
@@ -327,7 +346,14 @@ class BiomniRuntimeAdapter:
                             structured_event.content or "",
                             tool_metadata=structured_event.metadata,
                         ):
-                            if executor_event.type == "execution_completed" and executor_event.metadata.get("ok") is False:
+                            if executor_event.type == "execution_completed":
+                                if executor_event.metadata.get("ok") is False:
+                                    last_execution_ok = False
+                                    ok = False
+                                else:
+                                    last_execution_ok = True
+                            elif executor_event.type == "error":
+                                last_execution_ok = False
                                 ok = False
                             yield executor_event
                     continue
@@ -345,8 +371,16 @@ class BiomniRuntimeAdapter:
                 if event is not None:
                     if event.type in {"tool_call_started", "tool_result", "execution_started", "execution_completed"}:
                         tool_event_seen = True
-                    if event.type in {"error", "failure_converged"}:
+                    if event.type == "failure_converged":
+                        failure_converged_seen = True
                         ok = False
+                    elif event.type == "error":
+                        ok = False
+                    if event.type == "final_answer":
+                        if failure_converged_seen or last_execution_ok is False:
+                            ok = False
+                        elif last_execution_ok is True:
+                            ok = True
                     if event.type == "final_answer" and not tool_event_seen:
                         yield AgentEvent(
                             type="trace",
@@ -362,7 +396,14 @@ class BiomniRuntimeAdapter:
                         and not getattr(self.a1, "delegate_execution", False)
                     ):
                         for executor_event in self._emit_executor_events(event.content or ""):
-                            if executor_event.type == "execution_completed" and executor_event.metadata.get("ok") is False:
+                            if executor_event.type == "execution_completed":
+                                if executor_event.metadata.get("ok") is False:
+                                    last_execution_ok = False
+                                    ok = False
+                                else:
+                                    last_execution_ok = True
+                            elif executor_event.type == "error":
+                                last_execution_ok = False
                                 ok = False
                             yield executor_event
                 artifact_event = self._map_artifact_output(text)

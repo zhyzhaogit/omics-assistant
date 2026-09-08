@@ -239,7 +239,7 @@ export function MarkdownRenderer({
 
   const processedContent = useMemo(() => preprocessMarkdown(content), [content]);
 
-  const components: Components = useMemo(
+  const markdownComponents: Components = useMemo(
     () => ({
       h1: ({ ...props }) => <h1 {...props} />,
       h2: ({ ...props }) => <h2 {...props} />,
@@ -251,42 +251,53 @@ export function MarkdownRenderer({
       ul: ({ ...props }) => <ul {...props} />,
       ol: ({ ...props }) => <ol {...props} />,
       li: ({ ...props }) => <li {...props} />,
-      blockquote: ({ ...props }) => <blockquote {...props} />,
+      blockquote: ({ children, ...props }) => (
+        <blockquote className="biomni-markdown-blockquote" {...props}>
+          {children}
+        </blockquote>
+      ),
       hr: ({ ...props }) => <hr {...props} />,
-      table: ({ ...props }) => (
+      table: ({ children, ...props }) => (
         <div className="biomni-markdown-table-wrap">
-          <table {...props} />
+          <table {...props}>{children}</table>
         </div>
       ),
       thead: ({ ...props }) => <thead {...props} />,
       tbody: ({ ...props }) => <tbody {...props} />,
       tr: ({ ...props }) => <tr {...props} />,
-      th: ({ ...props }) => <th {...props} />,
-      td: ({ ...props }) => <td {...props} />,
+      th: ({ children, ...props }) => (
+        <th {...props}>{children}</th>
+      ),
+      td: ({ children, ...props }) => (
+        <td {...props}>{children}</td>
+      ),
       pre: ({ children }) => <>{children}</>,
       code: ({ className, children, ...props }) => {
         const match = /language-(\w+)/.exec(className || "");
-        const rawContent = String(children).replace(/\n$/, "");
-        const isMultiline = rawContent.includes("\n") || Boolean(match);
+        const isInline = !match && !String(children).includes("\n");
+        const codeText = String(children);
 
-        if (isMultiline) {
+        if (isInline) {
+          const trimmed = codeText.trim();
+          if (isArtifactFilename(trimmed)) {
+            return <ArtifactFilePill filename={trimmed} />;
+          }
           return (
-            <CollapsibleCodeBlock
-              language={match ? match[1] : undefined}
-              code={rawContent}
-              defaultExpanded={density === "preview"}
-            />
+            <code
+              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[12px] text-slate-800 border border-slate-200/60"
+              {...props}
+            >
+              {children}
+            </code>
           );
         }
 
-        if (isArtifactFilename(rawContent)) {
-          return <ArtifactFilePill filename={rawContent} />;
-        }
-
         return (
-          <code className={className} {...props}>
-            {children}
-          </code>
+          <CollapsibleCodeBlock
+            language={match ? match[1] : undefined}
+            code={codeText}
+            defaultExpanded={false}
+          />
         );
       },
       a: ({ href, children, ...props }) => {
@@ -319,7 +330,7 @@ export function MarkdownRenderer({
     <div className={rootClassName}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        components={components}
+        components={markdownComponents}
         allowElement={(element) =>
           !["script", "style"].includes(element.tagName)
         }

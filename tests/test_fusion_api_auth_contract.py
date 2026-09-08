@@ -37,7 +37,13 @@ STATIC_OR_APP_SHELL_ROUTES = {
 
 def _actual_api_routes() -> set[tuple[str, str]]:
     routes: set[tuple[str, str]] = set()
+    all_routes = []
     for route in create_app().routes:
+        if hasattr(route, "original_router") and hasattr(route.original_router, "routes"):
+            all_routes.extend(route.original_router.routes)
+        else:
+            all_routes.append(route)
+    for route in all_routes:
         if not isinstance(route, APIRoute):
             continue
         for method in route.methods or set():

@@ -42,7 +42,7 @@ tmp/
 .idea/
 .vscode/
 *.swp
-debug_*.png
+*.png
 
 # Documentation output
 docs/_build/

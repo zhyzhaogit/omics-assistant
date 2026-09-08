@@ -1066,14 +1066,9 @@ def _title_from_message(message: str) -> str:
 
     first_sent = re.split(r"[。！？!?\n]", cleaned)[0].strip()
     first_sent = re.sub(r"[,，;；:：\s]+$", "", first_sent)
-    if 4 <= len(first_sent) <= 28:
-        return first_sent
-    if len(first_sent) > 28:
-        first_clause = re.split(r"[,，;；]", first_sent)[0].strip()
-        if 6 <= len(first_clause) <= 26:
-            return first_clause
-        return first_sent[:24].rstrip() + "..."
-    return first_sent or "Untitled session"
+    if len(first_sent) <= 64:
+        return first_sent or "Untitled session"
+    return first_sent[:61].rstrip() + "..."
 
 
 def _upload_limit_bytes(max_upload_bytes: int | None) -> int:

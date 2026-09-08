@@ -41,7 +41,8 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
   return (
     <li
       data-testid="artifact-row"
-      className="group flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100"
+      onClick={() => void previewArtifact(artifact.id)}
+      className="group flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100 cursor-pointer"
     >
       <ArtifactIcon artifact={artifact} />
       <div className="min-w-0 flex-1">

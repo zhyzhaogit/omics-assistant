@@ -19,9 +19,9 @@ const TEMPLATES: TemplateItem[] = [
     titleKey: 'templateDeseq2',
     descKey: 'templateDeseq2Desc',
     promptZh:
-      '请完成一次 Bulk RNA-seq 的 DESeq2 差异表达分析。使用模拟表达矩阵，包含对照组与处理组各 3 个样本。要求：1. 数据质控与标准化；2. 运行负二项模型检测显著差异表达基因 (DEGs)；3. 绘制火山图并输出结果表格及分析报告。',
+      '请使用 Python 的 PyDESeq2 完成一次 Bulk RNA-seq 的 DESeq2 差异表达分析。使用包含 50 个基因、对照组与处理组各 3 个样本的模拟表达矩阵。要求：1. 数据质控与标准化；2. 运行负二项模型检测显著差异表达基因 (DEGs)；3. 导出 de_results.csv 并绘制火山图 volcano_plot.png；4. 在科研报告中嵌入核心显著差异基因的 Markdown 统计表格，并明确引用生成的文件以便预览。',
     promptEn:
-      'Please run a Bulk RNA-seq differential expression analysis using DESeq2. Use mock count matrix with 3 control and 3 treated samples. Steps: 1. QC & normalization; 2. Run negative binomial model to detect DEGs; 3. Generate volcano plot, results table, and analysis report.',
+      'Please run a Bulk RNA-seq differential expression analysis using Python PyDESeq2 with 50 mock genes across 3 control and 3 treated samples. Steps: 1. QC & normalization; 2. Run negative binomial model to detect DEGs; 3. Export de_results.csv and volcano_plot.png; 4. Embed a summary table of significant DEGs in the scientific report and cite output files.',
   },
   {
     id: 'scrna-seq',

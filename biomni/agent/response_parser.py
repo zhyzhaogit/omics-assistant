@@ -92,7 +92,10 @@ def normalize_a1_model_response_content(content: Any) -> str:
             message += "</solution>"
     if "<think>" in message and "</think>" not in message:
         message += "</think>"
-    return normalize_markdown_code_block_to_execute(message)
+    normalized = normalize_markdown_code_block_to_execute(message)
+    if _EXECUTE_RE.search(normalized) and _SOLUTION_RE.search(normalized):
+        normalized = _SOLUTION_RE.sub("", normalized).strip()
+    return normalized
 
 
 def is_a1_format_retry_message(message: Any) -> bool:
