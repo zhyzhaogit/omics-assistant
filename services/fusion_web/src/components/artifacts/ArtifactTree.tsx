@@ -27,9 +27,7 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
   const activeSessionId = useBiomniStore((state) => state.activeSessionId);
   const previewArtifact = useBiomniStore((state) => state.previewArtifact);
   const href =
-    artifact.id.startsWith("artifact-") &&
-    activeSessionId &&
-    !activeSessionId.startsWith("fusion-deseq2")
+    artifact.id.startsWith("artifact-") && activeSessionId
       ? `/chat/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
       : undefined;
   return (

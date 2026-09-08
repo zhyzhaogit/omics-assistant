@@ -236,6 +236,7 @@ export function ChatStream() {
             </div>
           </div>
         ) : null}
+        {turns.length === 0 ? <OnboardingGuide /> : null}
         <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-4">
           {turns.map((turn) => (
             <section key={turn.id} className="space-y-3">

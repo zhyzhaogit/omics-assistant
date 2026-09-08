@@ -1,86 +1,136 @@
-import { useState, useEffect } from 'react';
-import { Beaker, FileText, Lightbulb, X } from 'lucide-react';
+import { useState } from 'react';
+import { Activity, ArrowUpRight, Beaker, Dna, FileText, Sparkles, X } from 'lucide-react';
 import { useBiomniStore } from '../../store/useBiomniStore';
+import { useI18n } from '../../i18n';
 
-const ONBOARDING_DISMISSED_KEY = 'biomni_onboarding_dismissed';
+interface TemplateItem {
+  id: string;
+  icon: typeof FileText;
+  titleKey: 'templateDeseq2' | 'templateScRna' | 'templateSurvival' | 'templateTarget';
+  descKey: 'templateDeseq2Desc' | 'templateScRnaDesc' | 'templateSurvivalDesc' | 'templateTargetDesc';
+  promptZh: string;
+  promptEn: string;
+}
 
-const TASK_TEMPLATES = [
-  {
-    id: 'scrna-seq',
-    icon: Beaker,
-    title: '单细胞 RNA-seq 聚类分析',
-    description: '加载数据 → QC → 标准化 → 聚类 → UMAP → marker gene',
-    prompt: '请完成一个小型 PBMC 单细胞 RNA-seq 分析。要求：1. 创建待办计划 2. 数据加载/QC/标准化/聚类/UMAP 3. 生成 results/qc_summary.csv, results/cluster_markers.csv, results/umap_clusters.png, results/analysis_report.md',
-  },
+const TEMPLATES: TemplateItem[] = [
   {
     id: 'deseq2',
     icon: FileText,
-    title: 'Bulk RNA-seq DESeq2 差异表达',
-    description: '计数矩阵 → DESeq2 → 差异基因 → 火山图 → 富集分析',
-    prompt: '请完成一次 DESeq2 差异表达分析。使用模拟数据，包含对照组和处理组各3个样本。生成 results/deseq2_results.csv, results/volcano_plot.png, results/analysis_report.md',
+    titleKey: 'templateDeseq2',
+    descKey: 'templateDeseq2Desc',
+    promptZh:
+      '请完成一次 Bulk RNA-seq 的 DESeq2 差异表达分析。使用模拟表达矩阵，包含对照组与处理组各 3 个样本。要求：1. 数据质控与标准化；2. 运行负二项模型检测显著差异表达基因 (DEGs)；3. 绘制火山图并输出结果表格及分析报告。',
+    promptEn:
+      'Please run a Bulk RNA-seq differential expression analysis using DESeq2. Use mock count matrix with 3 control and 3 treated samples. Steps: 1. QC & normalization; 2. Run negative binomial model to detect DEGs; 3. Generate volcano plot, results table, and analysis report.',
   },
   {
-    id: 'custom',
-    icon: Lightbulb,
-    title: '自定义分析任务',
-    description: '描述你的生物医学问题，Biomni 会自动规划和执行',
-    prompt: '',
+    id: 'scrna-seq',
+    icon: Beaker,
+    titleKey: 'templateScRna',
+    descKey: 'templateScRnaDesc',
+    promptZh:
+      '请对单细胞 RNA-seq 样本进行端到端分析。步骤要求：1. 过滤低质量细胞与高线粒体基因；2. 标准化与高变基因筛选；3. PCA 降维、邻近图构建与 Leiden 聚类；4. 绘制 UMAP 分布图并鉴定高特异性 Marker 基因。',
+    promptEn:
+      'Please run an end-to-end single-cell RNA-seq workflow: 1. Filter low-quality cells and high-mitochondrial genes; 2. Normalize and select highly variable genes; 3. PCA, neighborhood graph, and Leiden clustering; 4. Plot UMAP and identify top marker genes.',
+  },
+  {
+    id: 'survival',
+    icon: Activity,
+    titleKey: 'templateSurvival',
+    descKey: 'templateSurvivalDesc',
+    promptZh:
+      '请对临床队列数据进行生存分析。要求：1. 提取总生存期 (OS) 与生存结局事件；2. 拟合不同风险分层的 Kaplan-Meier 生存曲线并进行双组 Log-rank 检验；3. 计算 Cox 比例风险比 (Hazard Ratio, HR) 并输出统计图表。',
+    promptEn:
+      'Please perform a clinical survival analysis on cohort data: 1. Extract overall survival (OS) and event endpoints; 2. Fit Kaplan-Meier curves across risk groups with Log-rank test; 3. Compute Cox proportional hazard ratio (HR) and output survival plots.',
+  },
+  {
+    id: 'target-design',
+    icon: Dna,
+    titleKey: 'templateTarget',
+    descKey: 'templateTargetDesc',
+    promptZh:
+      '请针对目标基因序列进行 CRISPR-Cas9 敲除靶点与 PCR 验证引物设计。评估不同候选 sgRNA 的 GC 含量、解链温度 (Tm)、同聚物风险以及脱靶位点评分，并给出推荐的靶点及配对引物组合。',
+    promptEn:
+      'Please design CRISPR-Cas9 knockout sgRNAs and PCR validation primers for the target gene sequence. Evaluate GC content, melting temperature (Tm), homopolymers, and off-target risk scores, recommending optimal sgRNA and primer pairs.',
   },
 ];
 
 export function OnboardingGuide() {
-  const [dismissed, setDismissed] = useState(() => {
-    try { return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === 'true'; } catch { return false; }
-  });
+  const [dismissed, setDismissed] = useState(false);
+  const { t, locale } = useI18n();
   const messages = useBiomniStore((s) => s.messages);
-  const submitMessage = useBiomniStore((s) => s.submitMessage);
-
-  useEffect(() => {
-    if (messages.length > 0) setDismissed(true);
-  }, [messages.length]);
+  const setComposerDraft = useBiomniStore((s) => s.setComposerDraft);
 
   if (dismissed || messages.length > 0) return null;
 
-  const handleDismiss = () => {
-    setDismissed(true);
-    try { localStorage.setItem(ONBOARDING_DISMISSED_KEY, 'true'); } catch {}
-  };
-
-  const handleTemplate = (prompt: string) => {
-    if (prompt) void submitMessage(prompt);
-    handleDismiss();
+  const handleSelectTemplate = (template: TemplateItem) => {
+    const prompt = locale === 'en' ? template.promptEn : template.promptZh;
+    setComposerDraft(prompt);
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="' + t('inputAria') + '"]',
+    );
+    if (textarea) {
+      textarea.focus();
+    }
   };
 
   return (
-    <div className="mx-auto max-w-2xl px-6 py-8">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">快速开始</h2>
-          <p className="mt-1 text-sm text-slate-500">选择一个分析模板，或直接输入你的问题</p>
+    <div
+      data-testid="onboarding-guide"
+      className="mx-auto my-auto max-w-2xl px-4 py-8"
+    >
+      <div className="mb-5 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white shadow-xs">
+            <Sparkles className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {t('quickStart')}
+            </h2>
+            <p className="text-xs text-slate-500">{t('quickStartDesc')}</p>
+          </div>
         </div>
         <button
           type="button"
-          onClick={handleDismiss}
-          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          onClick={() => setDismissed(true)}
+          aria-label={t('closePreviewAria')}
+          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {TASK_TEMPLATES.map((template) => (
-          <button
-            key={template.id}
-            type="button"
-            onClick={() => handleTemplate(template.prompt)}
-            className="group flex flex-col items-start gap-2 rounded-lg border border-slate-200 bg-white p-4 text-left transition hover:border-slate-300 hover:bg-slate-50"
-          >
-            <template.icon className="h-5 w-5 text-slate-500 group-hover:text-slate-700" />
-            <div>
-              <p className="text-[13px] font-medium text-slate-900">{template.title}</p>
-              <p className="mt-0.5 text-[12px] text-slate-500">{template.description}</p>
-            </div>
-          </button>
-        ))}
+
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {TEMPLATES.map((template) => {
+          const Icon = template.icon;
+          return (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => handleSelectTemplate(template)}
+              className="group relative flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-3.5 text-left shadow-xs transition hover:border-slate-300 hover:bg-slate-50/80 hover:shadow-sm"
+            >
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-700 transition group-hover:bg-slate-900 group-hover:text-white">
+                    <Icon className="h-3.5 w-3.5" />
+                  </div>
+                  <span className="flex items-center gap-0.5 text-[11px] font-medium text-slate-400 group-hover:text-slate-700 transition">
+                    <span>{t('useTemplate')}</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </span>
+                </div>
+                <h3 className="text-[13px] font-semibold text-slate-900">
+                  {t(template.titleKey)}
+                </h3>
+                <p className="mt-1 text-[12px] leading-relaxed text-slate-500">
+                  {t(template.descKey)}
+                </p>
+              </div>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
