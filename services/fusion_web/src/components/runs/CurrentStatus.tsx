@@ -10,8 +10,14 @@ type AgentStatus = {
   tone: string;
 };
 
-function latestRun(runs: RunSummary[]): RunSummary | null {
-  return runs[0] ?? null;
+export function latestRun(runs: RunSummary[]): RunSummary | null {
+  if (!runs.length) return null;
+  return [...runs].sort((a, b) => {
+    const timeA = a.startedAt ? Date.parse(a.startedAt) : 0;
+    const timeB = b.startedAt ? Date.parse(b.startedAt) : 0;
+    if (timeA !== timeB) return timeB - timeA;
+    return b.id.localeCompare(a.id);
+  })[0] ?? null;
 }
 
 export function deriveAgentStatus({
@@ -25,12 +31,18 @@ export function deriveAgentStatus({
   errorMessage: string | null;
   latestRun: RunSummary | null;
 }): AgentStatus {
-  if (errorMessage || latestRun?.status === "failed") {
+  if (errorMessage) {
     return {
       labelKey: "error",
-      detail: errorMessage ?? latestRun?.errorSummary ?? undefined,
-      detailKey: errorMessage || latestRun?.errorSummary ? undefined : "errorDetail",
+      detail: errorMessage,
       tone: "border-red-200 bg-red-50 text-red-800",
+    };
+  }
+  if (isStreaming) {
+    return {
+      labelKey: statusText === "Streaming" ? "answering" : "planning",
+      detailKey: statusText === "Streaming" ? "answeringDetail" : "planningDetail",
+      tone: "border-blue-200 bg-blue-50 text-blue-800",
     };
   }
   if (latestRun?.status === "in_progress") {
@@ -40,11 +52,12 @@ export function deriveAgentStatus({
       tone: "border-amber-200 bg-amber-50 text-amber-800",
     };
   }
-  if (isStreaming) {
+  if (latestRun?.status === "failed") {
     return {
-      labelKey: statusText === "Streaming" ? "answering" : "planning",
-      detailKey: statusText === "Streaming" ? "answeringDetail" : "planningDetail",
-      tone: "border-blue-200 bg-blue-50 text-blue-800",
+      labelKey: "error",
+      detail: latestRun.errorSummary ?? undefined,
+      detailKey: latestRun.errorSummary ? undefined : "errorDetail",
+      tone: "border-red-200 bg-red-50 text-red-800",
     };
   }
   return {

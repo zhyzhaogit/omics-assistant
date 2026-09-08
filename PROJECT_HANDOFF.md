@@ -453,4 +453,9 @@ portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周�
    - 输出详尽规划文档 `docs/plans/ui-and-business-logic-optimization-plan.md`，
      涵盖空状态引导卡片、输入框 Sans 字体与高度自适应、产物预览 Tab 化收拢、
      大文件 Multipart 流式直写与 Executor 真实进程 Cancel 中断机制。
+6. **状态面板历史错误残留缺陷修复**：
+   - **缺陷**：后端挂载修复且新消息已成功回复后，前端右侧“当前状态”面板仍显示旧报错 `[Errno 30] Read-only file system: '/app/data/biomni_data'`。
+   - **根因**：`CurrentStatus.tsx` 中的 `latestRun(runs)` 硬编码取 `runs[0]`，而 API 按时间正序返回 runs，`runs[0]` 是会话历史上最早的失败 run。后续即使多次成功，面板也永远被首个失败 run 污染。
+   - **修复**：`latestRun` 改为按时间戳降序获取最新 run；`deriveAgentStatus` 提升实时流式判断优先级；新增 `CurrentStatus.test.ts` 6 项测试覆盖（测试用例增至 39 项）；重新编译 `dist/` 部署；真实浏览器刷新后验证状态面板已彻底转绿，正常显示“已完成 / 当前没有正在运行的任务。”。
+
 
