@@ -132,6 +132,8 @@ class FusionStorage:
     def get_research_brief(self, session_id: str) -> dict[str, Any] | None: ...
     def save_critic_review(self, session_id: str, review: dict[str, Any]) -> None: ...
     def get_critic_review(self, session_id: str) -> dict[str, Any] | None: ...
+    def save_signoff(self, session_id: str, signoff: dict[str, Any]) -> None: ...
+    def get_signoff(self, session_id: str) -> dict[str, Any] | None: ...
 
 
 class MemoryFusionStorage(FusionStorage):
@@ -698,6 +700,16 @@ class MemoryFusionStorage(FusionStorage):
             self._critic_reviews = {}
         return self._critic_reviews.get(session_id)
 
+    def save_signoff(self, session_id: str, signoff: dict[str, Any]) -> None:
+        if not hasattr(self, '_signoffs'):
+            self._signoffs: dict[str, dict[str, Any]] = {}
+        self._signoffs[session_id] = signoff
+
+    def get_signoff(self, session_id: str) -> dict[str, Any] | None:
+        if not hasattr(self, '_signoffs'):
+            self._signoffs = {}
+        return self._signoffs.get(session_id)
+
 
 class _closing_connection:
     """Context manager that creates and properly closes a SQLite connection."""
@@ -932,6 +944,14 @@ class SQLiteFusionStorage(FusionStorage):
                     review_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS scientist_signoffs (
+                    session_id TEXT PRIMARY KEY,
+                    signoff_id TEXT NOT NULL,
+                    signer_name TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    signoff_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_templates_owner ON task_templates(owner_user_id);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, created_at);
@@ -940,6 +960,7 @@ class SQLiteFusionStorage(FusionStorage):
                 CREATE INDEX IF NOT EXISTS idx_evidences_session ON evidences(session_id);
                 CREATE INDEX IF NOT EXISTS idx_briefs_session ON research_briefs(session_id);
                 CREATE INDEX IF NOT EXISTS idx_critic_session ON critic_reviews(session_id);
+                CREATE INDEX IF NOT EXISTS idx_signoffs_session ON scientist_signoffs(session_id);
                 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_active ON user_sessions(user_id, revoked_at, expires_at);
                 CREATE INDEX IF NOT EXISTS idx_plan_steps_session ON plan_steps(session_id, order_index);
                 CREATE INDEX IF NOT EXISTS idx_replay_share ON replay_snapshots(share_id);
@@ -2239,6 +2260,37 @@ class SQLiteFusionStorage(FusionStorage):
             if row is None:
                 return None
             return json.loads(row["review_json"])
+
+    def save_signoff(self, session_id: str, signoff: dict[str, Any]) -> None:
+        now = _now()
+        signoff_id = signoff.get("signoff_id", f"sign-{uuid4().hex[:8]}")
+        signer_name = signoff.get("signer_name", "")
+        decision = signoff.get("decision", "APPROVED_FOR_PUBLICATION")
+        with self._connection_context() as conn:
+            conn.execute(
+                """
+                INSERT INTO scientist_signoffs (session_id, signoff_id, signer_name, decision, signoff_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    signoff_id = excluded.signoff_id,
+                    signer_name = excluded.signer_name,
+                    decision = excluded.decision,
+                    signoff_json = excluded.signoff_json,
+                    created_at = excluded.created_at
+                """,
+                (session_id, signoff_id, signer_name, decision, json.dumps(signoff, ensure_ascii=False), now),
+            )
+            self._touch(conn, session_id)
+
+    def get_signoff(self, session_id: str) -> dict[str, Any] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT signoff_json FROM scientist_signoffs WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return json.loads(row["signoff_json"])
 
     def _touch(self, conn: sqlite3.Connection, session_id: str) -> None:
         conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))

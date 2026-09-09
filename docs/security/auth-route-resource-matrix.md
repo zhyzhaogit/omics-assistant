@@ -44,6 +44,8 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/chat/sessions/{session_id}/runs/{run_id}` | public/global | protected | owner-scoped run read | not required | Cross-user run returns 404. |
 | GET | `/chat/sessions/{session_id}/plan-approval` | public/global | protected | owner-scoped plan approval read | not required | Derives from session/run. |
 | POST | `/chat/sessions/{session_id}/runs/{run_id}/plan-approval` | public/global mutation | protected | owner-scoped plan approval write | CSRF required | Run must belong to current user. |
+| GET | `/chat/sessions/{session_id}/scientific-report` | public/global | protected | owner-scoped scientific report read | not required | Synthesizes governance, consensus, and critic findings. |
+| POST | `/chat/sessions/{session_id}/signoff` | public/global mutation | protected | owner-scoped scientist signoff write | CSRF required | Generates SHA-256 cryptographic attestation. |
 | POST | `/chat/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
 | POST | `/chat/sessions/{session_id}/messages` | public/global mutation/SSE | protected | owner-scoped message send and SSE stream | CSRF required | User cannot stream into another user's session. |
 | GET | `/replay/{share_id}` | public | public sanitized replay | share-id scoped, not owner-scoped | not required | Only sanitized, revocable public snapshot is visible. |

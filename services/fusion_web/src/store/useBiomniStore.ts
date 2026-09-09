@@ -19,7 +19,18 @@ import {
   type SessionSummary,
 } from '../api/fusionClient';
 import { AuthExpiredError } from '../auth/authClient';
-import { type AgentEvent, type ArtifactRecord, type GovernanceState, type PlanApprovalState, type PlanApprovalStep, type TaskStatus, type TraceRecord, normalizeTaskStatus } from '../domain/agentEvents';
+import {
+  type AgentEvent,
+  type ArtifactRecord,
+  type GovernanceState,
+  type ScientistSignoffState,
+  type ScientificReportState,
+  type PlanApprovalState,
+  type PlanApprovalStep,
+  type TaskStatus,
+  type TraceRecord,
+  normalizeTaskStatus,
+} from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
 import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
 import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
@@ -124,6 +135,12 @@ interface BiomniState {
   approvePlan: () => Promise<void>;
   rejectPlan: (reason?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
+  submitScientistSignoff: (payload: {
+    signer_name: string;
+    signer_role?: string;
+    decision?: string;
+    review_notes?: string;
+  }) => Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState } | undefined>;
   hasSeenOnboarding: boolean;
   dismissOnboarding: () => void;
 }
@@ -1172,6 +1189,25 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       set({ runs: runs.map(mapRun), statusText: 'Ready' });
     } catch (error) {
       set({ statusText: 'Cancel needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+    }
+  },
+  submitScientistSignoff: async (payload) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || isDemoSession(sessionId)) return;
+    try {
+      const res = await fusionClient.submitScientistSignoff(sessionId, payload);
+      if (get().governance) {
+        set({
+          governance: {
+            ...get().governance!,
+            signoff: res.signoff,
+          },
+        });
+      }
+      return res;
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : String(error) });
+      throw error;
     }
   },
 }));

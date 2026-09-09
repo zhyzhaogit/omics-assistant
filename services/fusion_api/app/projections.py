@@ -33,6 +33,7 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
             "evidences": storage.get_evidences(session.id),
             "research_brief": storage.get_research_brief(session.id),
             "critic_review": storage.get_critic_review(session.id),
+            "signoff": storage.get_signoff(session.id),
         },
     }
 

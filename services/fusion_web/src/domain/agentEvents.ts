@@ -209,6 +209,27 @@ export interface CriticReviewState {
   reviewed_at?: string;
 }
 
+export interface ScientistSignoffState {
+  signoff_id: string;
+  session_id: string;
+  signer_name: string;
+  signer_role: string;
+  decision: string;
+  review_notes?: string;
+  signature_hash: string;
+  signed_at: string;
+}
+
+export interface ScientificReportState {
+  report_id: string;
+  session_id: string;
+  title: string;
+  abstract: string;
+  markdown_content: string;
+  signoff?: ScientistSignoffState | null;
+  generated_at?: string;
+}
+
 export interface GovernanceState {
   contract: ResearchContractState | null;
   manifest: Record<string, unknown> | null;
@@ -218,6 +239,7 @@ export interface GovernanceState {
   evidences?: Array<MethodologicalEvidenceState | BiologicalEvidenceState>;
   research_brief?: ResearchBriefState | null;
   critic_review?: CriticReviewState | null;
+  signoff?: ScientistSignoffState | null;
 }
 
 export function normalizeTaskStatus(status: string | undefined | null): TaskStatus {

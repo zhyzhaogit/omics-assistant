@@ -1,4 +1,4 @@
-import type { GovernanceState } from '../domain/agentEvents';
+import type { GovernanceState, ScientistSignoffState, ScientificReportState } from '../domain/agentEvents';
 
 export interface SessionSummary {
   id: string;
@@ -498,6 +498,34 @@ export class FusionClient {
     const shareId = String(payload.id ?? '');
     if (!shareId) throw new Error('Replay create failed: missing share id');
     return `/replay/${encodePathPart(shareId)}/view`;
+  }
+
+  async getScientificReport(sessionId: string): Promise<ScientificReportState> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/scientific-report`)),
+      'Scientific report load',
+    );
+    return ((await readJson(response)).report) as ScientificReportState;
+  }
+
+  async submitScientistSignoff(
+    sessionId: string,
+    payload: {
+      signer_name: string;
+      signer_role?: string;
+      decision?: string;
+      review_notes?: string;
+    },
+  ): Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState }> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/signoff`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Scientist sign-off submission',
+    );
+    return (await readJson(response)) as { status: string; signoff: ScientistSignoffState; report: ScientificReportState };
   }
 
   async streamMessage(

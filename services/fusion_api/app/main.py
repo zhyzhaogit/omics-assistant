@@ -14,11 +14,13 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from html import escape
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from biomni.report import ScientificReportGenerator, ScientistSignoff
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
@@ -104,6 +106,13 @@ class PlanApprovalDecisionRequest(BaseModel):
     approval_id: str = Field(min_length=1)
     decision: str = Field(pattern="^(approve|approved|reject|rejected)$")
     reason: str | None = None
+
+
+class ScientistSignoffRequest(BaseModel):
+    signer_name: str = Field(min_length=1)
+    signer_role: str = Field(default="Principal Investigator")
+    decision: str = Field(default="APPROVED_FOR_PUBLICATION")
+    review_notes: str = Field(default="")
 
 
 RuntimeClientFactory = Callable[[], Any]
@@ -608,6 +617,117 @@ def create_app(
         record = _append_control_event(storage, session_id, run_id, event)
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
         return {"approval": approval.to_dict(), "event": record.to_dict()}
+
+    @app.get("/chat/sessions/{session_id}/scientific-report")
+    def get_scientific_report(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        contract = storage.get_research_contract(session_id)
+        manifest = storage.get_dataset_manifest(session_id)
+        validation_results = storage.get_validation_results(session_id)
+        claims = storage.get_claims(session_id)
+        research_brief = storage.get_research_brief(session_id)
+        critic_review = storage.get_critic_review(session_id)
+        signoff = storage.get_signoff(session_id)
+
+        consensus_metrics = None
+        consensus_file = workspace_dir / "consensus_metrics.json"
+        if consensus_file.is_file():
+            try:
+                consensus_metrics = json.loads(consensus_file.read_text())
+            except Exception:
+                pass
+
+        de_df = None
+        de_file = workspace_dir / "de_results.csv"
+        if de_file.is_file():
+            try:
+                import pandas as pd
+                de_df = pd.read_csv(de_file, index_col=0)
+            except Exception:
+                pass
+
+        generator = ScientificReportGenerator()
+        report = generator.generate(
+            session_id=session_id,
+            contract=contract,
+            manifest=manifest,
+            validation_results=validation_results,
+            claims=claims,
+            consensus_metrics=consensus_metrics,
+            research_brief=research_brief,
+            critic_review=critic_review,
+            signoff=signoff,
+            de_results=de_df,
+        )
+        return {"report": report.to_dict()}
+
+    @app.post("/chat/sessions/{session_id}/signoff")
+    def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        contract = storage.get_research_contract(session_id)
+        manifest = storage.get_dataset_manifest(session_id)
+        validation_results = storage.get_validation_results(session_id)
+        claims = storage.get_claims(session_id)
+        research_brief = storage.get_research_brief(session_id)
+        critic_review = storage.get_critic_review(session_id)
+
+        consensus_metrics = None
+        consensus_file = workspace_dir / "consensus_metrics.json"
+        if consensus_file.is_file():
+            try:
+                consensus_metrics = json.loads(consensus_file.read_text())
+            except Exception:
+                pass
+
+        de_df = None
+        de_file = workspace_dir / "de_results.csv"
+        if de_file.is_file():
+            try:
+                import pandas as pd
+                de_df = pd.read_csv(de_file, index_col=0)
+            except Exception:
+                pass
+
+        generator = ScientificReportGenerator()
+        unsigned_report = generator.generate(
+            session_id=session_id,
+            contract=contract,
+            manifest=manifest,
+            validation_results=validation_results,
+            claims=claims,
+            consensus_metrics=consensus_metrics,
+            research_brief=research_brief,
+            critic_review=critic_review,
+            de_results=de_df,
+        )
+
+        signoff = ScientistSignoff(
+            session_id=session_id,
+            signer_name=request.signer_name,
+            signer_role=request.signer_role,
+            decision=request.decision,
+            review_notes=request.review_notes,
+            signed_at=datetime.now(timezone.utc).isoformat(),
+        )
+        signoff.signature_hash = signoff.compute_signature_hash(unsigned_report.markdown_content)
+        storage.save_signoff(session_id, signoff.to_dict())
+
+        signed_report = generator.generate(
+            session_id=session_id,
+            contract=contract,
+            manifest=manifest,
+            validation_results=validation_results,
+            claims=claims,
+            consensus_metrics=consensus_metrics,
+            research_brief=research_brief,
+            critic_review=critic_review,
+            signoff=signoff,
+            de_results=de_df,
+        )
+
+        return {"status": "ok", "signoff": signoff.to_dict(), "report": signed_report.to_dict()}
 
     @app.post("/chat/sessions/{session_id}/replay", status_code=201)
     def create_replay(session_id: str) -> dict[str, Any]:

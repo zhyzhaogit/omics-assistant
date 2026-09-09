@@ -17,12 +17,19 @@ import {
   Scale,
   FileText,
   AlertOctagon,
+  Check,
+  Copy,
+  PenTool,
+  X,
 } from "lucide-react";
 import { useBiomniStore } from "../../store/useBiomniStore";
 import { useI18n } from "../../i18n";
+import { fusionClient } from "../../api/fusionClient";
+import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import type {
   MethodologicalEvidenceState,
   BiologicalEvidenceState,
+  ScientificReportState,
 } from "../../domain/agentEvents";
 
 const GATE_LABELS: Record<string, string> = {
@@ -114,12 +121,24 @@ function getFindingSeverityBadge(severity: string) {
 export function ResearchContractCard() {
   const { t } = useI18n();
   const governance = useBiomniStore((state) => state.governance);
+  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
+  const submitScientistSignoff = useBiomniStore((state) => state.submitScientistSignoff);
   const [expanded, setExpanded] = useState(true);
   const [showGateDetails, setShowGateDetails] = useState(false);
   const [activeTab, setActiveTab] = useState<Record<string, "provenance" | "methodology" | "biological">>({});
   const [isSectionOpen, setIsSectionOpen] = useState<Record<string, boolean>>({});
   const [showBrief, setShowBrief] = useState(false);
   const [showCritic, setShowCritic] = useState(true);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportData, setReportData] = useState<ScientificReportState | null>(null);
+  const [isLoadingReport, setIsLoadingReport] = useState(false);
+  const [showSignoffForm, setShowSignoffForm] = useState(false);
+  const [signerName, setSignerName] = useState("Dr. Principal Investigator");
+  const [signerRole, setSignerRole] = useState("Principal Investigator");
+  const [signDecision, setSignDecision] = useState("APPROVED_FOR_PUBLICATION");
+  const [reviewNotes, setReviewNotes] = useState("经方法学审查与对抗评议，双引擎分析结果统计严谨，批准出证。");
+  const [isSubmittingSignoff, setIsSubmittingSignoff] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
 
   const toggleSection = (claimId: string) => {
     setIsSectionOpen((prev) => ({ ...prev, [claimId]: !(prev[claimId] ?? true) }));
@@ -131,11 +150,58 @@ export function ResearchContractCard() {
     setIsSectionOpen((prev) => ({ ...prev, [claimId]: true }));
   };
 
+  const handleOpenReport = async () => {
+    setShowReportModal(true);
+    if (!reportData && activeSessionId) {
+      setIsLoadingReport(true);
+      try {
+        const report = await fusionClient.getScientificReport(activeSessionId);
+        setReportData(report);
+      } catch (err) {
+        console.error("Failed to load scientific report", err);
+      } finally {
+        setIsLoadingReport(false);
+      }
+    }
+  };
+
+  const handleSubmitSignoff = async () => {
+    if (!signerName.trim() || !activeSessionId) return;
+    setIsSubmittingSignoff(true);
+    try {
+      const res = await submitScientistSignoff({
+        signer_name: signerName.trim(),
+        signer_role: signerRole,
+        decision: signDecision,
+        review_notes: reviewNotes,
+      });
+      if (res?.report) {
+        setReportData(res.report);
+      }
+      setShowSignoffForm(false);
+    } catch (err) {
+      console.error("Sign-off failed", err);
+    } finally {
+      setIsSubmittingSignoff(false);
+    }
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!reportData?.markdown_content) return;
+    try {
+      await navigator.clipboard.writeText(reportData.markdown_content);
+      setCopiedReport(true);
+      setTimeout(() => setCopiedReport(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy markdown", err);
+    }
+  };
+
   if (!governance || (!governance.contract && (!governance.claims || governance.claims.length === 0))) {
     return null;
   }
 
-  const { contract, claims = [] } = governance;
+  const { contract, claims = [], signoff } = governance;
   const validationResults = governance.validation_results ?? governance.validationResults ?? [];
 
   const totalGates = validationResults.length;
@@ -829,6 +895,247 @@ export function ResearchContractCard() {
               )}
             </div>
           )}
+
+          {/* Scientific Report & Scientist Sign-off Section */}
+          <div
+            data-testid="scientific-report-card"
+            className="rounded border border-indigo-200 bg-white p-2.5 text-[12px] shadow-sm"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-1.5 font-medium text-slate-800">
+                <FileCheck className="h-4 w-4 text-indigo-600" />
+                <span className="font-semibold text-slate-900">科研报告与同行签署 (Report & Sign-off)</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {signoff ? (
+                  <span
+                    data-testid="signoff-status-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    已签署归档 · SIGNED
+                  </span>
+                ) : (
+                  <span
+                    data-testid="signoff-status-badge"
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700"
+                  >
+                    <Scale className="h-3 w-3" />
+                    待科学家签署 · PENDING
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* If signed */}
+            {signoff ? (
+              <div className="rounded bg-emerald-50/50 border border-emerald-100 p-2 text-[11px] space-y-1.5">
+                <div className="flex items-center justify-between text-slate-700">
+                  <div className="flex items-center gap-1">
+                    <span className="font-semibold text-slate-900">{signoff.signer_name}</span>
+                    <span className="text-slate-500">({signoff.signer_role})</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {new Date(signoff.signed_at).toLocaleString()}
+                  </span>
+                </div>
+                <div className="text-slate-600 italic">
+                  &ldquo;{signoff.review_notes || "方法学与统计严谨性达标，批准科研发布。"}&rdquo;
+                </div>
+                <div className="flex items-center gap-1 pt-1 border-t border-emerald-200/60 font-mono text-[9.5px] text-slate-500">
+                  <span className="text-emerald-700 font-semibold shrink-0">SHA-256 签名摘要:</span>
+                  <span className="truncate max-w-[280px]" title={signoff.signature_hash}>
+                    {signoff.signature_hash}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded bg-slate-50 border border-slate-200 p-2 text-[11px] space-y-2">
+                <p className="text-slate-600">
+                  本研究已通过确定性门禁与对抗性评议。作为责任科学家，您可以对报告进行学术复核并签章出证。
+                </p>
+                {!showSignoffForm ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="open-signoff-form-btn"
+                      onClick={() => setShowSignoffForm(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 text-white font-medium hover:bg-indigo-700 transition-colors text-[11px]"
+                    >
+                      <PenTool className="h-3 w-3" />
+                      签署出证 (Sign off)
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2 pt-1.5 border-t border-slate-200">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">科学家姓名</label>
+                        <input
+                          type="text"
+                          data-testid="signoff-name-input"
+                          value={signerName}
+                          onChange={(e) => setSignerName(e.target.value)}
+                          placeholder="例如: Dr. Jane Doe"
+                          className="w-full text-[11px] px-2 py-1 border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">学术头衔 / 角色</label>
+                        <select
+                          data-testid="signoff-role-select"
+                          value={signerRole}
+                          onChange={(e) => setSignerRole(e.target.value)}
+                          className="w-full text-[11px] px-2 py-1 border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        >
+                          <option value="Principal Investigator">项目负责人 · PI</option>
+                          <option value="Senior Bioinformatician">资深生物信息专家</option>
+                          <option value="Peer Reviewer">同行评议专家</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">出证决定</label>
+                      <select
+                        data-testid="signoff-decision-select"
+                        value={signDecision}
+                        onChange={(e) => setSignDecision(e.target.value)}
+                        className="w-full text-[11px] px-2 py-1 border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      >
+                        <option value="APPROVED_FOR_PUBLICATION">准予发表出证 (Approved for Publication)</option>
+                        <option value="QUALIFIED_WITH_CAVEATS">带限制准予 (Qualified with Caveats)</option>
+                        <option value="REVISE_REQUIRED">要求进一步实验修订 (Revise Required)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">同行评审评语</label>
+                      <textarea
+                        data-testid="signoff-notes-textarea"
+                        rows={2}
+                        value={reviewNotes}
+                        onChange={(e) => setReviewNotes(e.target.value)}
+                        placeholder="请输入方法学与统计学评核意见..."
+                        className="w-full text-[11px] px-2 py-1 border border-slate-300 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="submit-signoff-btn"
+                        disabled={isSubmittingSignoff || !signerName.trim()}
+                        onClick={handleSubmitSignoff}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50 transition-colors text-[11px]"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        {isSubmittingSignoff ? "正在生成防伪摘要..." : "确认签署出证"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSignoffForm(false)}
+                        className="px-2 py-1 rounded bg-slate-200 text-slate-700 hover:bg-slate-300 text-[11px]"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Actions: View Report */}
+            <div className="mt-2.5 pt-2 border-t border-indigo-100 flex items-center justify-between">
+              <span className="text-[10px] text-slate-500">
+                三线表 · 统计指标 · 对抗评议 · 防伪哈希
+              </span>
+              <button
+                type="button"
+                data-testid="view-academic-report-btn"
+                onClick={handleOpenReport}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800"
+              >
+                <FileText className="h-3 w-3" />
+                查看完整学术科研报告
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Academic Report Modal */}
+      {showReportModal && (
+        <div
+          data-testid="scientific-report-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="relative flex flex-col w-full max-w-4xl max-h-[90vh] bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <FileCheck className="h-5 w-5 text-indigo-600" />
+                <div>
+                  <h2 className="font-semibold text-slate-900 text-[15px]">
+                    {reportData?.title || "学术科研调查报告"}
+                  </h2>
+                  <span className="text-[11px] text-slate-500">
+                    Session: {activeSessionId} · BioMesh v2.0 科学治理协议
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {reportData && (
+                  <button
+                    type="button"
+                    onClick={handleCopyMarkdown}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    {copiedReport ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedReport ? "已复制 Markdown" : "复制报告"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="close-report-modal-btn"
+                  onClick={() => setShowReportModal(false)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Content */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {isLoadingReport ? (
+                <div className="flex flex-col items-center justify-center py-16 space-y-3">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+                  <p className="text-sm text-slate-600">正在综合治理数据、仲裁指标与对抗审查生成科研报告...</p>
+                </div>
+              ) : reportData?.markdown_content ? (
+                <div className="prose prose-slate max-w-none text-slate-800 text-[13px] leading-relaxed">
+                  <MarkdownRenderer content={reportData.markdown_content} density="preview" />
+                </div>
+              ) : (
+                <div className="text-center py-12 text-slate-500 text-sm">
+                  未能加载报告内容，请重试。
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                <span>经过确定性门禁、双引擎仲裁与同行科学家数字摘要防伪确权</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

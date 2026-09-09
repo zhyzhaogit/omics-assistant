@@ -1,0 +1,117 @@
+"""Unit tests for Scientific Report Generator and Human Sign-off."""
+
+import pytest
+import pandas as pd
+from biomni.report.models import ScientistSignoff, ScientificReport
+from biomni.report.generator import ScientificReportGenerator
+from biomni.governance.contract import ResearchContract
+from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
+from biomni.evidence.models import ResearchBrief, Citation
+
+
+def test_scientist_signoff_hash_and_dict():
+    signoff = ScientistSignoff(
+        session_id="sess-rep-001",
+        signer_name="Dr. Jane Doe",
+        signer_role="Principal Investigator",
+        decision="APPROVED_FOR_PUBLICATION",
+        review_notes="Methodology verified, ready for publication.",
+    )
+    sig_hash = signoff.compute_signature_hash("Report markdown content")
+    signoff.signature_hash = sig_hash
+
+    d = signoff.to_dict()
+    assert d["session_id"] == "sess-rep-001"
+    assert d["signer_name"] == "Dr. Jane Doe"
+    assert d["signer_role"] == "Principal Investigator"
+    assert d["decision"] == "APPROVED_FOR_PUBLICATION"
+    assert len(d["signature_hash"]) == 64  # SHA-256 length
+
+
+def test_scientific_report_generator_unsigned():
+    gen = ScientificReportGenerator()
+    contract = ResearchContract(
+        session_id="sess-unsigned",
+        primary_question="Differential expression analysis between treated and control cells",
+        modality="bulk_rna_seq",
+    )
+    manifest = {
+        "sample_count": 6,
+        "feature_count": 50,
+        "validation_status": "PASSED",
+        "groups": {"control": 3, "treated": 3},
+    }
+    validation_results = [
+        {
+            "gate_type": "statistical",
+            "check_name": "biological_replication",
+            "passed": True,
+            "severity": "INFO",
+            "message": "Replicates n=3 per group satisfied.",
+        }
+    ]
+
+    report = gen.generate(
+        session_id="sess-unsigned",
+        contract=contract,
+        manifest=manifest,
+        validation_results=validation_results,
+        consensus_metrics={"jaccard_index": 0.88, "log2fc_pearson_r": 0.95, "arbitration_status": "HIGH_CONCORDANCE"},
+    )
+
+    assert report.session_id == "sess-unsigned"
+    assert "Scientific Investigation Report" in report.title
+    assert "88.0%" in report.markdown_content
+    assert "PyDESeq2" in report.markdown_content
+    assert "edgeR" in report.markdown_content
+    assert "待科学家同行签署" in report.markdown_content
+    assert report.signoff is None
+
+
+def test_scientific_report_generator_signed():
+    gen = ScientificReportGenerator()
+    contract = ResearchContract(
+        session_id="sess-signed",
+        primary_question="Transcriptomic analysis",
+    )
+    signoff = ScientistSignoff(
+        session_id="sess-signed",
+        signer_name="Prof. John Smith",
+        signer_role="Senior Bioinformatician",
+        decision="APPROVED_FOR_PUBLICATION",
+        review_notes="Strict FDR control confirmed.",
+    )
+    sig_hash = signoff.compute_signature_hash("Transcriptomic analysis")
+    signoff.signature_hash = sig_hash
+
+    de_df = pd.DataFrame(
+        {
+            "log2FoldChange": [2.4, -1.8],
+            "pvalue": [1e-5, 2e-4],
+            "padj": [1e-4, 1.5e-3],
+        },
+        index=["Gene_A", "Gene_B"],
+    )
+
+    critic = CriticReview(
+        session_id="sess-signed",
+        verdict=CriticVerdict.APPROVED,
+        summary="All adversarial checks passed.",
+        risk_score=0.05,
+    )
+
+    report = gen.generate(
+        session_id="sess-signed",
+        contract=contract,
+        signoff=signoff,
+        de_results=de_df,
+        critic_review=critic,
+    )
+
+    assert report.signoff is not None
+    assert "已由科学家正式签署归档" in report.markdown_content
+    assert "Prof. John Smith" in report.markdown_content
+    assert sig_hash in report.markdown_content
+    assert "Gene_A" in report.markdown_content
+    assert "Gene_B" in report.markdown_content
+    assert "All adversarial checks passed" in report.markdown_content

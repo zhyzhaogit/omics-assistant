@@ -171,3 +171,21 @@ def test_critic_review_persistence(storage):
     assert retrieved["risk_score"] == 0.65
     assert len(retrieved["findings"]) == 1
     assert retrieved["findings"][0]["category"] == "CAUSAL_OVERCLAIM"
+
+
+def test_signoff_persistence(storage):
+    from biomni.report.models import ScientistSignoff
+    signoff = ScientistSignoff(
+        session_id="sess-gov-test",
+        signer_name="Dr. Jane Smith",
+        signer_role="Principal Investigator",
+        decision="APPROVED_FOR_PUBLICATION",
+        review_notes="Verified and signed.",
+        signature_hash="sha256:abc123def456",
+    )
+    storage.save_signoff("sess-gov-test", signoff.to_dict())
+    retrieved = storage.get_signoff("sess-gov-test")
+    assert retrieved is not None
+    assert retrieved["signer_name"] == "Dr. Jane Smith"
+    assert retrieved["decision"] == "APPROVED_FOR_PUBLICATION"
+    assert retrieved["signature_hash"] == "sha256:abc123def456"

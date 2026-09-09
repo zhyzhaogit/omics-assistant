@@ -102,14 +102,58 @@ describe('ResearchContractCard with Critic and Brief', () => {
     expect(screen.getByText(/设计风险: LOW/)).toBeInTheDocument();
     expect(screen.getByText('Transcriptomic background statement.')).toBeInTheDocument();
 
+    // Scientific Report Card (Pending Sign-off)
+    expect(screen.getByTestId('scientific-report-card')).toBeInTheDocument();
+    expect(screen.getByText(/待科学家签署 · PENDING/)).toBeInTheDocument();
+    expect(screen.getByTestId('open-signoff-form-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('view-academic-report-btn')).toBeInTheDocument();
+
     // Expand Brief
-    const expandButtons = screen.getAllByRole('button');
-    // Click brief expand button to see recommendations and citations
     const briefExpandBtn = screen.getByTestId('research-brief-card').querySelector('button');
     if (briefExpandBtn) {
       fireEvent.click(briefExpandBtn);
       expect(screen.getByText('Empirical Bayes shrinkage recommended.')).toBeInTheDocument();
       expect(screen.getByText('Love et al. DESeq2')).toBeInTheDocument();
     }
+  });
+
+  it('renders signed state when signoff is present in governance', () => {
+    const current = useBiomniStore.getState().governance!;
+    useBiomniStore.setState({
+      governance: {
+        ...current,
+        signoff: {
+          signoff_id: 'sign-001',
+          session_id: 'sess-test',
+          signer_name: 'Dr. Principal Investigator',
+          signer_role: 'Principal Investigator',
+          decision: 'APPROVED_FOR_PUBLICATION',
+          review_notes: 'Methodology strictly validated under SEQC protocol.',
+          signature_hash: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+          signed_at: '2026-09-09T16:00:00Z',
+        },
+      },
+    });
+
+    render(<ResearchContractCard />);
+
+    expect(screen.getByTestId('signoff-status-badge')).toHaveTextContent('已签署归档 · SIGNED');
+    expect(screen.getByText('Dr. Principal Investigator')).toBeInTheDocument();
+    expect(screen.getByText('(Principal Investigator)')).toBeInTheDocument();
+    expect(screen.getByText(/Methodology strictly validated under SEQC protocol/)).toBeInTheDocument();
+    expect(screen.getByText('9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08')).toBeInTheDocument();
+  });
+
+  it('opens sign-off form on button click', () => {
+    render(<ResearchContractCard />);
+
+    const openBtn = screen.getByTestId('open-signoff-form-btn');
+    fireEvent.click(openBtn);
+
+    expect(screen.getByTestId('signoff-name-input')).toBeInTheDocument();
+    expect(screen.getByTestId('signoff-role-select')).toBeInTheDocument();
+    expect(screen.getByTestId('signoff-decision-select')).toBeInTheDocument();
+    expect(screen.getByTestId('signoff-notes-textarea')).toBeInTheDocument();
+    expect(screen.getByTestId('submit-signoff-btn')).toBeInTheDocument();
   });
 });
