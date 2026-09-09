@@ -159,11 +159,19 @@ def extract_a1_stream_chunk_text(data: Any) -> str:
 
 def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
     """Consume a streamed chunk and return visible text inside the first solution tag."""
-    if not chunk or state.get("closed"):
+    if not chunk or state.get("closed") or state.get("aborted"):
         return ""
     state["buffer"] = str(state.get("buffer", "")) + chunk
     open_tag = "<solution>"
     close_tag = "</solution>"
+
+    lower_buf = state["buffer"].lower()
+    if "<execute" in lower_buf or "<tool_call" in lower_buf:
+        state["inside"] = False
+        state["closed"] = True
+        state["aborted"] = True
+        state["buffer"] = ""
+        return ""
 
     if not state.get("inside"):
         open_index = state["buffer"].lower().find(open_tag)
@@ -172,6 +180,14 @@ def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
             return ""
         state["inside"] = True
         state["buffer"] = state["buffer"][open_index + len(open_tag) :]
+
+    lower_buf = state["buffer"].lower()
+    if "<execute" in lower_buf or "<tool_call" in lower_buf:
+        state["inside"] = False
+        state["closed"] = True
+        state["aborted"] = True
+        state["buffer"] = ""
+        return ""
 
     close_index = state["buffer"].lower().find(close_tag)
     if close_index >= 0:
@@ -190,9 +206,14 @@ def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
 
 def flush_a1_solution_stream_delta(state: dict[str, Any]) -> str:
     """Flush remaining visible solution content when a graph-step value arrives."""
-    if not state.get("inside") or state.get("closed"):
+    if not state.get("inside") or state.get("closed") or state.get("aborted"):
         return ""
-    visible = str(state.get("buffer", ""))
+    buffer = str(state.get("buffer", ""))
+    lower_buf = buffer.lower()
+    if "<execute" in lower_buf or "<tool_call" in lower_buf:
+        state["buffer"] = ""
+        return ""
+    visible = buffer
     state["buffer"] = ""
     return visible
 

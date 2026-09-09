@@ -112,4 +112,34 @@ ls -la
     expect(writeTextSpy).toHaveBeenCalledWith('echo "Testing Biomni Next"\nls -la');
     expect(await screen.findByText('已复制')).toBeInTheDocument();
   });
+
+  it('renders LaTeX display math and bracket notation as KaTeX equations', () => {
+    const markdown = `
+矩阵转置结果如下：
+
+\\[
+\\text{样本} \\times \\text{基因} = 6 \\times 50
+\\]
+
+或省略斜杠的标准模型输出：
+
+[ \\text{样本} \\times \\text{基因} = 6 \\times 50 ]
+`;
+    const { container } = render(<MarkdownRenderer content={markdown} density="chat" />);
+
+    // Expect KaTeX elements to be rendered
+    const katexEls = container.querySelectorAll('.katex');
+    expect(katexEls.length).toBeGreaterThanOrEqual(2);
+    // Expect rendered Chinese text inside KaTeX
+    expect(container.textContent).toContain('样本');
+    expect(container.textContent).toContain('基因');
+  });
+
+  it('renders inline LaTeX math expressions', () => {
+    const markdown = '差异表达基因的筛选阈值为 \\( \\text{padj} < 0.05 \\) 且 \\( |\\log_2\\text{FC}| \\ge 1 \\)。';
+    const { container } = render(<MarkdownRenderer content={markdown} density="chat" />);
+
+    const katexEls = container.querySelectorAll('.katex');
+    expect(katexEls.length).toBe(2);
+  });
 });

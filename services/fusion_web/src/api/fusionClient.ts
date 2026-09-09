@@ -1,3 +1,5 @@
+import type { GovernanceState } from '../domain/agentEvents';
+
 export interface SessionSummary {
   id: string;
   project_id?: string;
@@ -38,6 +40,7 @@ export interface ApiFile {
   preview_kind?: string;
   children?: ApiFile[];
   type?: 'file' | 'directory';
+  sha256?: string | null;
 }
 
 export interface ApiTrace {
@@ -103,6 +106,7 @@ export interface ApiSessionProjection {
   files?: ApiFile[];
   artifacts?: ApiFile[];
   replays?: unknown[];
+  governance?: GovernanceState | null;
 }
 
 export interface ApiEventRecord {

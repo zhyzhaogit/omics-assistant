@@ -19,7 +19,7 @@ import {
   type SessionSummary,
 } from '../api/fusionClient';
 import { AuthExpiredError } from '../auth/authClient';
-import { type AgentEvent, type ArtifactRecord, type PlanApprovalState, type PlanApprovalStep, type TaskStatus, type TraceRecord, normalizeTaskStatus } from '../domain/agentEvents';
+import { type AgentEvent, type ArtifactRecord, type GovernanceState, type PlanApprovalState, type PlanApprovalStep, type TaskStatus, type TraceRecord, normalizeTaskStatus } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
 import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
 import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
@@ -97,6 +97,7 @@ interface BiomniState {
   artifactPreview: ArtifactPreviewState;
   planApproval: PlanApprovalState;
   focusedStepId: string | null;
+  governance: GovernanceState | null;
   setLocale: (locale: Locale) => void;
   toggleLocale: () => void;
   toggleProjectTasksExpanded: () => void;
@@ -351,6 +352,7 @@ function mapFileToArtifact(file: ApiFile): Artifact {
     mimeType: file.mime_type,
     sizeBytes: file.size_bytes,
     previewKind: file.preview_kind,
+    sha256: file.sha256 ?? undefined,
   };
 }
 
@@ -582,7 +584,8 @@ async function refreshSessionProjection(sessionId: string) {
   const files = projection.files ?? [];
   const artifacts = projection.artifacts ?? [];
   const planSteps = projection.plan?.steps ?? [];
-  return { session, traces, files, artifacts, planSteps, runs, planApproval };
+  const governance = projection.governance ?? null;
+  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance };
 }
 
 function previewErrorMessage(error: unknown): string {
@@ -628,6 +631,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   artifactPreview: { kind: 'empty' },
   planApproval: { status: 'idle' },
   focusedStepId: null,
+  governance: null,
   dismissOnboarding: () => {
     persistHasSeenOnboarding(true);
     set({ hasSeenOnboarding: true });
@@ -772,7 +776,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
           if (target === storedActiveId && prefetchSessionPromise) {
             const prefetched = await prefetchSessionPromise;
             if (prefetched) {
-              const { session, traces, files, artifacts, planSteps, runs, planApproval } = prefetched;
+              const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
@@ -796,6 +800,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
                 artifactPreview: { kind: 'empty' },
                 focusedStepId: null,
                 planApproval: planApprovalFromApi(planApproval),
+                governance: governance ?? null,
               });
               return;
             }
@@ -823,6 +828,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
             artifactPreview: { kind: 'empty' },
             focusedStepId: null,
             planApproval: { status: 'idle' },
+            governance: null,
           });
         }
       } catch (error) {
@@ -879,7 +885,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     }
     set({ isLoading: true, statusText: 'Loading session', errorMessage: null });
     try {
-      const { session, traces, files, artifacts, planSteps, runs, planApproval } = await refreshSessionProjection(sessionId);
+      const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = await refreshSessionProjection(sessionId);
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
       set({
@@ -898,6 +904,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         artifactPreview: { kind: 'empty' },
         focusedStepId: null,
         planApproval: planApprovalFromApi(planApproval),
+        governance: governance ?? null,
       });
       persistActiveSessionId(session.id);
     } catch (error) {
@@ -1026,11 +1033,12 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
           });
         },
       );
-      const [sessions, runs, artifacts, planSteps] = await Promise.all([
+      const [sessions, runs, artifacts, planSteps, projection] = await Promise.all([
         fusionClient.listSessions().catch(() => get().sessions),
         fusionClient.listRuns(sessionId).catch(() => []),
         fusionClient.listArtifacts(sessionId).catch(() => []),
         fusionClient.listPlan(sessionId).catch(() => []),
+        fusionClient.getProjection(sessionId).catch(() => null),
       ]);
       const liveArtifacts = get().artifacts;
       const livePlanSteps = get().planSteps;
@@ -1040,6 +1048,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         runs: runs.map(mapRun),
         artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
         planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
+        governance: projection?.governance ?? get().governance,
         isStreaming: false,
         statusText: 'Ready',
       });

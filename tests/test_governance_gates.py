@@ -1,0 +1,133 @@
+"""Unit tests for deterministic scientific validation gates and governance models."""
+
+import numpy as np
+import pandas as pd
+import pytest
+from biomni.governance import (
+    ResearchContract,
+    DatasetManifest,
+    DeterministicGateRunner,
+    Claim,
+    ArtifactRecord,
+)
+
+
+@pytest.fixture
+def valid_rna_data():
+    samples = ["ctrl_1", "ctrl_2", "ctrl_3", "treat_1", "treat_2", "treat_3"]
+    genes = [f"Gene_{i:02d}" for i in range(1, 11)]
+    np.random.seed(42)
+    counts = pd.DataFrame(
+        np.random.randint(50, 1000, size=(len(genes), len(samples))),
+        index=genes,
+        columns=samples,
+    )
+    metadata = pd.DataFrame(
+        {
+            "condition": ["control", "control", "control", "treated", "treated", "treated"],
+            "batch": ["b1", "b2", "b1", "b1", "b2", "b2"],
+        },
+        index=samples,
+    )
+    return counts, metadata
+
+
+def test_valid_data_passes_all_gates(valid_rna_data):
+    counts, metadata = valid_rna_data
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(counts, metadata)
+    assert not DeterministicGateRunner.has_hard_failure(results)
+    assert all(r.passed for r in results)
+
+
+def test_transposed_matrix_is_supported(valid_rna_data):
+    counts, metadata = valid_rna_data
+    # Transposed counts (samples as rows, genes as columns)
+    counts_transposed = counts.T
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(counts_transposed, metadata)
+    assert not DeterministicGateRunner.has_hard_failure(results)
+
+
+def test_sample_metadata_mismatch_hard_fails(valid_rna_data):
+    counts, metadata = valid_rna_data
+    # Corrupt column names
+    corrupt_counts = counts.copy()
+    corrupt_counts.columns = [f"unknown_{i}" for i in range(len(counts.columns))]
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(corrupt_counts, metadata)
+    assert DeterministicGateRunner.has_hard_failure(results)
+    fail = next(r for r in results if r.check_name == "sample_metadata_match")
+    assert not fail.passed
+    assert fail.severity == "HARD_FAIL"
+
+
+def test_insufficient_biological_replicates_n1_hard_fails(valid_rna_data):
+    counts, _ = valid_rna_data
+    # 1 control, 5 treated
+    metadata_n1 = pd.DataFrame(
+        {"condition": ["control", "treated", "treated", "treated", "treated", "treated"]},
+        index=counts.columns,
+    )
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(counts, metadata_n1, min_replicates=2)
+    assert DeterministicGateRunner.has_hard_failure(results)
+    fail = next(r for r in results if r.check_name == "biological_replication")
+    assert not fail.passed
+    assert fail.severity == "HARD_FAIL"
+    assert "Insufficient biological replication" in fail.message
+
+
+def test_negative_counts_hard_fails(valid_rna_data):
+    counts, metadata = valid_rna_data
+    corrupt_counts = counts.copy()
+    corrupt_counts.iloc[0, 0] = -50
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(corrupt_counts, metadata)
+    assert DeterministicGateRunner.has_hard_failure(results)
+    fail = next(r for r in results if r.check_name == "count_matrix_integrity")
+    assert not fail.passed
+    assert "negative values" in fail.message
+
+
+def test_single_condition_level_hard_fails(valid_rna_data):
+    counts, _ = valid_rna_data
+    metadata_single = pd.DataFrame(
+        {"condition": ["control"] * len(counts.columns)},
+        index=counts.columns,
+    )
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(counts, metadata_single)
+    assert DeterministicGateRunner.has_hard_failure(results)
+    fail = next(r for r in results if r.check_name == "design_matrix_full_rank")
+    assert not fail.passed
+    assert "has only 1 level" in fail.message
+
+
+def test_zero_library_size_hard_fails(valid_rna_data):
+    counts, metadata = valid_rna_data
+    corrupt_counts = counts.copy()
+    corrupt_counts["ctrl_1"] = 0
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(corrupt_counts, metadata)
+    assert DeterministicGateRunner.has_hard_failure(results)
+    fail = next(r for r in results if r.check_name == "library_size_qc")
+    assert not fail.passed
+    assert "zero total sequenced counts" in fail.message
+
+
+def test_research_contract_and_claim_models():
+    contract = ResearchContract(
+        session_id="sess-001",
+        primary_question="Differential expression between tumor and normal",
+        comparison="tumor_vs_normal",
+        covariates=["age", "sex"],
+    )
+    assert contract.primary_question == "Differential expression between tumor and normal"
+    assert contract.minimum_replicates_per_group == 2
+    assert "direct_causation" in contract.forbidden_claim_types
+    assert contract.decision_rights["exclude_sample"] == "human_required"
+
+    claim = Claim(
+        claim_id="C001",
+        session_id="sess-001",
+        statement="Significant upregulation of inflammatory markers observed in treated group.",
+        claim_type="association",
+        supporting_artifacts=["de_results.csv", "volcano_plot.png"],
+        effect_summary={"degs": 13, "up": 8, "down": 5},
+    )
+    assert claim.allowed_inference == "association"
+    assert claim.forbidden_upgrade == "causal"

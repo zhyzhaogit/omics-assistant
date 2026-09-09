@@ -1116,11 +1116,20 @@ After that, you have two options:
 CRITICAL INSTRUCTION FOR SCIENTIFIC REPORTING AND EMBEDDED TABLES:
 - Prioritize high-information-density scientific documentation.
 - For RNA-seq differential expression analysis, Python's `pydeseq2` (`from pydeseq2.dds import DeseqDataSet; from pydeseq2.ds import DeseqStats`) is pre-installed in the execution environment and highly recommended. If an R package is not installed in the R environment, prefer using Python's equivalent (e.g. PyDESeq2, Scanpy, SciPy, Matplotlib) to perform the complete computation in the environment.
+  CRITICAL PyDESeq2 DIMENSION CONVENTION: PyDESeq2's DeseqDataSet strictly requires `counts` to have samples as rows and genes as columns (shape: n_samples x n_genes). If you create or load a count matrix with genes as rows and samples as columns (e.g. shape: 50 genes x 6 samples), you MUST transpose it (e.g. `counts=count_df.T`) so that `counts.index` matches `metadata.index`.
 - ALWAYS use embedded Markdown tables for quantitative findings, differential expression results, sample metadata, cluster statistics, or pathway enrichment.
 - For differential gene expression (DEG) results, embed a clear summary table of key genes with columns: `Gene | baseMean | log2FoldChange | pvalue | padj | Regulation`.
 - Highlight key cutoffs and metrics prominently (e.g. `|log2FC| > 1`, `padj < 0.05`, total up-regulated and down-regulated counts).
 - Explicitly cite generated output filenames (e.g. `de_results.csv`, `volcano_plot.png`, `normalized_counts.csv`) in the text so interactive preview links are created for the user.
 - Do NOT just stop with code or tell the user to run scripts themselves; execute the code in the environment, obtain the real findings, and deliver the final scientific conclusions with embedded tables in the report.
+
+CRITICAL DUAL-TRACK FAILURE RECOVERY & SCIENTIFIC GOVERNANCE:
+- If a code execution in <observation> raises an exception or fails:
+  1. TRACK A (Execution/Code Failure - SyntaxError, TypeError, KeyError, Dimension Mismatch):
+     Analyze the traceback, correct the code (e.g. transpose count matrix with count_df.T if samples are columns, fix index alignment), and emit an updated <execute>...</execute> block to rerun. You have up to 3 execution turns to self-heal code.
+  2. TRACK B (Scientific Strategy Failure - Lack of Biological Replication n < 2, Singular/Confounded Design Matrix, Negative Counts):
+     Do NOT loop retrying the same statistical test! Statistical assumptions cannot be fixed by code syntax changes. Immediately stop hypothesis testing, switch to exploratory descriptive statistics (e.g. library size QC, unadjusted fold change), explicitly report the design limitation, and explain why confirmatory inference requires biological replication.
+  3. Only emit <solution> after either execution succeeds with real verified results or a scientific strategy limitation has been formally diagnosed and reported.
 
 You have many chances to interact with the environment to receive the observation. So you can decompose your code into multiple steps.
 Don't overcomplicate the code. Keep it simple and easy to understand.
@@ -1311,9 +1320,59 @@ Each library is listed with its description to help you understand its functiona
 
                 return get_captured_plots()
 
+            obs_result = result
+            result_str = str(result)
+            is_error = any(
+                marker in result_str
+                for marker in (
+                    "Traceback (most recent call last):",
+                    "ValueError:",
+                    "KeyError:",
+                    "IndexError:",
+                    "TypeError:",
+                    "ZeroDivisionError:",
+                    "FileNotFoundError:",
+                    "AttributeError:",
+                    "LinAlgError:",
+                )
+            )
+            if is_error:
+                is_scientific_failure = any(
+                    sci_marker in result_str
+                    for sci_marker in (
+                        "Insufficient biological replication",
+                        "fewer than 2 replicates",
+                        "lacks biological replication",
+                        "design matrix is singular",
+                        "has only 1 level",
+                        "rank-deficient",
+                        "rank deficient",
+                        "completely collinear",
+                        "completely confounded",
+                        "No residual degrees of freedom",
+                        "negative values. RNA-seq counts must be non-negative",
+                    )
+                )
+                if is_scientific_failure:
+                    obs_result = (
+                        f"{result}\n\n"
+                        "[SCIENTIFIC STRATEGY FAILURE DETECTED: The data or study design violates fundamental statistical assumptions (e.g. lack of biological replication n < 2, rank deficiency, singular design matrix, or invalid negative counts).\n"
+                        "Per v2.0 Scientific Governance policy:\n"
+                        "1. DO NOT retry fitting the same invalid parametric model!\n"
+                        "2. Switch to exploratory/descriptive analysis (e.g. library size QC, log2 fold-change calculation without pseudo-p-values).\n"
+                        "3. In your final report, clearly state this scientific limitation to the researcher and explain why formal confirmatory hypothesis testing requires biological replication.]"
+                    )
+                else:
+                    obs_result = (
+                        f"{result}\n\n"
+                        "[Self-Healing Directive: Execution encountered an implementation error. "
+                        "Analyze the traceback above, locate and fix the root cause (e.g. transpose count matrix with count_df.T if dimensions don't match, verify sample metadata alignment, check column names), "
+                        "and emit a revised <execute>...</execute> block to rerun. DO NOT emit <solution> until execution succeeds.]"
+                    )
+
             observation = append_a1_execution_observation(
                 self._execution_results,
-                result=result,
+                result=obs_result,
                 triggering_message=last_message,
                 get_captured_plots=get_execution_plots,
             )

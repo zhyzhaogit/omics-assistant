@@ -11,6 +11,7 @@ import { PlanList } from "./components/plan/PlanList";
 import { ArtifactTree } from "./components/artifacts/ArtifactTree";
 import { ArtifactPreviewPane } from "./components/artifacts/ArtifactPreviewPane";
 import { PlanApprovalCard } from "./components/approval/PlanApprovalCard";
+import { ResearchContractCard } from "./components/governance/ResearchContractCard";
 import { useBiomniStore } from "./store/useBiomniStore";
 
 function CenterPane() {
@@ -29,8 +30,9 @@ function CenterPane() {
 function RightPane() {
   return (
     <ErrorBoundary>
-      <aside className="flex h-full min-h-0 flex-col bg-white text-[14px] text-slate-600">
+      <aside className="flex h-full min-h-0 flex-col overflow-y-auto bg-white text-[14px] text-slate-600">
         <CurrentStatus />
+        <ResearchContractCard />
         <PlanList />
         <ArtifactTree />
       </aside>

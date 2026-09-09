@@ -25,6 +25,15 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
         "files": [file.to_dict() for file in session.files],
         "artifacts": [artifact.to_dict() for artifact in session.artifacts],
         "replays": [],
+        "governance": {
+            "contract": storage.get_research_contract(session.id),
+            "manifest": storage.get_dataset_manifest(session.id),
+            "validation_results": storage.get_validation_results(session.id),
+            "claims": storage.get_claims(session.id),
+            "evidences": storage.get_evidences(session.id),
+            "research_brief": storage.get_research_brief(session.id),
+            "critic_review": storage.get_critic_review(session.id),
+        },
     }
 
 

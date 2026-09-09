@@ -89,25 +89,29 @@ export function CurrentStatus() {
     errorMessage,
     latestRun: run,
   });
+  const isCompleted = status.labelKey === "completed";
+
   return (
-    <section className="border-b border-slate-200 p-4" aria-label={t("currentStatusAria")}>
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-[16px] font-semibold text-slate-900">{t("currentStatus")}</h2>
+    <section className="border-b border-slate-200 p-3" aria-label={t("currentStatusAria")}>
+      <div className="mb-1.5 flex items-center justify-between">
+        <h2 className="text-[14px] font-semibold text-slate-800">{t("currentStatus")}</h2>
       </div>
-      <div className={`rounded-md border px-3 py-2 ${status.tone}`}>
+      <div className={`rounded-md border px-3 py-1.5 ${status.tone}`}>
         <div className="flex items-center gap-2">
           <StatusIcon status={status.labelKey} />
-          <span className="font-medium">{t(status.labelKey)}</span>
+          <span className="font-medium text-[13px]">{t(status.labelKey)}</span>
         </div>
-        <p className="mt-1 text-[13px] leading-5 opacity-90">
-          {status.detail ?? (status.detailKey ? t(status.detailKey) : "")}
-        </p>
+        {!isCompleted && (
+          <p className="mt-1 text-[12px] leading-relaxed opacity-90">
+            {status.detail ?? (status.detailKey ? t(status.detailKey) : "")}
+          </p>
+        )}
       </div>
       {run?.status === "in_progress" ? (
         <Button
           type="button"
           aria-label={t("cancelCurrentRunAria")}
-          className="mt-2 h-8 w-full justify-center px-3 text-[13px]"
+          className="mt-2 h-7 w-full justify-center px-3 text-[12px]"
           onClick={() => void cancelRun(run.id)}
         >
           <XCircle className="h-3.5 w-3.5" />

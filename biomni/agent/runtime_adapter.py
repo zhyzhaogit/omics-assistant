@@ -129,11 +129,11 @@ def reinforce_explicit_execution_request(message: str) -> str:
     if not _EXPLICIT_EXECUTION_REQUEST_RE.search(message):
         return message
     return (
-        "可用工具说明：当前计算环境配备了 Python / R / Bash 的真实代码执行容器，"
-        "已预装 PyDESeq2、Scanpy、SciPy、Pandas、Matplotlib 等生信分析依赖库。\n"
-        "若用户请求需要进行计算分析并生成产物文件，请输出包含真实代码的 <execute>...</execute> 块调用执行器完成运算与文件导出。"
-        "严禁在未获得执行器返回的真实 <observe> 结果前提前输出 <solution> 或虚构运行步骤。\n\n"
-        f"用户请求：{message}"
+        "[可用工具说明与分析规范]\n"
+        "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器，预装 PyDESeq2、Scanpy、SciPy、Pandas、Matplotlib 等依赖。\n"
+        "- 【PyDESeq2 维度规范】：DeseqDataSet(counts=..., metadata=...) 严格要求 counts 矩阵必须是 样本(行) × 基因(列)，其行索引必须与 metadata 的样本索引一致。若构建的表达矩阵为 基因(行) × 样本(列)（如 50 genes × 6 samples），必须在传入前进行转置（如 counts=count_df.T）。\n"
+        "- 【执行与自愈】：请直接输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
+        f"{message}"
     )
 
 
@@ -294,8 +294,13 @@ class BiomniRuntimeAdapter:
                             ok = False
                         elif mapped.type == "error":
                             ok = False
-                        if mapped.type == "execution_completed" and mapped.metadata.get("ok") is False:
-                            ok = False
+                        if mapped.type == "execution_completed":
+                            if mapped.metadata.get("ok") is False:
+                                last_execution_ok = False
+                                ok = False
+                            else:
+                                last_execution_ok = True
+                                ok = True
                         yield mapped
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:

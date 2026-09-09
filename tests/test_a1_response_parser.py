@@ -107,6 +107,16 @@ def test_solution_stream_delta_reveals_only_solution_content_across_chunks():
     assert flush_a1_solution_stream_delta(state) == ""
 
 
+def test_solution_stream_delta_aborts_when_execute_or_tool_call_appears():
+    from biomni.agent.response_parser import consume_a1_solution_stream_delta, flush_a1_solution_stream_delta
+
+    state = {"inside": False, "closed": False, "buffer": ""}
+    assert consume_a1_solution_stream_delta("<solution> leaked text <tool_call>", state) == ""
+    assert state.get("aborted") is True
+    assert consume_a1_solution_stream_delta("print('execute')</execute>", state) == ""
+    assert flush_a1_solution_stream_delta(state) == ""
+
+
 def test_extract_last_xml_tag_returns_last_complete_or_open_value():
     from biomni.agent.response_parser import extract_last_a1_xml_tag
 
@@ -114,3 +124,4 @@ def test_extract_last_xml_tag_returns_last_complete_or_open_value():
     assert extract_last_a1_xml_tag("prefix <solution>open value", "solution") == "open value"
     assert extract_last_a1_xml_tag("no tags", "solution") is None
     assert extract_last_a1_xml_tag(None, "solution") is None
+

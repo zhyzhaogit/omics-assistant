@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import {
   Check,
   ChevronDown,
@@ -187,11 +190,44 @@ function CollapsibleCodeBlock({
   );
 }
 
+function normalizeLaTeX(content: string): string {
+  if (!content) return "";
+
+  // Split by code blocks (fenced code blocks and inline code) so code remains verbatim
+  const parts = content.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return parts
+    .map((part, index) => {
+      // Odd indices are code blocks, preserve untouched
+      if (index % 2 === 1) return part;
+
+      // 1. Standard LaTeX display math: \[ ... \] -> $$ ... $$
+      let res = part.replace(/\\\[([\s\S]*?)\\\]/g, (_, formula) => {
+        return `\n\n$$\n${formula.trim()}\n$$\n\n`;
+      });
+
+      // 2. Bracket display math where leading backslash was dropped: [ \command ... ] (not followed by '(')
+      res = res.replace(/(?<!\\)\[\s*(\\[a-zA-Z]+[\s\S]*?)\s*\](?!\()/g, (_, formula) => {
+        return `\n\n$$\n${formula.trim()}\n$$\n\n`;
+      });
+
+      // 3. Standard LaTeX inline math: \( ... \) -> $ ... $
+      res = res.replace(/\\\(([\s\S]*?)\\\)/g, (_, formula) => {
+        return `$${formula.trim()}$`;
+      });
+
+      return res;
+    })
+    .join("");
+}
+
 function preprocessMarkdown(raw: string): string {
   if (!raw) return "";
 
-  // 1. 将 <execute> ... </execute> 转换为 Markdown 代码块
-  let text = raw.replace(/<execute>([\s\S]*?)<\/execute>/gi, (_, code) => {
+  // 1. 规范化 LaTeX 数学公式（将 \[ ... \]、[ \command ... ]、\( ... \) 转换为 KaTeX 可解析格式）
+  let text = normalizeLaTeX(raw);
+
+  // 2. 将 <execute> ... </execute> 转换为 Markdown 代码块
+  text = text.replace(/<execute>([\s\S]*?)<\/execute>/gi, (_, code) => {
     const trimmed = code.trim();
     let lang = "python";
     if (/^#!(?:R|r)/.test(trimmed)) {
@@ -202,15 +238,15 @@ function preprocessMarkdown(raw: string): string {
     return `\n\n\`\`\`${lang}\n${trimmed}\n\`\`\`\n\n`;
   });
 
-  // 2. 将 <think> ... </think> 转换为原生 HTML details 折叠块
+  // 3. 将 <think> ... </think> 转换为原生 HTML details 折叠块
   text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_, thought) => {
     return `\n\n<details className="biomni-think-details border border-slate-200 rounded p-2 my-2 bg-slate-50 text-xs text-slate-600"><summary className="cursor-pointer font-medium text-slate-700 select-none">思考过程</summary>\n\n${thought.trim()}\n\n</details>\n\n`;
   });
 
-  // 3. 将裸露的生信产物文件名包裹为反引号行内代码，以便渲染为可点击交互药丸
+  // 4. 将裸露的生信产物文件名包裹为反引号行内代码，以便渲染为可点击交互药丸（排除代码块与数学公式）
   const codeBlocks: string[] = [];
   const masked = text.replace(
-    /(```[\s\S]*?```|`[^`\n]+`|\[[^\]]+\]\([^\)]+\))/g,
+    /(```[\s\S]*?```|`[^`\n]+`|\[[^\]]+\]\([^\)]+\)|\$\$[\s\S]*?\$\$|\$[^\$\n]+\$)/g,
     (match) => {
       codeBlocks.push(match);
       return `___MASKED_BLOCK_${codeBlocks.length - 1}___`;
@@ -329,7 +365,8 @@ export function MarkdownRenderer({
   return (
     <div className={rootClassName}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
         components={markdownComponents}
         allowElement={(element) =>
           !["script", "style"].includes(element.tagName)

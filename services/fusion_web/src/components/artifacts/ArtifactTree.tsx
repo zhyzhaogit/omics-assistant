@@ -11,6 +11,9 @@ import {
   Maximize2,
   NotebookTabs,
   Search,
+  Share2,
+  Copy,
+  Check,
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
@@ -49,9 +52,20 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
         <p className="truncate text-[13px] text-slate-700">
           {artifact.filename}
         </p>
-        <p className="font-mono text-[11px] text-slate-400">
-          {artifact.size} · {artifact.generatedAt}
-        </p>
+        <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+          <span>{artifact.size}</span>
+          <span>·</span>
+          <span>{artifact.generatedAt}</span>
+          {artifact.sha256 && (
+            <span
+              title={`SHA-256: ${artifact.sha256}`}
+              data-testid="artifact-sha256"
+              className="inline-flex items-center rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600 border border-slate-200"
+            >
+              sha256:{artifact.sha256.slice(0, 7)}
+            </span>
+          )}
+        </div>
       </div>
       <div className="flex opacity-0 transition group-hover:opacity-100">
         <Button
@@ -361,16 +375,31 @@ export function ArtifactTree() {
   const artifacts = useBiomniStore((state) => state.artifacts);
   const replayUrl = useBiomniStore((state) => state.replayUrl);
   const createReplayLink = useBiomniStore((state) => state.createReplayLink);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
-    <section id="artifact-tree" className="min-h-0 flex-1 p-4">
+    <section id="artifact-tree" className="shrink-0 p-4">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-[16px] font-semibold text-slate-900">{t("results")}</h2>
         <Button
           type="button"
-          className="h-7 px-2 text-[12px]"
+          aria-label="复现"
+          title={t("replayTooltip")}
+          className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-sm"
           onClick={() => void createReplayLink()}
         >
-          {t("replay")}
+          <Share2 className="h-3.5 w-3.5 text-slate-500" />
+          <span>{t("replay")}</span>
         </Button>
       </div>
       <ScrollArea className="h-full">
@@ -386,17 +415,47 @@ export function ArtifactTree() {
           </ul>
         )}
         {replayUrl ? (
-          <>
-            <Separator className="my-3" />
-            <a
-              className="mt-2 block truncate font-mono text-[11px] text-blue-700"
-              href={replayUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {replayUrl}
-            </a>
-          </>
+          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 text-xs text-slate-600 shadow-sm">
+            <div className="flex items-center justify-between gap-1.5 font-medium text-slate-800">
+              <span className="flex items-center gap-1.5">
+                <Share2 className="h-3.5 w-3.5 text-blue-600" />
+                {t("replayReadyTitle")}
+              </span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                onClick={() => void handleCopy(replayUrl)}
+                title={t("copyLink")}
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span className="text-emerald-600">{t("copied")}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3 text-slate-500" />
+                    <span>{t("copyLink")}</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+              {t("replayDescription")}
+            </p>
+            <div className="mt-2 flex items-center gap-1.5 rounded border border-slate-200/80 bg-white px-2 py-1 font-mono text-[11px] text-slate-700">
+              <span className="truncate flex-1 select-all">{replayUrl}</span>
+              <a
+                href={replayUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 text-slate-400 hover:text-blue-600"
+                title={t("openInNewTab")}
+              >
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
         ) : null}
       </ScrollArea>
     </section>

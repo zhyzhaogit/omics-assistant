@@ -108,6 +108,7 @@ class StoredFile:
     path: str
     mime_type: str
     size_bytes: int
+    sha256: str = ""
     created_at: str = field(default_factory=_now)
     owner_user_id: str = DEFAULT_DISABLED_USER_ID
 
@@ -118,6 +119,7 @@ class StoredFile:
             "path": self.path,
             "mime_type": self.mime_type,
             "size_bytes": self.size_bytes,
+            "sha256": self.sha256,
             "created_at": self.created_at,
         }
 

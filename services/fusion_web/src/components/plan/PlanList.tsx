@@ -1,4 +1,5 @@
-import { CheckCircle2, Circle, Loader2, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { CheckCircle2, Circle, Loader2, Trash2, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "../ui/button";
 import {
   type PlanStep,
@@ -53,21 +54,51 @@ function PlanRow({ step }: { step: PlanStep }) {
 export function PlanList() {
   const { t } = useI18n();
   const planSteps = useBiomniStore((state) => state.planSteps);
+  const totalCount = planSteps.length;
+  const completedCount = planSteps.filter((s) => s.status === "completed").length;
+  const allCompleted = totalCount > 0 && completedCount === totalCount;
+  const [collapsed, setCollapsed] = useState(allCompleted);
+
   return (
-    <section className="min-h-0 flex-1 border-b border-slate-200 p-4">
-      <div className="mb-2 flex items-center justify-between">
-        <h2 className="text-[16px] font-semibold text-slate-900">{t("todo")}</h2>
+    <section className="shrink-0 border-b border-slate-200 p-3.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[13px] font-semibold text-slate-800">{t("todo")}</h2>
+          {totalCount > 0 && (
+            <span
+              className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
+                allCompleted ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
+              }`}
+            >
+              {completedCount}/{totalCount} {allCompleted ? "完成" : ""}
+            </span>
+          )}
+        </div>
+        {totalCount > 0 && (
+          <button
+            type="button"
+            aria-label="Toggle plan tasks"
+            onClick={() => setCollapsed(!collapsed)}
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+          </button>
+        )}
       </div>
-      {planSteps.length > 0 ? (
-        <ol className="space-y-0.5">
-          {planSteps.map((step) => (
-            <PlanRow key={step.id} step={step} />
-          ))}
-        </ol>
-      ) : (
-        <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-[14px] leading-6 text-slate-500">
-          {t("noPlanTasks")}
-        </p>
+      {!collapsed && (
+        <div className="mt-2">
+          {planSteps.length > 0 ? (
+            <ol className="space-y-0.5">
+              {planSteps.map((step) => (
+                <PlanRow key={step.id} step={step} />
+              ))}
+            </ol>
+          ) : (
+            <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12px] leading-relaxed text-slate-500">
+              {t("noPlanTasks")}
+            </p>
+          )}
+        </div>
       )}
     </section>
   );

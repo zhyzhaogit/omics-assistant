@@ -48,6 +48,7 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
 )
 from services.fusion_api.app.projections import build_session_projection
+from services.fusion_api.app.governance_pipeline import ensure_session_contract, finalize_session_governance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
 
@@ -644,6 +645,7 @@ def create_app(
         session = _get_session_or_404(storage, session_id)
         if not session.messages and not session.title:
             storage.update_session_title(session_id, _title_from_message(request.message))
+        ensure_session_contract(storage, session, request.message)
         history = [{"role": message.role, "content": message.content} for message in session.messages]
         storage.add_message(session_id, StoredMessage(role="user", content=request.message))
 
@@ -789,6 +791,12 @@ def create_app(
             assistant_content = final_content or "".join(assistant_delta_parts)
             if assistant_content:
                 storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
+            workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+            if ok:
+                try:
+                    finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
+                except Exception:
+                    logging.getLogger(__name__).exception("Failed to finalize session governance")
             storage.complete_run(
                 session_id,
                 run_id,
@@ -1253,12 +1261,14 @@ def _artifact_from_event(event: AgentEvent) -> StoredFile | None:
         size_bytes = 0
     if not name or size_bytes < 0:
         return None
+    sha256 = str(metadata.get("sha256") or "")
     return StoredFile(
         id=f"artifact-{uuid4().hex}",
         name=name,
         path=path,
         mime_type=mime_type,
         size_bytes=size_bytes,
+        sha256=sha256,
     )
 
 
