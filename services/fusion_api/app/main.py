@@ -618,6 +618,25 @@ def create_app(
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
         return {"approval": approval.to_dict(), "event": record.to_dict()}
 
+    @app.get("/chat/sessions/{session_id}/contract")
+    def get_session_contract(session_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        contract = storage.get_research_contract(session_id)
+        return {"contract": contract}
+
+    @app.post("/chat/sessions/{session_id}/contract")
+    def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        storage.save_research_contract(session_id, request)
+        return {"contract": request}
+
+    @app.post("/chat/sessions/{session_id}/governance/finalize")
+    def trigger_finalize_governance(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
+        return {"status": "ok", "session_id": session_id}
+
     @app.get("/chat/sessions/{session_id}/scientific-report")
     def get_scientific_report(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
@@ -631,21 +650,24 @@ def create_app(
         signoff = storage.get_signoff(session_id)
 
         consensus_metrics = None
-        consensus_file = workspace_dir / "consensus_metrics.json"
-        if consensus_file.is_file():
-            try:
-                consensus_metrics = json.loads(consensus_file.read_text())
-            except Exception:
-                pass
+        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
+            if cand_m.is_file():
+                try:
+                    consensus_metrics = json.loads(cand_m.read_text())
+                    break
+                except Exception:
+                    pass
 
         de_df = None
-        de_file = workspace_dir / "de_results.csv"
-        if de_file.is_file():
-            try:
-                import pandas as pd
-                de_df = pd.read_csv(de_file, index_col=0)
-            except Exception:
-                pass
+        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
+            cand_path = workspace_dir / cand_name
+            if cand_path.is_file():
+                try:
+                    import pandas as pd
+                    de_df = pd.read_csv(cand_path)
+                    break
+                except Exception:
+                    pass
 
         generator = ScientificReportGenerator()
         report = generator.generate(
@@ -674,21 +696,24 @@ def create_app(
         critic_review = storage.get_critic_review(session_id)
 
         consensus_metrics = None
-        consensus_file = workspace_dir / "consensus_metrics.json"
-        if consensus_file.is_file():
-            try:
-                consensus_metrics = json.loads(consensus_file.read_text())
-            except Exception:
-                pass
+        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
+            if cand_m.is_file():
+                try:
+                    consensus_metrics = json.loads(cand_m.read_text())
+                    break
+                except Exception:
+                    pass
 
         de_df = None
-        de_file = workspace_dir / "de_results.csv"
-        if de_file.is_file():
-            try:
-                import pandas as pd
-                de_df = pd.read_csv(de_file, index_col=0)
-            except Exception:
-                pass
+        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
+            cand_path = workspace_dir / cand_name
+            if cand_path.is_file():
+                try:
+                    import pandas as pd
+                    de_df = pd.read_csv(cand_path)
+                    break
+                except Exception:
+                    pass
 
         generator = ScientificReportGenerator()
         unsigned_report = generator.generate(

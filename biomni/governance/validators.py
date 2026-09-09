@@ -325,38 +325,66 @@ class DeterministicGateRunner:
                     )
                 )
             else:
-                # Check confounding with covariates
-                confounded = False
-                all_covariates = list(covariates or [])
-                if batch_col and batch_col not in all_covariates:
+                # Check design matrix rank across condition and all specified covariates
+                all_covariates = [cov for cov in (covariates or []) if cov in metadata.columns and cov != target_cond_col]
+                if batch_col and batch_col in metadata.columns and batch_col not in all_covariates and batch_col != target_cond_col:
                     all_covariates.append(batch_col)
 
-                for cov in all_covariates:
-                    if cov in metadata.columns:
-                        crosstab = pd.crosstab(metadata[target_cond_col], metadata[cov])
-                        # If rank deficient or 1-to-1 diagonal mapping
-                        if np.linalg.matrix_rank(crosstab.values) < min(crosstab.shape) or (crosstab.values > 0).sum() == len(crosstab):
-                            confounded = True
-                            results.append(
-                                ValidationResult(
-                                    gate_type="statistical",
-                                    check_name="design_matrix_full_rank",
-                                    passed=False,
-                                    severity="HARD_FAIL",
-                                    message=f"Confounded experimental design: condition '{target_cond_col}' is completely collinear with covariate/batch '{cov}'.",
-                                    details={"crosstab": crosstab.to_dict()},
-                                )
+                factors = [target_cond_col] + all_covariates
+                try:
+                    # Construct one-hot dummy matrix with drop_first=True
+                    design_df = pd.get_dummies(metadata[factors], drop_first=True, dtype=float)
+                    design_df.insert(0, "_intercept", 1.0)
+                    mat_rank = int(np.linalg.matrix_rank(design_df.values))
+                    n_samples, n_params = design_df.shape
+
+                    if mat_rank < n_params:
+                        results.append(
+                            ValidationResult(
+                                gate_type="statistical",
+                                check_name="design_matrix_full_rank",
+                                passed=False,
+                                severity="HARD_FAIL",
+                                message=(
+                                    f"Rank-deficient design matrix: rank {mat_rank} < {n_params} parameters. "
+                                    f"Condition '{target_cond_col}' is collinear with one or more covariates ({all_covariates})."
+                                ),
+                                details={"rank": mat_rank, "parameters": n_params, "samples": n_samples},
                             )
-                            break
-                if not confounded:
+                        )
+                    elif n_samples <= n_params:
+                        results.append(
+                            ValidationResult(
+                                gate_type="statistical",
+                                check_name="design_matrix_full_rank",
+                                passed=False,
+                                severity="HARD_FAIL",
+                                message=(
+                                    f"Saturated design matrix: {n_samples} samples <= {n_params} parameters. "
+                                    "No residual degrees of freedom remain for dispersion estimation."
+                                ),
+                                details={"rank": mat_rank, "parameters": n_params, "samples": n_samples},
+                            )
+                        )
+                    else:
+                        results.append(
+                            ValidationResult(
+                                gate_type="statistical",
+                                check_name="design_matrix_full_rank",
+                                passed=True,
+                                severity="INFO",
+                                message=f"Design matrix has full column rank ({mat_rank}/{n_params}) with {unique_levels} distinct condition levels and {n_samples - n_params} residual d.f.",
+                                details={"rank": mat_rank, "parameters": n_params, "residual_df": n_samples - n_params, "levels": list(group_counts.keys())},
+                            )
+                        )
+                except Exception as exc:
                     results.append(
                         ValidationResult(
                             gate_type="statistical",
                             check_name="design_matrix_full_rank",
-                            passed=True,
-                            severity="INFO",
-                            message=f"Design matrix has full column rank with {unique_levels} distinct condition levels.",
-                            details={"levels": list(group_counts.keys())},
+                            passed=False,
+                            severity="HARD_FAIL",
+                            message=f"Failed to verify design matrix rank: {exc}",
                         )
                     )
 
@@ -366,8 +394,8 @@ class DeterministicGateRunner:
                 # Check if any condition is exclusively in one batch and not in others
                 if (batch_crosstab == 0).any().any() and len(batch_crosstab) > 1:
                     # Check perfect confoundedness: each batch has exactly one condition
-                    row_max = (batch_crosstab > 0).sum(axis=1)
-                    if (row_max <= 1).all():
+                    col_max = (batch_crosstab > 0).sum(axis=0)
+                    if (col_max <= 1).all():
                         results.append(
                             ValidationResult(
                                 gate_type="statistical",

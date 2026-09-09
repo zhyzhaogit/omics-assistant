@@ -1360,12 +1360,16 @@ class SQLiteFusionStorage(FusionStorage):
             if session is None:
                 raise KeyError(session_id)
             owner_user_id = session["owner_user_id"]
+            existing = conn.execute(
+                "SELECT id FROM files WHERE session_id = ? AND kind = ? AND path = ?",
+                (session_id, kind, file.path),
+            ).fetchone()
+            file_id = existing["id"] if existing is not None else file.id
             conn.execute(
                 """
                 INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id, kind, path) DO UPDATE SET
-                    id = excluded.id,
                     owner_user_id = excluded.owner_user_id,
                     name = excluded.name,
                     mime_type = excluded.mime_type,
@@ -1374,7 +1378,7 @@ class SQLiteFusionStorage(FusionStorage):
                     created_at = excluded.created_at
                 """,
                 (
-                    file.id,
+                    file_id,
                     session_id,
                     owner_user_id,
                     kind,
@@ -2138,6 +2142,7 @@ class SQLiteFusionStorage(FusionStorage):
                     INSERT INTO claims (claim_id, session_id, statement, claim_type, supporting_artifacts, effect_summary, confidence, created_at, claim_json)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(claim_id) DO UPDATE SET
+                        session_id = excluded.session_id,
                         statement = excluded.statement,
                         claim_type = excluded.claim_type,
                         supporting_artifacts = excluded.supporting_artifacts,
@@ -2163,6 +2168,7 @@ class SQLiteFusionStorage(FusionStorage):
                     INSERT INTO claims (claim_id, session_id, claim_json, created_at)
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(claim_id) DO UPDATE SET
+                        session_id = excluded.session_id,
                         claim_json = excluded.claim_json
                     """,
                     (

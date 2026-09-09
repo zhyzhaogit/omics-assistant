@@ -141,12 +141,17 @@ class ScientificReportGenerator:
                 "| 基因标识 (Feature) | log2 Fold Change | p-value | Adjusted p (FDR) | 共识分类 (Status) |",
                 "| :--- | :---: | :---: | :---: | :--- |",
             ])
-            top_genes = de_results.sort_values(by="padj" if "padj" in de_results.columns else de_results.columns[0]).head(10)
-            for gene_id, row in top_genes.iterrows():
-                lfc = f"{row['log2FoldChange']:.2f}" if "log2FoldChange" in row else "N/A"
-                pval = f"{row['pvalue']:.2e}" if "pvalue" in row else "N/A"
-                padj = f"{row['padj']:.2e}" if "padj" in row else "N/A"
-                cls_tag = "Consensus High Confidence" if ("padj" in row and row["padj"] < 0.05) else "Borderline"
+            sort_col = next((c for c in ["padj", "deseq2_padj", "mean_padj", "pvalue"] if c in de_results.columns), de_results.columns[0])
+            top_genes = de_results.sort_values(by=sort_col).head(10)
+            for idx, row in top_genes.iterrows():
+                gene_id = row["gene"] if "gene" in row else str(idx)
+                lfc_val = row.get("mean_logfc", row.get("log2FoldChange", row.get("deseq2_log2fc", None)))
+                lfc = f"{float(lfc_val):.2f}" if isinstance(lfc_val, (int, float)) else ("N/A" if lfc_val is None else str(lfc_val))
+                pval_val = row.get("pvalue", row.get("p_value", None))
+                pval = f"{float(pval_val):.2e}" if isinstance(pval_val, (int, float)) else ("N/A" if pval_val is None else str(pval_val))
+                padj_val = row.get("padj", row.get("deseq2_padj", row.get("edger_fdr", None)))
+                padj = f"{float(padj_val):.2e}" if isinstance(padj_val, (int, float)) else ("N/A" if padj_val is None else str(padj_val))
+                cls_tag = row.get("consensus_category", "Consensus High Confidence" if (isinstance(padj_val, (int, float)) and padj_val < 0.05) else "Borderline")
                 lines.append(f"| **{gene_id}** | {lfc} | {pval} | {padj} | {cls_tag} |")
             lines.append("")
 

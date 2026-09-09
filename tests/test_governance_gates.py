@@ -131,3 +131,61 @@ def test_research_contract_and_claim_models():
     )
     assert claim.allowed_inference == "association"
     assert claim.forbidden_upgrade == "causal"
+
+
+def test_paired_design_passes_full_rank():
+    """Verify that a paired randomized block design (e.g. 4 donors x 2 conditions) passes full rank check."""
+    samples = [f"s_{d}_{c}" for d in ["d1", "d2", "d3", "d4"] for c in ["ctrl", "trt"]]
+    counts = pd.DataFrame(
+        np.random.randint(10, 500, size=(10, len(samples))),
+        index=[f"G_{i}" for i in range(10)],
+        columns=samples,
+    )
+    metadata = pd.DataFrame(
+        {
+            "condition": [c for _ in range(4) for c in ["ctrl", "trt"]],
+            "donor": [d for d in ["d1", "d2", "d3", "d4"] for _ in range(2)],
+        },
+        index=samples,
+    )
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(
+        counts=counts,
+        metadata=metadata,
+        condition_col="condition",
+        covariates=["donor"],
+        subject_col="donor",
+    )
+    assert not DeterministicGateRunner.has_hard_failure(results)
+    rank_check = next(r for r in results if r.check_name == "design_matrix_full_rank")
+    assert rank_check.passed
+    assert rank_check.details["rank"] == 5
+    assert rank_check.details["parameters"] == 5
+    assert rank_check.details["residual_df"] == 3
+
+
+def test_completely_confounded_batch_hard_fails():
+    """Verify that a batch completely collinear with condition triggers hard failure."""
+    samples = ["s1", "s2", "s3", "s4"]
+    counts = pd.DataFrame(
+        np.random.randint(10, 500, size=(10, 4)),
+        index=[f"G_{i}" for i in range(10)],
+        columns=samples,
+    )
+    metadata = pd.DataFrame(
+        {
+            "condition": ["ctrl", "ctrl", "trt", "trt"],
+            "batch": ["b1", "b1", "b2", "b2"],
+        },
+        index=samples,
+    )
+    results = DeterministicGateRunner.validate_bulk_rna_inputs(
+        counts=counts,
+        metadata=metadata,
+        condition_col="condition",
+        batch_col="batch",
+    )
+    assert DeterministicGateRunner.has_hard_failure(results)
+    conf_check = next(r for r in results if r.check_name in ("design_matrix_full_rank", "confounded_batch_design") and not r.passed)
+    assert not conf_check.passed
+    assert conf_check.severity == "HARD_FAIL"
+
