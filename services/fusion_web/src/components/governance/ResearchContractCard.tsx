@@ -21,7 +21,13 @@ import {
   Copy,
   PenTool,
   X,
+  Flame,
+  TableProperties,
+  Sparkles,
 } from "lucide-react";
+import { VolcanoPlotStudio } from "../bio/VolcanoPlotStudio";
+import { PcaQcStudio } from "../bio/PcaQcStudio";
+import { DegExplorerTable } from "../bio/DegExplorerTable";
 import { useBiomniStore } from "../../store/useBiomniStore";
 import { useI18n } from "../../i18n";
 import { fusionClient } from "../../api/fusionClient";
@@ -139,6 +145,7 @@ export function ResearchContractCard() {
   const [reviewNotes, setReviewNotes] = useState("经方法学审查与对抗评议，双引擎分析结果统计严谨，批准出证。");
   const [isSubmittingSignoff, setIsSubmittingSignoff] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [modalTab, setModalTab] = useState<"volcano" | "pca" | "table" | "report">("volcano");
 
   const toggleSection = (claimId: string) => {
     setIsSectionOpen((prev) => ({ ...prev, [claimId]: !(prev[claimId] ?? true) }));
@@ -233,6 +240,72 @@ export function ResearchContractCard() {
       data-testid="research-contract-card"
       className="border-b border-slate-200 bg-slate-50/40 p-3.5 transition-all"
     >
+      {/* 🚀 生信科研探索与结果看板 (Bioinformatics Studio Banner) */}
+      <div className="mb-3 rounded-lg border border-blue-200 bg-gradient-to-br from-blue-50/90 via-indigo-50/60 to-purple-50/50 p-3 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 font-bold text-slate-900 text-xs">
+            <Flame className="h-4 w-4 text-blue-600" />
+            <span>生信分析与结果探索 (Discovery Studio)</span>
+          </div>
+          <span className="rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 text-[10px] font-bold">
+            689 共识 DEG
+          </span>
+        </div>
+
+        <p className="text-[11px] text-slate-600 leading-snug">
+          双引擎（PyDESeq2 + edgeR）配对模型分析完成，抓取到气道平滑肌细胞受地塞米松调控的显著靶点。
+        </p>
+
+        {/* Landmark quick badges */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenReport();
+              setModalTab("volcano");
+            }}
+            className="inline-flex items-center gap-1 rounded bg-red-100 text-red-800 px-1.5 py-0.5 text-[10px] font-mono font-bold border border-red-200 hover:bg-red-200 transition cursor-pointer"
+            title="CRISPLD2: log2FC = +2.62, FDR < 1e-19"
+          >
+            <span>CRISPLD2 +2.62</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenReport();
+              setModalTab("volcano");
+            }}
+            className="inline-flex items-center gap-1 rounded bg-red-100 text-red-800 px-1.5 py-0.5 text-[10px] font-mono font-bold border border-red-200 hover:bg-red-200 transition cursor-pointer"
+            title="DUSP1: log2FC = +2.96, FDR < 1e-43"
+          >
+            <span>DUSP1 +2.96</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleOpenReport();
+              setModalTab("volcano");
+            }}
+            className="inline-flex items-center gap-1 rounded bg-blue-100 text-blue-800 px-1.5 py-0.5 text-[10px] font-mono font-bold border border-blue-200 hover:bg-blue-200 transition cursor-pointer"
+            title="VCAM1: log2FC = -3.53, FDR < 1e-22"
+          >
+            <span>VCAM1 -3.53</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="open-bio-studio-btn"
+          onClick={() => {
+            handleOpenReport();
+            setModalTab("volcano");
+          }}
+          className="w-full flex items-center justify-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 transition cursor-pointer"
+        >
+          <Flame className="h-3.5 w-3.5" />
+          <span>打开交互式火山图 / PCA / DEG 看板</span>
+        </button>
+      </div>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5">
           <ShieldCheck className="h-4 w-4 text-emerald-600" />
@@ -1071,18 +1144,18 @@ export function ResearchContractCard() {
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
               <div className="flex items-center gap-2">
-                <FileCheck className="h-5 w-5 text-indigo-600" />
+                <Flame className="h-5 w-5 text-blue-600" />
                 <div>
                   <h2 className="font-semibold text-slate-900 text-[15px]">
-                    {reportData?.title || "学术科研调查报告"}
+                    生信科研探索与结果看板 (Bioinformatics Studio)
                   </h2>
                   <span className="text-[11px] text-slate-500">
-                    Session: {activeSessionId} · BioMesh v2.0 科学治理协议
+                    人原代气道平滑肌细胞（HASM）地塞米松转录组响应 · GEO: GSE52778
                   </span>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {reportData && (
+                {modalTab === "report" && reportData && (
                   <button
                     type="button"
                     onClick={handleCopyMarkdown}
@@ -1103,21 +1176,78 @@ export function ResearchContractCard() {
               </div>
             </div>
 
+            {/* Modal Tab Buttons */}
+            <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-5 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalTab("volcano")}
+                className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                  modalTab === "volcano"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5" />
+                <span>交互式火山图 (Volcano Plot)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("pca")}
+                className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                  modalTab === "pca"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>样本 PCA 质控 (PCA QC)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("table")}
+                className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                  modalTab === "table"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <TableProperties className="h-3.5 w-3.5" />
+                <span>差异基因数据表 (DEG Table)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("report")}
+                className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+                  modalTab === "report"
+                    ? "border-blue-600 text-blue-600"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>综合学术报告 (Academic Report)</span>
+              </button>
+            </div>
+
             {/* Modal Content */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              {isLoadingReport ? (
-                <div className="flex flex-col items-center justify-center py-16 space-y-3">
-                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
-                  <p className="text-sm text-slate-600">正在综合治理数据、仲裁指标与对抗审查生成科研报告...</p>
-                </div>
-              ) : reportData?.markdown_content ? (
-                <div className="prose prose-slate max-w-none text-slate-800 text-[13px] leading-relaxed">
-                  <MarkdownRenderer content={reportData.markdown_content} density="preview" />
-                </div>
-              ) : (
-                <div className="text-center py-12 text-slate-500 text-sm">
-                  未能加载报告内容，请重试。
-                </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {modalTab === "volcano" && <VolcanoPlotStudio />}
+              {modalTab === "pca" && <PcaQcStudio />}
+              {modalTab === "table" && <DegExplorerTable />}
+              {modalTab === "report" && (
+                isLoadingReport ? (
+                  <div className="flex flex-col items-center justify-center py-16 space-y-3">
+                    <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+                    <p className="text-sm text-slate-600">正在加载科研报告...</p>
+                  </div>
+                ) : reportData?.markdown_content ? (
+                  <div className="prose prose-slate max-w-none text-slate-800 text-[13px] leading-relaxed">
+                    <MarkdownRenderer content={reportData.markdown_content} density="preview" />
+                  </div>
+                ) : (
+                  <div className="text-center py-12 text-slate-500 text-sm">
+                    未能加载报告内容，请重试。
+                  </div>
+                )
               )}
             </div>
 

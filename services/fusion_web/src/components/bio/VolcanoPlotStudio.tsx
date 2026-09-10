@@ -1,0 +1,499 @@
+import React, { useState, useMemo } from "react";
+import {
+  Search,
+  Sliders,
+  Sparkles,
+  Info,
+  Download,
+} from "lucide-react";
+import benchmarkData from "./benchmarkData.json";
+import { useBiomniStore } from "../../store/useBiomniStore";
+
+export interface GenePoint {
+  gene: string;
+  log2fc: number;
+  deseq2_fdr: number;
+  edger_fdr: number;
+  neg_log10_fdr: number;
+  is_significant: boolean;
+  category: string;
+  is_landmark?: boolean;
+  title?: string;
+  detail?: string;
+}
+
+interface VolcanoPlotStudioProps {
+  onSelectGene?: (gene: GenePoint) => void;
+  onAskAi?: (geneName: string) => void;
+}
+
+export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioProps) {
+  const [fdrCutoff, setFdrCutoff] = useState<number>(0.05);
+  const [fcCutoff, setFcCutoff] = useState<number>(1.0);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [hoveredGene, setHoveredGene] = useState<GenePoint | null>(null);
+  const [selectedGene, setSelectedGene] = useState<GenePoint | null>(
+    (benchmarkData.genes as GenePoint[]).find((g) => g.gene === "CRISPLD2") || null
+  );
+  const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
+
+  const width = 640;
+  const height = 380;
+  const margin = { top: 25, right: 25, bottom: 40, left: 50 };
+  const innerWidth = width - margin.left - margin.right;
+  const innerHeight = height - margin.top - margin.bottom;
+
+  const xMin = -6.0;
+  const xMax = 6.0;
+  const yMin = 0.0;
+  const yMax = 46.0;
+
+  const xScale = (x: number) =>
+    margin.left + ((Math.max(xMin, Math.min(xMax, x)) - xMin) / (xMax - xMin)) * innerWidth;
+  const yScale = (y: number) =>
+    margin.top + innerHeight - ((Math.max(yMin, Math.min(yMax, y)) - yMin) / (yMax - yMin)) * innerHeight;
+
+  const genes: GenePoint[] = benchmarkData.genes as GenePoint[];
+
+  const { upGenes, downGenes, nonSigGenes } = useMemo(() => {
+    const up: GenePoint[] = [];
+    const down: GenePoint[] = [];
+    const nonSig: GenePoint[] = [];
+    const negLogCutoff = -Math.log10(fdrCutoff);
+
+    for (const g of genes) {
+      if (g.neg_log10_fdr >= negLogCutoff) {
+        if (g.log2fc >= fcCutoff) {
+          up.push(g);
+        } else if (g.log2fc <= -fcCutoff) {
+          down.push(g);
+        } else {
+          nonSig.push(g);
+        }
+      } else {
+        nonSig.push(g);
+      }
+    }
+    return { upGenes: up, downGenes: down, nonSigGenes: nonSig };
+  }, [genes, fdrCutoff, fcCutoff]);
+
+  const searchedGene = useMemo(() => {
+    if (!searchQuery.trim()) return null;
+    return (
+      genes.find(
+        (g) => g.gene.toLowerCase() === searchQuery.trim().toLowerCase()
+      ) || null
+    );
+  }, [genes, searchQuery]);
+
+  const handleGeneClick = (g: GenePoint) => {
+    setSelectedGene(g);
+    if (onSelectGene) onSelectGene(g);
+  };
+
+  const handleAskAiClick = (g: GenePoint) => {
+    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：它在人原代气道平滑肌细胞（HASM）及糖皮质激素（地塞米松）抗炎治疗中的具体生物学机制和已知文献报道是什么？`;
+    setComposerDraft(prompt);
+    if (onAskAi) onAskAi(g.gene);
+  };
+
+  const landmarkLabels = ["CRISPLD2", "DUSP1", "VCAM1", "SPRY2", "KLF15"];
+  const landmarksOnPlot = useMemo(() => {
+    return genes.filter((g) => landmarkLabels.includes(g.gene));
+  }, [genes]);
+
+  return (
+    <div className="flex flex-col gap-3 text-slate-800" data-testid="volcano-studio">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/90 p-2.5">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs text-slate-600">
+            <Sliders className="h-3.5 w-3.5 text-slate-500" />
+            <span className="font-medium">FDR 显著阈值:</span>
+            <select
+              value={fdrCutoff}
+              onChange={(e) => setFdrCutoff(Number(e.target.value))}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-mono font-medium focus:border-blue-500 focus:outline-none"
+            >
+              <option value={0.01}>&lt; 0.01 (极其严格)</option>
+              <option value={0.05}>&lt; 0.05 (标准推荐)</option>
+              <option value={0.1}>&lt; 0.10 (探索性分析)</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs text-slate-600">
+            <span className="font-medium">|log₂FC| 效应量:</span>
+            <select
+              value={fcCutoff}
+              onChange={(e) => setFcCutoff(Number(e.target.value))}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-mono font-medium focus:border-blue-500 focus:outline-none"
+            >
+              <option value={0.585}>&gt; 0.585 (1.5倍变化)</option>
+              <option value={1.0}>&gt; 1.0 (2.0倍变化)</option>
+              <option value={1.5}>&gt; 1.5 (2.8倍变化)</option>
+              <option value={2.0}>&gt; 2.0 (4.0倍变化)</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Quick Search */}
+        <div className="relative w-44">
+          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="定位基因 (如 CRISPLD2)"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-2 text-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Metrics Banner */}
+      <div className="grid grid-cols-4 gap-2 text-center text-xs">
+        <div className="rounded border border-slate-200 bg-white p-2">
+          <div className="text-[11px] text-slate-500">检测基因总数</div>
+          <div className="font-mono font-semibold text-slate-800">19,269</div>
+        </div>
+        <div className="rounded border border-red-200 bg-red-50/50 p-2">
+          <div className="text-[11px] text-red-600 font-medium">显著上调 (Up)</div>
+          <div className="font-mono font-bold text-red-700">{upGenes.length}</div>
+        </div>
+        <div className="rounded border border-blue-200 bg-blue-50/50 p-2">
+          <div className="text-[11px] text-blue-600 font-medium">显著下调 (Down)</div>
+          <div className="font-mono font-bold text-blue-700">{downGenes.length}</div>
+        </div>
+        <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2">
+          <div className="text-[11px] text-emerald-600 font-medium">双引擎共识高置信</div>
+          <div className="font-mono font-bold text-emerald-700">
+            {upGenes.length + downGenes.length}
+          </div>
+        </div>
+      </div>
+
+      {/* Main SVG Volcano Plot */}
+      <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-white p-2 shadow-xs">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-auto select-none"
+          style={{ maxHeight: "390px" }}
+        >
+          {/* Grid lines */}
+          <g className="grid opacity-20">
+            {[-4, -2, 0, 2, 4].map((x) => (
+              <line
+                key={`grid-x-${x}`}
+                x1={xScale(x)}
+                x2={xScale(x)}
+                y1={margin.top}
+                y2={margin.top + innerHeight}
+                stroke="#64748b"
+                strokeDasharray={x === 0 ? "none" : "2,2"}
+                strokeWidth={x === 0 ? 1.5 : 1}
+              />
+            ))}
+            {[10, 20, 30, 40].map((y) => (
+              <line
+                key={`grid-y-${y}`}
+                x1={margin.left}
+                x2={margin.left + innerWidth}
+                y1={yScale(y)}
+                y2={yScale(y)}
+                stroke="#64748b"
+                strokeDasharray="2,2"
+                strokeWidth={1}
+              />
+            ))}
+          </g>
+
+          {/* Threshold Lines */}
+          <line
+            x1={margin.left}
+            x2={margin.left + innerWidth}
+            y1={yScale(-Math.log10(fdrCutoff))}
+            y2={yScale(-Math.log10(fdrCutoff))}
+            stroke="#94a3b8"
+            strokeDasharray="4,4"
+            strokeWidth={1.2}
+          />
+          <text
+            x={margin.left + 5}
+            y={yScale(-Math.log10(fdrCutoff)) - 4}
+            fontSize={9.5}
+            fill="#64748b"
+            fontFamily="monospace"
+          >
+            FDR = {fdrCutoff}
+          </text>
+
+          <line
+            x1={xScale(fcCutoff)}
+            x2={xScale(fcCutoff)}
+            y1={margin.top}
+            y2={margin.top + innerHeight}
+            stroke="#94a3b8"
+            strokeDasharray="4,4"
+            strokeWidth={1.2}
+          />
+          <line
+            x1={xScale(-fcCutoff)}
+            x2={xScale(-fcCutoff)}
+            y1={margin.top}
+            y2={margin.top + innerHeight}
+            stroke="#94a3b8"
+            strokeDasharray="4,4"
+            strokeWidth={1.2}
+          />
+
+          {/* Axes */}
+          <line
+            x1={margin.left}
+            x2={margin.left + innerWidth}
+            y1={margin.top + innerHeight}
+            y2={margin.top + innerHeight}
+            stroke="#334155"
+            strokeWidth={1.5}
+          />
+          <line
+            x1={margin.left}
+            x2={margin.left}
+            y1={margin.top}
+            y2={margin.top + innerHeight}
+            stroke="#334155"
+            strokeWidth={1.5}
+          />
+
+          {/* X-Axis Ticks */}
+          {[-6, -4, -2, 0, 2, 4, 6].map((x) => (
+            <g key={`x-tick-${x}`} transform={`translate(${xScale(x)}, ${margin.top + innerHeight})`}>
+              <line y2={4} stroke="#334155" />
+              <text y={15} textAnchor="middle" fontSize={10} fill="#475569" fontFamily="monospace">
+                {x > 0 ? `+${x}` : x}
+              </text>
+            </g>
+          ))}
+          <text
+            x={margin.left + innerWidth / 2}
+            y={height - 6}
+            textAnchor="middle"
+            fontSize={11}
+            fontWeight="bold"
+            fill="#1e293b"
+          >
+            log₂ (Fold Change) [Dexamethasone vs Control]
+          </text>
+
+          {/* Y-Axis Ticks */}
+          {[0, 10, 20, 30, 40].map((y) => (
+            <g key={`y-tick-${y}`} transform={`translate(${margin.left}, ${yScale(y)})`}>
+              <line x2={-4} stroke="#334155" />
+              <text x={-6} y={3.5} textAnchor="end" fontSize={10} fill="#475569" fontFamily="monospace">
+                {y}
+              </text>
+            </g>
+          ))}
+          <text
+            transform={`rotate(-90, 14, ${margin.top + innerHeight / 2})`}
+            x={14}
+            y={margin.top + innerHeight / 2}
+            textAnchor="middle"
+            fontSize={11}
+            fontWeight="bold"
+            fill="#1e293b"
+          >
+            -log₁₀ (FDR)
+          </text>
+
+          {/* Background points */}
+          {nonSigGenes.map((g, i) => (
+            <circle
+              key={`nonsig-${g.gene}-${i}`}
+              cx={xScale(g.log2fc)}
+              cy={yScale(g.neg_log10_fdr)}
+              r={1.8}
+              fill="#cbd5e1"
+              opacity={0.5}
+            />
+          ))}
+
+          {/* Down-regulated points */}
+          {downGenes.map((g) => {
+            const isSelected = selectedGene?.gene === g.gene;
+            return (
+              <circle
+                key={`down-${g.gene}`}
+                cx={xScale(g.log2fc)}
+                cy={yScale(g.neg_log10_fdr)}
+                r={isSelected ? 5.5 : 3.2}
+                fill={isSelected ? "#1d4ed8" : "#3b82f6"}
+                stroke={isSelected ? "#ffffff" : "none"}
+                strokeWidth={isSelected ? 2 : 0}
+                opacity={0.85}
+                className="cursor-pointer transition-all hover:scale-150 hover:opacity-100"
+                onMouseEnter={() => setHoveredGene(g)}
+                onMouseLeave={() => setHoveredGene(null)}
+                onClick={() => handleGeneClick(g)}
+              />
+            );
+          })}
+
+          {/* Up-regulated points */}
+          {upGenes.map((g) => {
+            const isSelected = selectedGene?.gene === g.gene;
+            return (
+              <circle
+                key={`up-${g.gene}`}
+                cx={xScale(g.log2fc)}
+                cy={yScale(g.neg_log10_fdr)}
+                r={isSelected ? 5.5 : 3.2}
+                fill={isSelected ? "#b91c1c" : "#ef4444"}
+                stroke={isSelected ? "#ffffff" : "none"}
+                strokeWidth={isSelected ? 2 : 0}
+                opacity={0.85}
+                className="cursor-pointer transition-all hover:scale-150 hover:opacity-100"
+                onMouseEnter={() => setHoveredGene(g)}
+                onMouseLeave={() => setHoveredGene(null)}
+                onClick={() => handleGeneClick(g)}
+              />
+            );
+          })}
+
+          {/* Searched Gene Halo */}
+          {searchedGene && (
+            <g>
+              <circle
+                cx={xScale(searchedGene.log2fc)}
+                cy={yScale(searchedGene.neg_log10_fdr)}
+                r={10}
+                fill="none"
+                stroke="#eab308"
+                strokeWidth={2.5}
+                className="animate-ping opacity-75"
+              />
+              <circle
+                cx={xScale(searchedGene.log2fc)}
+                cy={yScale(searchedGene.neg_log10_fdr)}
+                r={5.5}
+                fill="#eab308"
+                stroke="#ffffff"
+                strokeWidth={1.5}
+              />
+            </g>
+          )}
+
+          {/* Landmark Callout Pins */}
+          {landmarksOnPlot.map((g) => {
+            const cx = xScale(g.log2fc);
+            const cy = yScale(g.neg_log10_fdr);
+            const isUp = g.log2fc > 0;
+            const textX = isUp ? cx + 10 : cx - 10;
+            const textAnchor = isUp ? "start" : "end";
+
+            return (
+              <g key={`landmark-pin-${g.gene}`} className="cursor-pointer" onClick={() => handleGeneClick(g)}>
+                <line x1={cx} y1={cy} x2={textX} y2={cy - 10} stroke="#475569" strokeWidth={1} />
+                <circle cx={cx} cy={cy} r={4} fill={isUp ? "#dc2626" : "#2563eb"} stroke="#fff" strokeWidth={1.2} />
+                <rect
+                  x={isUp ? textX - 2 : textX - 58}
+                  y={cy - 21}
+                  width={60}
+                  height={15}
+                  rx={3}
+                  fill="#ffffff"
+                  stroke="#94a3b8"
+                  strokeWidth={0.8}
+                  opacity={0.95}
+                />
+                <text
+                  x={isUp ? textX + 2 : textX - 4}
+                  y={cy - 10}
+                  textAnchor={textAnchor}
+                  fontSize={9.5}
+                  fontWeight="bold"
+                  fill="#0f172a"
+                  fontFamily="monospace"
+                >
+                  {g.gene}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Tooltip */}
+        {hoveredGene && (
+          <div
+            className="pointer-events-none absolute z-20 rounded-md border border-slate-300 bg-slate-900/90 px-2 py-1 text-xs text-white shadow-lg backdrop-blur-xs"
+            style={{
+              left: `${Math.min(Math.max(xScale(hoveredGene.log2fc) - 50, 10), width - 140)}px`,
+              top: `${Math.max(yScale(hoveredGene.neg_log10_fdr) - 45, 10)}px`,
+            }}
+          >
+            <div className="flex items-center gap-1 font-bold">
+              <span>{hoveredGene.gene}</span>
+              <span
+                className={`rounded px-1 text-[9px] ${
+                  hoveredGene.log2fc > 0 ? "bg-red-500" : "bg-blue-500"
+                }`}
+              >
+                {hoveredGene.log2fc > 0 ? "Up" : "Down"}
+              </span>
+            </div>
+            <div className="font-mono text-[10px] text-slate-200">
+              log₂FC: {hoveredGene.log2fc > 0 ? "+" : ""}{hoveredGene.log2fc}
+            </div>
+            <div className="font-mono text-[10px] text-slate-200">
+              FDR: {hoveredGene.deseq2_fdr < 1e-10 ? "< 1e-10" : hoveredGene.deseq2_fdr.toExponential(2)}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Selected Gene Inspector */}
+      {selectedGene && (
+        <div className="rounded-lg border border-slate-200 bg-gradient-to-r from-slate-50 to-blue-50/40 p-3">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm font-bold text-slate-900">
+                  {selectedGene.gene}
+                </span>
+                {selectedGene.title && (
+                  <span className="text-xs text-slate-600 font-medium">
+                    ({selectedGene.title})
+                  </span>
+                )}
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.2 text-[11px] font-semibold ${
+                    selectedGene.log2fc > 0
+                      ? "bg-red-100 text-red-800 border border-red-200"
+                      : "bg-blue-100 text-blue-800 border border-blue-200"
+                  }`}
+                >
+                  {selectedGene.log2fc > 0 ? "显著上调" : "显著下调"}{" "}
+                  {selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc}
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  FDR = {selectedGene.deseq2_fdr < 1e-10 ? "< 1e-10" : selectedGene.deseq2_fdr.toExponential(2)}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-700">
+                {selectedGene.detail ||
+                  "该基因在人气道平滑肌细胞受地塞米松显著诱导/下调，具备明确的双引擎共识显著性。"}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleAskAiClick(selectedGene)}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>向 AI 深入探讨该靶点</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
