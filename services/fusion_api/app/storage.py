@@ -134,6 +134,13 @@ class FusionStorage:
     def get_critic_review(self, session_id: str) -> dict[str, Any] | None: ...
     def save_signoff(self, session_id: str, signoff: dict[str, Any]) -> None: ...
     def get_signoff(self, session_id: str) -> dict[str, Any] | None: ...
+    def save_scientific_memory(self, memory: dict[str, Any]) -> None: ...
+    def get_scientific_memory(self, memory_id: str) -> dict[str, Any] | None: ...
+    def list_scientific_memories(
+        self,
+        project_id: str | None = None,
+        include_global: bool = True,
+    ) -> list[dict[str, Any]]: ...
 
 
 class MemoryFusionStorage(FusionStorage):
@@ -710,6 +717,29 @@ class MemoryFusionStorage(FusionStorage):
             self._signoffs = {}
         return self._signoffs.get(session_id)
 
+    def save_scientific_memory(self, memory: dict[str, Any]) -> None:
+        if not hasattr(self, '_scientific_memories'):
+            self._scientific_memories: dict[str, dict[str, Any]] = {}
+        self._scientific_memories[memory["memory_id"]] = memory
+
+    def get_scientific_memory(self, memory_id: str) -> dict[str, Any] | None:
+        if not hasattr(self, '_scientific_memories'):
+            self._scientific_memories = {}
+        return self._scientific_memories.get(memory_id)
+
+    def list_scientific_memories(
+        self,
+        project_id: str | None = None,
+        include_global: bool = True,
+    ) -> list[dict[str, Any]]:
+        if not hasattr(self, '_scientific_memories'):
+            self._scientific_memories = {}
+        results: list[dict[str, Any]] = []
+        for m in self._scientific_memories.values():
+            if m.get("project_id") == project_id or (include_global and m.get("scope") == "global"):
+                results.append(m)
+        return results
+
 
 class _closing_connection:
     """Context manager that creates and properly closes a SQLite connection."""
@@ -952,6 +982,22 @@ class SQLiteFusionStorage(FusionStorage):
                     signoff_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS scientific_memories (
+                    memory_id TEXT PRIMARY KEY,
+                    project_id TEXT,
+                    session_id TEXT,
+                    memory_type TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    organism TEXT,
+                    assay TEXT,
+                    condition TEXT,
+                    generalizable INTEGER NOT NULL DEFAULT 0,
+                    confidence TEXT NOT NULL,
+                    approved_by TEXT,
+                    statement TEXT NOT NULL,
+                    memory_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_templates_owner ON task_templates(owner_user_id);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_user ON audit_log(user_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, created_at);
@@ -961,6 +1007,8 @@ class SQLiteFusionStorage(FusionStorage):
                 CREATE INDEX IF NOT EXISTS idx_briefs_session ON research_briefs(session_id);
                 CREATE INDEX IF NOT EXISTS idx_critic_session ON critic_reviews(session_id);
                 CREATE INDEX IF NOT EXISTS idx_signoffs_session ON scientist_signoffs(session_id);
+                CREATE INDEX IF NOT EXISTS idx_memories_proj ON scientific_memories(project_id, organism, assay);
+                CREATE INDEX IF NOT EXISTS idx_memories_scope ON scientific_memories(scope, generalizable);
                 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_active ON user_sessions(user_id, revoked_at, expires_at);
                 CREATE INDEX IF NOT EXISTS idx_plan_steps_session ON plan_steps(session_id, order_index);
                 CREATE INDEX IF NOT EXISTS idx_replay_share ON replay_snapshots(share_id);
@@ -2297,6 +2345,89 @@ class SQLiteFusionStorage(FusionStorage):
             if row is None:
                 return None
             return json.loads(row["signoff_json"])
+
+    def save_scientific_memory(self, memory: dict[str, Any]) -> None:
+        now = _now()
+        mem_id = memory.get("memory_id")
+        proj_id = memory.get("project_id")
+        sess_id = memory.get("session_id")
+        m_type = memory.get("memory_type", "semantic")
+        scope = memory.get("scope", "project")
+        organism = memory.get("organism")
+        assay = memory.get("assay")
+        condition = memory.get("condition")
+        gen = 1 if memory.get("generalizable") else 0
+        conf = memory.get("confidence", "medium")
+        approved_by = memory.get("approved_by")
+        stmt = memory.get("statement", "")
+        with self._connection_context() as conn:
+            conn.execute(
+                """
+                INSERT INTO scientific_memories (
+                    memory_id, project_id, session_id, memory_type, scope,
+                    organism, assay, condition, generalizable, confidence,
+                    approved_by, statement, memory_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(memory_id) DO UPDATE SET
+                    project_id = excluded.project_id,
+                    session_id = excluded.session_id,
+                    memory_type = excluded.memory_type,
+                    scope = excluded.scope,
+                    organism = excluded.organism,
+                    assay = excluded.assay,
+                    condition = excluded.condition,
+                    generalizable = excluded.generalizable,
+                    confidence = excluded.confidence,
+                    approved_by = excluded.approved_by,
+                    statement = excluded.statement,
+                    memory_json = excluded.memory_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    mem_id, proj_id, sess_id, m_type, scope,
+                    organism, assay, condition, gen, conf,
+                    approved_by, stmt, json.dumps(memory, ensure_ascii=False), now,
+                ),
+            )
+            if sess_id:
+                self._touch(conn, sess_id)
+
+    def get_scientific_memory(self, memory_id: str) -> dict[str, Any] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT memory_json FROM scientific_memories WHERE memory_id = ?",
+                (memory_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return json.loads(row["memory_json"])
+
+    def list_scientific_memories(
+        self,
+        project_id: str | None = None,
+        include_global: bool = True,
+    ) -> list[dict[str, Any]]:
+        with self._connection_context() as conn:
+            if project_id and include_global:
+                rows = conn.execute(
+                    "SELECT memory_json FROM scientific_memories WHERE project_id = ? OR scope = 'global' ORDER BY created_at DESC",
+                    (project_id,),
+                ).fetchall()
+            elif project_id:
+                rows = conn.execute(
+                    "SELECT memory_json FROM scientific_memories WHERE project_id = ? ORDER BY created_at DESC",
+                    (project_id,),
+                ).fetchall()
+            elif include_global:
+                rows = conn.execute(
+                    "SELECT memory_json FROM scientific_memories WHERE scope = 'global' ORDER BY created_at DESC"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT memory_json FROM scientific_memories ORDER BY created_at DESC"
+                ).fetchall()
+            return [json.loads(row["memory_json"]) for row in rows if row["memory_json"]]
 
     def _touch(self, conn: sqlite3.Connection, session_id: str) -> None:
         conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))

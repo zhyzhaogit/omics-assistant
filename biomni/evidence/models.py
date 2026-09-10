@@ -49,6 +49,7 @@ class ResearchBrief:
     methodological_recommendations: list[str] = field(default_factory=list)
     biological_prior_hypotheses: list[str] = field(default_factory=list)
     key_citations: list[Citation] = field(default_factory=list)
+    governed_memories: list[dict[str, Any]] = field(default_factory=list)
     risk_assessment: str = "LOW"  # "LOW", "MODERATE", "HIGH"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -63,6 +64,7 @@ class ResearchBrief:
             "methodological_recommendations": self.methodological_recommendations,
             "biological_prior_hypotheses": self.biological_prior_hypotheses,
             "key_citations": [c.to_dict() for c in self.key_citations],
+            "governed_memories": self.governed_memories,
             "risk_assessment": self.risk_assessment,
             "created_at": self.created_at,
         }

@@ -32,6 +32,7 @@ from biomni.governance import (
 )
 from biomni.evidence import EvidenceAgent
 from biomni.critic import CriticAgent
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from services.fusion_api.app.main_models import ChatSession, StoredFile
 from services.fusion_api.app.storage import FusionStorage
 
@@ -426,16 +427,29 @@ def finalize_session_governance(
     )
     storage.save_claim(session_id, claim.to_dict())
 
-    # 8. Generate ResearchBrief via EvidenceAgent
+    # 8. Recall Governed Scientific Memories adhering to biological boundaries
+    memory_svc = GovernedMemoryService(storage)
+    recalled_memories = memory_svc.recall_memories(
+        MemoryRecallQuery(
+            project_id=session.project_id if session else None,
+            session_id=session_id,
+            target_organism=contract_data.get("organism") or "human",
+            target_assay=contract_data.get("modality", "bulk_rna_seq"),
+            target_condition=contract_data.get("comparison", "treated_vs_control"),
+        )
+    )
+
+    # 9. Generate ResearchBrief via EvidenceAgent with memory priors
     evidence_agent = EvidenceAgent()
     brief = evidence_agent.generate_brief(
         contract=contract_data,
         candidate_genes=candidate_genes,
         session_id=session_id,
+        memories=recalled_memories,
     )
     storage.save_research_brief(session_id, brief.to_dict())
 
-    # 9. Execute adversarial review via CriticAgent
+    # 10. Execute adversarial review via CriticAgent
     critic_agent = CriticAgent()
     consensus_info = {
         "jaccard_index": jaccard,
@@ -449,5 +463,6 @@ def finalize_session_governance(
         consensus_metrics=consensus_info,
         de_results=de_df,
         groups=groups,
+        memories=recalled_memories,
     )
     storage.save_critic_review(session_id, critic_review.to_dict())

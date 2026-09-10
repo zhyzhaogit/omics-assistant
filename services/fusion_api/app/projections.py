@@ -4,6 +4,7 @@ from typing import Any
 
 from services.fusion_api.app.main_models import ChatSession, RunRecord, StoredPlanStep
 from services.fusion_api.app.storage import FusionStorage
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 
 
 def build_session_projection(storage: FusionStorage, session: ChatSession) -> dict[str, Any]:
@@ -34,6 +35,18 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
             "research_brief": storage.get_research_brief(session.id),
             "critic_review": storage.get_critic_review(session.id),
             "signoff": storage.get_signoff(session.id),
+            "memories": [
+                m.to_dict()
+                for m in GovernedMemoryService(storage).recall_memories(
+                    MemoryRecallQuery(
+                        project_id=session.project_id,
+                        session_id=session.id,
+                        target_organism=(storage.get_research_contract(session.id) or {}).get("organism") or "human",
+                        target_assay=(storage.get_research_contract(session.id) or {}).get("modality"),
+                        target_condition=(storage.get_research_contract(session.id) or {}).get("comparison"),
+                    )
+                )
+            ],
         },
     }
 

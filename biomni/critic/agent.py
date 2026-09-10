@@ -54,6 +54,7 @@ class CriticAgent:
         consensus_metrics: dict[str, Any] | None = None,
         de_results: pd.DataFrame | None = None,
         groups: dict[str, int] | None = None,
+        memories: list[Any] | None = None,
     ) -> CriticReview:
         """Run full adversarial review suite and output CriticReview."""
         findings: list[CriticFinding] = []
@@ -218,6 +219,37 @@ class CriticAgent:
                         recommendation="Verify dispersion trend plots and consider permutation calibration.",
                     )
                 )
+
+        # 6. Rule 6: Memory Concordance & Anti-Generalization Review
+        if memories and raw_claims:
+            for mem in memories:
+                m_dict = mem.to_dict() if hasattr(mem, "to_dict") else (mem if isinstance(mem, dict) else {})
+                mem_stmt = m_dict.get("statement", "").lower()
+                for cl in raw_claims:
+                    c_stmt = cl.get("statement", "").lower()
+                    cid = cl.get("claim_id", "CLAIM")
+                    for g in ["crispld2", "dusp1", "vcam1", "zbtb16", "il6", "cxcl8"]:
+                        if g in mem_stmt and g in c_stmt:
+                            mem_up = any(w in mem_stmt for w in ["upregulat", "induc", "elevat", "increas"])
+                            cl_down = any(w in c_stmt for w in ["downregulat", "suppress", "decreas", "repress"])
+                            mem_down = any(w in mem_stmt for w in ["downregulat", "suppress", "decreas", "repress"])
+                            cl_up = any(w in c_stmt for w in ["upregulat", "induc", "elevat", "increas"])
+                            if (mem_up and cl_down) or (mem_down and cl_up):
+                                findings.append(
+                                    CriticFinding(
+                                        severity="HIGH",
+                                        category="MEMORY_CONTRADICTION",
+                                        target_gene_or_claim=f"{cid}: '{g.upper()}'",
+                                        description=(
+                                            f"Claim '{cid}' asserts regulation direction conflicting with verified scientific memory "
+                                            f"({m_dict.get('memory_id', 'mem')}: '{m_dict.get('statement', '')[:70]}...')."
+                                        ),
+                                        recommendation=(
+                                            f"Re-evaluate differential expression call for {g.upper()} against verified prior "
+                                            f"or provide orthogonal justification for the discordance."
+                                        ),
+                                    )
+                                )
 
         # 7. Synthesize Verdict and Overall Risk Score
         sev_counts = {"CRITICAL": 0, "HIGH": 0, "MODERATE": 0, "LOW": 0}

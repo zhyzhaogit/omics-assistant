@@ -22,6 +22,7 @@ class EvidenceAgent:
         contract: Any,
         candidate_genes: list[str] | None = None,
         session_id: str = "",
+        memories: list[Any] | None = None,
     ) -> ResearchBrief:
         """Synthesize a comprehensive ResearchBrief given study contract and candidate genes."""
         # Extract contract parameters
@@ -78,6 +79,18 @@ class EvidenceAgent:
             "Consensus DEGs exhibit concordant directionality between independent parametric and empirical Bayes dispersion estimates.",
         ]
 
+        # Inject governed scientific memories into hypotheses
+        governed_mems_dict: list[dict[str, Any]] = []
+        if memories:
+            for m in memories:
+                m_dict = m.to_dict() if hasattr(m, "to_dict") else (m if isinstance(m, dict) else {})
+                if m_dict:
+                    governed_mems_dict.append(m_dict)
+                    stmt = m_dict.get("statement", "")
+                    approver = m_dict.get("approved_by")
+                    prefix = f"[Governed Prior · Approved by {approver}]" if approver else "[Governed Prior]"
+                    biological_prior_hypotheses.append(f"{prefix} {stmt}")
+
         # 5. Risk Assessment
         if min_reps >= 3:
             risk_assessment = "LOW"
@@ -97,5 +110,6 @@ class EvidenceAgent:
             methodological_recommendations=methodological_recommendations,
             biological_prior_hypotheses=biological_prior_hypotheses,
             key_citations=merged_citations,
+            governed_memories=governed_mems_dict,
             risk_assessment=risk_assessment,
         )

@@ -21,6 +21,7 @@ from typing import Any
 from uuid import uuid4
 
 from biomni.report import ScientificReportGenerator, ScientistSignoff
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
@@ -739,6 +740,17 @@ def create_app(
         signoff.signature_hash = signoff.compute_signature_hash(unsigned_report.markdown_content)
         storage.save_signoff(session_id, signoff.to_dict())
 
+        # Distill verified findings into Governed Scientific Memory
+        memory_svc = GovernedMemoryService(storage)
+        for cl in (claims or []):
+            memory_svc.distill_from_session(
+                session_id=session_id,
+                contract=contract or {},
+                claim=cl,
+                signoff=signoff.to_dict(),
+                project_id=session.project_id,
+            )
+
         signed_report = generator.generate(
             session_id=session_id,
             contract=contract,
@@ -753,6 +765,52 @@ def create_app(
         )
 
         return {"status": "ok", "signoff": signoff.to_dict(), "report": signed_report.to_dict()}
+
+    @app.get("/chat/sessions/{session_id}/memories")
+    def list_session_memories(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        contract = storage.get_research_contract(session_id) or {}
+        memory_svc = GovernedMemoryService(storage)
+        memories = memory_svc.recall_memories(
+            MemoryRecallQuery(
+                project_id=session.project_id,
+                session_id=session.id,
+                target_organism=contract.get("organism") or "human",
+                target_assay=contract.get("modality"),
+                target_condition=contract.get("comparison"),
+            )
+        )
+        return {"memories": [m.to_dict() for m in memories]}
+
+    @app.post("/chat/projects/{project_id}/memories")
+    def create_project_memory(project_id: str, memory_data: dict[str, Any]) -> dict[str, Any]:
+        if storage.get_project(project_id) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        memory_svc = GovernedMemoryService(storage)
+        memory = memory_svc.record_memory(
+            statement=memory_data.get("statement", ""),
+            memory_type=memory_data.get("memory_type", "semantic"),
+            source=memory_data.get("source", "user_input"),
+            project_id=project_id,
+            scope=memory_data.get("scope", "project"),
+            organism=memory_data.get("organism"),
+            assay=memory_data.get("assay"),
+            condition=memory_data.get("condition"),
+            generalizable=bool(memory_data.get("generalizable", False)),
+            approved_by=memory_data.get("approved_by"),
+            metadata=memory_data.get("metadata", {}),
+        )
+        return {"status": "ok", "memory": memory.to_dict()}
+
+    @app.post("/chat/memories/{memory_id}/approve")
+    def approve_scientific_memory(memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        approver = payload.get("approved_by", "Dr. Lead Biologist")
+        generalizable = bool(payload.get("generalizable", False))
+        memory_svc = GovernedMemoryService(storage)
+        updated = memory_svc.approve_memory(memory_id, approver, generalizable=generalizable)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Scientific memory not found")
+        return {"status": "ok", "memory": updated.to_dict()}
 
     @app.post("/chat/sessions/{session_id}/replay", status_code=201)
     def create_replay(session_id: str) -> dict[str, Any]:
