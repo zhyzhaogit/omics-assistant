@@ -181,7 +181,7 @@ def test_fusion_ui_smoke_fails_when_composer_or_document_scroll_integrity_breaks
         )
 
 
-def test_fusion_ui_smoke_requires_current_status_on_react_app_route(tmp_path):
+def test_fusion_ui_smoke_requires_composer_action_on_react_app_route(tmp_path):
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
@@ -197,11 +197,11 @@ def test_fusion_ui_smoke_requires_current_status_on_react_app_route(tmp_path):
             message_event_visible=True,
             artifact_visible=False,
             artifact_preview_visible=False,
-            current_status_visible=False,
+            composer_action_visible=False,
             console_errors=[],
         )
 
-    with pytest.raises(FusionUiSmokeFailure, match="current status"):
+    with pytest.raises(FusionUiSmokeFailure, match="composer send/stop action"):
         run_fusion_ui_smoke(
             base_url="http://fusion.test",
             route_path="/app",

@@ -22,6 +22,11 @@ describe('summarizeTaskTitle', () => {
     expect(summarizeTaskTitle(prompt)).toBe('CRISPR 靶点识别与引物设计');
   });
 
+  it('does not classify negated RNA tools as the task domain', () => {
+    const prompt = '比较 treated 与 control 的代谢组丰度，只做描述性分析；不要使用 RNA-seq、DESeq2 或 edgeR。';
+    expect(summarizeTaskTitle(prompt)).toBe('代谢组丰度比较分析');
+  });
+
   it('cleans leading prefixes and extracts concise general title when no domain pattern matches', () => {
     const prompt = '请帮我写一个 Python 脚本来解析 FASTA 文件。';
     expect(summarizeTaskTitle(prompt)).toBe('写一个 Python 脚本来解析 FASTA 文件');

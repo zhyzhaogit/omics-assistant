@@ -61,10 +61,10 @@ def test_scientific_report_generator_unsigned():
 
     assert report.session_id == "sess-unsigned"
     assert "Scientific Investigation Report" in report.title
-    assert "88.0%" in report.markdown_content
-    assert "PyDESeq2" in report.markdown_content
-    assert "edgeR" in report.markdown_content
-    assert "待科学家同行签署" in report.markdown_content
+    assert "0.88" in report.markdown_content
+    assert "Validation status**: `PASSED`" in report.markdown_content
+    assert "双引擎" not in report.markdown_content
+    assert "未签署" in report.markdown_content
     assert report.signoff is None
 
 
@@ -109,9 +109,26 @@ def test_scientific_report_generator_signed():
     )
 
     assert report.signoff is not None
-    assert "已由科学家正式签署归档" in report.markdown_content
+    assert "已记录人工签署" in report.markdown_content
     assert "Prof. John Smith" in report.markdown_content
     assert sig_hash in report.markdown_content
     assert "Gene_A" in report.markdown_content
     assert "Gene_B" in report.markdown_content
     assert "All adversarial checks passed" in report.markdown_content
+
+
+def test_scientific_report_missing_inputs_remain_not_run_without_rna_defaults():
+    report = ScientificReportGenerator().generate(session_id="sess-empty")
+
+    assert "Validation status**: `NOT_RUN`" in report.markdown_content
+    assert "`unspecified`" in report.markdown_content
+    assert "No analysis result table was available" in report.abstract
+    assert "treated_vs_control" not in report.markdown_content
+    assert "bulk_rna_seq" not in report.markdown_content
+    assert "PyDESeq2" not in report.markdown_content
+    assert "edgeR" not in report.markdown_content
+    assert "0.857" not in report.markdown_content
+    assert "0.94" not in report.markdown_content
+    assert "DockerRunner" not in report.markdown_content
+    assert "所有 CSV" not in report.markdown_content
+    assert "当前没有由结果与来源记录支持的科学声明" in report.markdown_content

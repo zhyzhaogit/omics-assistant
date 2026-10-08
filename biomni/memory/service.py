@@ -145,13 +145,14 @@ class GovernedMemoryService:
         """Distill a verified Claim and Peer Scientist Signoff into persistent Governed Memory."""
         stmt = claim.get("statement", "")
         cid = claim.get("claim_id", f"claim-{session_id[:8]}")
-        organism = contract.get("organism") or "human"
-        assay = contract.get("modality", "bulk_rna_seq")
-        condition = contract.get("comparison", "treated_vs_control")
+        organism = contract.get("organism") or "unspecified"
+        assay = contract.get("modality") or "unspecified"
+        condition = contract.get("comparison") or "unspecified"
 
-        is_signed = signoff is not None and signoff.get("decision") == "approved"
+        decision = str(signoff.get("decision", "")).upper() if signoff else ""
+        is_signed = decision in {"APPROVED", "APPROVED_FOR_PUBLICATION"}
         confidence = MemoryConfidence.HIGH if is_signed else MemoryConfidence.MEDIUM
-        signer = signoff.get("signer_name") if signoff else None
+        signer = signoff.get("signer_name") if signoff and is_signed else None
 
         return self.record_memory(
             statement=stmt,

@@ -1,13 +1,16 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import {
   Search,
   Sliders,
   Sparkles,
   Info,
   Download,
+  FlaskConical,
 } from "lucide-react";
 import benchmarkData from "./benchmarkData.json";
 import { useBiomniStore } from "../../store/useBiomniStore";
+import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
+import { downloadSvgElement } from "../../utils/exportUtils";
 
 export interface GenePoint {
   gene: string;
@@ -23,18 +26,44 @@ export interface GenePoint {
 }
 
 interface VolcanoPlotStudioProps {
+  customGenes?: GenePoint[];
+  studyQuestion?: string;
+  sessionId?: string;
   onSelectGene?: (gene: GenePoint) => void;
   onAskAi?: (geneName: string) => void;
+  onOpenValidationStudio?: (geneName: string) => void;
 }
 
-export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioProps) {
+export function VolcanoPlotStudio({
+  customGenes,
+  studyQuestion,
+  sessionId,
+  onSelectGene,
+  onAskAi,
+  onOpenValidationStudio,
+}: VolcanoPlotStudioProps) {
   const [fdrCutoff, setFdrCutoff] = useState<number>(0.05);
   const [fcCutoff, setFcCutoff] = useState<number>(1.0);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [hoveredGene, setHoveredGene] = useState<GenePoint | null>(null);
-  const [selectedGene, setSelectedGene] = useState<GenePoint | null>(
-    (benchmarkData.genes as GenePoint[]).find((g) => g.gene === "CRISPLD2") || null
-  );
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  const handleExportSvg = () => {
+    if (svgRef.current) {
+      downloadSvgElement(svgRef.current, "Volcano_Plot_Publication.svg");
+    }
+  };
+
+  const genes: GenePoint[] = useMemo(() => {
+    return customGenes && customGenes.length > 0
+      ? customGenes
+      : (benchmarkData.genes as GenePoint[]);
+  }, [customGenes]);
+
+  const [selectedGene, setSelectedGene] = useState<GenePoint | null>(() => {
+    const list = customGenes && customGenes.length > 0 ? customGenes : (benchmarkData.genes as GenePoint[]);
+    return list.find((g) => g.gene === "CRISPLD2") || list.find((g) => g.is_landmark) || list[0] || null;
+  });
   const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
 
   const width = 640;
@@ -43,17 +72,19 @@ export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioPr
   const innerWidth = width - margin.left - margin.right;
   const innerHeight = height - margin.top - margin.bottom;
 
-  const xMin = -6.0;
-  const xMax = 6.0;
-  const yMin = 0.0;
-  const yMax = 46.0;
+  const { xMin, xMax, yMin, yMax } = useMemo(() => {
+    if (genes.length === 0) return { xMin: -6.0, xMax: 6.0, yMin: 0.0, yMax: 46.0 };
+    const maxAbs = Math.max(...genes.map((g) => Math.abs(g.log2fc)));
+    const xLimit = Math.max(3.0, Math.min(15.0, Math.ceil(maxAbs * 1.15)));
+    const maxY = Math.max(...genes.map((g) => g.neg_log10_fdr));
+    const yLimit = Math.max(10.0, Math.min(80.0, Math.ceil(maxY * 1.15)));
+    return { xMin: -xLimit, xMax: xLimit, yMin: 0.0, yMax: yLimit };
+  }, [genes]);
 
   const xScale = (x: number) =>
     margin.left + ((Math.max(xMin, Math.min(xMax, x)) - xMin) / (xMax - xMin)) * innerWidth;
   const yScale = (y: number) =>
     margin.top + innerHeight - ((Math.max(yMin, Math.min(yMax, y)) - yMin) / (yMax - yMin)) * innerHeight;
-
-  const genes: GenePoint[] = benchmarkData.genes as GenePoint[];
 
   const { upGenes, downGenes, nonSigGenes } = useMemo(() => {
     const up: GenePoint[] = [];
@@ -92,60 +123,110 @@ export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioPr
   };
 
   const handleAskAiClick = (g: GenePoint) => {
-    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：它在人原代气道平滑肌细胞（HASM）及糖皮质激素（地塞米松）抗炎治疗中的具体生物学机制和已知文献报道是什么？`;
+    const target = studyQuestion ? `结合【${studyQuestion}】` : "结合当前实验研究";
+    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：${target}，其具体分子机制、生物学通路与关键文献报道是什么？`;
     setComposerDraft(prompt);
     if (onAskAi) onAskAi(g.gene);
   };
 
-  const landmarkLabels = ["CRISPLD2", "DUSP1", "VCAM1", "SPRY2", "KLF15"];
   const landmarksOnPlot = useMemo(() => {
-    return genes.filter((g) => landmarkLabels.includes(g.gene));
+    const explicit = genes.filter((g) => g.is_landmark);
+    if (explicit.length > 0) return explicit;
+    const sigUp = genes.filter((g) => g.is_significant && g.log2fc > 0).sort((a, b) => a.deseq2_fdr - b.deseq2_fdr);
+    const sigDown = genes.filter((g) => g.is_significant && g.log2fc < 0).sort((a, b) => a.deseq2_fdr - b.deseq2_fdr);
+    return [...sigUp.slice(0, 3), ...sigDown.slice(0, 3)];
   }, [genes]);
 
   return (
     <div className="flex flex-col gap-3 text-slate-800" data-testid="volcano-studio">
-      {/* Top Toolbar */}
+      {/* Top Toolbar with Interactive Cutoffs and SVG Export */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/90 p-2.5">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* FDR Cutoff Selector */}
           <div className="flex items-center gap-1.5 text-xs text-slate-600">
             <Sliders className="h-3.5 w-3.5 text-slate-500" />
-            <span className="font-medium">FDR 显著阈值:</span>
-            <select
-              value={fdrCutoff}
-              onChange={(e) => setFdrCutoff(Number(e.target.value))}
-              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-mono font-medium focus:border-blue-500 focus:outline-none"
-            >
-              <option value={0.01}>&lt; 0.01 (极其严格)</option>
-              <option value={0.05}>&lt; 0.05 (标准推荐)</option>
-              <option value={0.1}>&lt; 0.10 (探索性分析)</option>
-            </select>
+            <span className="font-medium">FDR:</span>
+            <div className="flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs font-mono">
+              {[0.01, 0.05, 0.1].map((val) => (
+                <button
+                  key={`fdr-${val}`}
+                  type="button"
+                  data-testid={`volcano-fdr-${val}`}
+                  onClick={() => setFdrCutoff(val)}
+                  className={`rounded px-2 py-0.5 transition ${
+                    fdrCutoff === val
+                      ? "bg-blue-600 text-white font-semibold"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  &le;{val}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 text-xs text-slate-600">
-            <span className="font-medium">|log₂FC| 效应量:</span>
-            <select
+          {/* Log2FC Interactive Slider & Presets */}
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <span className="font-medium">|log₂FC|:</span>
+            <input
+              type="range"
+              min="0.5"
+              max="2.5"
+              step="0.1"
+              data-testid="volcano-fc-slider"
               value={fcCutoff}
               onChange={(e) => setFcCutoff(Number(e.target.value))}
-              className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-mono font-medium focus:border-blue-500 focus:outline-none"
-            >
-              <option value={0.585}>&gt; 0.585 (1.5倍变化)</option>
-              <option value={1.0}>&gt; 1.0 (2.0倍变化)</option>
-              <option value={1.5}>&gt; 1.5 (2.8倍变化)</option>
-              <option value={2.0}>&gt; 2.0 (4.0倍变化)</option>
-            </select>
+              className="h-1.5 w-20 cursor-pointer accent-blue-600"
+            />
+            <span className="font-mono font-bold text-blue-700 w-8">
+              &ge;{fcCutoff.toFixed(1)}
+            </span>
+            <div className="flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-mono">
+              {[0.585, 1.0, 1.5, 2.0].map((val) => (
+                <button
+                  key={`fc-${val}`}
+                  type="button"
+                  data-testid={`volcano-fc-${val}`}
+                  onClick={() => setFcCutoff(val)}
+                  className={`rounded px-1.5 py-0.5 transition ${
+                    Math.abs(fcCutoff - val) < 0.01
+                      ? "bg-blue-600 text-white font-semibold"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                  title={`${Math.pow(2, val).toFixed(1)}x 变化`}
+                >
+                  {val === 0.585 ? "1.5x" : `${Math.pow(2, val).toFixed(0)}x`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Quick Search */}
-        <div className="relative w-44">
-          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="定位基因 (如 CRISPLD2)"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-2 text-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
-          />
+        <div className="flex items-center gap-2">
+          {/* Quick Search */}
+          <div className="relative w-40">
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              data-testid="volcano-search-input"
+              placeholder="定位基因 (如 CRISPLD2)"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-2 text-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+
+          {/* Export SVG Button */}
+          <button
+            type="button"
+            data-testid="volcano-export-svg-btn"
+            onClick={handleExportSvg}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-slate-900 transition"
+            title="导出高分辨率出版级 SVG 矢量图"
+          >
+            <Download className="h-3.5 w-3.5 text-blue-600" />
+            <span>导出矢量图 (SVG)</span>
+          </button>
         </div>
       </div>
 
@@ -153,7 +234,7 @@ export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioPr
       <div className="grid grid-cols-4 gap-2 text-center text-xs">
         <div className="rounded border border-slate-200 bg-white p-2">
           <div className="text-[11px] text-slate-500">检测基因总数</div>
-          <div className="font-mono font-semibold text-slate-800">19,269</div>
+          <div className="font-mono font-semibold text-slate-800">{genes.length.toLocaleString()}</div>
         </div>
         <div className="rounded border border-red-200 bg-red-50/50 p-2">
           <div className="text-[11px] text-red-600 font-medium">显著上调 (Up)</div>
@@ -174,6 +255,7 @@ export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioPr
       {/* Main SVG Volcano Plot */}
       <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-white p-2 shadow-xs">
         <svg
+          ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-auto select-none"
           style={{ maxHeight: "390px" }}
@@ -479,19 +561,40 @@ export function VolcanoPlotStudio({ onSelectGene, onAskAi }: VolcanoPlotStudioPr
               </div>
               <p className="text-xs leading-relaxed text-slate-700">
                 {selectedGene.detail ||
-                  "该基因在人气道平滑肌细胞受地塞米松显著诱导/下调，具备明确的双引擎共识显著性。"}
+                  "该基因在当前实验组间表现出统计学显著的表达变化。"}
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleAskAiClick(selectedGene)}
-              className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>向 AI 深入探讨该靶点</span>
-            </button>
+            <div className="shrink-0 flex items-center gap-2">
+              {onOpenValidationStudio && (
+                <button
+                  type="button"
+                  data-testid="volcano-design-primers-btn"
+                  onClick={() => onOpenValidationStudio(selectedGene.gene)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 transition"
+                  title="一键前往分子验证向导，自动配置该靶点的 RT-qPCR 引物与实验配液体系"
+                >
+                  <FlaskConical className="h-3.5 w-3.5" />
+                  <span>🔬 设计验证引物</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleAskAiClick(selectedGene)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>向 AI 深入探讨该靶点</span>
+              </button>
+            </div>
           </div>
+
+          <GeneExpressionSlopeCard
+            gene={selectedGene.gene}
+            log2fc={selectedGene.log2fc}
+            fdr={selectedGene.deseq2_fdr}
+            sessionId={sessionId}
+          />
         </div>
       )}
     </div>

@@ -669,7 +669,7 @@ export function ChatStream() {
                           aria-label={t("generatingResponse")}
                         >
                           <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
-                          <span>{t("generatingResponse")}</span>
+                          <span>{item.message.pendingLabel ?? t("generatingResponse")}</span>
                         </div>
                       ) : (
                         <div className="text-[14px] leading-relaxed text-slate-800">

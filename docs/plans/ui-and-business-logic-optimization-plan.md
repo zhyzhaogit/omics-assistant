@@ -37,10 +37,10 @@
 
 ## 二、 业务逻辑与后端架构优化
 
-### 1. 生信大文件传输升级（Multipart 流式 vs 内存 Base64）
-- **现状**：`/chat/sessions/{session_id}/files/upload` 将文件在前端转为 Base64 塞进 JSON，FastAPI 后端在内存中整体解码。
-- **问题**：生信测序数据和矩阵（数十 MB 至数 GB）体积膨胀 33%，极易造成内存激增与 OOM。
-- **方案**：升级为标准的 `multipart/form-data` 流式直写磁盘（Streaming Directly to Disk），支持大文件断点/分块。
+### 1. 生信文件流式上传
+- **已完成**：`/chat/sessions/{session_id}/files/upload` 直接接收原始文件体，服务端按块写盘；浏览器不再生成 Base64 和 JSON 整文件副本。
+- **当前边界**：单文件默认上限 50 MB，超限立即终止并删除半成品；文件名由服务端校验并固定写入当前会话的 `uploads/`。
+- **后续条件**：只有真实用户数据超过当前上限且有明确恢复需求时，再增加对象存储、多段上传和断点续传，不提前建设。
 
 ### 2. 真实任务中断（Cancel Execution）闭环
 - **现状**：`/runs/{run_id}/cancel` 仅在 SQLite 标态并产生事件，未打断底层 `biomni-runtime` 的 SSE 生成，亦未向 `ExecutorService` 正在执行的子进程下发中断信号。

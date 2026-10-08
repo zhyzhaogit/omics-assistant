@@ -113,8 +113,10 @@ def test_research_contract_and_claim_models():
     contract = ResearchContract(
         session_id="sess-001",
         primary_question="Differential expression between tumor and normal",
+        modality="bulk_rna_seq",
         comparison="tumor_vs_normal",
         covariates=["age", "sex"],
+        minimum_replicates_per_group=2,
     )
     assert contract.primary_question == "Differential expression between tumor and normal"
     assert contract.minimum_replicates_per_group == 2
@@ -131,6 +133,21 @@ def test_research_contract_and_claim_models():
     )
     assert claim.allowed_inference == "association"
     assert claim.forbidden_upgrade == "causal"
+
+
+def test_governance_models_do_not_default_to_rna_or_verified_state():
+    contract = ResearchContract(session_id="sess-generic", primary_question="Inspect an uploaded matrix")
+    manifest = DatasetManifest(dataset_id="ds-generic", session_id="sess-generic")
+    artifact = ArtifactRecord(session_id="sess-generic", filename="result.csv")
+
+    assert contract.modality == "unspecified"
+    assert contract.comparison == "unspecified"
+    assert contract.minimum_replicates_per_group == 0
+    assert contract.required_validation == []
+    assert manifest.modality == "unspecified"
+    assert manifest.data_type == "unspecified"
+    assert manifest.organism == "unspecified"
+    assert artifact.validation_status == "UNCHECKED"
 
 
 def test_paired_design_passes_full_rank():
@@ -188,4 +205,3 @@ def test_completely_confounded_batch_hard_fails():
     conf_check = next(r for r in results if r.check_name in ("design_matrix_full_rank", "confounded_batch_design") and not r.passed)
     assert not conf_check.passed
     assert conf_check.severity == "HARD_FAIL"
-

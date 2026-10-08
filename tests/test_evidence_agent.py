@@ -99,3 +99,21 @@ def test_evidence_agent_high_risk_replicates():
     agent = EvidenceAgent()
     brief = agent.generate_brief(contract=contract)
     assert brief.risk_assessment == "HIGH"
+
+
+def test_evidence_agent_does_not_assume_rna_methods_for_unspecified_modality():
+    brief = EvidenceAgent().generate_brief(
+        contract={
+            "session_id": "sess-generic",
+            "primary_question": "Explore structure in the uploaded matrix",
+            "modality": "unspecified",
+            "comparison": "unspecified",
+        }
+    )
+
+    assert brief.modality == "unspecified"
+    assert brief.risk_assessment == "UNASSESSED"
+    assert brief.methodological_recommendations == []
+    assert brief.biological_prior_hypotheses == []
+    assert "transcriptomic" not in brief.background_summary.lower()
+    assert "deseq2" not in brief.background_summary.lower()

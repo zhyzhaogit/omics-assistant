@@ -1,4 +1,3 @@
-import base64
 import sqlite3
 
 from biomni.agent.events import AgentEvent
@@ -48,12 +47,9 @@ def _populate_session(client: TestClient, *, session_id: str = "sess-delete") ->
     assert create_response.status_code == 200
     upload_response = client.post(
         f"/chat/sessions/{session_id}/files/upload",
-        json={
-            "name": "input.txt",
-            "path": "uploads/input.txt",
-            "mime_type": "text/plain",
-            "content_base64": base64.b64encode(b"input").decode(),
-        },
+        params={"filename": "input.txt"},
+        content=b"input",
+        headers={"Content-Type": "text/plain"},
     )
     assert upload_response.status_code == 201
     message_response = client.post(f"/chat/sessions/{session_id}/messages", json={"message": "hello"})

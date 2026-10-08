@@ -40,6 +40,20 @@ def test_a1_system_prompt_requires_todowrite_for_explicit_ui_checklists():
     assert "must emit TodoWrite" in prompt
     assert "prose-only checklist" in prompt
 
+
+def test_a1_system_prompt_guides_flexible_workspace_result_organization():
+    agent = _make_minimal_agent()
+
+    prompt = agent._generate_system_prompt(
+        tool_desc={},
+        data_lake_content=[],
+        library_content_list=[],
+    )
+
+    assert "results/<task-slug>/" in prompt
+    assert "workspace-relative" in prompt
+    assert "do not create empty boilerplate" in prompt
+
 def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     from biomni.agent.plan_tools import extract_plan_tool_call, is_plan_tool_call
 

@@ -32,10 +32,13 @@ export function completeInProgressSteps(steps: PlanStepState[]): PlanStepState[]
 }
 
 /** Force-complete ALL non-terminal steps (pending + in_progress) when the run finishes. */
-export function completeAllNonTerminalSteps(steps: PlanStepState[]): PlanStepState[] {
-  return steps.map((step) =>
-    terminal(step.status) ? step : { ...step, status: 'completed', error: null },
-  );
+export function completeAllNonTerminalSteps(steps: PlanStepState[], runId?: string): PlanStepState[] {
+  const runPrefix = todoRunPrefix(runId);
+  const hasScopedSteps = runId ? steps.some((step) => step.id.startsWith(runPrefix)) : false;
+  return steps.map((step) => {
+    if (hasScopedSteps && !step.id.startsWith(runPrefix)) return step;
+    return terminal(step.status) ? step : { ...step, status: 'completed', error: null };
+  });
 }
 
 function applySingleInProgress(steps: PlanStepState[], activeId: string): PlanStepState[] {
@@ -46,39 +49,51 @@ function applySingleInProgress(steps: PlanStepState[], activeId: string): PlanSt
   });
 }
 
-export function handleTodoWrite(steps: PlanStepState[], payload: TodoWritePayload): PlanStepState[] {
+function todoRunPrefix(runId?: string): string {
+  return `todo-${runId || 'unscoped'}-`;
+}
+
+export function handleTodoWrite(steps: PlanStepState[], payload: TodoWritePayload, runId?: string): PlanStepState[] {
+  const runPrefix = todoRunPrefix(runId);
   if (payload.mode === 'create') {
+    const preserved = steps.filter((step) => !step.id.startsWith(runPrefix));
     return ensureSingleInProgress(
-      payload.steps.map((step, index) => ({
-        id: `todo-${index + 1}`,
-        description: step.description || step.title,
-        status: normalizeTaskStatus(step.status),
-        error: null,
-      })),
+      [
+        ...preserved,
+        ...payload.steps.map((step, index) => ({
+          id: `${runPrefix}${index + 1}`,
+          description: step.description || step.title,
+          status: normalizeTaskStatus(step.status),
+          error: null,
+        })),
+      ],
     );
   }
 
-  const targetIndex = Math.max(0, payload.step_num - 1);
+  const targetId = `${runPrefix}${Math.max(1, payload.step_num)}`;
   const next = [...steps];
-  const existing = next[targetIndex];
+  const targetIndex = next.findIndex((step) => step.id === targetId);
+  const existing = targetIndex >= 0 ? next[targetIndex] : undefined;
   const status = normalizeTaskStatus(payload.status);
-  next[targetIndex] = {
-    id: existing?.id ?? `todo-${payload.step_num}`,
+  const updated = {
+    id: existing?.id ?? targetId,
     description: payload.description || existing?.description || `Step ${payload.step_num}`,
     status,
     error: payload.error ?? existing?.error ?? null,
   };
-  return status === 'in_progress' ? applySingleInProgress(ensureSingleInProgress(next), next[targetIndex].id) : ensureSingleInProgress(next);
+  if (targetIndex >= 0) next[targetIndex] = updated;
+  else next.push(updated);
+  return status === 'in_progress' ? applySingleInProgress(ensureSingleInProgress(next), updated.id) : ensureSingleInProgress(next);
 }
 
 export function handlePlanStepEvent(steps: PlanStepState[], event: AgentEvent): PlanStepState[] {
   const metadata = event.metadata ?? {};
   if (event.type === 'done' && metadata.ok === true) {
-    return completeAllNonTerminalSteps(steps);
+    return completeAllNonTerminalSteps(steps, event.run_id);
   }
   if (event.type === 'todo_write') {
     const payload = metadata.payload ?? metadata;
-    if (payload && typeof payload === 'object' && 'mode' in payload) return handleTodoWrite(steps, payload as TodoWritePayload);
+    if (payload && typeof payload === 'object' && 'mode' in payload) return handleTodoWrite(steps, payload as TodoWritePayload, event.run_id);
     return steps;
   }
   if (event.type === 'plan_created' && Array.isArray(metadata.steps)) {

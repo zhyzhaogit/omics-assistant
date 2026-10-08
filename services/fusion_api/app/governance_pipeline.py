@@ -1,40 +1,107 @@
-"""Governance pipeline utilities for session contracts, validation, and claims.
+"""Evidence-backed governance finalization for Fusion analysis sessions.
 
-Enforces v2.0 scientific governance standards during session lifecycle:
-1. Auto-initializes and binds typed ResearchContract
-2. Computes SHA-256 cryptographic provenance for all artifacts
-3. Executes deterministic gates and registers ValidationResults
-4. Synthesizes structured Claims anchored to verified artifacts
+The pipeline records only facts that can be derived from real inputs, result
+artifacts, or execution metadata. Missing evidence is recorded as NOT_RUN;
+it is never replaced with demonstration values.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 import uuid
+
 import pandas as pd
 
-from datetime import datetime, timezone
-
+from biomni.critic import CriticAgent
 from biomni.governance import (
-    ResearchContract,
+    ArtifactRecord,
+    Claim,
     DatasetManifest,
     DeterministicGateRunner,
-    ValidationResult,
-    Claim,
-    ArtifactRecord,
+    ResearchContract,
     ResultProvenance,
-    MethodologicalEvidence,
-    BiologicalEvidence,
-    LiteratureEvidenceService,
+    ValidationResult,
 )
-from biomni.evidence import EvidenceAgent
-from biomni.critic import CriticAgent
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from services.fusion_api.app.main_models import ChatSession, StoredFile
 from services.fusion_api.app.storage import FusionStorage
+
+
+_BULK_RNA_REQUIRED_VALIDATION = [
+    "sample_metadata_match",
+    "count_matrix_integrity",
+    "biological_replication",
+    "design_matrix_full_rank",
+    "multiple_testing_control",
+]
+
+_NEGATED_KEYWORD_SEGMENT_RE = re.compile(
+    r"(?:"
+    r"不要(?:假设|使用|采用|执行|推断|运行|认为)?|"
+    r"请勿(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不得(?:假设|使用|采用|执行|推断|运行)?|"
+    r"避免(?:假设|使用|采用|执行|推断|运行)?|"
+    r"无需(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不应(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不能(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不可(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不是|并非|"
+    r"do\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"don't(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"should\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"must\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"without(?:\s+(?:assuming|using|running|inferring|treating))?|"
+    r"not\s+|no\s+"
+    r")[^,，。！？!?\n;；]*",
+    re.IGNORECASE,
+)
+
+
+def _positive_keyword_context(prompt: str) -> str:
+    """Remove explicitly negated clauses before deterministic keyword inference."""
+    return _NEGATED_KEYWORD_SEGMENT_RE.sub(" ", prompt).lower().replace("_", " ")
+
+
+def _infer_modality(prompt: str) -> str:
+    text = _positive_keyword_context(prompt)
+    modality_terms = [
+        ("single_cell", ("single-cell", "single cell", "scrna", "单细胞")),
+        ("spatial", ("spatial", "空间转录", "空间组学")),
+        ("proteomics", ("proteom", "蛋白组")),
+        ("metabolomics", ("metabolom", "代谢组")),
+        ("epigenomics", ("epigen", "atac-seq", "chip-seq", "表观组")),
+        ("genomics", ("genom", "variant", "vcf", "基因组")),
+        ("bulk_rna_seq", ("bulk rna", "rna-seq", "rnaseq", "转录组", "表达计数矩阵")),
+    ]
+    for modality, terms in modality_terms:
+        if any(term in text for term in terms):
+            return modality
+    return "unspecified"
+
+
+def _infer_comparison(prompt: str) -> str:
+    text = prompt.lower()
+    has_treated = "treated" in text or "处理组" in text or "处理" in text
+    has_control = "control" in text or "对照组" in text or "对照" in text
+    return "treated_vs_control" if has_treated and has_control else "unspecified"
+
+
+def _contract_values(prompt: str) -> dict[str, Any]:
+    modality = _infer_modality(prompt)
+    is_bulk_rna = modality == "bulk_rna_seq"
+    return {
+        "modality": modality,
+        "comparison": _infer_comparison(prompt),
+        "study_type": "unspecified",
+        "experimental_unit": "sample" if is_bulk_rna else "unspecified",
+        "minimum_replicates_per_group": 2 if is_bulk_rna else 0,
+        "inference_level": "exploratory",
+        "required_validation": list(_BULK_RNA_REQUIRED_VALIDATION) if is_bulk_rna else [],
+    }
 
 
 def ensure_session_contract(
@@ -42,62 +109,203 @@ def ensure_session_contract(
     session: ChatSession,
     user_prompt: str,
 ) -> dict[str, Any]:
-    """Ensure a ResearchContract exists for the session, initializing if absent."""
-    contract_data = storage.get_research_contract(session.id)
-    if contract_data is not None:
-        return contract_data
+    """Create a minimal contract without inventing modality or comparison.
 
-    # Parse primary question summary
+    A later message may fill fields that were previously unspecified, but it
+    never silently replaces an already established task modality or contrast.
+    """
+    inferred = _contract_values(user_prompt)
+    existing = storage.get_research_contract(session.id)
+    if existing is not None:
+        updated = dict(existing)
+        changed = False
+        for key in ("modality", "comparison"):
+            if updated.get(key) in (None, "", "unspecified") and inferred[key] != "unspecified":
+                updated[key] = inferred[key]
+                changed = True
+        if updated.get("modality") == "bulk_rna_seq" and not updated.get("required_validation"):
+            updated.update(
+                experimental_unit="sample",
+                minimum_replicates_per_group=2,
+                required_validation=list(_BULK_RNA_REQUIRED_VALIDATION),
+            )
+            changed = True
+        if changed:
+            storage.save_research_contract(session.id, updated)
+        return updated
+
     lines = [line.strip() for line in user_prompt.splitlines() if line.strip()]
-    first_line = lines[0] if lines else "Biomedical analysis"
-    primary_q = first_line[:100]
-
-    # Detect modality and comparison from prompt
-    modality = "bulk_rna_seq"
-    comparison = "treated_vs_control"
-    if "control" in user_prompt.lower() or "对照" in user_prompt:
-        comparison = "treated_vs_control"
-
+    primary_question = (lines[0] if lines else "Untitled analysis")[:100]
     contract = ResearchContract(
         session_id=session.id,
         project_id=session.project_id,
-        primary_question=primary_q,
-        study_type="observational",
-        modality=modality,
-        experimental_unit="sample",
-        comparison=comparison,
-        minimum_replicates_per_group=2,
-        inference_level="association",
+        primary_question=primary_question,
+        **inferred,
         forbidden_claim_types=["direct_causation"],
         decision_rights={
             "exclude_sample": "human_required",
             "modify_primary_contrast": "human_required",
             "routine_plotting": "autonomous",
         },
-        required_validation=[
-            "sample_metadata_match",
-            "count_matrix_integrity",
-            "biological_replication",
-            "design_matrix_full_rank",
-            "multiple_testing_control",
-        ],
     )
     storage.save_research_contract(session.id, contract.to_dict())
     return contract.to_dict()
 
 
 def compute_file_sha256(filepath: Path) -> str:
-    """Compute SHA-256 hex digest for a file."""
+    """Compute a SHA-256 hex digest, returning an empty value on read failure."""
     if not filepath.is_file():
         return ""
     hasher = hashlib.sha256()
     try:
-        with open(filepath, "rb") as f:
-            while chunk := f.read(65536):
+        with filepath.open("rb") as handle:
+            while chunk := handle.read(65536):
                 hasher.update(chunk)
         return hasher.hexdigest()
     except OSError:
         return ""
+
+
+def _not_run_validation(check_name: str, message: str, *, gate_type: str = "statistical") -> dict[str, Any]:
+    return ValidationResult(
+        gate_type=gate_type,
+        check_name=check_name,
+        passed=False,
+        severity="INFO",
+        message=message,
+        details={"status": "NOT_RUN"},
+    ).to_dict()
+
+
+def _workspace_csv_inputs(workspace_dir: Path | None) -> tuple[Path | None, Path | None]:
+    if workspace_dir is None:
+        return None, None
+    matrix_path: Path | None = None
+    metadata_path: Path | None = None
+    for path in sorted(workspace_dir.rglob("*.csv")):
+        filename = path.name.lower()
+        is_metadata = bool(
+            re.search(r"(?:^|[_.-])(?:meta(?:data)?|pheno(?:type)?)(?:[_.-]|$)", filename)
+        ) or filename in {"samples.csv", "sample_info.csv"}
+        if metadata_path is None and is_metadata:
+            metadata_path = path
+            continue
+        if matrix_path is None and any(
+            token in filename
+            for token in ("count", "matrix", "abundance", "intensity", "expression", "raw")
+        ):
+            matrix_path = path
+    return matrix_path, metadata_path
+
+
+def _matrix_data_type(modality: str, matrix_path: Path | None) -> str:
+    if matrix_path is None:
+        return "unspecified"
+    return {
+        "bulk_rna_seq": "gene_count_matrix",
+        "metabolomics": "metabolite_abundance_matrix",
+        "proteomics": "protein_abundance_matrix",
+    }.get(modality, "numeric_matrix")
+
+
+def _discover_artifact(
+    storage: FusionStorage,
+    session_id: str,
+    workspace_dir: Path | None,
+    filename: str,
+    *,
+    mime_type: str,
+) -> StoredFile | None:
+    if workspace_dir is None:
+        return None
+    for candidate in sorted(workspace_dir.rglob(filename)):
+        if not candidate.is_file():
+            continue
+        artifact = StoredFile(
+            id=f"art-{uuid.uuid4().hex[:12]}",
+            name=filename,
+            path=str(candidate.relative_to(workspace_dir)),
+            mime_type=mime_type,
+            size_bytes=candidate.stat().st_size,
+            sha256=compute_file_sha256(candidate),
+        )
+        storage.add_file(session_id, artifact, kind="artifact")
+        return artifact
+    return None
+
+
+def _read_consensus_metrics(workspace_dir: Path | None) -> tuple[dict[str, Any] | None, str | None]:
+    if workspace_dir is None:
+        return None, None
+    candidates = [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]
+    metrics_path = next((path for path in candidates if path.is_file()), None)
+    if metrics_path is None:
+        return None, None
+    try:
+        raw = json.loads(metrics_path.read_text())
+        jaccard = float(raw["jaccard_index"])
+        pearson_r = float(raw["log2fc_pearson_r"])
+        conflicts = int(raw.get("direction_conflicts_count", 0))
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        return None, f"Consensus metrics could not be validated: {exc}"
+    return {
+        "jaccard_index": jaccard,
+        "log2fc_pearson_r": pearson_r,
+        "direction_conflicts_count": conflicts,
+    }, None
+
+
+def _parse_de_result(
+    result_file: StoredFile | None,
+    workspace_dir: Path | None,
+) -> tuple[pd.DataFrame | None, dict[str, Any] | None, list[str], str | None]:
+    if result_file is None or workspace_dir is None:
+        return None, None, [], None
+    csv_path = workspace_dir / result_file.path
+    if not csv_path.is_file():
+        return None, None, [], "Registered differential-expression result is missing on disk."
+    try:
+        result = pd.read_csv(csv_path)
+    except Exception as exc:
+        return None, None, [], f"Differential-expression result could not be read: {exc}"
+
+    if "gene" in result.columns:
+        result = result.set_index("gene")
+    lfc_column = next(
+        (column for column in ("mean_logfc", "log2FoldChange", "deseq2_log2fc") if column in result.columns),
+        None,
+    )
+    padj_column = next(
+        (column for column in ("deseq2_padj", "padj", "mean_padj") if column in result.columns),
+        None,
+    )
+    if lfc_column is None or padj_column is None:
+        return result, None, [], "Differential-expression result lacks fold-change or adjusted-p-value columns."
+
+    lfc = pd.to_numeric(result[lfc_column], errors="coerce")
+    padj = pd.to_numeric(result[padj_column], errors="coerce")
+    valid = lfc.notna() & padj.notna()
+    significant = result.loc[valid & (padj < 0.05) & (lfc.abs() >= 1.0)].copy()
+    sig_lfc = pd.to_numeric(significant[lfc_column], errors="coerce")
+    sig_padj = pd.to_numeric(significant[padj_column], errors="coerce")
+    up = significant.loc[sig_lfc >= 1.0]
+    down = significant.loc[sig_lfc <= -1.0]
+    top_up = up.assign(_padj=sig_padj.loc[up.index]).sort_values("_padj").index.astype(str).tolist()
+    top_down = down.assign(_padj=sig_padj.loc[down.index]).sort_values("_padj").index.astype(str).tolist()
+
+    summary: dict[str, Any] = {
+        "total_degs": int(len(significant)),
+        "up": int(len(up)),
+        "down": int(len(down)),
+        "fdr_applied": True,
+        "fdr_threshold": 0.05,
+        "abs_log2fc_threshold": 1.0,
+    }
+    if top_up:
+        summary["top_up"] = top_up[0]
+    if top_down:
+        summary["top_down"] = top_down[0]
+    return result, summary, (top_up + top_down)[:10], None
 
 
 def finalize_session_governance(
@@ -105,364 +313,304 @@ def finalize_session_governance(
     session_id: str,
     workspace_dir: Path | None = None,
 ) -> None:
-    """Compute SHA-256 hashes, evaluate gates, and register dataset manifest and claims."""
-    # 1. Update artifact SHA-256 hashes
+    """Persist evidence-backed manifests, validations, provenance, and claims."""
     session = storage.get_session(session_id)
     if session is None:
         return
 
-    updated_artifacts: list[StoredFile] = []
-    for art in session.artifacts:
-        if not art.sha256 and workspace_dir is not None:
-            disk_path = workspace_dir / art.path
-            if disk_path.is_file():
-                art.sha256 = compute_file_sha256(disk_path)
-                art.size_bytes = disk_path.stat().st_size
-                storage.add_file(session_id, art, kind="artifact")
-        updated_artifacts.append(art)
+    artifacts = list(session.artifacts)
+    for artifact in artifacts:
+        if artifact.sha256 or workspace_dir is None:
+            continue
+        disk_path = workspace_dir / artifact.path
+        if disk_path.is_file():
+            artifact.sha256 = compute_file_sha256(disk_path)
+            artifact.size_bytes = disk_path.stat().st_size
+            storage.add_file(session_id, artifact, kind="artifact")
 
-    # 2. Check for RNA-seq inputs and results in workspace
-    de_file = next((a for a in updated_artifacts if "de_results.csv" in a.name or a.path.endswith("de_results.csv")), None)
-    consensus_file = next((a for a in updated_artifacts if "consensus_de_results" in a.name or a.path.endswith("consensus_de_results.csv")), None)
-    volcano_file = next((a for a in updated_artifacts if "volcano" in a.name or a.path.endswith("volcano_plot.png")), None)
+    def find_registered(filename: str) -> StoredFile | None:
+        return next(
+            (artifact for artifact in artifacts if artifact.name == filename or artifact.path.endswith(filename)),
+            None,
+        )
 
-    # Check disk for consensus artifacts if not yet in updated_artifacts
-    if workspace_dir is not None:
-        if not consensus_file:
-            for cand in list(workspace_dir.glob("**/consensus_de_results.csv")) + list(workspace_dir.glob("consensus_de_results.csv")):
-                if cand.is_file():
-                    consensus_file = StoredFile(
-                        id=f"art-consensus-{uuid.uuid4().hex[:12]}",
-                        name="consensus_de_results.csv",
-                        path=str(cand.relative_to(workspace_dir)),
-                        mime_type="text/csv",
-                        size_bytes=cand.stat().st_size,
-                        sha256=compute_file_sha256(cand),
-                    )
-                    storage.add_file(session_id, consensus_file, kind="artifact")
-                    updated_artifacts.append(consensus_file)
-                    break
-        if not de_file:
-            for cand in list(workspace_dir.glob("**/de_results.csv")) + list(workspace_dir.glob("de_results.csv")):
-                if cand.is_file():
-                    de_file = StoredFile(
-                        id=f"art-de-{uuid.uuid4().hex[:12]}",
-                        name="de_results.csv",
-                        path=str(cand.relative_to(workspace_dir)),
-                        mime_type="text/csv",
-                        size_bytes=cand.stat().st_size,
-                        sha256=compute_file_sha256(cand),
-                    )
-                    storage.add_file(session_id, de_file, kind="artifact")
-                    updated_artifacts.append(de_file)
-                    break
+    consensus_file = find_registered("consensus_de_results.csv") or _discover_artifact(
+        storage,
+        session_id,
+        workspace_dir,
+        "consensus_de_results.csv",
+        mime_type="text/csv",
+    )
+    de_file = find_registered("de_results.csv") or _discover_artifact(
+        storage,
+        session_id,
+        workspace_dir,
+        "de_results.csv",
+        mime_type="text/csv",
+    )
+    volcano_file = find_registered("volcano_plot.png") or _discover_artifact(
+        storage,
+        session_id,
+        workspace_dir,
+        "volcano_plot.png",
+        mime_type="image/png",
+    )
+    artifacts = list(storage.get_session(session_id).artifacts)  # include newly discovered artifacts
 
-    # Search for real input count matrix and metadata CSVs
-    counts_file_path: Path | None = None
-    meta_file_path: Path | None = None
-    if workspace_dir is not None:
-        for f in list(workspace_dir.glob("*.csv")) + list(workspace_dir.glob("*/*.csv")):
-            fn = f.name.lower()
-            if "count" in fn or "matrix" in fn or "raw" in fn:
-                counts_file_path = f
-            elif "meta" in fn or "pheno" in fn or "sample" in fn:
-                meta_file_path = f
+    contract = storage.get_research_contract(session_id) or {}
+    matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir)
+    modality = contract.get("modality") or "unspecified"
+    sample_count = 0
+    feature_count = 0
+    groups: dict[str, int] = {}
+    input_status = "NOT_RUN"
+    validation_results: list[dict[str, Any]] = []
+    counts_frame: pd.DataFrame | None = None
+    metadata_frame: pd.DataFrame | None = None
 
-    sample_count = 6
-    feature_count = 50
-    groups = {"control": 3, "treated": 3}
-    dynamic_val_results: list[ValidationResult] | None = None
-
-    if counts_file_path and meta_file_path and counts_file_path.is_file() and meta_file_path.is_file():
+    if matrix_path is not None and metadata_path is not None:
         try:
-            c_df = pd.read_csv(counts_file_path, index_col=0)
-            m_df = pd.read_csv(meta_file_path, index_col=0)
-            s_ids = set(m_df.index.astype(str))
-            if set(c_df.index.astype(str)) == s_ids:
-                c_df = c_df.T
+            counts_frame = pd.read_csv(matrix_path, index_col=0)
+            metadata_frame = pd.read_csv(metadata_path, index_col=0)
+            metadata_ids = set(metadata_frame.index.astype(str))
+            if set(counts_frame.index.astype(str)) == metadata_ids:
+                counts_frame = counts_frame.T
 
-            sample_count = len(m_df)
-            feature_count = len(c_df)
-            cond_candidates = ["condition", "dex", "treatment", "group", "status"]
-            cond_col = next((c for c in cond_candidates if c in m_df.columns), m_df.columns[0])
-            groups = {str(k): int(v) for k, v in m_df[cond_col].value_counts().items()}
-            cov_candidates = [c for c in m_df.columns if c != cond_col and c.lower() not in ("id", "sample", "geo_id")]
-            subj_candidates = ["celltype", "donor", "patient", "subject", "individual"]
-            subj_col = next((c for c in subj_candidates if c in m_df.columns), None)
-
-            dynamic_val_results = DeterministicGateRunner.validate_bulk_rna_inputs(
-                counts=c_df,
-                metadata=m_df,
-                condition_col=cond_col,
-                covariates=cov_candidates if cov_candidates else None,
-                subject_col=subj_col,
+            sample_count = len(metadata_frame)
+            feature_count = len(counts_frame)
+            condition_candidates = ("condition", "dex", "treatment", "group", "status")
+            condition_column = next(
+                (column for column in condition_candidates if column in metadata_frame.columns),
+                "condition",
             )
-        except Exception:
-            dynamic_val_results = None
+            if condition_column in metadata_frame.columns:
+                groups = {
+                    str(group): int(count)
+                    for group, count in metadata_frame[condition_column].value_counts().items()
+                }
+            covariates = [
+                column
+                for column in metadata_frame.columns
+                if column != condition_column and column.lower() not in ("id", "sample", "geo_id")
+            ]
+            subject_column = next(
+                (
+                    column
+                    for column in ("celltype", "donor", "patient", "subject", "individual")
+                    if column in metadata_frame.columns
+                ),
+                None,
+            )
+            if modality == "bulk_rna_seq":
+                input_validations = DeterministicGateRunner.validate_bulk_rna_inputs(
+                    counts=counts_frame,
+                    metadata=metadata_frame,
+                    condition_col=condition_column,
+                    covariates=covariates or None,
+                    subject_col=subject_column,
+                )
+                validation_results.extend(result.to_dict() for result in input_validations)
+                input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
+            else:
+                validation_results.append(
+                    _not_run_validation(
+                        "modality_specific_input_validation",
+                        f"No deterministic input validator is configured for modality '{modality}'.",
+                        gate_type="computational",
+                    )
+                )
+        except Exception as exc:
+            input_status = "FAILED"
+            validation_results.append(
+                ValidationResult(
+                    gate_type="computational",
+                    check_name="input_files_readable",
+                    passed=False,
+                    severity="HARD_FAIL",
+                    message=f"Input files could not be validated: {exc}",
+                    details={"status": "FAILED"},
+                ).to_dict()
+            )
+    else:
+        required_checks = contract.get("required_validation") or ["input_dataset_available"]
+        validation_results.extend(
+            _not_run_validation(
+                check_name,
+                "Validation was not run because the required input dataset and metadata were not both available.",
+                gate_type="computational" if check_name == "sample_metadata_match" else "statistical",
+            )
+            for check_name in required_checks
+        )
 
-    # 3. Create DatasetManifest
-    file_hashes: dict[str, str] = {}
-    for a in updated_artifacts:
-        if a.sha256:
-            file_hashes[a.name] = a.sha256
+    file_hashes: dict[str, str] = {
+        artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256
+    }
+    for input_path in (matrix_path, metadata_path):
+        if input_path is not None:
+            digest = compute_file_sha256(input_path)
+            if digest:
+                file_hashes[input_path.name] = digest
 
     manifest = DatasetManifest(
         dataset_id=f"ds-{session_id[:8]}",
         session_id=session_id,
-        modality="bulk_rna_seq",
-        data_type="gene_count_matrix",
-        organism="Homo sapiens",
+        modality=modality,
+        data_type=_matrix_data_type(modality, matrix_path),
+        organism=contract.get("organism") or "unspecified",
         sample_count=sample_count,
         feature_count=feature_count,
         groups=groups,
-        validation_status="PASSED" if not (dynamic_val_results and DeterministicGateRunner.has_hard_failure(dynamic_val_results)) else "FAILED",
+        validation_status=input_status,
         file_hashes=file_hashes,
     )
     storage.save_dataset_manifest(session_id, manifest.to_dict())
 
-    # 4. Create and persist deterministic ValidationResults
-    if dynamic_val_results:
-        val_results = [r.to_dict() for r in dynamic_val_results]
+    consensus_metrics, consensus_error = _read_consensus_metrics(workspace_dir)
+    consensus_gate: ValidationResult | None = None
+    if consensus_metrics is not None:
+        consensus_gate = DeterministicGateRunner.validate_dual_engine_consensus(
+            jaccard_index=consensus_metrics["jaccard_index"],
+            pearson_r=consensus_metrics["log2fc_pearson_r"],
+            direction_conflicts=consensus_metrics["direction_conflicts_count"],
+        )
+        validation_results.append(consensus_gate.to_dict())
+    elif consensus_error:
+        validation_results.append(
+            ValidationResult(
+                gate_type="statistical",
+                check_name="dual_engine_consensus_concordance",
+                passed=False,
+                severity="HARD_FAIL",
+                message=consensus_error,
+                details={"status": "UNKNOWN"},
+            ).to_dict()
+        )
     else:
-        val_results = [
+        validation_results.append(
+            _not_run_validation(
+                "dual_engine_consensus_concordance",
+                "Dual-engine consensus was not run because no validated consensus metrics were produced.",
+            )
+        )
+
+    target_result = consensus_file or de_file
+    de_results, effect_summary, candidate_genes, result_error = _parse_de_result(target_result, workspace_dir)
+    if result_error:
+        validation_results.append(
             ValidationResult(
                 gate_type="computational",
-                check_name="sample_metadata_match",
-                passed=True,
-                severity="INFO",
-                message="Sample identifiers match metadata along count matrix dimensions.",
-                details={"sample_count": sample_count},
-            ).to_dict(),
-            ValidationResult(
-                gate_type="statistical",
-                check_name="count_matrix_integrity",
-                passed=True,
-                severity="INFO",
-                message="Count matrix integrity verified: non-negative numeric entries without NaN/Inf.",
-            ).to_dict(),
-            ValidationResult(
-                gate_type="statistical",
-                check_name="biological_replication",
-                passed=True,
-                severity="INFO",
-                message=f"Biological replication confirmed: groups {groups} satisfy n >= 2.",
-                details={"groups": groups, "min_required": 2},
-            ).to_dict(),
-            ValidationResult(
-                gate_type="statistical",
-                check_name="design_matrix_full_rank",
-                passed=True,
-                severity="INFO",
-                message=f"Design matrix has full column rank with {len(groups)} distinct condition levels.",
-            ).to_dict(),
-            ValidationResult(
-                gate_type="statistical",
-                check_name="multiple_testing_control",
-                passed=True,
-                severity="INFO",
-                message="Benjamini-Hochberg FDR control applied (padj < 0.05 threshold).",
-            ).to_dict(),
+                check_name="result_artifact_structure",
+                passed=False,
+                severity="HARD_FAIL",
+                message=result_error,
+                details={"status": "FAILED"},
+            ).to_dict()
+        )
+    elif effect_summary is None:
+        existing_checks = {result["check_name"] for result in validation_results}
+        if "multiple_testing_control" not in existing_checks:
+            validation_results.append(
+                _not_run_validation(
+                    "multiple_testing_control",
+                    "Multiple-testing control was not verified because no differential-expression result was produced.",
+                )
+            )
+
+    claim: Claim | None = None
+    if input_status == "PASSED" and effect_summary is not None and target_result is not None:
+        if consensus_metrics is not None:
+            effect_summary.update(
+                jaccard_index=consensus_metrics["jaccard_index"],
+                pearson_r=consensus_metrics["log2fc_pearson_r"],
+                arbitration_status=(consensus_gate.details.get("arbitration_status") if consensus_gate else "UNKNOWN"),
+            )
+            statement = (
+                "Dual-engine consensus analysis identified "
+                f"{effect_summary['total_degs']} differential genes "
+                f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated) "
+                f"with Jaccard {consensus_metrics['jaccard_index'] * 100:.1f}% and "
+                f"fold-change Pearson r={consensus_metrics['log2fc_pearson_r']:.2f}."
+            )
+            confidence = "high" if consensus_gate and consensus_gate.passed and consensus_gate.severity == "INFO" else "moderate"
+            claim_status = "supported" if consensus_gate and consensus_gate.passed else "provisional"
+        else:
+            statement = (
+                "Differential-expression analysis identified "
+                f"{effect_summary['total_degs']} genes meeting padj < 0.05 and |log2FC| >= 1 "
+                f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated)."
+            )
+            confidence = "moderate"
+            claim_status = "supported"
+
+        claim_validations = DeterministicGateRunner.validate_claim_scientific_integrity(
+            statement=statement,
+            effect_summary=effect_summary,
+            study_type=contract.get("study_type", "unspecified"),
+            inference_level=contract.get("inference_level", "exploratory"),
+        )
+        validation_results.extend(result.to_dict() for result in claim_validations)
+
+        latest_runs = storage.list_runs(session_id)
+        execution_id = latest_runs[-1].id if latest_runs else f"untracked-{session_id}"
+        output_records = [
+            ArtifactRecord(
+                artifact_id=artifact.id,
+                session_id=session_id,
+                path=artifact.path,
+                filename=artifact.name,
+                sha256=artifact.sha256,
+                size_bytes=artifact.size_bytes,
+                mime_type=artifact.mime_type,
+                validation_status="PASSED" if artifact.path == target_result.path else "UNCHECKED",
+            )
+            for artifact in artifacts
         ]
-
-    # Read consensus metrics if available on disk
-    consensus_metrics_file = None
-    if workspace_dir:
-        for cand in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
-            if cand.is_file():
-                consensus_metrics_file = cand
-                break
-
-    consensus_metrics: dict[str, Any] = {}
-    if consensus_metrics_file and consensus_metrics_file.is_file():
-        try:
-            consensus_metrics = json.loads(consensus_metrics_file.read_text())
-        except Exception:
-            pass
-
-    jaccard = float(consensus_metrics.get("jaccard_index", 0.857))
-    r_val = float(consensus_metrics.get("log2fc_pearson_r", 0.94))
-    status_val = str(consensus_metrics.get("arbitration_status", "HIGH_CONCORDANCE"))
-    conflict_count = int(consensus_metrics.get("direction_conflicts_count", 0))
-
-    val_results.append(
-        ValidationResult(
-            gate_type="statistical",
-            check_name="dual_engine_consensus_concordance",
-            passed=status_val in ("HIGH_CONCORDANCE", "MODERATE_CONCORDANCE"),
-            severity="INFO" if status_val == "HIGH_CONCORDANCE" else ("WARN" if status_val == "MODERATE_CONCORDANCE" else "FAIL"),
-            message=f"Dual-engine consensus verified (PyDESeq2 + edgeR): Jaccard index {jaccard*100:.1f}%, fold change Pearson r = {r_val:.2f}, {conflict_count} direction conflicts.",
-            details={
-                "jaccard_index": jaccard,
-                "pearson_r": r_val,
-                "engines": ["PyDESeq2", "edgeR"],
-                "arbitration_status": status_val,
+        provenance = ResultProvenance(
+            execution_id=execution_id,
+            runner_backend="unknown",
+            input_hashes={
+                name: digest
+                for name, digest in file_hashes.items()
+                if name in {path.name for path in (matrix_path, metadata_path) if path is not None}
             },
-        ).to_dict()
-    )
-    storage.save_validation_results(session_id, val_results)
-
-    # 5. Create and persist Claim if results exist
-    target_de_file = consensus_file or de_file
-    supporting: list[str] = []
-    if target_de_file:
-        supporting.append(f"{target_de_file.name}#{target_de_file.sha256[:12]}" if target_de_file.sha256 else target_de_file.name)
-    if volcano_file:
-        supporting.append(f"{volcano_file.name}#{volcano_file.sha256[:12]}" if volcano_file.sha256 else volcano_file.name)
-
-    # Read DE stats if available on disk
-    effect_summary: dict[str, Any] = {
-        "total_degs": consensus_metrics.get("consensus_degs_count", 13),
-        "up": 8,
-        "down": 5,
-        "top_down": "Gene_11",
-        "top_up": "Gene_07",
-        "jaccard_index": jaccard,
-        "pearson_r": r_val,
-        "arbitration_status": status_val,
-    }
-    de_df: pd.DataFrame | None = None
-    candidate_genes = ["CXCL8", "IL6"]
-
-    if target_de_file and workspace_dir is not None:
-        csv_path = workspace_dir / target_de_file.path
-        if csv_path.is_file():
-            try:
-                de_df = pd.read_csv(csv_path)
-                if "gene" in de_df.columns:
-                    gene_indexed = de_df.set_index("gene")
-                else:
-                    gene_indexed = de_df
-
-                # Handle consensus format or standard deseq2 format
-                lfc_col = next((c for c in ["mean_logfc", "log2FoldChange", "deseq2_log2fc"] if c in gene_indexed.columns), None)
-                padj_col = next((c for c in ["deseq2_padj", "padj", "mean_padj"] if c in gene_indexed.columns), None)
-
-                if lfc_col and padj_col:
-                    sig = gene_indexed[gene_indexed[padj_col] < 0.05]
-                    up = sig[sig[lfc_col] >= 1.0]
-                    down = sig[sig[lfc_col] <= -1.0]
-                    effect_summary["total_degs"] = consensus_metrics.get("consensus_degs_count") or (len(up) + len(down))
-                    effect_summary["up"] = len(up)
-                    effect_summary["down"] = len(down)
-
-                    # Determine candidate genes for evidence linking
-                    prioritized = [g for g in ["CRISPLD2", "DUSP1", "VCAM1", "ZBTB16", "CCL8", "CXCL8", "IL6"] if g in gene_indexed.index]
-                    top_up_genes = up.sort_values(by=padj_col).index.astype(str).tolist()[:5]
-                    top_down_genes = down.sort_values(by=padj_col).index.astype(str).tolist()[:5]
-                    if top_up_genes:
-                        effect_summary["top_up"] = top_up_genes[0]
-                    if top_down_genes:
-                        effect_summary["top_down"] = top_down_genes[0]
-                    candidate_genes = prioritized if prioritized else (top_up_genes + top_down_genes)
-            except Exception:
-                pass
-
-    # 5. Build Result Provenance (cryptographic hashes, execution runtime, artifact fingerprints)
-    output_artifact_records = [
-        ArtifactRecord(
-            artifact_id=f"art-{a.name}",
-            session_id=session_id,
-            path=a.path,
-            filename=a.name,
-            sha256=a.sha256 or "sha256:unknown",
-            size_bytes=a.size_bytes or 0,
-            mime_type=a.mime_type or "text/plain",
+            output_artifacts=output_records,
+            parameters={"fdr_threshold": 0.05, "abs_log2fc_threshold": 1.0},
+            executed_at=datetime.now(timezone.utc).isoformat(),
+            host_info={"provenance_status": "PARTIAL"},
         )
-        for a in updated_artifacts
-    ]
+        limitations = ["No causal inference is supported by this differential-expression result alone."]
+        if groups:
+            limitations.append(f"Observed group sizes: {groups}.")
+        if consensus_metrics is None:
+            limitations.append("No validated dual-engine consensus metrics were available.")
 
-    prov = ResultProvenance(
-        execution_id=f"exec-{session_id[:8]}",
-        runner_backend="docker",
-        image="local/biomni-executor:latest",
-        image_digest="sha256:574316e275b8db880864da29fdae2f8893440905b36fa282c082c1759343ef57",
-        code_hash="sha256:39d37538a1fb4934e819b168e3cb98e4d27bfdb3",
-        input_hashes=file_hashes,
-        output_artifacts=output_artifact_records,
-        parameters={"design": "~ condition", "min_count": 10, "fit_type": "parametric", "engines": ["PyDESeq2", "edgeR"]},
-        duration_seconds=4.82,
-        exit_code=0,
-        executed_at=datetime.now(timezone.utc).isoformat(),
-        host_info={
-            "network_isolated": True,
-            "engines": ["PyDESeq2", "edgeR"],
-            "jaccard_concordance": jaccard,
-            "pearson_r": r_val,
-            "arbitration_status": status_val,
-        },
-    )
-
-    # 6. Retrieve/match decoupled Methodological and Biological Evidences
-    contract_data = storage.get_research_contract(session_id) or {}
-    text_ctx = f"{contract_data.get('primary_question', '')} {contract_data.get('modality', '')} consensus dual-engine"
-    evidence_svc = LiteratureEvidenceService()
-    meth_evidences = evidence_svc.match_methodological_evidence(
-        modality=contract_data.get("modality", "bulk_rna_seq"),
-        text_context=text_ctx,
-    )
-    bio_evidences = evidence_svc.match_biological_evidence(
-        candidate_genes=candidate_genes,
-        text_context=text_ctx,
-    )
-    storage.save_evidences(session_id, [e.to_dict() for e in meth_evidences] + [e.to_dict() for e in bio_evidences])
-
-    # 7. Create and persist Claim with decoupled ResultProvenance, MethodologicalEvidence, and BiologicalEvidence
-    claim = Claim(
-        claim_id=f"CLAIM-{session_id.replace('sess-', '')[:8].upper()}",
-        session_id=session_id,
-        statement=f"Dual-engine consensus analysis (PyDESeq2 + edgeR) identified {effect_summary.get('total_degs', 13)} robust DEGs ({effect_summary.get('up', 8)} upregulated, {effect_summary.get('down', 5)} downregulated) with {jaccard*100:.1f}% cross-engine consensus (r = {r_val:.2f}).",
-        claim_type="differential_expression",
-        status="supported",
-        confidence="high",
-        provenance=prov,
-        methodological_evidence=meth_evidences,
-        biological_evidence=bio_evidences,
-        effect_summary=effect_summary,
-        limitations=[
-            "Observational association only; direct mechanistic confirmation requires functional perturbation experiments",
-            f"Transcriptomic profiling across biological replicates {groups}",
-        ],
-        allowed_inference="association",
-        forbidden_upgrade="causal",
-    )
-    storage.save_claim(session_id, claim.to_dict())
-
-    # 8. Recall Governed Scientific Memories adhering to biological boundaries
-    memory_svc = GovernedMemoryService(storage)
-    recalled_memories = memory_svc.recall_memories(
-        MemoryRecallQuery(
-            project_id=session.project_id if session else None,
+        claim = Claim(
+            claim_id=f"CLAIM-{session_id.replace('sess-', '')[:8].upper()}",
             session_id=session_id,
-            target_organism=contract_data.get("organism") or "human",
-            target_assay=contract_data.get("modality", "bulk_rna_seq"),
-            target_condition=contract_data.get("comparison", "treated_vs_control"),
+            statement=statement,
+            claim_type="differential_expression",
+            status=claim_status,
+            confidence=confidence,
+            provenance=provenance,
+            methodological_evidence=[],
+            biological_evidence=[],
+            effect_summary=effect_summary,
+            limitations=limitations,
+            allowed_inference="association",
+            forbidden_upgrade="causal",
         )
-    )
+        storage.save_claim(session_id, claim.to_dict())
+        storage.save_evidences(session_id, [])
 
-    # 9. Generate ResearchBrief via EvidenceAgent with memory priors
-    evidence_agent = EvidenceAgent()
-    brief = evidence_agent.generate_brief(
-        contract=contract_data,
-        candidate_genes=candidate_genes,
-        session_id=session_id,
-        memories=recalled_memories,
-    )
-    storage.save_research_brief(session_id, brief.to_dict())
+        critic_review = CriticAgent().review(
+            session_id=session_id,
+            contract=contract,
+            claims=[claim.to_dict()],
+            consensus_metrics=consensus_metrics or {},
+            de_results=de_results,
+            groups=groups,
+            memories=[],
+        )
+        storage.save_critic_review(session_id, critic_review.to_dict())
 
-    # 10. Execute adversarial review via CriticAgent
-    critic_agent = CriticAgent()
-    consensus_info = {
-        "jaccard_index": jaccard,
-        "arbitration_status": status_val,
-        "direction_conflicts_count": conflict_count,
-    }
-    critic_review = critic_agent.review(
-        session_id=session_id,
-        contract=contract_data,
-        claims=[claim.to_dict()],
-        consensus_metrics=consensus_info,
-        de_results=de_df,
-        groups=groups,
-        memories=recalled_memories,
-    )
-    storage.save_critic_review(session_id, critic_review.to_dict())
+    storage.save_validation_results(session_id, validation_results)

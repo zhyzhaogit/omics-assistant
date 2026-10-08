@@ -3,10 +3,12 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BarChart2,
   Database,
   Download as DownloadIcon,
   ExternalLink,
   Eye,
+  Flame,
   Image,
   Maximize2,
   NotebookTabs,
@@ -26,6 +28,10 @@ import {
   useBiomniStore,
 } from "../../store/useBiomniStore";
 import { useI18n } from "../../i18n";
+import { isDegTable, parseDegTable } from "../../utils/degParser";
+import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
+import { VolcanoPlotStudio } from "../bio/VolcanoPlotStudio";
+import { EnrichmentDotplotStudio } from "../bio/EnrichmentDotplotStudio";
 function ArtifactIcon({ artifact }: { artifact: Artifact }) {
   if (artifact.type === "image")
     return <Image className="h-3.5 w-3.5 text-slate-500" />;
@@ -114,9 +120,18 @@ function TableArtifactPreview({
   expanded?: boolean;
 }) {
   const { t } = useI18n();
+  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
   const [filterQuery, setFilterQuery] = useState("");
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
+  const isDeg = useMemo(() => isDegTable(columns), [columns]);
+  const parsedGenes = useMemo(() => (isDeg ? parseDegTable(columns, rows) : []), [isDeg, columns, rows]);
+  const isEnrichment = useMemo(() => isEnrichmentTable(columns), [columns]);
+  const parsedTerms = useMemo(
+    () => (isEnrichment ? parseEnrichmentTable(columns, rows) : []),
+    [isEnrichment, columns, rows],
+  );
+  const [viewMode, setViewMode] = useState<"table" | "volcano" | "dotplot">("table");
 
   const filteredRows = useMemo(() => {
     let result = rows;
@@ -155,10 +170,116 @@ function TableArtifactPreview({
     }
   };
 
+  if (isDeg && viewMode === "volcano") {
+    return (
+      <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
+        <div className="flex items-center justify-between border-b border-slate-200 pb-2 px-1">
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>数据表格</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("volcano")}
+              className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-blue-700 shadow-xs transition"
+            >
+              <Flame className="h-3.5 w-3.5 text-blue-600" />
+              <span>交互火山图</span>
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500 font-mono">
+            {parsedGenes.length} 个基因动态渲染
+          </span>
+        </div>
+        <div className="flex-1 overflow-auto">
+          <VolcanoPlotStudio customGenes={parsedGenes} sessionId={activeSessionId} />
+        </div>
+      </div>
+    );
+  }
+
+  if (isEnrichment && viewMode === "dotplot") {
+    return (
+      <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
+        <div className="flex items-center justify-between border-b border-slate-200 pb-2 px-1">
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>数据表格</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("dotplot")}
+              className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-purple-700 shadow-xs transition"
+            >
+              <BarChart2 className="h-3.5 w-3.5 text-purple-600" />
+              <span>富集气泡图</span>
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500 font-mono">
+            {parsedTerms.length} 条通路动态渲染
+          </span>
+        </div>
+        <div className="flex-1 overflow-auto">
+          <EnrichmentDotplotStudio customTerms={parsedTerms} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
-      {expanded ? (
-        <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex items-center justify-between gap-2 px-1">
+        {isDeg && (
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-slate-800 shadow-xs transition"
+            >
+              <Database className="h-3.5 w-3.5 text-slate-600" />
+              <span>数据表格</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("volcano")}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
+            >
+              <Flame className="h-3.5 w-3.5 text-blue-600" />
+              <span>交互火山图</span>
+            </button>
+          </div>
+        )}
+        {isEnrichment && (
+          <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-slate-800 shadow-xs transition"
+            >
+              <Database className="h-3.5 w-3.5 text-slate-600" />
+              <span>数据表格</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("dotplot")}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
+            >
+              <BarChart2 className="h-3.5 w-3.5 text-purple-600" />
+              <span>富集气泡图</span>
+            </button>
+          </div>
+        )}
+        {expanded ? (
           <div className="relative flex-1">
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -169,11 +290,11 @@ function TableArtifactPreview({
               className="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none"
             />
           </div>
-          <span className="shrink-0 text-[11px] text-slate-500">
-            {filteredRows.length} / {rows.length} {t("rowsCount")}
-          </span>
-        </div>
-      ) : null}
+        ) : null}
+        <span className="shrink-0 text-[11px] text-slate-500">
+          {filteredRows.length} / {rows.length} {t("rowsCount")}
+        </span>
+      </div>
       <div
         className={`artifact-preview-table overflow-auto rounded-md border border-slate-200 bg-slate-50 ${
           expanded ? "flex-1" : "max-h-40"
@@ -391,16 +512,18 @@ export function ArtifactTree() {
     <section id="artifact-tree" className="shrink-0 p-4">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-[16px] font-semibold text-slate-900">{t("results")}</h2>
-        <Button
-          type="button"
-          aria-label="复现"
-          title={t("replayTooltip")}
-          className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-sm"
-          onClick={() => void createReplayLink()}
-        >
-          <Share2 className="h-3.5 w-3.5 text-slate-500" />
-          <span>{t("replay")}</span>
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            aria-label="复现"
+            title={t("replayTooltip")}
+            className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
+            onClick={() => void createReplayLink()}
+          >
+            <Share2 className="h-3.5 w-3.5 text-slate-500" />
+            <span>{t("replay")}</span>
+          </Button>
+        </div>
       </div>
       <ScrollArea className="h-full">
         {artifacts.length === 0 ? (

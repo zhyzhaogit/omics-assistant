@@ -202,7 +202,7 @@ services:
       - --reload-dir
       - /opt/biomni-next
     ports:
-      - 127.0.0.1:${BIOMNI_DEV_PORT:-18002}:8002
+      - 0.0.0.0:${BIOMNI_DEV_PORT:-18002}:8002
     depends_on:
       biomni-runtime:
         condition: service_healthy

@@ -64,6 +64,27 @@ def test_fusion_api_cancel_missing_or_completed_run_returns_404():
     assert completed.status_code == 404
 
 
+def test_fusion_api_cancel_closes_active_runtime_transport():
+    class CancellableRuntimeClient(EmptyRuntimeClient):
+        def __init__(self):
+            self.cancelled_sessions = []
+
+        def cancel_stream(self, session_id):
+            self.cancelled_sessions.append(session_id)
+            return True
+
+    runtime = CancellableRuntimeClient()
+    client = TestClient(create_app(runtime_client_factory=lambda: runtime))
+    client.post("/chat/sessions", json={"session_id": "sess-transport"})
+    client.app.state.fusion_storage.create_run(RunRecord(id="run-transport", session_id="sess-transport"))
+
+    response = client.post("/chat/sessions/sess-transport/runs/run-transport/cancel")
+
+    assert response.status_code == 202
+    assert response.json()["runtime_stream_closed"] is True
+    assert runtime.cancelled_sessions == ["sess-transport"]
+
+
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_storage_cancel_run_is_idempotent_for_running_only(tmp_path, storage_kind):
     storage = MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "cancel.sqlite3"))
@@ -92,3 +113,125 @@ def test_fusion_api_marks_stale_running_runs_failed_after_sqlite_restart(tmp_pat
     assert runs[0]["status"] == "failed"
     assert runs[0]["ended_at"] is not None
     assert "restarted" in runs[0]["error_summary"].lower()
+
+
+@pytest.mark.anyio
+async def test_fusion_api_streaming_cancels_when_storage_marked_cancelled():
+    from services.fusion_api.app.main import ChatMessageRequest
+
+    class StepwiseRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "sess-step", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            yield AgentEvent(type="assistant_delta", session_id=session_id, content="Chunk 1")
+            yield AgentEvent(type="assistant_delta", session_id=session_id, content="Chunk 2")
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
+
+    app = create_app(runtime_client_factory=lambda: StepwiseRuntimeClient())
+    storage = app.state.fusion_storage
+    storage.save_session(ChatSession(id="sess-step"))
+    storage.save_research_contract("sess-step", {"primary_question": "Test"})
+
+    route = next(
+        r for r in app.routes
+        if getattr(r, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in r.methods
+    )
+    response = route.endpoint("sess-step", ChatMessageRequest(message="test step"))
+    gen = response.body_iterator
+
+    first = await anext(gen)
+    assert "trace" in first or "Chunk" in first
+    runs = storage.list_runs("sess-step")
+    assert len(runs) == 1
+    assert runs[0].status == "running"
+
+    # Cancel run midway
+    storage.cancel_run("sess-step", runs[0].id)
+    cancelled_item = await anext(gen)
+    assert "run_cancelled" in cancelled_item
+
+    with pytest.raises(StopAsyncIteration):
+        await anext(gen)
+
+    assert storage.get_run("sess-step", runs[0].id).status == "cancelled"
+
+
+@pytest.mark.anyio
+async def test_fusion_api_generator_exit_marks_run_cancelled():
+    from services.fusion_api.app.main import ChatMessageRequest
+
+    class HangingRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "sess-gen-exit", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            for i in range(10):
+                yield AgentEvent(type="assistant_delta", session_id=session_id, content=f"Chunk {i}")
+
+    app = create_app(runtime_client_factory=lambda: HangingRuntimeClient())
+    storage = app.state.fusion_storage
+    storage.save_session(ChatSession(id="sess-gen-exit"))
+    storage.save_research_contract("sess-gen-exit", {"primary_question": "Test"})
+
+    route = next(
+        r for r in app.routes
+        if getattr(r, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in r.methods
+    )
+    response = route.endpoint("sess-gen-exit", ChatMessageRequest(message="test exit"))
+    gen = response.body_iterator
+    first = await anext(gen)
+    assert "trace" in first or "Chunk" in first
+
+    runs = storage.list_runs("sess-gen-exit")
+    assert len(runs) == 1
+    assert runs[0].status == "running"
+
+    # Simulate client abort/disconnect
+    await gen.aclose()
+
+    run = storage.get_run("sess-gen-exit", runs[0].id)
+    assert run.status == "cancelled"
+    assert "client" in run.error_summary.lower() or "aborted" in run.error_summary.lower()
+
+
+@pytest.mark.anyio
+async def test_fusion_api_generator_exit_registers_workspace_results_created_before_abort(tmp_path):
+    from services.fusion_api.app.main import ChatMessageRequest
+
+    workspace = tmp_path / "sess-results"
+
+    class ResultWritingRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "sess-results", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            result = workspace / "results" / "partial.csv"
+            result.parent.mkdir(parents=True, exist_ok=True)
+            result.write_text("gene,value\nTP53,1\n", encoding="utf-8")
+            yield AgentEvent(type="assistant_delta", session_id=session_id, content="Computing final report")
+            yield AgentEvent(type="assistant_delta", session_id=session_id, content="Still composing")
+
+    app = create_app(
+        runtime_client_factory=lambda: ResultWritingRuntimeClient(),
+        workspace_root=str(tmp_path),
+    )
+    storage = app.state.fusion_storage
+    storage.save_session(ChatSession(id="sess-results", workspace_path="sess-results"))
+    storage.save_research_contract("sess-results", {"primary_question": "Test"})
+    route = next(
+        route
+        for route in app.routes
+        if getattr(route, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in route.methods
+    )
+    response = route.endpoint("sess-results", ChatMessageRequest(message="create a result"))
+    stream = response.body_iterator
+
+    await anext(stream)  # runtime_started
+    await anext(stream)  # first assistant delta, after the result file is written
+    await stream.aclose()
+
+    artifacts = storage.get_session("sess-results").artifacts
+    assert [(artifact.name, artifact.path) for artifact in artifacts] == [
+        ("partial.csv", "results/partial.csv")
+    ]

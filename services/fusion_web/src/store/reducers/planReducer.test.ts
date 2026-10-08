@@ -65,6 +65,51 @@ describe('handleTodoWrite', () => {
     expect(result[0].status).toBe('pending');
     expect(result[1].status).toBe('pending');
   });
+
+  it('preserves previous-run steps while replacing only the current run plan', () => {
+    const firstRun = handleTodoWrite([], {
+      mode: 'create',
+      steps: [{ title: 'Inspect first request', status: 'completed' }],
+    }, 'run-first');
+
+    const secondRun = handleTodoWrite(firstRun, {
+      mode: 'create',
+      steps: [
+        { title: 'Inspect follow-up', status: 'in_progress' },
+        { title: 'Report follow-up', status: 'pending' },
+      ],
+    }, 'run-second');
+
+    expect(secondRun.map((item) => item.description)).toEqual([
+      'Inspect first request',
+      'Inspect follow-up',
+      'Report follow-up',
+    ]);
+    expect(secondRun[0].id).toContain('run-first');
+    expect(secondRun[1].id).toContain('run-second');
+  });
+
+  it('updates the numbered step belonging to the current run only', () => {
+    const previous = handleTodoWrite([], {
+      mode: 'create',
+      steps: [{ title: 'Earlier step', status: 'completed' }],
+    }, 'run-first');
+    const current = handleTodoWrite(previous, {
+      mode: 'create',
+      steps: [{ title: 'Current step', status: 'pending' }],
+    }, 'run-second');
+
+    const result = handleTodoWrite(current, {
+      mode: 'update_step',
+      step_num: 1,
+      status: 'completed',
+    }, 'run-second');
+
+    expect(result[0].description).toBe('Earlier step');
+    expect(result[0].status).toBe('completed');
+    expect(result[1].description).toBe('Current step');
+    expect(result[1].status).toBe('completed');
+  });
 });
 
 describe('handlePlanStepEvent with done', () => {

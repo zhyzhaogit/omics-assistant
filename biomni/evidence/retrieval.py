@@ -257,4 +257,4 @@ class EvidenceAggregator:
                 seen.add(key)
                 deduped.append(c)
 
-        return deduped[:limit] or CURATED_BENCHMARK_CITATIONS[:3]
+        return deduped[:limit]

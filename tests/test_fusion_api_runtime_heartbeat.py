@@ -46,7 +46,8 @@ def test_fusion_api_emits_runtime_heartbeat_during_slow_runtime_gap():
     )
     assert event_types.index("final_answer") > heartbeat_index
     heartbeat = payloads[heartbeat_index]
-    assert heartbeat["content"] == "Runtime is still working."
+    assert heartbeat["content"].startswith("Runtime is still working")
+    assert "elapsed" in heartbeat["content"]
     assert heartbeat["metadata"]["source"] == "fusion_api"
     assert "long task" not in response.text
 

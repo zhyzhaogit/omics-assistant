@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import time
 import urllib.error
@@ -28,7 +27,8 @@ class UploadSmokeResult:
     file_bytes_verified: bool
 
 
-RequestJSON = Callable[[str, str, dict[str, Any] | None], tuple[int, dict[str, Any]]]
+RequestBody = dict[str, Any] | bytes | None
+RequestJSON = Callable[[str, str, RequestBody], tuple[int, dict[str, Any]]]
 
 
 def run_upload_smoke(
@@ -57,19 +57,14 @@ def run_upload_smoke(
         "create session",
     )
 
-    upload_body = {
-        "name": "matrix.csv",
-        "path": "uploads/matrix.csv",
-        "mime_type": "text/csv",
-        "content_base64": base64.b64encode(payload).decode("ascii"),
-    }
-    _expect_status(request("POST", f"/chat/sessions/{session_id}/files/upload", upload_body), 201, "upload file")
+    upload_path = f"/chat/sessions/{session_id}/files/upload?filename=matrix.csv"
+    _expect_status(request("POST", upload_path, payload), 201, "upload file")
 
     uploaded_path = workspace_root / session_id / "uploads/matrix.csv"
     if not uploaded_path.is_file() or uploaded_path.read_bytes() != payload:
         raise SmokeFailure(f"uploaded file bytes were not found at {uploaded_path}")
 
-    duplicate_status, duplicate_payload = request("POST", f"/chat/sessions/{session_id}/files/upload", upload_body)
+    duplicate_status, duplicate_payload = request("POST", upload_path, payload)
     if duplicate_status != 409:
         raise SmokeFailure(f"duplicate upload expected 409, got {duplicate_status}: {duplicate_payload}")
 
@@ -117,12 +112,13 @@ def _wait_for_health(request: RequestJSON, *, attempts: int, delay_seconds: floa
 
 
 def _urllib_request_json(base_url: str) -> RequestJSON:
-    def request_json(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
+    def request_json(method: str, path: str, body: RequestBody = None) -> tuple[int, dict[str, Any]]:
+        data = body if isinstance(body, bytes) else (json.dumps(body).encode("utf-8") if body is not None else None)
+        content_type = "application/octet-stream" if isinstance(body, bytes) else "application/json"
         request = urllib.request.Request(
             f"{base_url}{path}",
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": content_type},
             method=method,
         )
         try:

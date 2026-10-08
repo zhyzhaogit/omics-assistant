@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import base64
-import binascii
 import csv
 import inspect
 import json
 import logging
+import mimetypes
 import os
 import queue
 import re
@@ -20,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from biomni.report import ScientificReportGenerator, ScientistSignoff
+from biomni.report import ResearchDossierExporter, ScientificReportGenerator, ScientistSignoff
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
 from biomni.agent.executor_client import ExecutorClient
@@ -56,12 +55,57 @@ from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, 
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_NEGATED_KEYWORD_SEGMENT_RE = re.compile(
+    r"(?:"
+    r"不要(?:假设|使用|采用|执行|推断|运行|认为)?|"
+    r"请勿(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不得(?:假设|使用|采用|执行|推断|运行)?|"
+    r"避免(?:假设|使用|采用|执行|推断|运行)?|"
+    r"无需(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不应(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不能(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不可(?:假设|使用|采用|执行|推断|运行)?|"
+    r"不是|并非|"
+    r"do\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"don't(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"should\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"must\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
+    r"without(?:\s+(?:assuming|using|running|inferring|treating))?|"
+    r"not\s+|no\s+"
+    r")[^,，。！？!?\n;；]*",
+    re.IGNORECASE,
+)
 
 MAX_PREVIEW_BYTES = 64 * 1024
 MAX_PREVIEW_ROWS = 50
+MAX_PREVIEW_COLUMNS = 30
+MAX_PREVIEW_CELL_CHARS = 500
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MODEL_TOOL_LOOP_MODES = {"tool_loop", "tool-loop", "model_tool_loop", "model-owned-tool-loop"}
 CURRENT_AUTH_USER: ContextVar[AuthenticatedUser | None] = ContextVar("biomni_current_auth_user", default=None)
+
+
+async def _stream_request_body_to_file(request: Request, path: Path, max_bytes: int) -> int:
+    """Write an upload incrementally and remove partial files on failure."""
+    size_bytes = 0
+    created = False
+    try:
+        with path.open("xb") as handle:
+            created = True
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                size_bytes += len(chunk)
+                if size_bytes > max_bytes:
+                    raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+                handle.write(chunk)
+    except FileExistsError:
+        raise HTTPException(status_code=409, detail="File already exists") from None
+    except Exception:
+        if created:
+            path.unlink(missing_ok=True)
+        raise
+    return size_bytes
 
 
 class CreateChatSessionRequest(BaseModel):
@@ -96,11 +140,11 @@ class FileMetadataRequest(BaseModel):
     size_bytes: int = Field(ge=0)
 
 
-class FileUploadRequest(BaseModel):
-    name: str = Field(min_length=1)
-    path: str = Field(min_length=1)
-    mime_type: str = Field(min_length=1)
-    content_base64: str = Field(min_length=1)
+class CreateTemplateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    prompt: str = Field(min_length=1)
+    category: str | None = None
 
 
 class PlanApprovalDecisionRequest(BaseModel):
@@ -176,6 +220,8 @@ def create_app(
     runtime_budget_seconds = _runtime_max_seconds(runtime_max_seconds)
     fusion_web_dist = _fusion_web_dist_path(static_app_dir or fusion_web_dist_path)
     install_auth_routes(app)
+    runtime_client_instance: Any | None = None
+    runtime_client_lock = threading.Lock()
 
     @app.middleware("http")
     async def enforce_chat_auth(request: Request, call_next: Any) -> Response:
@@ -201,16 +247,38 @@ def create_app(
         app.mount("/app/assets", static_assets, name="fusion-web-assets-app")
 
     def make_runtime_client() -> Any:
-        if runtime_client_factory is not None:
-            return runtime_client_factory()
-        runtime_base_url = runtime_url or os.environ.get("BIOMNI_RUNTIME_URL", "http://127.0.0.1:8001")
-        stream_timeout_seconds = _runtime_stream_timeout_seconds()
+        nonlocal runtime_client_instance
+        if runtime_client_instance is not None:
+            return runtime_client_instance
+        with runtime_client_lock:
+            if runtime_client_instance is not None:
+                return runtime_client_instance
+            if runtime_client_factory is not None:
+                runtime_client_instance = runtime_client_factory()
+            else:
+                runtime_base_url = runtime_url or os.environ.get("BIOMNI_RUNTIME_URL", "http://127.0.0.1:8001")
+                stream_timeout_seconds = _runtime_stream_timeout_seconds()
+                try:
+                    runtime_client_instance = BiomniRuntimeClient(
+                        runtime_base_url,
+                        stream_timeout_seconds=stream_timeout_seconds,
+                    )
+                except TypeError as exc:
+                    if "stream_timeout_seconds" not in str(exc):
+                        raise
+                    runtime_client_instance = BiomniRuntimeClient(runtime_base_url)
+        return runtime_client_instance
+
+    def cancel_active_runtime_stream(session_id: str) -> bool:
+        client = runtime_client_instance
+        cancel_stream = getattr(client, "cancel_stream", None) if client is not None else None
+        if not callable(cancel_stream):
+            return False
         try:
-            return BiomniRuntimeClient(runtime_base_url, stream_timeout_seconds=stream_timeout_seconds)
-        except TypeError as exc:
-            if "stream_timeout_seconds" not in str(exc):
-                raise
-            return BiomniRuntimeClient(runtime_base_url)
+            return bool(cancel_stream(session_id))
+        except Exception:
+            _logger.exception("Failed to close runtime stream for session %s", session_id)
+            return False
 
     def make_orchestrator_tools(session: ChatSession) -> dict[str, Any]:
         tools = dict(orchestrator_tools_factory() if orchestrator_tools_factory is not None else {})
@@ -333,12 +401,6 @@ def create_app(
         return {"tasks": [_session_summary(session) for session in storage.list_sessions_for_user(_current_user(), project_id=project_id)]}
 
     # --- Task Templates ---
-    class CreateTemplateRequest(BaseModel):
-        title: str = Field(min_length=1, max_length=200)
-        description: str = ""
-        prompt: str = Field(min_length=1)
-        category: str | None = None
-
     @app.get("/chat/templates")
     def list_templates() -> dict[str, Any]:
         return {"templates": storage.list_templates(owner_user_id=_current_user().id)}
@@ -461,28 +523,38 @@ def create_app(
         return stored.to_dict()
 
     @app.post("/chat/sessions/{session_id}/files/upload", status_code=201)
-    def upload_file(session_id: str, request: FileUploadRequest) -> dict[str, Any]:
+    async def upload_file(session_id: str, request: Request, filename: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
-        if not _is_safe_relative_path(request.path):
-            raise HTTPException(status_code=400, detail="Unsafe path")
-        try:
-            content = base64.b64decode(request.content_base64, validate=True)
-        except (binascii.Error, ValueError):
-            raise HTTPException(status_code=400, detail="Invalid base64 content") from None
-        if len(content) > upload_limit_bytes:
-            raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+        clean_filename = filename.strip()
+        if (
+            not clean_filename
+            or clean_filename in {".", ".."}
+            or "/" in clean_filename
+            or "\\" in clean_filename
+            or "\x00" in clean_filename
+        ):
+            raise HTTPException(status_code=400, detail="Unsafe filename")
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > upload_limit_bytes:
+                    raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid content length") from None
 
-        path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, request.path)
+        relative_path = f"uploads/{clean_filename}"
+        path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
         if path.exists():
             raise HTTPException(status_code=409, detail="File already exists")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
+        mime_type = request.headers.get("content-type") or mimetypes.guess_type(clean_filename)[0] or "application/octet-stream"
         stored = StoredFile(
             id=f"file-{uuid4().hex}",
-            name=request.name,
-            path=request.path,
-            mime_type=request.mime_type,
-            size_bytes=len(content),
+            name=clean_filename,
+            path=relative_path,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
         )
         storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
         return stored.to_dict()
@@ -491,6 +563,28 @@ def create_app(
     def list_files(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         return {"files": [file.to_dict() for file in session.files]}
+
+    @app.get("/chat/sessions/{session_id}/files/{file_id}/preview")
+    def get_file_preview(session_id: str, file_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        stored_file = _get_file_or_404(session, file_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        return _stored_file_preview(
+            stored_file,
+            path,
+            content_url=_file_content_url(session_id, stored_file.id),
+        )
+
+    @app.get("/chat/sessions/{session_id}/files/{file_id}/content")
+    def get_file_content(session_id: str, file_id: str) -> FileResponse:
+        session = _get_session_or_404(storage, session_id)
+        stored_file = _get_file_or_404(session, file_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        return FileResponse(path, media_type=stored_file.mime_type, filename=stored_file.name)
 
     @app.get("/chat/sessions/{session_id}/artifacts")
     def list_artifacts(session_id: str) -> dict[str, Any]:
@@ -544,10 +638,17 @@ def create_app(
 
     @app.post("/chat/sessions/{session_id}/runs/{run_id}/cancel", status_code=202)
     def cancel_run(session_id: str, run_id: str) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
+        session = _get_session_or_404(storage, session_id)
         cancelled = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
         if cancelled is None:
             raise HTTPException(status_code=404, detail="Running run not found")
+        runtime_stream_closed = cancel_active_runtime_stream(session_id)
+        _reconcile_workspace_artifacts(
+            storage,
+            session,
+            artifact_workspace_root,
+            _run_workspace_snapshot(cancelled.metadata),
+        )
         event = AgentEvent(
             type="run_cancelled",
             session_id=session_id,
@@ -569,7 +670,11 @@ def create_app(
             )
         )
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
-        return {"run": cancelled.to_dict(), "event": event.to_dict()}
+        return {
+            "run": cancelled.to_dict(),
+            "event": event.to_dict(),
+            "runtime_stream_closed": runtime_stream_closed,
+        }
 
     @app.get("/chat/sessions/{session_id}/runs/{run_id}")
     def get_run(session_id: str, run_id: str) -> dict[str, Any]:
@@ -638,6 +743,18 @@ def create_app(
         finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
         return {"status": "ok", "session_id": session_id}
 
+    @app.get("/chat/sessions/{session_id}/bio/gene-expression")
+    def get_gene_expression(session_id: str, gene: str = "") -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        return _query_gene_expression(workspace_dir, gene)
+
+    @app.get("/chat/sessions/{session_id}/bio/validation-primers")
+    def get_validation_primers(session_id: str, gene: str = "") -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        return _query_validation_primers(workspace_dir, gene)
+
     @app.get("/chat/sessions/{session_id}/scientific-report")
     def get_scientific_report(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
@@ -684,6 +801,80 @@ def create_app(
             de_results=de_df,
         )
         return {"report": report.to_dict()}
+
+    @app.get("/chat/sessions/{session_id}/export-dossier")
+    def export_research_dossier(session_id: str) -> Response:
+        session = _get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+        contract = storage.get_research_contract(session_id)
+        manifest = storage.get_dataset_manifest(session_id)
+        validation_results = storage.get_validation_results(session_id)
+        claims = storage.get_claims(session_id)
+        research_brief = storage.get_research_brief(session_id)
+        critic_review = storage.get_critic_review(session_id)
+        signoff = storage.get_signoff(session_id)
+
+        consensus_metrics = None
+        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
+            if cand_m.is_file():
+                try:
+                    consensus_metrics = json.loads(cand_m.read_text())
+                    break
+                except Exception:
+                    pass
+
+        de_df = None
+        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
+            cand_path = workspace_dir / cand_name
+            if cand_path.is_file():
+                try:
+                    import pandas as pd
+                    de_df = pd.read_csv(cand_path)
+                    break
+                except Exception:
+                    pass
+
+        validation_primers_data = _query_validation_primers(workspace_dir)
+
+        generator = ScientificReportGenerator()
+        report = generator.generate(
+            session_id=session_id,
+            contract=contract,
+            manifest=manifest,
+            validation_results=validation_results,
+            claims=claims,
+            consensus_metrics=consensus_metrics,
+            research_brief=research_brief,
+            critic_review=critic_review,
+            signoff=signoff,
+            de_results=de_df,
+            validation_primers=validation_primers_data,
+        )
+
+        exporter = ResearchDossierExporter()
+        zip_bytes = exporter.build_dossier_zip(
+            session_id=session_id,
+            workspace_dir=workspace_dir,
+            report=report,
+            storage_metadata={
+                "signoff": signoff,
+                "contract": contract.to_dict() if hasattr(contract, "to_dict") else contract,
+                "manifest": manifest,
+                "validation_results": validation_results,
+                "consensus_metrics": consensus_metrics,
+                "validation_primers": validation_primers_data,
+            },
+        )
+
+        filename = f"biomni_research_dossier_{session_id}.zip"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
 
     @app.post("/chat/sessions/{session_id}/signoff")
     def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
@@ -856,156 +1047,223 @@ def create_app(
             final_content: str | None = None
             assistant_delta_parts: list[str] = []
             run_id = f"run-{uuid4().hex}"
-            storage.create_run(RunRecord(id=run_id, session_id=session_id, metadata={"files": list(request.files)}))
+            workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
+            storage.create_run(
+                RunRecord(
+                    id=run_id,
+                    session_id=session_id,
+                    metadata={
+                        "files": list(request.files),
+                        "workspace_snapshot": workspace_before,
+                    },
+                )
+            )
             sequence = 0
             ok = True
             error_summary: str | None = None
             suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
-            if not suppress_lifecycle_noise:
-                started = AgentEvent(
-                    type="trace",
-                    session_id=session_id,
-                    run_id=run_id,
-                    content="Runtime request started.",
-                    metadata={"phase": "runtime_started"},
-                )
-                sequence += 1
-                storage.append_event(
-                    EventRecord(
-                        event_id=f"event-{uuid4().hex}",
-                        run_id=run_id,
+            try:
+                if not suppress_lifecycle_noise:
+                    started = AgentEvent(
+                        type="trace",
                         session_id=session_id,
-                        sequence=sequence,
-                        type=started.type,
-                        payload=started.to_dict(),
-                        metadata=dict(started.metadata or {}),
-                        created_at=started.timestamp,
+                        run_id=run_id,
+                        content="Runtime request started.",
+                        metadata={"phase": "runtime_started"},
                     )
-                )
-                yield _format_sse(started)
-            if _use_fusion_orchestrator(request):
-                workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-                if _use_model_tool_loop(request):
-                    orchestrator_tools = make_orchestrator_tools(session)
-                    try:
-                        orchestrator = FusionAgentOrchestrator(workspace=workspace, tools=orchestrator_tools)
-                    except TypeError as exc:
-                        if "tools" not in str(exc):
-                            raise
+                    sequence += 1
+                    storage.append_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=sequence,
+                            type=started.type,
+                            payload=started.to_dict(),
+                            metadata=dict(started.metadata or {}),
+                            created_at=started.timestamp,
+                        )
+                    )
+                    yield _format_sse(started)
+                if _use_fusion_orchestrator(request):
+                    workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                    if _use_model_tool_loop(request):
+                        orchestrator_tools = make_orchestrator_tools(session)
+                        try:
+                            orchestrator = FusionAgentOrchestrator(workspace=workspace, tools=orchestrator_tools)
+                        except TypeError as exc:
+                            if "tools" not in str(exc):
+                                raise
+                            orchestrator = FusionAgentOrchestrator(workspace=workspace)
+                    else:
                         orchestrator = FusionAgentOrchestrator(workspace=workspace)
+                    runtime_events = orchestrator.stream_task(
+                        request.message,
+                        session_id=session_id,
+                        run_id=run_id,
+                        files=request.files,
+                    )
                 else:
-                    orchestrator = FusionAgentOrchestrator(workspace=workspace)
-                runtime_events = orchestrator.stream_task(
-                    request.message,
+                    runtime_client = make_runtime_client()
+                    runtime_events = _stream_runtime_events_with_recovery(
+                        runtime_client,
+                        session=session,
+                        message=request.message,
+                        files=request.files,
+                        history=history,
+                    )
+                for event in _stream_with_runtime_heartbeats(
+                    runtime_events,
                     session_id=session_id,
                     run_id=run_id,
-                    files=request.files,
-                )
-            else:
-                runtime_client = make_runtime_client()
-                runtime_events = _stream_runtime_events_with_recovery(
-                    runtime_client,
-                    session=session,
-                    message=request.message,
-                    files=request.files,
-                    history=history,
-                )
-            for event in _stream_with_runtime_heartbeats(
-                runtime_events,
-                session_id=session_id,
-                run_id=run_id,
-                heartbeat_seconds=heartbeat_seconds,
-                max_seconds=runtime_budget_seconds,
-            ):
-                event = _sanitize_runtime_event(event)
-                event = _event_with_run_id(event, run_id)
-                if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
-                    continue
-                _apply_plan_event(storage, session_id, event)
-                if event.type == "artifact_created":
-                    artifact = _artifact_from_event(event)
-                    if artifact is None:
-                        unsafe = error_event(
-                            "unsafe_artifact_path",
-                            "Runtime produced an unsafe artifact path.",
+                    heartbeat_seconds=heartbeat_seconds,
+                    max_seconds=runtime_budget_seconds,
+                ):
+                    current_run = storage.get_run(session_id, run_id)
+                    if current_run and current_run.status == "cancelled":
+                        ok = False
+                        error_summary = current_run.error_summary or "Run cancelled by user."
+                        cancel_active_runtime_stream(session_id)
+                        cancelled_event = AgentEvent(
+                            type="run_cancelled",
                             session_id=session_id,
                             run_id=run_id,
-                            details={"retryable": False},
+                            content="Run cancelled by user.",
+                            metadata={"cancelled_by": "user"},
                         )
-                        unsafe = _event_with_run_id(_sanitize_runtime_event(unsafe), run_id)
-                        sequence += 1
-                        ok = False
-                        error_summary = unsafe.content
-                        storage.append_event(
-                            EventRecord(
-                                event_id=f"event-{uuid4().hex}",
-                                run_id=run_id,
-                                session_id=session_id,
-                                sequence=sequence,
-                                type=unsafe.type,
-                                payload=unsafe.to_dict(),
-                                error_summary=error_summary,
-                                metadata=dict(unsafe.metadata or {}),
-                                created_at=unsafe.timestamp,
-                            )
-                        )
-                        storage.add_trace(session_id, StoredTrace(type="error", payload=unsafe.to_dict()))
-                        yield _format_sse(unsafe)
+                        yield _format_sse(cancelled_event)
+                        break
+                    event = _sanitize_runtime_event(event)
+                    event = _event_with_run_id(event, run_id)
+                    if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
                         continue
-                    storage.add_file(session_id, artifact, kind="artifact")
-                    event = AgentEvent(
-                        type=event.type,
-                        session_id=event.session_id,
-                        run_id=run_id,
-                        content=event.content,
-                        metadata={**(event.metadata or {}), **artifact.to_dict()},
-                        timestamp=event.timestamp,
+                    _apply_plan_event(storage, session_id, event)
+                    if event.type == "artifact_created":
+                        stored_session = storage.get_session(session_id) or session
+                        if _is_registered_input_artifact(event, stored_session):
+                            continue
+                        artifact = _artifact_from_event(event)
+                        if artifact is None:
+                            unsafe = error_event(
+                                "unsafe_artifact_path",
+                                "Runtime produced an unsafe artifact path.",
+                                session_id=session_id,
+                                run_id=run_id,
+                                details={"retryable": False},
+                            )
+                            unsafe = _event_with_run_id(_sanitize_runtime_event(unsafe), run_id)
+                            sequence += 1
+                            ok = False
+                            error_summary = unsafe.content
+                            storage.append_event(
+                                EventRecord(
+                                    event_id=f"event-{uuid4().hex}",
+                                    run_id=run_id,
+                                    session_id=session_id,
+                                    sequence=sequence,
+                                    type=unsafe.type,
+                                    payload=unsafe.to_dict(),
+                                    error_summary=error_summary,
+                                    metadata=dict(unsafe.metadata or {}),
+                                    created_at=unsafe.timestamp,
+                                )
+                            )
+                            storage.add_trace(session_id, StoredTrace(type="error", payload=unsafe.to_dict()))
+                            yield _format_sse(unsafe)
+                            continue
+                        storage.add_file(session_id, artifact, kind="artifact")
+                        event = AgentEvent(
+                            type=event.type,
+                            session_id=event.session_id,
+                            run_id=run_id,
+                            content=event.content,
+                            metadata={**(event.metadata or {}), **artifact.to_dict()},
+                            timestamp=event.timestamp,
+                        )
+                    payload = event.to_dict()
+                    sequence += 1
+                    if event.type in {"error", "failure_converged"}:
+                        ok = False
+                        error_summary = (
+                            event.content or event.metadata.get("error_code")
+                            if isinstance(event.metadata, dict)
+                            else event.content
+                        )
+                    if event.type == "done" and event.metadata.get("ok") is False:
+                        ok = False
+                    storage.append_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=sequence,
+                            type=event.type,
+                            payload=payload,
+                            error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
+                            metadata=dict(event.metadata or {}),
+                            created_at=event.timestamp,
+                        )
                     )
-                payload = event.to_dict()
-                sequence += 1
-                if event.type in {"error", "failure_converged"}:
-                    ok = False
-                    error_summary = (
-                        event.content or event.metadata.get("error_code")
-                        if isinstance(event.metadata, dict)
-                        else event.content
-                    )
-                if event.type == "done" and event.metadata.get("ok") is False:
-                    ok = False
-                storage.append_event(
-                    EventRecord(
-                        event_id=f"event-{uuid4().hex}",
-                        run_id=run_id,
+                    storage.add_trace(session_id, StoredTrace(type=event.type, payload=payload))
+                    if event.type == "final_answer" and event.content:
+                        final_content = event.content
+                    if event.type == "assistant_delta" and event.content:
+                        assistant_delta_parts.append(event.content)
+                    yield _format_sse(event)
+            except GeneratorExit:
+                ok = False
+                error_summary = "Client disconnected or aborted."
+                cancel_active_runtime_stream(session_id)
+                cancelled = storage.cancel_run(session_id, run_id, error_summary=error_summary)
+                if cancelled is not None:
+                    cancelled_event = AgentEvent(
+                        type="run_cancelled",
                         session_id=session_id,
-                        sequence=sequence,
-                        type=event.type,
-                        payload=payload,
-                        error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
-                        metadata=dict(event.metadata or {}),
-                        created_at=event.timestamp,
+                        run_id=run_id,
+                        content=error_summary,
+                        metadata={"cancelled_by": "client_disconnect"},
                     )
+                    sequence = len(storage.list_events(session_id, run_id)) + 1
+                    storage.append_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=sequence,
+                            type=cancelled_event.type,
+                            payload=cancelled_event.to_dict(),
+                            metadata=dict(cancelled_event.metadata or {}),
+                            created_at=cancelled_event.timestamp,
+                        )
+                    )
+                    storage.add_trace(session_id, StoredTrace(type=cancelled_event.type, payload=cancelled_event.to_dict()))
+                raise
+            finally:
+                if not ok:
+                    cancel_active_runtime_stream(session_id)
+                assistant_content = final_content or "".join(assistant_delta_parts)
+                if assistant_content:
+                    storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
+                _reconcile_workspace_artifacts(
+                    storage,
+                    session,
+                    artifact_workspace_root,
+                    workspace_before,
                 )
-                storage.add_trace(session_id, StoredTrace(type=event.type, payload=payload))
-                if event.type == "final_answer" and event.content:
-                    final_content = event.content
-                if event.type == "assistant_delta" and event.content:
-                    assistant_delta_parts.append(event.content)
-                yield _format_sse(event)
-            assistant_content = final_content or "".join(assistant_delta_parts)
-            if assistant_content:
-                storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
-            workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-            if ok:
-                try:
-                    finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
-                except Exception:
-                    logging.getLogger(__name__).exception("Failed to finalize session governance")
-            storage.complete_run(
-                session_id,
-                run_id,
-                status="completed" if ok else "failed",
-                error_summary=error_summary,
-            )
+                current_run = storage.get_run(session_id, run_id)
+                if current_run and current_run.status != "cancelled":
+                    workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                    if ok:
+                        try:
+                            finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
+                        except Exception:
+                            logging.getLogger(__name__).exception("Failed to finalize session governance")
+                    storage.complete_run(
+                        session_id,
+                        run_id,
+                        status="completed" if ok else "failed",
+                        error_summary=error_summary,
+                    )
 
         return StreamingResponse(
             generate(),
@@ -1251,7 +1509,11 @@ def _title_from_message(message: str) -> str:
     ]:
         cleaned = re.sub(prefix, "", cleaned, flags=re.IGNORECASE).strip()
 
-    lower = cleaned.lower()
+    lower = _NEGATED_KEYWORD_SEGMENT_RE.sub(" ", cleaned).lower()
+    if any(k in lower for k in ["metabolom", "代谢组"]) and any(
+        k in lower for k in ["比较", "差异", "treated", "control", "fold change", "log2", "丰度"]
+    ):
+        return "代谢组丰度比较分析"
     if any(k in lower for k in ["deseq2", "deseq", "pydeseq2", "差异表达", "deg"]) and any(k in lower for k in ["bulk", "rna-seq", "rnaseq", "转录组", "counts", "表达量", "表达矩阵"]):
         return "Bulk RNA-seq DESeq2 差异表达分析"
     if any(k in lower for k in ["deseq2", "pydeseq2", "deseq"]) and any(k in lower for k in ["火山图", "volcano", "热图", "heatmap"]):
@@ -1345,10 +1607,13 @@ def _stream_with_runtime_heartbeats(
 
     sentinel = object()
     event_queue: queue.Queue[AgentEvent | BaseException | object] = queue.Queue()
+    stopped = threading.Event()
 
     def pump() -> None:
         try:
             for event in events:
+                if stopped.is_set():
+                    break
                 event_queue.put(event)
         except BaseException as exc:  # pragma: no cover - defensive path
             event_queue.put(exc)
@@ -1360,22 +1625,8 @@ def _stream_with_runtime_heartbeats(
     started_at = time.monotonic()
     last_event_at = started_at
 
-    while True:
-        now = time.monotonic()
-        if max_seconds > 0 and now - started_at >= max_seconds:
-            yield from _runtime_stream_timeout_events(
-                session_id=session_id,
-                run_id=run_id,
-                elapsed_seconds=now - started_at,
-                max_seconds=max_seconds,
-            )
-            return
-        timeout = heartbeat_seconds if heartbeat_seconds > 0 else 0.25
-        if max_seconds > 0:
-            timeout = max(0.001, min(timeout, max_seconds - (now - started_at)))
-        try:
-            item = event_queue.get(timeout=timeout)
-        except queue.Empty:
+    try:
+        while True:
             now = time.monotonic()
             if max_seconds > 0 and now - started_at >= max_seconds:
                 yield from _runtime_stream_timeout_events(
@@ -1385,28 +1636,50 @@ def _stream_with_runtime_heartbeats(
                     max_seconds=max_seconds,
                 )
                 return
-            if heartbeat_seconds <= 0:
+            timeout = heartbeat_seconds if heartbeat_seconds > 0 else 0.25
+            if max_seconds > 0:
+                timeout = max(0.001, min(timeout, max_seconds - (now - started_at)))
+            try:
+                item = event_queue.get(timeout=timeout)
+            except queue.Empty:
+                now = time.monotonic()
+                if max_seconds > 0 and now - started_at >= max_seconds:
+                    yield from _runtime_stream_timeout_events(
+                        session_id=session_id,
+                        run_id=run_id,
+                        elapsed_seconds=now - started_at,
+                        max_seconds=max_seconds,
+                    )
+                    return
+                if heartbeat_seconds <= 0:
+                    continue
+                yield AgentEvent(
+                    type="trace",
+                    session_id=session_id,
+                    run_id=run_id,
+                    content=f"Runtime is still working; {round(now - started_at)}s elapsed.",
+                    metadata={
+                        "phase": "runtime_heartbeat",
+                        "source": "fusion_api",
+                        "elapsed_seconds": round(now - started_at, 3),
+                        "idle_seconds": round(now - last_event_at, 3),
+                    },
+                )
                 continue
-            yield AgentEvent(
-                type="trace",
-                session_id=session_id,
-                run_id=run_id,
-                content="Runtime is still working.",
-                metadata={
-                    "phase": "runtime_heartbeat",
-                    "source": "fusion_api",
-                    "elapsed_seconds": round(now - started_at, 3),
-                    "idle_seconds": round(now - last_event_at, 3),
-                },
-            )
-            continue
 
-        if item is sentinel:
-            return
-        if isinstance(item, BaseException):
-            raise item
-        last_event_at = time.monotonic()
-        yield item
+            if item is sentinel:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            last_event_at = time.monotonic()
+            yield item
+    finally:
+        stopped.set()
+        if hasattr(events, "close"):
+            try:
+                events.close()
+            except Exception:
+                pass
 
 
 def _runtime_stream_timeout_events(
@@ -1435,6 +1708,13 @@ def _get_artifact_or_404(session: ChatSession, artifact_id: str) -> StoredFile:
     if artifact is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return artifact
+
+
+def _get_file_or_404(session: ChatSession, file_id: str) -> StoredFile:
+    stored_file = next((item for item in session.files if item.id == file_id), None)
+    if stored_file is None:
+        raise HTTPException(status_code=404, detail="Uploaded file not found")
+    return stored_file
 
 
 def _session_summary(session: ChatSession) -> dict[str, Any]:
@@ -1473,6 +1753,84 @@ def _artifact_from_event(event: AgentEvent) -> StoredFile | None:
         size_bytes=size_bytes,
         sha256=sha256,
     )
+
+
+def _is_registered_input_artifact(event: AgentEvent, session: ChatSession) -> bool:
+    path = str((event.metadata or {}).get("path") or "")
+    return bool(path) and path in {stored_file.path for stored_file in session.files}
+
+
+def _run_workspace_snapshot(metadata: dict[str, Any] | None) -> dict[str, dict[str, int]]:
+    raw = metadata.get("workspace_snapshot") if isinstance(metadata, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    snapshot: dict[str, dict[str, int]] = {}
+    for path, signature in raw.items():
+        if not isinstance(path, str) or not isinstance(signature, dict):
+            continue
+        try:
+            snapshot[path] = {
+                "size_bytes": int(signature.get("size_bytes", -1)),
+                "mtime_ns": int(signature.get("mtime_ns", -1)),
+            }
+        except (TypeError, ValueError):
+            continue
+    return snapshot
+
+
+def _workspace_file_snapshot(root: Path, session: ChatSession) -> dict[str, dict[str, int]]:
+    try:
+        workspace = _ensure_workspace_dir(root, session.workspace_path or session.id)
+    except (HTTPException, OSError):
+        return {}
+    if not workspace.is_dir():
+        return {}
+    snapshot: dict[str, dict[str, int]] = {}
+    for path in workspace.rglob("*"):
+        try:
+            if not path.is_file():
+                continue
+            resolved = path.resolve()
+            relative = resolved.relative_to(workspace).as_posix()
+            stat = resolved.stat()
+        except (OSError, ValueError):
+            continue
+        snapshot[relative] = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    return snapshot
+
+
+def _reconcile_workspace_artifacts(
+    storage: FusionStorage,
+    session: ChatSession,
+    workspace_root: Path,
+    before: dict[str, dict[str, int]],
+) -> None:
+    current = _workspace_file_snapshot(workspace_root, session)
+    stored_session = storage.get_session(session.id) or session
+    registered_inputs = {stored_file.path for stored_file in stored_session.files}
+    registered_artifacts = {artifact.path for artifact in stored_session.artifacts}
+    changed_paths = [
+        path
+        for path, signature in current.items()
+        if before.get(path) != signature
+        and path not in registered_inputs
+        and path not in registered_artifacts
+    ]
+    for relative_path in sorted(changed_paths):
+        path = _safe_artifact_file(workspace_root, session.workspace_path, relative_path)
+        if not path.is_file():
+            continue
+        storage.add_file(
+            session.id,
+            StoredFile(
+                id=f"artifact-{uuid4().hex}",
+                name=path.name,
+                path=relative_path,
+                mime_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                size_bytes=path.stat().st_size,
+            ),
+            kind="artifact",
+        )
 
 
 def _replay_snapshot(session: ChatSession, storage: FusionStorage) -> dict[str, Any]:
@@ -1539,7 +1897,7 @@ def _apply_plan_event(storage: FusionStorage, session_id: str, event: AgentEvent
     if event.type == "done":
         metadata = event.metadata if isinstance(event.metadata, dict) else {}
         if metadata.get("ok") is True:
-            _complete_running_plan_steps(storage, session_id)
+            _complete_run_plan_steps(storage, session_id, event.run_id)
         return
     if event.type == "enter_plan_mode":
         approval = _approval_from_event(session_id, event)
@@ -1555,7 +1913,16 @@ def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: Agen
     if payload.get("mode") == "create":
         steps = payload.get("steps")
         if isinstance(steps, list):
-            storage.replace_plan_steps(session_id, _steps_from_todo_payload(steps))
+            session = storage.get_session(session_id)
+            if session is None:
+                return
+            run_prefix = _todo_run_prefix(event.run_id)
+            preserved = [step for step in session.plan_steps if not step.id.startswith(run_prefix)]
+            current = _steps_from_todo_payload(steps, event.run_id)
+            combined = [*preserved, *current]
+            for order_index, step in enumerate(combined):
+                step.order_index = order_index
+            storage.replace_plan_steps(session_id, combined)
         return
     if payload.get("mode") == "update_step":
         try:
@@ -1563,13 +1930,17 @@ def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: Agen
         except (TypeError, ValueError):
             return
         session = storage.get_session(session_id)
-        if session is None or index < 0 or index >= len(session.plan_steps):
+        if session is None or index < 0:
+            return
+        step_id = f"{_todo_run_prefix(event.run_id)}{index + 1}"
+        target = next((step for step in session.plan_steps if step.id == step_id), None)
+        if target is None:
             return
         status = _normalize_plan_status(payload.get("status"))
         error = payload.get("error")
         storage.update_plan_step(
             session_id,
-            session.plan_steps[index].id,
+            target.id,
             status=status,
             error=str(error) if error else None,
         )
@@ -1587,12 +1958,16 @@ def _steps_from_metadata(steps: list[Any]) -> list[StoredPlanStep]:
     return stored
 
 
-def _steps_from_todo_payload(steps: list[Any]) -> list[StoredPlanStep]:
+def _todo_run_prefix(run_id: str | None) -> str:
+    return f"todo-{run_id or 'unscoped'}-"
+
+
+def _steps_from_todo_payload(steps: list[Any], run_id: str | None) -> list[StoredPlanStep]:
     stored: list[StoredPlanStep] = []
     for index, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
-        step_id = str(step.get("id") or f"todo-{index + 1}")
+        step_id = f"{_todo_run_prefix(run_id)}{index + 1}"
         title = str(step.get("title") or step.get("description") or step_id)
         stored.append(
             StoredPlanStep(
@@ -1617,11 +1992,14 @@ def _normalize_plan_status(value: Any) -> str:
     return "pending"
 
 
-def _complete_running_plan_steps(storage: FusionStorage, session_id: str) -> None:
+def _complete_run_plan_steps(storage: FusionStorage, session_id: str, run_id: str | None) -> None:
     session = storage.get_session(session_id)
     if session is None:
         return
-    for step in _active_plan_steps(session):
+    active_steps = _active_plan_steps(session)
+    scoped_steps = [step for step in active_steps if step.id.startswith(_todo_run_prefix(run_id))]
+    targets = scoped_steps or active_steps
+    for step in targets:
         if step.status in {"running", "in_progress"}:
             storage.update_plan_step(session_id, step.id, status="completed", error=None)
 
@@ -1830,12 +2208,20 @@ def _preview_kind(artifact: StoredFile) -> str:
 
 
 def _artifact_preview(session_id: str, artifact: StoredFile, path: Path) -> dict[str, Any]:
+    return _stored_file_preview(
+        artifact,
+        path,
+        content_url=_artifact_content_url(session_id, artifact.id),
+    )
+
+
+def _stored_file_preview(artifact: StoredFile, path: Path, *, content_url: str) -> dict[str, Any]:
     kind = _preview_kind(artifact)
     if kind == "image":
         return {
             "kind": "image",
             "name": artifact.name,
-            "content_url": _artifact_content_url(session_id, artifact.id),
+            "content_url": content_url,
         }
     if kind == "table":
         delimiter = "\t" if artifact.path.lower().endswith(".tsv") else ","
@@ -1847,7 +2233,7 @@ def _artifact_preview(session_id: str, artifact: StoredFile, path: Path) -> dict
     return {
         "kind": kind,
         "name": artifact.name,
-        "content_url": _artifact_content_url(session_id, artifact.id),
+        "content_url": content_url,
     }
 
 
@@ -1855,19 +2241,41 @@ def _artifact_content_url(session_id: str, artifact_id: str) -> str:
     return f"/chat/sessions/{session_id}/artifacts/{artifact_id}/content"
 
 
+def _file_content_url(session_id: str, file_id: str) -> str:
+    return f"/chat/sessions/{session_id}/files/{file_id}/content"
+
+
 def _table_preview(name: str, path: Path, *, delimiter: str) -> dict[str, Any]:
     text, bytes_truncated = _read_preview_text(path)
     rows = list(csv.reader(StringIO(text), delimiter=delimiter))
     if not rows:
         return {"kind": "table", "name": name, "columns": [], "rows": [], "truncated": bytes_truncated}
-    columns = rows[0]
-    body = rows[1 : MAX_PREVIEW_ROWS + 1]
+    source_columns = rows[0]
+    source_body = rows[1 : MAX_PREVIEW_ROWS + 1]
+    cell_truncated = any(
+        len(cell) > MAX_PREVIEW_CELL_CHARS
+        for row in [source_columns, *source_body]
+        for cell in row
+    )
+    columns_truncated = len(source_columns) > MAX_PREVIEW_COLUMNS or any(
+        len(row) > MAX_PREVIEW_COLUMNS for row in source_body
+    )
+    columns = [cell[:MAX_PREVIEW_CELL_CHARS] for cell in source_columns[:MAX_PREVIEW_COLUMNS]]
+    body = [
+        [cell[:MAX_PREVIEW_CELL_CHARS] for cell in row[:MAX_PREVIEW_COLUMNS]]
+        for row in source_body
+    ]
     return {
         "kind": "table",
         "name": name,
         "columns": columns,
         "rows": body,
-        "truncated": bytes_truncated or len(rows) > MAX_PREVIEW_ROWS + 1,
+        "truncated": (
+            bytes_truncated
+            or len(rows) > MAX_PREVIEW_ROWS + 1
+            or columns_truncated
+            or cell_truncated
+        ),
     }
 
 
@@ -1952,6 +2360,154 @@ def _is_safe_relative_path(path: str) -> bool:
 def _is_safe_identifier(value: str) -> bool:
     return bool(_SAFE_ID_RE.fullmatch(value))
 
+
+def _query_gene_expression(workspace_dir: Path, gene: str) -> dict[str, Any]:
+    clean_gene = (gene or "").strip()
+    if not clean_gene or not workspace_dir.is_dir():
+        return {"gene": clean_gene, "samples": []}
+
+    # 1. Look for count matrix
+    count_file: Path | None = None
+    for cand in ["airway_raw_counts.csv", "raw_counts.csv", "counts.csv"]:
+        if (workspace_dir / cand).is_file():
+            count_file = workspace_dir / cand
+            break
+    if not count_file:
+        for f in workspace_dir.glob("*count*.csv"):
+            if f.is_file():
+                count_file = f
+                break
+
+    # 2. Look for metadata
+    meta_file: Path | None = None
+    for cand in ["airway_metadata.csv", "metadata.csv", "sample_metadata.csv", "samples.csv"]:
+        if (workspace_dir / cand).is_file():
+            meta_file = workspace_dir / cand
+            break
+    if not meta_file:
+        for f in workspace_dir.glob("*meta*.csv"):
+            if f.is_file():
+                meta_file = f
+                break
+
+    if not count_file:
+        return {"gene": clean_gene, "samples": []}
+
+    try:
+        import csv
+        import math
+
+        meta_dict: dict[str, dict[str, str]] = {}
+        if meta_file and meta_file.is_file():
+            with meta_file.open("r", encoding="utf-8", errors="replace") as mf:
+                reader = csv.DictReader(mf)
+                fieldnames = [c.strip() for c in (reader.fieldnames or [])]
+                id_col = next((c for c in fieldnames if c.lower() in {"id", "sample", "sample_id", "gsm"}), None)
+                cond_col = next((c for c in fieldnames if c.lower() in {"dex", "condition", "group", "treatment"}), None)
+                donor_col = next((c for c in fieldnames if c.lower() in {"celltype", "donor", "patient", "batch", "pair"}), None)
+                geo_col = next((c for c in fieldnames if c.lower() in {"geo_id", "gsm", "gsm_id"}), None)
+
+                for row in reader:
+                    s_id = row.get(id_col or "") or row.get("id") or ""
+                    if s_id:
+                        meta_dict[s_id] = {
+                            "condition": row.get(cond_col or "") or "unknown",
+                            "donor": row.get(donor_col or "") or s_id,
+                            "geoId": row.get(geo_col or "") or "",
+                        }
+
+        target_counts: dict[str, int] | None = None
+        target_upper = clean_gene.upper()
+        lib_sizes: dict[str, int] = {}
+        samples: list[str] = []
+
+        with count_file.open("r", encoding="utf-8", errors="replace") as cf:
+            reader = csv.reader(cf)
+            header = next(reader, None)
+            if not header or len(header) < 2:
+                return {"gene": clean_gene, "samples": []}
+            samples = [s.strip() for s in header[1:]]
+            lib_sizes = {s: 0 for s in samples}
+
+            for row in reader:
+                if not row or len(row) < len(header):
+                    continue
+                row_gene = row[0].strip().upper()
+                is_target = (row_gene == target_upper)
+                row_counts: dict[str, int] = {}
+                for s, val_str in zip(samples, row[1:]):
+                    try:
+                        val = int(float(val_str.strip()))
+                    except (ValueError, TypeError):
+                        val = 0
+                    lib_sizes[s] += val
+                    if is_target:
+                        row_counts[s] = val
+                if is_target:
+                    target_counts = row_counts
+
+        if not target_counts:
+            return {"gene": clean_gene, "samples": []}
+
+        sample_points = []
+        for s in samples:
+            meta = meta_dict.get(s, {})
+            cnt = target_counts.get(s, 0)
+            tot = lib_sizes.get(s, 1) or 1
+            cpm = (cnt / tot) * 1e6
+            log2cpm = round(math.log2(cpm + 1), 2)
+            sample_points.append({
+                "sampleId": s,
+                "donor": meta.get("donor") or s,
+                "condition": meta.get("condition") or "unknown",
+                "rawCount": cnt,
+                "log2Cpm": log2cpm,
+                "geoId": meta.get("geoId") or "",
+            })
+
+        return {"gene": clean_gene, "samples": sample_points}
+    except Exception as err:
+        return {"gene": clean_gene, "samples": [], "error": str(err)}
+
+
+def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, Any]:
+    """Return primer results produced inside this session, never global demo values."""
+    candidates = [
+        workspace_dir / "validation_primers.json",
+        workspace_dir / "results" / "validation_primers.json",
+    ]
+    source = next((path for path in candidates if path.is_file()), None)
+    if source is None:
+        return {"query": gene, "status": "NOT_RUN", "source": None, "total": 0, "targets": []}
+
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "query": gene,
+            "status": "INVALID",
+            "source": str(source.relative_to(workspace_dir)),
+            "total": 0,
+            "targets": [],
+            "error": f"Primer result could not be read: {exc}",
+        }
+
+    raw_targets = payload.get("targets", []) if isinstance(payload, dict) else payload
+    targets = [
+        target
+        for target in raw_targets
+        if isinstance(target, dict) and isinstance(target.get("gene"), str) and target["gene"].strip()
+    ] if isinstance(raw_targets, list) else []
+    clean_gene = gene.strip().upper()
+    if clean_gene:
+        targets = [target for target in targets if target["gene"].strip().upper() == clean_gene]
+    return {
+        "query": gene,
+        "status": "READY",
+        "source": str(source.relative_to(workspace_dir)),
+        "total": len(targets),
+        "targets": targets,
+    }
 
 def _format_sse(event: AgentEvent) -> str:
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"

@@ -1,3 +1,5 @@
+import threading
+
 from biomni.agent.runtime_client import BiomniRuntimeClient, parse_sse_events
 
 
@@ -150,3 +152,37 @@ def test_runtime_client_default_transport_uses_configured_stream_timeout(monkeyp
     list(client.stream_message("sess-1", "hello"))
 
     assert captured == [7]
+
+
+def test_runtime_client_cancel_stream_closes_active_transport():
+    class BlockingStream:
+        def __init__(self):
+            self.entered = threading.Event()
+            self.cancelled = threading.Event()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self.entered.set()
+            self.cancelled.wait(timeout=2)
+            raise StopIteration
+
+        def cancel(self):
+            self.cancelled.set()
+
+        def close(self):
+            self.cancelled.set()
+
+    stream = BlockingStream()
+    client = BiomniRuntimeClient("http://runtime:8001", transport=lambda *args, **kwargs: stream)
+    worker = threading.Thread(target=lambda: list(client.stream_message("sess-cancel", "wait")))
+    worker.start()
+    assert stream.entered.wait(timeout=1)
+
+    assert client.cancel_stream("sess-cancel") is True
+    worker.join(timeout=1)
+
+    assert not worker.is_alive()
+    assert stream.cancelled.is_set()
+    assert client.cancel_stream("sess-cancel") is False

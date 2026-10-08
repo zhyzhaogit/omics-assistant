@@ -44,13 +44,13 @@ class ResearchBrief:
     session_id: str = ""
     title: str = ""
     research_question: str = ""
-    modality: str = "bulk_rna_seq"
+    modality: str = "unspecified"
     background_summary: str = ""
     methodological_recommendations: list[str] = field(default_factory=list)
     biological_prior_hypotheses: list[str] = field(default_factory=list)
     key_citations: list[Citation] = field(default_factory=list)
     governed_memories: list[dict[str, Any]] = field(default_factory=list)
-    risk_assessment: str = "LOW"  # "LOW", "MODERATE", "HIGH"
+    risk_assessment: str = "UNASSESSED"  # "UNASSESSED", "LOW", "MODERATE", "HIGH"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_dict(self) -> dict[str, Any]:

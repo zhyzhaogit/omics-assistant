@@ -22,8 +22,10 @@ def test_research_contract_persistence(storage):
     contract = ResearchContract(
         session_id="sess-gov-test",
         primary_question="Differential expression between tumor and normal",
+        modality="bulk_rna_seq",
         comparison="tumor_vs_normal",
         covariates=["age", "sex"],
+        minimum_replicates_per_group=2,
     )
     storage.save_research_contract("sess-gov-test", contract.to_dict())
     retrieved = storage.get_research_contract("sess-gov-test")

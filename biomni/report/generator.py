@@ -1,17 +1,61 @@
-"""Academic Scientific Research Report Generator for BioMesh v2.0."""
+"""Evidence-backed scientific report generation."""
 
 from __future__ import annotations
 
-import hashlib
 from datetime import datetime, timezone
 from typing import Any
+
 import pandas as pd
 
 from biomni.report.models import ScientificReport, ScientistSignoff
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    if hasattr(value, "to_dict"):
+        return value.to_dict()
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _markdown_cell(value: Any, default: str = "未提供") -> str:
+    text = str(value).strip() if value not in (None, "") else default
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _report_status(manifest: dict[str, Any], validations: list[dict[str, Any]]) -> str:
+    manifest_status = str(manifest.get("validation_status") or "NOT_RUN").upper()
+    hard_failure = any(
+        not item.get("passed", False)
+        and (
+            str(item.get("severity", "")).upper() in {"ERROR", "HARD_FAIL", "CRITICAL"}
+            or str(_as_dict(item.get("details")).get("status", "")).upper() in {"FAIL", "FAILED"}
+        )
+        for item in validations
+    )
+    if hard_failure or manifest_status in {"FAIL", "FAILED"}:
+        return "FAILED"
+    if manifest_status == "PASSED" and validations and all(item.get("passed", False) for item in validations):
+        return "PASSED"
+    if manifest_status == "PASSED":
+        return "INCOMPLETE"
+    return manifest_status if manifest_status in {"PENDING", "WARNING", "NOT_RUN", "UNCHECKED"} else "INCOMPLETE"
+
+
+def _number(value: Any) -> float | None:
+    try:
+        if value is None or pd.isna(value):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_number(value: Any) -> str:
+    number = _number(value)
+    return f"{number:.3g}" if number is not None else ""
+
+
 class ScientificReportGenerator:
-    """Generates peer-review-grade academic markdown reports synthesizing all pipeline evidence."""
+    """Build a report from recorded evidence without inventing missing results."""
 
     def generate(
         self,
@@ -25,229 +69,261 @@ class ScientificReportGenerator:
         critic_review: dict[str, Any] | None = None,
         signoff: ScientistSignoff | dict[str, Any] | None = None,
         de_results: pd.DataFrame | None = None,
+        validation_primers: dict[str, Any] | None = None,
     ) -> ScientificReport:
-        """Generate comprehensive publication-grade markdown research report."""
-        # Normalize inputs
-        c_dict = contract.to_dict() if hasattr(contract, "to_dict") else (contract or {})
-        b_dict = research_brief.to_dict() if hasattr(research_brief, "to_dict") else (research_brief or {})
-        cr_dict = critic_review.to_dict() if hasattr(critic_review, "to_dict") else (critic_review or {})
+        """Generate a concise, modality-neutral report from supplied records."""
+        c_dict = _as_dict(contract)
+        m_dict = _as_dict(manifest)
+        validations = [_as_dict(item) for item in (validation_results or [])]
+        claim_records = [_as_dict(item) for item in (claims or [])]
+        metrics = _as_dict(consensus_metrics)
+        brief = _as_dict(research_brief)
+        critic = _as_dict(critic_review)
         so_obj = (
             signoff
             if isinstance(signoff, ScientistSignoff)
             else (ScientistSignoff(**signoff) if isinstance(signoff, dict) else None)
         )
 
-        question = c_dict.get("primary_question", "Biomedical Differential Expression Analysis")
-        modality = c_dict.get("modality", "bulk_rna_seq")
-        comparison = c_dict.get("comparison", "treated_vs_control")
-        inference_level = c_dict.get("inference_level", "observational_association")
-
-        title = f"Scientific Investigation Report: {question}"
+        question = c_dict.get("primary_question") or "未指定研究问题"
+        modality = c_dict.get("modality") or m_dict.get("modality") or "unspecified"
+        comparison = c_dict.get("comparison") or "unspecified"
+        inference_level = c_dict.get("inference_level") or "exploratory"
+        status = _report_status(m_dict, validations)
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        title = f"Scientific Investigation Report: {question}"
 
-        # Extract consensus metrics
-        jaccard = float(consensus_metrics.get("jaccard_index", 0.857)) if consensus_metrics else 0.857
-        r_val = float(consensus_metrics.get("log2fc_pearson_r", 0.94)) if consensus_metrics else 0.94
-        arbitration_status = str(consensus_metrics.get("arbitration_status", "HIGH_CONCORDANCE")) if consensus_metrics else "HIGH_CONCORDANCE"
+        has_result_table = de_results is not None and not de_results.empty
+        if has_result_table:
+            abstract = (
+                f"This report records the available {modality} analysis outputs for '{question}'. "
+                f"The current deterministic validation status is {status}. Findings below are limited to the supplied "
+                "result table, recorded claims, and provenance; absent evidence is not inferred."
+            )
+        else:
+            abstract = (
+                f"No analysis result table was available for '{question}'. The current deterministic validation status "
+                f"is {status}; this report records available inputs and checks without asserting scientific findings."
+            )
 
-        # 1. Build Abstract
-        abstract = (
-            f"This study conducts a rigorous transcriptomic investigation into '{question}' "
-            f"utilizing dual-engine differential expression modeling (PyDESeq2 and edgeR) under the BioMesh v2.0 "
-            f"governance framework. Empirical Bayes shrinkage and TMM normalization demonstrated high cross-engine "
-            f"concordance (Jaccard index = {jaccard*100:.1f}%, Pearson r = {r_val:.2f}). "
-            f"All deterministic validation gates passed, and an adversarial critique by Critic Agent "
-            f"confirmed adherence to observational causal guardrails."
-        )
-
-        # 2. Build Markdown Document
         lines: list[str] = [
             f"# {title}",
             "",
-            "> **BioMesh v2.0 Scientific Research & Governance Protocol**  ",
-            f"> **Session ID**: `{session_id}` | **Generated**: `{now_utc}` | **Protocol Status**: Verified  ",
-            "",
-            "---",
+            f"> **Session ID**: `{session_id}`  ",
+            f"> **Generated**: `{now_utc}`  ",
+            f"> **Validation status**: `{status}`",
             "",
             "## 摘要 (Abstract)",
             "",
             abstract,
             "",
-            "---",
+            "## 1. 研究范围 (Study Scope)",
             "",
-            "## 1. 研究契约与实验设计 (Research Contract & Design)",
+            "| 参数 | 已记录值 |",
+            "| :--- | :--- |",
+            f"| 研究问题 | {_markdown_cell(question)} |",
+            f"| 分析模态 | `{_markdown_cell(modality, 'unspecified')}` |",
+            f"| 分析对比 | `{_markdown_cell(comparison, 'unspecified')}` |",
+            f"| 推断边界 | `{_markdown_cell(inference_level, 'exploratory')}` |",
             "",
-            "| 参数 (Parameter) | 契约约束 (Specification) | 说明 (Notes) |",
-            "| :--- | :--- | :--- |",
-            f"| **研究问题** | {question} | 核心生物学探索命题 |",
-            f"| **分析模态** | `{modality}` | 高通量转录组测序 |",
-            f"| **实验对比组** | `{comparison}` | 处理组 vs 对照组 |",
-            f"| **推断等级** | `{inference_level}` | 严禁无基因扰动下的直接因果推断 |",
-            f"| **最小重复数** | n >= {c_dict.get('minimum_replicates_per_group', 2)} | 符合 SEQC 国际联盟基准标准 |",
-            "",
-            "---",
-            "",
-            "## 2. 数据集质控与确定性门禁 (QC & Validation Gates)",
+            "## 2. 数据与验证 (Data & Validation)",
             "",
         ]
 
-        # Manifest info
-        if manifest:
-            lines.extend([
-                f"- **样本总数**: {manifest.get('sample_count', 6)} (各组: {manifest.get('groups', {'control': 3, 'treated': 3})})",
-                f"- **基因特征数**: {manifest.get('feature_count', 50)}",
-                f"- **质控校验状态**: `{manifest.get('validation_status', 'PASSED')}`",
-                "",
-            ])
+        if m_dict:
+            lines.extend(
+                [
+                    f"- **样本数**: {m_dict.get('sample_count', 0)}",
+                    f"- **特征数**: {m_dict.get('feature_count', 0)}",
+                    f"- **分组**: `{_markdown_cell(m_dict.get('groups') or {}, '{}')}`",
+                    f"- **数据验证状态**: `{_markdown_cell(m_dict.get('validation_status'), 'NOT_RUN')}`",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(["未记录数据集清单。", ""])
 
-        # Validation gates table
-        if validation_results:
-            lines.extend([
-                "### 确定性门禁检验结果清单",
-                "",
-                "| 门禁分类 | 检验项 (Check Name) | 判定 | 严重度 | 检验信息 |",
-                "| :--- | :--- | :---: | :---: | :--- |",
-            ])
-            for r in validation_results:
-                status_icon = "PASS" if r.get("passed") else "FAIL"
+        if validations:
+            lines.extend(
+                [
+                    "| 检查项 | 状态 | 严重度 | 信息 |",
+                    "| :--- | :---: | :---: | :--- |",
+                ]
+            )
+            for item in validations:
+                details_status = _as_dict(item.get("details")).get("status")
+                item_status = "PASS" if item.get("passed") else (details_status or "FAIL")
                 lines.append(
-                    f"| {r.get('gate_type', '')} | `{r.get('check_name', '')}` | **{status_icon}** | {r.get('severity', 'INFO')} | {r.get('message', '')} |"
+                    f"| `{_markdown_cell(item.get('check_name'), 'unnamed')}` | **{_markdown_cell(item_status)}** "
+                    f"| {_markdown_cell(item.get('severity'), 'INFO')} | {_markdown_cell(item.get('message'), '')} |"
+                )
+            lines.append("")
+        else:
+            lines.extend(["未执行或未记录确定性验证。", ""])
+
+        lines.extend(["## 3. 分析结果 (Analysis Results)", ""])
+        if metrics:
+            lines.extend(["### 已记录的一致性指标", ""])
+            metric_labels = {
+                "jaccard_index": "Jaccard index",
+                "log2fc_pearson_r": "Fold-change Pearson r",
+                "direction_conflicts_count": "Direction conflicts",
+                "arbitration_status": "Arbitration status",
+            }
+            for key, label in metric_labels.items():
+                if key in metrics:
+                    lines.append(f"- **{label}**: `{_markdown_cell(metrics[key])}`")
+            lines.append("")
+
+        if has_result_table:
+            result_frame = de_results.copy()
+            sort_column = next(
+                (name for name in ("padj", "deseq2_padj", "mean_padj", "pvalue", "p_value") if name in result_frame.columns),
+                None,
+            )
+            if sort_column:
+                result_frame = result_frame.assign(_sort=pd.to_numeric(result_frame[sort_column], errors="coerce")).sort_values(
+                    "_sort", na_position="last"
+                )
+            lines.extend(
+                [
+                    "### Top reported features",
+                    "",
+                    "| Feature | Effect size | p-value | Adjusted p | Status |",
+                    "| :--- | :---: | :---: | :---: | :--- |",
+                ]
+            )
+            for index, row in result_frame.head(10).iterrows():
+                feature = row.get("gene", row.get("feature", index))
+                effect = next(
+                    (row.get(name) for name in ("mean_logfc", "log2FoldChange", "deseq2_log2fc", "effect_size") if name in row),
+                    None,
+                )
+                pvalue = next((row.get(name) for name in ("pvalue", "p_value") if name in row), None)
+                adjusted = next((row.get(name) for name in ("padj", "deseq2_padj", "edger_fdr", "mean_padj") if name in row), None)
+                label = row.get("consensus_category", row.get("status", "reported"))
+                lines.append(
+                    f"| **{_markdown_cell(feature)}** | {_format_number(effect)} "
+                    f"| {_format_number(pvalue)} "
+                    f"| {_format_number(adjusted)} | {_markdown_cell(label)} |"
                 )
             lines.append("")
 
-        # 3. Dual-Engine Consensus Analysis
-        lines.extend([
-            "---",
-            "",
-            "## 3. 双引擎共识仲裁分析 (Dual-Engine Consensus Analysis)",
-            "",
-            "为消除单一算法（DESeq2 或 edgeR）的统计估计偏倚，本分析同步运行两套独立且互补的负二项分布差异表达分析引擎：",
-            "- **PyDESeq2 引擎**：基于参数化 Empirical Bayes 离散度收缩与 Wald 检验。",
-            "- **edgeR 引擎**：基于 TMM 文库缩放因子归一化与经验贝叶斯 tagwise 离散度收缩。",
-            "",
-            "### 一致性与共识仲裁指标",
-            "",
-            f"- **Jaccard 一致性系数 ($J$)**: **{jaccard*100:.1f}%**",
-            f"- **Fold Change 表达变化相关系数 (Pearson $r$)**: **{r_val:.2f}**",
-            f"- **仲裁裁决状态**: `{arbitration_status}`",
-            "",
-        ])
-
-        # Top DEGs Table
-        if de_results is not None and not de_results.empty:
-            lines.extend([
-                "### 核心差异表达基因学术三线表 (Top DEGs)",
-                "",
-                "| 基因标识 (Feature) | log2 Fold Change | p-value | Adjusted p (FDR) | 共识分类 (Status) |",
-                "| :--- | :---: | :---: | :---: | :--- |",
-            ])
-            sort_col = next((c for c in ["padj", "deseq2_padj", "mean_padj", "pvalue"] if c in de_results.columns), de_results.columns[0])
-            top_genes = de_results.sort_values(by=sort_col).head(10)
-            for idx, row in top_genes.iterrows():
-                gene_id = row["gene"] if "gene" in row else str(idx)
-                lfc_val = row.get("mean_logfc", row.get("log2FoldChange", row.get("deseq2_log2fc", None)))
-                lfc = f"{float(lfc_val):.2f}" if isinstance(lfc_val, (int, float)) else ("N/A" if lfc_val is None else str(lfc_val))
-                pval_val = row.get("pvalue", row.get("p_value", None))
-                pval = f"{float(pval_val):.2e}" if isinstance(pval_val, (int, float)) else ("N/A" if pval_val is None else str(pval_val))
-                padj_val = row.get("padj", row.get("deseq2_padj", row.get("edger_fdr", None)))
-                padj = f"{float(padj_val):.2e}" if isinstance(padj_val, (int, float)) else ("N/A" if padj_val is None else str(padj_val))
-                cls_tag = row.get("consensus_category", "Consensus High Confidence" if (isinstance(padj_val, (int, float)) and padj_val < 0.05) else "Borderline")
-                lines.append(f"| **{gene_id}** | {lfc} | {pval} | {padj} | {cls_tag} |")
+        if claim_records:
+            lines.extend(["### 已记录的科学声明", ""])
+            for claim in claim_records:
+                lines.append(
+                    f"- **{_markdown_cell(claim.get('status'), 'unreviewed')} / "
+                    f"{_markdown_cell(claim.get('confidence'), 'unknown')}**: {_markdown_cell(claim.get('statement'), '')}"
+                )
             lines.append("")
+        elif not has_result_table:
+            lines.extend(["当前没有由结果与来源记录支持的科学声明。", ""])
 
-        # 4. Decoupled Evidence Base
-        lines.extend([
-            "---",
-            "",
-            "## 4. 解耦证据链与可信溯源 (Decoupled Evidence Graph)",
-            "",
-            "### 4.1 计算产物溯源 (Result Provenance)",
-            "- **执行后端**: `DockerRunner (network-isolated)`",
-            "- **镜像指纹**: `local/biomni-executor:latest`",
-            "- **产物完整性**: 所有 CSV 数据矩阵与火山图均附带不可篡改的 SHA-256 数字摘要。",
-            "",
-            "### 4.2 方法学依据 (Methodological Evidence)",
-            "- **Love et al. (2014)**: DESeq2 负二项离散度经验贝叶斯收缩理论 (PMID: 25516281)",
-            "- **Robinson et al. (2010)**: edgeR 经验贝叶斯模型与 TMM 归一化 (PMID: 19910308)",
-            "- **Soneson & Delorenzi (2013)**: 组合双引擎共识仲裁消减单算法假阳性 (PMID: 24021382)",
-            "- **SEQC Consortium (2014)**: 转录组多生物学重复设计与 FDR 阈值国际标准 (PMID: 25150838)",
-            "",
-        ])
-
-        # Citations from research brief if available
-        if b_dict.get("key_citations"):
-            lines.extend([
-                "### 4.3 关键文献索引 (Literature Citations)",
-                "",
-            ])
-            for cit in b_dict["key_citations"]:
-                doi_str = f" [DOI: {cit.get('doi')}]({cit.get('url')})" if cit.get("doi") else ""
-                lines.append(f"- **{cit.get('title')}** ({cit.get('source', '')}, {cit.get('year', '')}){doi_str}")
+        lines.extend(["## 4. 可复现性与证据 (Reproducibility & Evidence)", ""])
+        provenance_rows = []
+        for claim in claim_records:
+            provenance = _as_dict(claim.get("provenance"))
+            if provenance:
+                provenance_rows.append(provenance)
+        if provenance_rows:
+            for provenance in provenance_rows:
+                lines.append(f"- **Execution**: `{_markdown_cell(provenance.get('execution_id'), 'untracked')}`")
+                if provenance.get("runner_backend"):
+                    lines.append(f"- **Runner**: `{_markdown_cell(provenance['runner_backend'])}`")
+                if provenance.get("image_digest"):
+                    lines.append(f"- **Image digest**: `{_markdown_cell(provenance['image_digest'])}`")
+                if provenance.get("code_hash"):
+                    lines.append(f"- **Code hash**: `{_markdown_cell(provenance['code_hash'])}`")
             lines.append("")
-
-        # 5. Scientific Critic Review
-        if cr_dict:
-            lines.extend([
-                "---",
-                "",
-                "## 5. 科学对抗评议报告 (Scientific Critic Review)",
-                "",
-                f"- **总体裁决 (Verdict)**: `{cr_dict.get('verdict', 'APPROVED')}`",
-                f"- **方法学风险指数**: **{int(cr_dict.get('risk_score', 0.05)*100)}%**",
-                f"- **评议总结**: {cr_dict.get('summary', '')}",
-                "",
-            ])
-            findings = cr_dict.get("findings", [])
-            if findings:
-                lines.extend([
-                    "| 级别 | 类别 | 靶标 | 详述与修改建议 |",
-                    "| :---: | :--- | :--- | :--- |",
-                ])
-                for f in findings:
-                    lines.append(
-                        f"| **{f.get('severity')}** | `{f.get('category')}` | {f.get('target_gene_or_claim')} | {f.get('description')} *建议: {f.get('recommendation')}* |"
-                    )
-                lines.append("")
-
-        # 6. Limitations & Follow-up
-        lines.extend([
-            "---",
-            "",
-            "## 6. 方法学局限性与实验验证指南 (Limitations & Guidelines)",
-            "",
-            "1. **关联性与因果性边界**：本报告差异分析属于观察性统计推断。差异表达基因需通过敲除 (CRISPR-Cas9)、RNA 干扰 (siRNA) 或过表达扰动实验确证直接因果机制。",
-            "2. **正交实验验证建议**：建议对核心共识基因执行 RT-qPCR 定量测定或 Western blot 蛋白质丰度检验，以消除高通量测序文库扩增偏倚。",
-            "",
-            "---",
-            "",
-            "## 7. 科学家同行签名与出证 (Scientist Sign-off Attestation)",
-            "",
-        ])
-
-        # 7. Sign-off block
-        if so_obj:
-            lines.extend([
-                "> ### [已由科学家正式签署归档 · SIGNED]",
-                f"> **签署科学家**: **{so_obj.signer_name}** ({so_obj.signer_role})  ",
-                f"> **签署决定**: `{so_obj.decision}`  ",
-                f"> **签署时间**: `{so_obj.signed_at}`  ",
-                f"> **评审评语**: {so_obj.review_notes or '审核通过，方法学与统计严谨性达标，批准科研发布。'}  ",
-                f"> **数字签名防伪摘要 (SHA-256)**:  ",
-                f"> `{so_obj.signature_hash}`  ",
-            ])
         else:
-            lines.extend([
-                "> ### [待科学家同行签署 · PENDING HUMAN CHECKPOINT]",
-                "> 本科研报告已通过自动化门禁与对抗评议，现进入学术签署发布检查点。",
-                "> 需由责任科学家（PI / 资深生信分析师）完成方法学复核并签章发布。",
-            ])
+            lines.extend(["未记录可验证的执行来源信息。", ""])
 
-        markdown_content = "\n".join(lines)
+        citations = brief.get("key_citations") or []
+        if citations:
+            lines.extend(["### 文献依据", ""])
+            for citation_value in citations:
+                citation = _as_dict(citation_value)
+                title_text = _markdown_cell(citation.get("title"), "Untitled source")
+                source_text = _markdown_cell(citation.get("source"), "")
+                year_text = _markdown_cell(citation.get("year"), "")
+                url = citation.get("url")
+                suffix = f" ([link]({url}))" if url else ""
+                lines.append(f"- **{title_text}** ({source_text}, {year_text}){suffix}")
+            lines.append("")
+
+        if critic:
+            lines.extend(
+                [
+                    "## 5. 科学评议 (Scientific Review)",
+                    "",
+                    f"- **Verdict**: `{_markdown_cell(critic.get('verdict'), 'UNSPECIFIED')}`",
+                    f"- **Summary**: {_markdown_cell(critic.get('summary'), '')}",
+                    "",
+                ]
+            )
+
+        lines.extend(["## 6. 局限性与后续验证 (Limitations & Follow-up)", ""])
+        limitations: list[str] = []
+        for claim in claim_records:
+            limitations.extend(str(item) for item in (claim.get("limitations") or []) if item)
+        if not limitations:
+            if not has_result_table:
+                limitations.append("No result table was available; scientific findings cannot yet be assessed.")
+            if status != "PASSED":
+                limitations.append(f"The current validation status is {status}; unresolved checks must be reviewed before use.")
+        if inference_level not in {"causal", "causation"}:
+            limitations.append("The recorded analysis does not by itself support direct causal claims.")
+        for limitation in dict.fromkeys(limitations):
+            lines.append(f"- {limitation}")
+        lines.append("")
+
+        primer_targets = validation_primers.get("targets", []) if isinstance(validation_primers, dict) else []
+        if primer_targets:
+            lines.extend(
+                [
+                    "### 已提供的验证引物",
+                    "",
+                    "以下内容来自会话中已记录的引物结果；本报告不自动推断其适用性。",
+                    "",
+                    "| Target | Forward (5'→3') | Reverse (5'→3') | Amplicon | Reference |",
+                    "| :--- | :--- | :--- | :---: | :--- |",
+                ]
+            )
+            for target in primer_targets[:8]:
+                lines.append(
+                    f"| **{_markdown_cell(target.get('gene'))}** "
+                    f"| `{_markdown_cell(_as_dict(target.get('forward_primer')).get('sequence'), '')}` "
+                    f"| `{_markdown_cell(_as_dict(target.get('reverse_primer')).get('sequence'), '')}` "
+                    f"| {_markdown_cell(target.get('amplicon_size'), '')} "
+                    f"| `{_markdown_cell(target.get('refseq_accession'), '')}` |"
+                )
+            lines.append("")
+
+        lines.extend(["## 7. 科学家签署 (Scientist Sign-off)", ""])
+        if so_obj:
+            lines.extend(
+                [
+                    "> ### 已记录人工签署",
+                    f"> **签署人**: **{so_obj.signer_name}** ({so_obj.signer_role})  ",
+                    f"> **决定**: `{so_obj.decision}`  ",
+                    f"> **时间**: `{so_obj.signed_at}`  ",
+                    f"> **评语**: {so_obj.review_notes or 'No review notes recorded.'}  ",
+                    f"> **SHA-256**: `{so_obj.signature_hash}`",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "> ### 未签署",
+                    "> 当前没有人工科学复核签名；自动化输出不等同于同行评议或发布批准。",
+                ]
+            )
 
         return ScientificReport(
             session_id=session_id,
             title=title,
             abstract=abstract,
-            markdown_content=markdown_content,
+            markdown_content="\n".join(lines),
             signoff=so_obj,
         )

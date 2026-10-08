@@ -199,7 +199,7 @@ class LiteratureEvidenceService:
         self.api_url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 
     def match_methodological_evidence(
-        self, modality: str = "bulk_rna_seq", text_context: str = ""
+        self, modality: str = "unspecified", text_context: str = ""
     ) -> list[MethodologicalEvidence]:
         """Match statistical and algorithmic foundations for a session."""
         matched: list[MethodologicalEvidence] = []
@@ -223,7 +223,7 @@ class LiteratureEvidenceService:
 
             matched.append(CURATED_METHODOLOGICAL_EVIDENCES["bh_fdr"])
             matched.append(CURATED_METHODOLOGICAL_EVIDENCES["seqc_guideline"])
-        else:
+        elif any(term in ctx for term in ("fdr", "false discovery", "multiple testing", "adjusted p", "padj")):
             matched.append(CURATED_METHODOLOGICAL_EVIDENCES["bh_fdr"])
 
         # Deduplicate while preserving order
@@ -243,15 +243,11 @@ class LiteratureEvidenceService:
         genes = set(g.upper() for g in (candidate_genes or []))
         ctx = text_context.upper()
 
-        # Check for matching genes or inflammation context
-        for key, bio_ev in CURATED_BIOLOGICAL_EVIDENCES.items():
+        # Curated evidence is returned only for an explicit feature or pathway match.
+        for bio_ev in CURATED_BIOLOGICAL_EVIDENCES.values():
             feat = bio_ev.gene_or_feature.upper()
-            if feat in genes or feat in ctx or "INFLAMMATION" in ctx or "TREATMENT" in ctx or "TREATED" in ctx:
+            if feat in genes or feat in ctx:
                 matched.append(bio_ev)
-
-        if not matched:
-            # Provide standard baseline biological pathway grounding if no specific match
-            matched.append(CURATED_BIOLOGICAL_EVIDENCES["kegg_cytokine"])
 
         seen = set()
         deduped = []

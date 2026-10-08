@@ -1,6 +1,16 @@
+import json
+
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
-from services.fusion_api.app.main import create_app
+from services.fusion_api.app.main import _title_from_message, create_app
+
+
+def test_fusion_api_openapi_schema_builds_with_template_request_model():
+    schema = create_app().openapi()
+
+    template_operation = schema["paths"]["/chat/templates"]["post"]
+    request_schema = template_operation["requestBody"]["content"]["application/json"]["schema"]
+    assert request_schema["$ref"].endswith("/CreateTemplateRequest")
 
 
 def test_fusion_api_health_does_not_call_runtime():
@@ -255,3 +265,90 @@ def test_fusion_api_sets_session_title_from_first_user_message():
     assert session["title"] == "Analyze tumor counts and report top markers"
     sessions = client.get("/chat/sessions").json()["sessions"]
     assert sessions[0]["title"] == "Analyze tumor counts and report top markers"
+
+
+def test_fusion_api_title_ignores_negated_rna_tools_for_metabolomics():
+    assert _title_from_message(
+        "比较 treated 与 control 的代谢组丰度，只做描述性分析；"
+        "不要使用 RNA-seq、DESeq2 或 edgeR。"
+    ) == "代谢组丰度比较分析"
+
+
+def test_fusion_api_query_gene_expression(tmp_path):
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": "sess-gene", "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-gene"})
+
+    # Write test counts and metadata in the workspace
+    workspace = tmp_path / "sess-gene"
+    counts_file = workspace / "airway_raw_counts.csv"
+    counts_file.write_text(
+        "gene,SRR1,SRR2\n"
+        "COL1A1,1000,500\n"
+        "ACTB,5000,5000\n"
+    )
+    meta_file = workspace / "airway_metadata.csv"
+    meta_file.write_text(
+        "id,condition,donor\n"
+        "SRR1,control,D1\n"
+        "SRR2,treated,D1\n"
+    )
+
+    res = client.get("/chat/sessions/sess-gene/bio/gene-expression?gene=COL1A1").json()
+    assert res["gene"] == "COL1A1"
+    assert len(res["samples"]) == 2
+    assert res["samples"][0]["sampleId"] == "SRR1"
+    assert res["samples"][0]["rawCount"] == 1000
+    assert res["samples"][0]["condition"] == "control"
+    assert res["samples"][0]["donor"] == "D1"
+    assert res["samples"][1]["sampleId"] == "SRR2"
+    assert res["samples"][1]["rawCount"] == 500
+
+
+def test_validation_primers_endpoint(tmp_path):
+    class FakeRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-primer", "workspace_path": "workspace/primer"})
+    workspace = tmp_path / "workspace/primer"
+
+    missing = client.get("/chat/sessions/sess-primer/bio/validation-primers").json()
+    assert missing == {"query": "", "status": "NOT_RUN", "source": None, "total": 0, "targets": []}
+
+    (workspace / "validation_primers.json").write_text(
+        json.dumps(
+            {
+                "targets": [
+                    {
+                        "gene": "GENE1",
+                        "refseq_accession": "NM_TEST.1",
+                        "forward_primer": {"sequence": "ACGTACGTACGTACGTAC", "length": 18},
+                        "reverse_primer": {"sequence": "TGCATGCATGCATGCATG", "length": 18},
+                        "amplicon_size": 120,
+                        "exon_junction_spanning": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res_all = client.get("/chat/sessions/sess-primer/bio/validation-primers").json()
+    assert res_all["status"] == "READY"
+    assert res_all["source"] == "validation_primers.json"
+    assert [target["gene"] for target in res_all["targets"]] == ["GENE1"]
+
+    res_gene = client.get("/chat/sessions/sess-primer/bio/validation-primers?gene=GENE1").json()
+    assert res_gene["total"] == 1
+    t = res_gene["targets"][0]
+    assert t["gene"] == "GENE1"
+    assert t["refseq_accession"].startswith("NM_")
+    assert t["forward_primer"]["length"] >= 18
+    assert t["reverse_primer"]["length"] >= 18
+    assert t["amplicon_size"] > 50
+    assert t["exon_junction_spanning"] is True

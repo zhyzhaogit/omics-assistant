@@ -17954,5 +17954,2019 @@
       "title": "",
       "detail": ""
     }
-  ]
+  ],
+  "heatmap": {
+    "samples": [
+      {
+        "id": "SRR1039508",
+        "dex": "control",
+        "donor": "N61311",
+        "geo_id": "GSM1275862"
+      },
+      {
+        "id": "SRR1039509",
+        "dex": "treated",
+        "donor": "N61311",
+        "geo_id": "GSM1275863"
+      },
+      {
+        "id": "SRR1039512",
+        "dex": "control",
+        "donor": "N052611",
+        "geo_id": "GSM1275866"
+      },
+      {
+        "id": "SRR1039513",
+        "dex": "treated",
+        "donor": "N052611",
+        "geo_id": "GSM1275867"
+      },
+      {
+        "id": "SRR1039516",
+        "dex": "control",
+        "donor": "N080611",
+        "geo_id": "GSM1275870"
+      },
+      {
+        "id": "SRR1039517",
+        "dex": "treated",
+        "donor": "N080611",
+        "geo_id": "GSM1275871"
+      },
+      {
+        "id": "SRR1039520",
+        "dex": "control",
+        "donor": "N061011",
+        "geo_id": "GSM1275874"
+      },
+      {
+        "id": "SRR1039521",
+        "dex": "treated",
+        "donor": "N061011",
+        "geo_id": "GSM1275875"
+      }
+    ],
+    "genes": [
+      {
+        "gene": "CRISPLD2",
+        "log2fc": 2.624,
+        "fdr": 6.198299085399931e-20,
+        "is_landmark": true,
+        "title": "富含半胱氨酸分泌蛋白LCCL结构域2",
+        "samples": {
+          "SRR1039508": {
+            "raw": 789,
+            "log2cpm": 5.26,
+            "zscore": -0.96
+          },
+          "SRR1039509": {
+            "raw": 5636,
+            "log2cpm": 8.19,
+            "zscore": 1.17
+          },
+          "SRR1039512": {
+            "raw": 1296,
+            "log2cpm": 5.66,
+            "zscore": -0.66
+          },
+          "SRR1039513": {
+            "raw": 4088,
+            "log2cpm": 8.03,
+            "zscore": 1.06
+          },
+          "SRR1039516": {
+            "raw": 864,
+            "log2cpm": 5.15,
+            "zscore": -1.04
+          },
+          "SRR1039517": {
+            "raw": 3819,
+            "log2cpm": 6.92,
+            "zscore": 0.25
+          },
+          "SRR1039520": {
+            "raw": 773,
+            "log2cpm": 5.33,
+            "zscore": -0.91
+          },
+          "SRR1039521": {
+            "raw": 5916,
+            "log2cpm": 8.08,
+            "zscore": 1.09
+          }
+        }
+      },
+      {
+        "gene": "VCAM1",
+        "log2fc": -3.533,
+        "fdr": 5.410579779925147e-23,
+        "is_landmark": true,
+        "title": "血管细胞黏附分子1",
+        "samples": {
+          "SRR1039508": {
+            "raw": 917,
+            "log2cpm": 5.47,
+            "zscore": 0.93
+          },
+          "SRR1039509": {
+            "raw": 68,
+            "log2cpm": 2.17,
+            "zscore": -0.87
+          },
+          "SRR1039512": {
+            "raw": 1185,
+            "log2cpm": 5.54,
+            "zscore": 0.96
+          },
+          "SRR1039513": {
+            "raw": 60,
+            "log2cpm": 2.27,
+            "zscore": -0.81
+          },
+          "SRR1039516": {
+            "raw": 1309,
+            "log2cpm": 5.73,
+            "zscore": 1.07
+          },
+          "SRR1039517": {
+            "raw": 168,
+            "log2cpm": 2.65,
+            "zscore": -0.61
+          },
+          "SRR1039520": {
+            "raw": 620,
+            "log2cpm": 5.02,
+            "zscore": 0.68
+          },
+          "SRR1039521": {
+            "raw": 31,
+            "log2cpm": 1.27,
+            "zscore": -1.35
+          }
+        }
+      },
+      {
+        "gene": "DUSP1",
+        "log2fc": 2.963,
+        "fdr": 2.4534760081411786e-44,
+        "is_landmark": true,
+        "title": "双特异性磷酸酶1 (MKP-1)",
+        "samples": {
+          "SRR1039508": {
+            "raw": 675,
+            "log2cpm": 5.04,
+            "zscore": -1.03
+          },
+          "SRR1039509": {
+            "raw": 5125,
+            "log2cpm": 8.05,
+            "zscore": 0.92
+          },
+          "SRR1039512": {
+            "raw": 1203,
+            "log2cpm": 5.56,
+            "zscore": -0.69
+          },
+          "SRR1039513": {
+            "raw": 4683,
+            "log2cpm": 8.23,
+            "zscore": 1.04
+          },
+          "SRR1039516": {
+            "raw": 798,
+            "log2cpm": 5.03,
+            "zscore": -1.03
+          },
+          "SRR1039517": {
+            "raw": 6266,
+            "log2cpm": 7.63,
+            "zscore": 0.65
+          },
+          "SRR1039520": {
+            "raw": 698,
+            "log2cpm": 5.19,
+            "zscore": -0.93
+          },
+          "SRR1039521": {
+            "raw": 6875,
+            "log2cpm": 8.3,
+            "zscore": 1.08
+          }
+        }
+      },
+      {
+        "gene": "KLF15",
+        "log2fc": 4.528,
+        "fdr": 1.1609654108830633e-22,
+        "is_landmark": true,
+        "title": "Krüppel样因子15",
+        "samples": {
+          "SRR1039508": {
+            "raw": 77,
+            "log2cpm": 2.21,
+            "zscore": -0.62
+          },
+          "SRR1039509": {
+            "raw": 1340,
+            "log2cpm": 6.13,
+            "zscore": 1.21
+          },
+          "SRR1039512": {
+            "raw": 56,
+            "log2cpm": 1.65,
+            "zscore": -0.88
+          },
+          "SRR1039513": {
+            "raw": 729,
+            "log2cpm": 5.57,
+            "zscore": 0.95
+          },
+          "SRR1039516": {
+            "raw": 36,
+            "log2cpm": 1.28,
+            "zscore": -1.05
+          },
+          "SRR1039517": {
+            "raw": 493,
+            "log2cpm": 4.04,
+            "zscore": 0.23
+          },
+          "SRR1039520": {
+            "raw": 33,
+            "log2cpm": 1.42,
+            "zscore": -0.99
+          },
+          "SRR1039521": {
+            "raw": 1402,
+            "log2cpm": 6.02,
+            "zscore": 1.16
+          }
+        }
+      },
+      {
+        "gene": "FKBP5",
+        "log2fc": 3.944,
+        "fdr": 1.2264960257335098e-37,
+        "is_landmark": true,
+        "title": "FK506结合蛋白5",
+        "samples": {
+          "SRR1039508": {
+            "raw": 273,
+            "log2cpm": 3.8,
+            "zscore": -0.97
+          },
+          "SRR1039509": {
+            "raw": 4798,
+            "log2cpm": 7.96,
+            "zscore": 1.01
+          },
+          "SRR1039512": {
+            "raw": 386,
+            "log2cpm": 3.98,
+            "zscore": -0.88
+          },
+          "SRR1039513": {
+            "raw": 4042,
+            "log2cpm": 8.02,
+            "zscore": 1.04
+          },
+          "SRR1039516": {
+            "raw": 599,
+            "log2cpm": 4.64,
+            "zscore": -0.57
+          },
+          "SRR1039517": {
+            "raw": 5515,
+            "log2cpm": 7.45,
+            "zscore": 0.77
+          },
+          "SRR1039520": {
+            "raw": 161,
+            "log2cpm": 3.2,
+            "zscore": -1.25
+          },
+          "SRR1039521": {
+            "raw": 4229,
+            "log2cpm": 7.6,
+            "zscore": 0.84
+          }
+        }
+      },
+      {
+        "gene": "PER1",
+        "log2fc": 2.862,
+        "fdr": 2.195351496286957e-56,
+        "is_landmark": true,
+        "title": "昼夜节律周期蛋白1",
+        "samples": {
+          "SRR1039508": {
+            "raw": 169,
+            "log2cpm": 3.17,
+            "zscore": -0.96
+          },
+          "SRR1039509": {
+            "raw": 1392,
+            "log2cpm": 6.19,
+            "zscore": 1.15
+          },
+          "SRR1039512": {
+            "raw": 181,
+            "log2cpm": 2.99,
+            "zscore": -1.08
+          },
+          "SRR1039513": {
+            "raw": 866,
+            "log2cpm": 5.81,
+            "zscore": 0.89
+          },
+          "SRR1039516": {
+            "raw": 260,
+            "log2cpm": 3.51,
+            "zscore": -0.72
+          },
+          "SRR1039517": {
+            "raw": 1468,
+            "log2cpm": 5.56,
+            "zscore": 0.71
+          },
+          "SRR1039520": {
+            "raw": 162,
+            "log2cpm": 3.21,
+            "zscore": -0.93
+          },
+          "SRR1039521": {
+            "raw": 1272,
+            "log2cpm": 5.89,
+            "zscore": 0.94
+          }
+        }
+      },
+      {
+        "gene": "CXCL12",
+        "log2fc": -1.883,
+        "fdr": 2.241833402942393e-09,
+        "is_landmark": true,
+        "title": "C-X-C基序趋化因子12",
+        "samples": {
+          "SRR1039508": {
+            "raw": 53992,
+            "log2cpm": 11.32,
+            "zscore": 1.2
+          },
+          "SRR1039509": {
+            "raw": 10871,
+            "log2cpm": 9.13,
+            "zscore": -0.73
+          },
+          "SRR1039512": {
+            "raw": 26305,
+            "log2cpm": 9.98,
+            "zscore": 0.02
+          },
+          "SRR1039513": {
+            "raw": 5402,
+            "log2cpm": 8.43,
+            "zscore": -1.35
+          },
+          "SRR1039516": {
+            "raw": 58813,
+            "log2cpm": 11.19,
+            "zscore": 1.09
+          },
+          "SRR1039517": {
+            "raw": 18695,
+            "log2cpm": 9.2,
+            "zscore": -0.67
+          },
+          "SRR1039520": {
+            "raw": 45649,
+            "log2cpm": 11.18,
+            "zscore": 1.08
+          },
+          "SRR1039521": {
+            "raw": 13235,
+            "log2cpm": 9.24,
+            "zscore": -0.63
+          }
+        }
+      },
+      {
+        "gene": "SPRY2",
+        "log2fc": 0.694,
+        "fdr": 0.0086025981550104,
+        "is_landmark": true,
+        "title": "Sprouty相关EVH1结构域蛋白2",
+        "samples": {
+          "SRR1039508": {
+            "raw": 203,
+            "log2cpm": 3.41,
+            "zscore": -0.51
+          },
+          "SRR1039509": {
+            "raw": 258,
+            "log2cpm": 3.84,
+            "zscore": 0.66
+          },
+          "SRR1039512": {
+            "raw": 208,
+            "log2cpm": 3.17,
+            "zscore": -1.16
+          },
+          "SRR1039513": {
+            "raw": 210,
+            "log2cpm": 3.85,
+            "zscore": 0.68
+          },
+          "SRR1039516": {
+            "raw": 199,
+            "log2cpm": 3.16,
+            "zscore": -1.19
+          },
+          "SRR1039517": {
+            "raw": 342,
+            "log2cpm": 3.55,
+            "zscore": -0.11
+          },
+          "SRR1039520": {
+            "raw": 212,
+            "log2cpm": 3.56,
+            "zscore": -0.11
+          },
+          "SRR1039521": {
+            "raw": 392,
+            "log2cpm": 4.24,
+            "zscore": 1.75
+          }
+        }
+      },
+      {
+        "gene": "ALOX15B",
+        "log2fc": 8.2,
+        "fdr": 5.462659731756972e-09,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.93
+          },
+          "SRR1039509": {
+            "raw": 85,
+            "log2cpm": 2.43,
+            "zscore": 0.71
+          },
+          "SRR1039512": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.93
+          },
+          "SRR1039513": {
+            "raw": 90,
+            "log2cpm": 2.75,
+            "zscore": 0.92
+          },
+          "SRR1039516": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.93
+          },
+          "SRR1039517": {
+            "raw": 130,
+            "log2cpm": 2.35,
+            "zscore": 0.65
+          },
+          "SRR1039520": {
+            "raw": 1,
+            "log2cpm": 0.07,
+            "zscore": -0.88
+          },
+          "SRR1039521": {
+            "raw": 213,
+            "log2cpm": 3.42,
+            "zscore": 1.37
+          }
+        }
+      },
+      {
+        "gene": "ZBTB16",
+        "log2fc": 5.892,
+        "fdr": 1.8175423530822183e-39,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 12,
+            "log2cpm": 0.65,
+            "zscore": -0.94
+          },
+          "SRR1039509": {
+            "raw": 822,
+            "log2cpm": 5.44,
+            "zscore": 1.02
+          },
+          "SRR1039512": {
+            "raw": 15,
+            "log2cpm": 0.66,
+            "zscore": -0.94
+          },
+          "SRR1039513": {
+            "raw": 505,
+            "log2cpm": 5.05,
+            "zscore": 0.86
+          },
+          "SRR1039516": {
+            "raw": 7,
+            "log2cpm": 0.35,
+            "zscore": -1.06
+          },
+          "SRR1039517": {
+            "raw": 641,
+            "log2cpm": 4.4,
+            "zscore": 0.59
+          },
+          "SRR1039520": {
+            "raw": 25,
+            "log2cpm": 1.18,
+            "zscore": -0.72
+          },
+          "SRR1039521": {
+            "raw": 1267,
+            "log2cpm": 5.88,
+            "zscore": 1.2
+          }
+        }
+      },
+      {
+        "gene": "ANGPTL7",
+        "log2fc": 5.85,
+        "fdr": 0.0003805530603093,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 4,
+            "log2cpm": 0.25,
+            "zscore": -0.72
+          },
+          "SRR1039509": {
+            "raw": 48,
+            "log2cpm": 1.8,
+            "zscore": -0.03
+          },
+          "SRR1039512": {
+            "raw": 18,
+            "log2cpm": 0.76,
+            "zscore": -0.49
+          },
+          "SRR1039513": {
+            "raw": 537,
+            "log2cpm": 5.14,
+            "zscore": 1.45
+          },
+          "SRR1039516": {
+            "raw": 1,
+            "log2cpm": 0.06,
+            "zscore": -0.8
+          },
+          "SRR1039517": {
+            "raw": 13,
+            "log2cpm": 0.49,
+            "zscore": -0.61
+          },
+          "SRR1039520": {
+            "raw": 13,
+            "log2cpm": 0.73,
+            "zscore": -0.5
+          },
+          "SRR1039521": {
+            "raw": 1111,
+            "log2cpm": 5.69,
+            "zscore": 1.7
+          }
+        }
+      },
+      {
+        "gene": "STEAP4",
+        "log2fc": 4.933,
+        "fdr": 4.202002948605774e-09,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 37,
+            "log2cpm": 1.46,
+            "zscore": -0.78
+          },
+          "SRR1039509": {
+            "raw": 442,
+            "log2cpm": 4.57,
+            "zscore": 0.62
+          },
+          "SRR1039512": {
+            "raw": 44,
+            "log2cpm": 1.43,
+            "zscore": -0.8
+          },
+          "SRR1039513": {
+            "raw": 1573,
+            "log2cpm": 6.66,
+            "zscore": 1.57
+          },
+          "SRR1039516": {
+            "raw": 12,
+            "log2cpm": 0.56,
+            "zscore": -1.19
+          },
+          "SRR1039517": {
+            "raw": 400,
+            "log2cpm": 3.76,
+            "zscore": 0.26
+          },
+          "SRR1039520": {
+            "raw": 44,
+            "log2cpm": 1.69,
+            "zscore": -0.68
+          },
+          "SRR1039521": {
+            "raw": 892,
+            "log2cpm": 5.38,
+            "zscore": 0.99
+          }
+        }
+      },
+      {
+        "gene": "CASQ2",
+        "log2fc": -4.492,
+        "fdr": 0.0065310248163154,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 75,
+            "log2cpm": 2.19,
+            "zscore": 2.32
+          },
+          "SRR1039509": {
+            "raw": 1,
+            "log2cpm": 0.07,
+            "zscore": -0.51
+          },
+          "SRR1039512": {
+            "raw": 19,
+            "log2cpm": 0.79,
+            "zscore": 0.45
+          },
+          "SRR1039513": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.61
+          },
+          "SRR1039516": {
+            "raw": 6,
+            "log2cpm": 0.31,
+            "zscore": -0.19
+          },
+          "SRR1039517": {
+            "raw": 3,
+            "log2cpm": 0.13,
+            "zscore": -0.43
+          },
+          "SRR1039520": {
+            "raw": 2,
+            "log2cpm": 0.14,
+            "zscore": -0.42
+          },
+          "SRR1039521": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.61
+          }
+        }
+      },
+      {
+        "gene": "SPARCL1",
+        "log2fc": 4.365,
+        "fdr": 4.438539833712409e-71,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 57,
+            "log2cpm": 1.89,
+            "zscore": -1.13
+          },
+          "SRR1039509": {
+            "raw": 1907,
+            "log2cpm": 6.63,
+            "zscore": 1.07
+          },
+          "SRR1039512": {
+            "raw": 133,
+            "log2cpm": 2.61,
+            "zscore": -0.79
+          },
+          "SRR1039513": {
+            "raw": 1134,
+            "log2cpm": 6.2,
+            "zscore": 0.87
+          },
+          "SRR1039516": {
+            "raw": 115,
+            "log2cpm": 2.48,
+            "zscore": -0.85
+          },
+          "SRR1039517": {
+            "raw": 1897,
+            "log2cpm": 5.92,
+            "zscore": 0.74
+          },
+          "SRR1039520": {
+            "raw": 78,
+            "log2cpm": 2.31,
+            "zscore": -0.93
+          },
+          "SRR1039521": {
+            "raw": 2012,
+            "log2cpm": 6.54,
+            "zscore": 1.03
+          }
+        }
+      },
+      {
+        "gene": "COL1A1",
+        "log2fc": -1.278,
+        "fdr": 2.593446713709628e-18,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 147396,
+            "log2cpm": 12.77,
+            "zscore": 0.96
+          },
+          "SRR1039509": {
+            "raw": 55842,
+            "log2cpm": 11.49,
+            "zscore": -0.73
+          },
+          "SRR1039512": {
+            "raw": 156065,
+            "log2cpm": 12.55,
+            "zscore": 0.67
+          },
+          "SRR1039513": {
+            "raw": 36138,
+            "log2cpm": 11.17,
+            "zscore": -1.15
+          },
+          "SRR1039516": {
+            "raw": 189593,
+            "log2cpm": 12.88,
+            "zscore": 1.12
+          },
+          "SRR1039517": {
+            "raw": 100862,
+            "log2cpm": 11.63,
+            "zscore": -0.54
+          },
+          "SRR1039520": {
+            "raw": 130895,
+            "log2cpm": 12.7,
+            "zscore": 0.87
+          },
+          "SRR1039521": {
+            "raw": 48947,
+            "log2cpm": 11.13,
+            "zscore": -1.21
+          }
+        }
+      },
+      {
+        "gene": "COL1A2",
+        "log2fc": 0.0,
+        "fdr": 1e-05,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 239088,
+            "log2cpm": 13.47,
+            "zscore": 0.91
+          },
+          "SRR1039509": {
+            "raw": 140999,
+            "log2cpm": 12.83,
+            "zscore": -1.11
+          },
+          "SRR1039512": {
+            "raw": 266746,
+            "log2cpm": 13.32,
+            "zscore": 0.45
+          },
+          "SRR1039513": {
+            "raw": 130699,
+            "log2cpm": 13.03,
+            "zscore": -0.49
+          },
+          "SRR1039516": {
+            "raw": 279832,
+            "log2cpm": 13.44,
+            "zscore": 0.84
+          },
+          "SRR1039517": {
+            "raw": 224281,
+            "log2cpm": 12.78,
+            "zscore": -1.26
+          },
+          "SRR1039520": {
+            "raw": 243506,
+            "log2cpm": 13.59,
+            "zscore": 1.32
+          },
+          "SRR1039521": {
+            "raw": 175330,
+            "log2cpm": 12.97,
+            "zscore": -0.67
+          }
+        }
+      },
+      {
+        "gene": "FN1",
+        "log2fc": 0.0,
+        "fdr": 1e-05,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 251407,
+            "log2cpm": 13.54,
+            "zscore": -0.75
+          },
+          "SRR1039509": {
+            "raw": 217546,
+            "log2cpm": 13.45,
+            "zscore": -0.98
+          },
+          "SRR1039512": {
+            "raw": 510107,
+            "log2cpm": 14.26,
+            "zscore": 1.18
+          },
+          "SRR1039513": {
+            "raw": 304818,
+            "log2cpm": 14.25,
+            "zscore": 1.16
+          },
+          "SRR1039516": {
+            "raw": 261520,
+            "log2cpm": 13.35,
+            "zscore": -1.27
+          },
+          "SRR1039517": {
+            "raw": 394464,
+            "log2cpm": 13.6,
+            "zscore": -0.59
+          },
+          "SRR1039520": {
+            "raw": 343896,
+            "log2cpm": 14.09,
+            "zscore": 0.74
+          },
+          "SRR1039521": {
+            "raw": 359436,
+            "log2cpm": 14.0,
+            "zscore": 0.5
+          }
+        }
+      },
+      {
+        "gene": "TSC22D3",
+        "log2fc": 3.342,
+        "fdr": 1.6654599605926458e-17,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 384,
+            "log2cpm": 4.26,
+            "zscore": -0.88
+          },
+          "SRR1039509": {
+            "raw": 4517,
+            "log2cpm": 7.87,
+            "zscore": 1.19
+          },
+          "SRR1039512": {
+            "raw": 520,
+            "log2cpm": 4.39,
+            "zscore": -0.8
+          },
+          "SRR1039513": {
+            "raw": 3105,
+            "log2cpm": 7.64,
+            "zscore": 1.06
+          },
+          "SRR1039516": {
+            "raw": 354,
+            "log2cpm": 3.92,
+            "zscore": -1.08
+          },
+          "SRR1039517": {
+            "raw": 1867,
+            "log2cpm": 5.9,
+            "zscore": 0.06
+          },
+          "SRR1039520": {
+            "raw": 438,
+            "log2cpm": 4.54,
+            "zscore": -0.72
+          },
+          "SRR1039521": {
+            "raw": 4974,
+            "log2cpm": 7.83,
+            "zscore": 1.17
+          }
+        }
+      },
+      {
+        "gene": "GPX3",
+        "log2fc": 3.767,
+        "fdr": 1.2522433661411248e-19,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 919,
+            "log2cpm": 5.47,
+            "zscore": -1.26
+          },
+          "SRR1039509": {
+            "raw": 15924,
+            "log2cpm": 9.68,
+            "zscore": 0.8
+          },
+          "SRR1039512": {
+            "raw": 3164,
+            "log2cpm": 6.94,
+            "zscore": -0.55
+          },
+          "SRR1039513": {
+            "raw": 24876,
+            "log2cpm": 10.63,
+            "zscore": 1.26
+          },
+          "SRR1039516": {
+            "raw": 1592,
+            "log2cpm": 6.01,
+            "zscore": -1.0
+          },
+          "SRR1039517": {
+            "raw": 16350,
+            "log2cpm": 9.01,
+            "zscore": 0.47
+          },
+          "SRR1039520": {
+            "raw": 1749,
+            "log2cpm": 6.49,
+            "zscore": -0.76
+          },
+          "SRR1039521": {
+            "raw": 25619,
+            "log2cpm": 10.19,
+            "zscore": 1.05
+          }
+        }
+      },
+      {
+        "gene": "MAOA",
+        "log2fc": 3.34,
+        "fdr": 6.701443750938629e-52,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 494,
+            "log2cpm": 4.61,
+            "zscore": -0.77
+          },
+          "SRR1039509": {
+            "raw": 4082,
+            "log2cpm": 7.73,
+            "zscore": 1.0
+          },
+          "SRR1039512": {
+            "raw": 532,
+            "log2cpm": 4.42,
+            "zscore": -0.88
+          },
+          "SRR1039513": {
+            "raw": 3022,
+            "log2cpm": 7.6,
+            "zscore": 0.93
+          },
+          "SRR1039516": {
+            "raw": 606,
+            "log2cpm": 4.65,
+            "zscore": -0.75
+          },
+          "SRR1039517": {
+            "raw": 6465,
+            "log2cpm": 7.67,
+            "zscore": 0.97
+          },
+          "SRR1039520": {
+            "raw": 237,
+            "log2cpm": 3.7,
+            "zscore": -1.29
+          },
+          "SRR1039521": {
+            "raw": 3499,
+            "log2cpm": 7.33,
+            "zscore": 0.78
+          }
+        }
+      },
+      {
+        "gene": "ENSG00000277196",
+        "log2fc": 6.726,
+        "fdr": 1.0626441491897217e-07,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 2,
+            "log2cpm": 0.13,
+            "zscore": -0.74
+          },
+          "SRR1039509": {
+            "raw": 113,
+            "log2cpm": 2.77,
+            "zscore": 1.58
+          },
+          "SRR1039512": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.86
+          },
+          "SRR1039513": {
+            "raw": 48,
+            "log2cpm": 2.02,
+            "zscore": 0.92
+          },
+          "SRR1039516": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.86
+          },
+          "SRR1039517": {
+            "raw": 25,
+            "log2cpm": 0.84,
+            "zscore": -0.12
+          },
+          "SRR1039520": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.86
+          },
+          "SRR1039521": {
+            "raw": 69,
+            "log2cpm": 2.05,
+            "zscore": 0.95
+          }
+        }
+      },
+      {
+        "gene": "LGI3",
+        "log2fc": 4.228,
+        "fdr": 5.568999078847998e-05,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.89
+          },
+          "SRR1039509": {
+            "raw": 10,
+            "log2cpm": 0.6,
+            "zscore": -0.12
+          },
+          "SRR1039512": {
+            "raw": 5,
+            "log2cpm": 0.25,
+            "zscore": -0.57
+          },
+          "SRR1039513": {
+            "raw": 43,
+            "log2cpm": 1.9,
+            "zscore": 1.56
+          },
+          "SRR1039516": {
+            "raw": 2,
+            "log2cpm": 0.11,
+            "zscore": -0.75
+          },
+          "SRR1039517": {
+            "raw": 22,
+            "log2cpm": 0.76,
+            "zscore": 0.08
+          },
+          "SRR1039520": {
+            "raw": 1,
+            "log2cpm": 0.07,
+            "zscore": -0.8
+          },
+          "SRR1039521": {
+            "raw": 57,
+            "log2cpm": 1.85,
+            "zscore": 1.49
+          }
+        }
+      },
+      {
+        "gene": "ENSG00000274944",
+        "log2fc": 4.2,
+        "fdr": 9.075358094441291e-05,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 5,
+            "log2cpm": 0.31,
+            "zscore": -0.55
+          },
+          "SRR1039509": {
+            "raw": 8,
+            "log2cpm": 0.5,
+            "zscore": -0.35
+          },
+          "SRR1039512": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.88
+          },
+          "SRR1039513": {
+            "raw": 13,
+            "log2cpm": 0.87,
+            "zscore": 0.05
+          },
+          "SRR1039516": {
+            "raw": 4,
+            "log2cpm": 0.21,
+            "zscore": -0.65
+          },
+          "SRR1039517": {
+            "raw": 124,
+            "log2cpm": 2.29,
+            "zscore": 1.55
+          },
+          "SRR1039520": {
+            "raw": 2,
+            "log2cpm": 0.14,
+            "zscore": -0.73
+          },
+          "SRR1039521": {
+            "raw": 86,
+            "log2cpm": 2.3,
+            "zscore": 1.56
+          }
+        }
+      },
+      {
+        "gene": "TLDC2",
+        "log2fc": 4.089,
+        "fdr": 2.684795645792389e-13,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 8,
+            "log2cpm": 0.46,
+            "zscore": -0.78
+          },
+          "SRR1039509": {
+            "raw": 70,
+            "log2cpm": 2.21,
+            "zscore": 0.74
+          },
+          "SRR1039512": {
+            "raw": 5,
+            "log2cpm": 0.25,
+            "zscore": -0.96
+          },
+          "SRR1039513": {
+            "raw": 96,
+            "log2cpm": 2.83,
+            "zscore": 1.28
+          },
+          "SRR1039516": {
+            "raw": 10,
+            "log2cpm": 0.48,
+            "zscore": -0.76
+          },
+          "SRR1039517": {
+            "raw": 73,
+            "log2cpm": 1.72,
+            "zscore": 0.31
+          },
+          "SRR1039520": {
+            "raw": 2,
+            "log2cpm": 0.14,
+            "zscore": -1.06
+          },
+          "SRR1039521": {
+            "raw": 127,
+            "log2cpm": 2.77,
+            "zscore": 1.22
+          }
+        }
+      },
+      {
+        "gene": "FAM107A",
+        "log2fc": 4.04,
+        "fdr": 6.250497558136354e-08,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 22,
+            "log2cpm": 1.03,
+            "zscore": -0.69
+          },
+          "SRR1039509": {
+            "raw": 290,
+            "log2cpm": 4.0,
+            "zscore": 1.07
+          },
+          "SRR1039512": {
+            "raw": 41,
+            "log2cpm": 1.36,
+            "zscore": -0.49
+          },
+          "SRR1039513": {
+            "raw": 470,
+            "log2cpm": 4.95,
+            "zscore": 1.64
+          },
+          "SRR1039516": {
+            "raw": 10,
+            "log2cpm": 0.48,
+            "zscore": -1.02
+          },
+          "SRR1039517": {
+            "raw": 73,
+            "log2cpm": 1.72,
+            "zscore": -0.28
+          },
+          "SRR1039520": {
+            "raw": 11,
+            "log2cpm": 0.64,
+            "zscore": -0.92
+          },
+          "SRR1039521": {
+            "raw": 201,
+            "log2cpm": 3.35,
+            "zscore": 0.69
+          }
+        }
+      },
+      {
+        "gene": "LRRTM2",
+        "log2fc": -4.006,
+        "fdr": 3.337398834574013e-11,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 220,
+            "log2cpm": 3.51,
+            "zscore": 1.45
+          },
+          "SRR1039509": {
+            "raw": 6,
+            "log2cpm": 0.39,
+            "zscore": -0.9
+          },
+          "SRR1039512": {
+            "raw": 150,
+            "log2cpm": 2.76,
+            "zscore": 0.88
+          },
+          "SRR1039513": {
+            "raw": 2,
+            "log2cpm": 0.17,
+            "zscore": -1.06
+          },
+          "SRR1039516": {
+            "raw": 74,
+            "log2cpm": 1.98,
+            "zscore": 0.3
+          },
+          "SRR1039517": {
+            "raw": 23,
+            "log2cpm": 0.78,
+            "zscore": -0.6
+          },
+          "SRR1039520": {
+            "raw": 117,
+            "log2cpm": 2.8,
+            "zscore": 0.91
+          },
+          "SRR1039521": {
+            "raw": 5,
+            "log2cpm": 0.3,
+            "zscore": -0.97
+          }
+        }
+      },
+      {
+        "gene": "RASL11B",
+        "log2fc": 3.946,
+        "fdr": 0.0018951321506548,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -1.28
+          },
+          "SRR1039509": {
+            "raw": 93,
+            "log2cpm": 2.54,
+            "zscore": 0.34
+          },
+          "SRR1039512": {
+            "raw": 43,
+            "log2cpm": 1.41,
+            "zscore": -0.38
+          },
+          "SRR1039513": {
+            "raw": 236,
+            "log2cpm": 4.0,
+            "zscore": 1.28
+          },
+          "SRR1039516": {
+            "raw": 18,
+            "log2cpm": 0.78,
+            "zscore": -0.78
+          },
+          "SRR1039517": {
+            "raw": 343,
+            "log2cpm": 3.56,
+            "zscore": 0.99
+          },
+          "SRR1039520": {
+            "raw": 6,
+            "log2cpm": 0.38,
+            "zscore": -1.04
+          },
+          "SRR1039521": {
+            "raw": 206,
+            "log2cpm": 3.38,
+            "zscore": 0.88
+          }
+        }
+      },
+      {
+        "gene": "ENSG00000223687",
+        "log2fc": -3.901,
+        "fdr": 0.0001278906804824,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 26,
+            "log2cpm": 1.16,
+            "zscore": 1.18
+          },
+          "SRR1039509": {
+            "raw": 2,
+            "log2cpm": 0.14,
+            "zscore": -0.71
+          },
+          "SRR1039512": {
+            "raw": 9,
+            "log2cpm": 0.43,
+            "zscore": -0.17
+          },
+          "SRR1039513": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.97
+          },
+          "SRR1039516": {
+            "raw": 27,
+            "log2cpm": 1.05,
+            "zscore": 0.99
+          },
+          "SRR1039517": {
+            "raw": 2,
+            "log2cpm": 0.09,
+            "zscore": -0.81
+          },
+          "SRR1039520": {
+            "raw": 27,
+            "log2cpm": 1.25,
+            "zscore": 1.34
+          },
+          "SRR1039521": {
+            "raw": 1,
+            "log2cpm": 0.06,
+            "zscore": -0.85
+          }
+        }
+      },
+      {
+        "gene": "PRODH",
+        "log2fc": 3.899,
+        "fdr": 2.4108049549612173e-08,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 8,
+            "log2cpm": 0.46,
+            "zscore": -0.74
+          },
+          "SRR1039509": {
+            "raw": 136,
+            "log2cpm": 3.0,
+            "zscore": 1.39
+          },
+          "SRR1039512": {
+            "raw": 13,
+            "log2cpm": 0.58,
+            "zscore": -0.64
+          },
+          "SRR1039513": {
+            "raw": 96,
+            "log2cpm": 2.83,
+            "zscore": 1.25
+          },
+          "SRR1039516": {
+            "raw": 4,
+            "log2cpm": 0.21,
+            "zscore": -0.95
+          },
+          "SRR1039517": {
+            "raw": 33,
+            "log2cpm": 1.03,
+            "zscore": -0.27
+          },
+          "SRR1039520": {
+            "raw": 4,
+            "log2cpm": 0.27,
+            "zscore": -0.91
+          },
+          "SRR1039521": {
+            "raw": 91,
+            "log2cpm": 2.37,
+            "zscore": 0.86
+          }
+        }
+      },
+      {
+        "gene": "ENSG00000278817",
+        "log2fc": 3.896,
+        "fdr": 0.0002970322959083,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 4,
+            "log2cpm": 0.25,
+            "zscore": -0.54
+          },
+          "SRR1039509": {
+            "raw": 48,
+            "log2cpm": 1.8,
+            "zscore": 1.81
+          },
+          "SRR1039512": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.92
+          },
+          "SRR1039513": {
+            "raw": 23,
+            "log2cpm": 1.3,
+            "zscore": 1.06
+          },
+          "SRR1039516": {
+            "raw": 1,
+            "log2cpm": 0.06,
+            "zscore": -0.83
+          },
+          "SRR1039517": {
+            "raw": 10,
+            "log2cpm": 0.39,
+            "zscore": -0.32
+          },
+          "SRR1039520": {
+            "raw": 2,
+            "log2cpm": 0.14,
+            "zscore": -0.71
+          },
+          "SRR1039521": {
+            "raw": 19,
+            "log2cpm": 0.9,
+            "zscore": 0.45
+          }
+        }
+      },
+      {
+        "gene": "SAMHD1",
+        "log2fc": 3.848,
+        "fdr": 6.636681480658876e-38,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 1785,
+            "log2cpm": 6.42,
+            "zscore": -0.92
+          },
+          "SRR1039509": {
+            "raw": 19253,
+            "log2cpm": 9.96,
+            "zscore": 0.85
+          },
+          "SRR1039512": {
+            "raw": 2285,
+            "log2cpm": 6.47,
+            "zscore": -0.89
+          },
+          "SRR1039513": {
+            "raw": 22245,
+            "log2cpm": 10.47,
+            "zscore": 1.11
+          },
+          "SRR1039516": {
+            "raw": 1803,
+            "log2cpm": 6.19,
+            "zscore": -1.03
+          },
+          "SRR1039517": {
+            "raw": 19191,
+            "log2cpm": 9.24,
+            "zscore": 0.49
+          },
+          "SRR1039520": {
+            "raw": 1932,
+            "log2cpm": 6.63,
+            "zscore": -0.81
+          },
+          "SRR1039521": {
+            "raw": 35584,
+            "log2cpm": 10.67,
+            "zscore": 1.2
+          }
+        }
+      },
+      {
+        "gene": "TSPAN8",
+        "log2fc": 3.796,
+        "fdr": 0.0002816106645982,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 5,
+            "log2cpm": 0.31,
+            "zscore": -0.61
+          },
+          "SRR1039509": {
+            "raw": 42,
+            "log2cpm": 1.66,
+            "zscore": 0.95
+          },
+          "SRR1039512": {
+            "raw": 3,
+            "log2cpm": 0.16,
+            "zscore": -0.78
+          },
+          "SRR1039513": {
+            "raw": 31,
+            "log2cpm": 1.57,
+            "zscore": 0.85
+          },
+          "SRR1039516": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.96
+          },
+          "SRR1039517": {
+            "raw": 9,
+            "log2cpm": 0.36,
+            "zscore": -0.55
+          },
+          "SRR1039520": {
+            "raw": 5,
+            "log2cpm": 0.33,
+            "zscore": -0.59
+          },
+          "SRR1039521": {
+            "raw": 86,
+            "log2cpm": 2.3,
+            "zscore": 1.68
+          }
+        }
+      },
+      {
+        "gene": "CYP24A1",
+        "log2fc": -3.723,
+        "fdr": 0.0077261284715123,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 65,
+            "log2cpm": 2.03,
+            "zscore": 2.1
+          },
+          "SRR1039509": {
+            "raw": 5,
+            "log2cpm": 0.33,
+            "zscore": -0.32
+          },
+          "SRR1039512": {
+            "raw": 8,
+            "log2cpm": 0.39,
+            "zscore": -0.24
+          },
+          "SRR1039513": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.79
+          },
+          "SRR1039516": {
+            "raw": 9,
+            "log2cpm": 0.44,
+            "zscore": -0.16
+          },
+          "SRR1039517": {
+            "raw": 2,
+            "log2cpm": 0.09,
+            "zscore": -0.66
+          },
+          "SRR1039520": {
+            "raw": 24,
+            "log2cpm": 1.15,
+            "zscore": 0.85
+          },
+          "SRR1039521": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.79
+          }
+        }
+      },
+      {
+        "gene": "DLL4",
+        "log2fc": 3.712,
+        "fdr": 0.0348911790389227,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 2,
+            "log2cpm": 0.13,
+            "zscore": -0.77
+          },
+          "SRR1039509": {
+            "raw": 5,
+            "log2cpm": 0.33,
+            "zscore": -0.63
+          },
+          "SRR1039512": {
+            "raw": 33,
+            "log2cpm": 1.18,
+            "zscore": -0.03
+          },
+          "SRR1039513": {
+            "raw": 68,
+            "log2cpm": 2.42,
+            "zscore": 0.84
+          },
+          "SRR1039516": {
+            "raw": 6,
+            "log2cpm": 0.31,
+            "zscore": -0.64
+          },
+          "SRR1039517": {
+            "raw": 561,
+            "log2cpm": 4.22,
+            "zscore": 2.1
+          },
+          "SRR1039520": {
+            "raw": 4,
+            "log2cpm": 0.27,
+            "zscore": -0.67
+          },
+          "SRR1039521": {
+            "raw": 20,
+            "log2cpm": 0.94,
+            "zscore": -0.2
+          }
+        }
+      },
+      {
+        "gene": "ADRA1B",
+        "log2fc": 3.665,
+        "fdr": 1.7826823499039756e-11,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 15,
+            "log2cpm": 0.77,
+            "zscore": -1.1
+          },
+          "SRR1039509": {
+            "raw": 295,
+            "log2cpm": 4.02,
+            "zscore": 0.84
+          },
+          "SRR1039512": {
+            "raw": 81,
+            "log2cpm": 2.04,
+            "zscore": -0.34
+          },
+          "SRR1039513": {
+            "raw": 318,
+            "log2cpm": 4.41,
+            "zscore": 1.08
+          },
+          "SRR1039516": {
+            "raw": 12,
+            "log2cpm": 0.56,
+            "zscore": -1.23
+          },
+          "SRR1039517": {
+            "raw": 455,
+            "log2cpm": 3.94,
+            "zscore": 0.79
+          },
+          "SRR1039520": {
+            "raw": 21,
+            "log2cpm": 1.05,
+            "zscore": -0.94
+          },
+          "SRR1039521": {
+            "raw": 351,
+            "log2cpm": 4.09,
+            "zscore": 0.89
+          }
+        }
+      },
+      {
+        "gene": "INHBB",
+        "log2fc": 3.663,
+        "fdr": 1.0834896061087758e-09,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 29,
+            "log2cpm": 1.25,
+            "zscore": -1.21
+          },
+          "SRR1039509": {
+            "raw": 296,
+            "log2cpm": 4.02,
+            "zscore": 0.38
+          },
+          "SRR1039512": {
+            "raw": 63,
+            "log2cpm": 1.77,
+            "zscore": -0.9
+          },
+          "SRR1039513": {
+            "raw": 316,
+            "log2cpm": 4.4,
+            "zscore": 0.6
+          },
+          "SRR1039516": {
+            "raw": 122,
+            "log2cpm": 2.55,
+            "zscore": -0.46
+          },
+          "SRR1039517": {
+            "raw": 2554,
+            "log2cpm": 6.34,
+            "zscore": 1.71
+          },
+          "SRR1039520": {
+            "raw": 57,
+            "log2cpm": 1.96,
+            "zscore": -0.8
+          },
+          "SRR1039521": {
+            "raw": 494,
+            "log2cpm": 4.56,
+            "zscore": 0.69
+          }
+        }
+      },
+      {
+        "gene": "CCL8",
+        "log2fc": -3.601,
+        "fdr": 0.0131844731985729,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 21,
+            "log2cpm": 1.0,
+            "zscore": 0.57
+          },
+          "SRR1039509": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.88
+          },
+          "SRR1039512": {
+            "raw": 47,
+            "log2cpm": 1.49,
+            "zscore": 1.29
+          },
+          "SRR1039513": {
+            "raw": 1,
+            "log2cpm": 0.09,
+            "zscore": -0.75
+          },
+          "SRR1039516": {
+            "raw": 55,
+            "log2cpm": 1.67,
+            "zscore": 1.56
+          },
+          "SRR1039517": {
+            "raw": 9,
+            "log2cpm": 0.36,
+            "zscore": -0.35
+          },
+          "SRR1039520": {
+            "raw": 3,
+            "log2cpm": 0.2,
+            "zscore": -0.58
+          },
+          "SRR1039521": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -0.88
+          }
+        }
+      },
+      {
+        "gene": "ENSG00000280641",
+        "log2fc": 3.516,
+        "fdr": 0.000648718818927,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -1.09
+          },
+          "SRR1039509": {
+            "raw": 12,
+            "log2cpm": 0.7,
+            "zscore": 0.7
+          },
+          "SRR1039512": {
+            "raw": 0,
+            "log2cpm": 0.0,
+            "zscore": -1.09
+          },
+          "SRR1039513": {
+            "raw": 16,
+            "log2cpm": 1.01,
+            "zscore": 1.52
+          },
+          "SRR1039516": {
+            "raw": 2,
+            "log2cpm": 0.11,
+            "zscore": -0.8
+          },
+          "SRR1039517": {
+            "raw": 21,
+            "log2cpm": 0.73,
+            "zscore": 0.79
+          },
+          "SRR1039520": {
+            "raw": 3,
+            "log2cpm": 0.2,
+            "zscore": -0.56
+          },
+          "SRR1039521": {
+            "raw": 12,
+            "log2cpm": 0.63,
+            "zscore": 0.53
+          }
+        }
+      },
+      {
+        "gene": "MARCHF10",
+        "log2fc": 3.396,
+        "fdr": 2.8249736666661748e-15,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 16,
+            "log2cpm": 0.81,
+            "zscore": -0.73
+          },
+          "SRR1039509": {
+            "raw": 88,
+            "log2cpm": 2.47,
+            "zscore": 0.74
+          },
+          "SRR1039512": {
+            "raw": 13,
+            "log2cpm": 0.58,
+            "zscore": -0.93
+          },
+          "SRR1039513": {
+            "raw": 121,
+            "log2cpm": 3.12,
+            "zscore": 1.32
+          },
+          "SRR1039516": {
+            "raw": 12,
+            "log2cpm": 0.56,
+            "zscore": -0.95
+          },
+          "SRR1039517": {
+            "raw": 211,
+            "log2cpm": 2.93,
+            "zscore": 1.15
+          },
+          "SRR1039520": {
+            "raw": 9,
+            "log2cpm": 0.54,
+            "zscore": -0.97
+          },
+          "SRR1039521": {
+            "raw": 69,
+            "log2cpm": 2.05,
+            "zscore": 0.37
+          }
+        }
+      },
+      {
+        "gene": "ADCY8",
+        "log2fc": -3.38,
+        "fdr": 0.0001688626655045,
+        "is_landmark": false,
+        "title": "",
+        "samples": {
+          "SRR1039508": {
+            "raw": 46,
+            "log2cpm": 1.67,
+            "zscore": 0.98
+          },
+          "SRR1039509": {
+            "raw": 5,
+            "log2cpm": 0.33,
+            "zscore": -0.62
+          },
+          "SRR1039512": {
+            "raw": 10,
+            "log2cpm": 0.47,
+            "zscore": -0.45
+          },
+          "SRR1039513": {
+            "raw": 1,
+            "log2cpm": 0.09,
+            "zscore": -0.9
+          },
+          "SRR1039516": {
+            "raw": 39,
+            "log2cpm": 1.35,
+            "zscore": 0.6
+          },
+          "SRR1039517": {
+            "raw": 5,
+            "log2cpm": 0.21,
+            "zscore": -0.76
+          },
+          "SRR1039520": {
+            "raw": 82,
+            "log2cpm": 2.37,
+            "zscore": 1.81
+          },
+          "SRR1039521": {
+            "raw": 5,
+            "log2cpm": 0.3,
+            "zscore": -0.66
+          }
+        }
+      }
+    ]
+  }
 }

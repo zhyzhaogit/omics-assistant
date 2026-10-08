@@ -52,6 +52,35 @@ class SuccessfulTodoRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
+class IncrementalTodoRuntimeClient:
+    def __init__(self):
+        self.turn = 0
+
+    def create_session(self, *, workspace_path=None, session_id=None):
+        return {"session_id": session_id or "sess-todo-incremental", "workspace_path": workspace_path}
+
+    def stream_message(self, session_id, message, *, files=None):
+        self.turn += 1
+        yield AgentEvent(
+            type="todo_write",
+            session_id=session_id,
+            metadata={
+                "mode": "create",
+                "steps": [
+                    {"title": f"第 {self.turn} 轮分析", "status": "in_progress"},
+                    {"title": f"第 {self.turn} 轮报告", "status": "pending"},
+                ],
+            },
+        )
+        yield AgentEvent(
+            type="todo_write",
+            session_id=session_id,
+            metadata={"mode": "update_step", "step_num": 1, "status": "completed"},
+        )
+        yield AgentEvent(type="final_answer", session_id=session_id, content=f"turn {self.turn} done")
+        yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+
 def _client(db_path=None):
     kwargs = {"runtime_client_factory": lambda: PlanRuntimeClient()}
     if db_path is not None:
@@ -180,3 +209,26 @@ def test_fusion_api_successful_done_terminalizes_running_todo_steps(tmp_path):
     restarted = _client_with_runtime(SuccessfulTodoRuntimeClient(), db_path)
     persisted_plan = restarted.get("/chat/sessions/sess-todo-success/plan").json()
     assert [step["status"] for step in persisted_plan["steps"]] == ["completed", "completed", "completed"]
+
+
+def test_fusion_api_todo_writes_append_new_run_steps_without_overwriting_history(tmp_path):
+    runtime = IncrementalTodoRuntimeClient()
+    client = _client_with_runtime(runtime, tmp_path / "fusion.sqlite3")
+    client.post("/chat/sessions", json={"session_id": "sess-todo-incremental"})
+
+    assert client.post(
+        "/chat/sessions/sess-todo-incremental/messages", json={"message": "first request"}
+    ).status_code == 200
+    assert client.post(
+        "/chat/sessions/sess-todo-incremental/messages", json={"message": "follow-up request"}
+    ).status_code == 200
+
+    steps = client.get("/chat/sessions/sess-todo-incremental/plan").json()["steps"]
+    assert [step["title"] for step in steps] == [
+        "第 1 轮分析",
+        "第 1 轮报告",
+        "第 2 轮分析",
+        "第 2 轮报告",
+    ]
+    assert len({step["id"] for step in steps}) == 4
+    assert [step["status"] for step in steps] == ["completed", "pending", "completed", "pending"]

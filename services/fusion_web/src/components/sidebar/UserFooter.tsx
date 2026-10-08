@@ -7,8 +7,7 @@ import { UserAccountModal } from "./UserAccountModal";
 
 export function UserFooter() {
   const { user, authMode, logout } = useAuth();
-  const { t, displayStatusText } = useI18n();
-  const statusText = useBiomniStore((state) => state.statusText);
+  const { t } = useI18n();
   const hydrateFromApi = useBiomniStore((state) => state.hydrateFromApi);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -57,10 +56,6 @@ export function UserFooter() {
   const displayName = user?.display_name || user?.username || "Researcher";
   const userInitial = displayName.charAt(0).toUpperCase();
 
-  // Status color
-  const isReady = statusText === "Ready" || statusText === "就绪";
-  const isStreaming = statusText === "Streaming" || statusText === "流式生成中";
-
   return (
     <>
       <div ref={menuRef} className="relative border-t border-slate-200 bg-slate-50/70 p-2">
@@ -76,16 +71,6 @@ export function UserFooter() {
               <p className="text-xs font-semibold text-slate-900 leading-none">
                 {displayName}
               </p>
-              <div className="mt-1 flex items-center gap-1.5">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isStreaming ? "bg-blue-500 animate-ping" : isReady ? "bg-emerald-500 animate-pulse" : "bg-slate-400"
-                  }`}
-                />
-                <span className="font-mono text-[11px] text-slate-500">
-                  {displayStatusText(statusText)}
-                </span>
-              </div>
             </div>
 
             <div className="py-1">
@@ -143,16 +128,10 @@ export function UserFooter() {
           className="flex w-full items-center justify-between rounded-lg p-1.5 hover:bg-slate-200/60 transition-colors cursor-pointer group"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative shrink-0">
+            <div className="shrink-0">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white shadow-2xs">
                 {userInitial}
               </div>
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white ${
-                  isStreaming ? "bg-blue-500" : isReady ? "bg-emerald-500" : "bg-slate-400"
-                }`}
-                title={displayStatusText(statusText)}
-              />
             </div>
             <div className="min-w-0 text-left">
               <p className="truncate text-xs font-medium text-slate-900 leading-tight">

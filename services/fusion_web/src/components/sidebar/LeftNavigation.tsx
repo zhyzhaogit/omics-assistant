@@ -85,6 +85,7 @@ export function LeftNavigation() {
   const startNewSession = useBiomniStore((state) => state.startNewSession);
   const deleteSession = useBiomniStore((state) => state.deleteSession);
   const uploadCloudFiles = useBiomniStore((state) => state.uploadCloudFiles);
+  const previewCloudFile = useBiomniStore((state) => state.previewCloudFile);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -176,7 +177,8 @@ export function LeftNavigation() {
                   <Button
                     type="button"
                     aria-label={t("renameProjectAria", { title: project.title })}
-                    className="h-6 w-6 px-0 opacity-0 group-hover:opacity-100"
+                    title={t("renameProjectAria", { title: project.title })}
+                    className="h-6 w-6 px-0 text-slate-500 hover:text-slate-900"
                     onClick={() =>
                       handleRenameProject(project.id, project.title)
                     }
@@ -292,15 +294,23 @@ export function LeftNavigation() {
             {cloudFiles.map((file) => (
               <li
                 key={file.id}
-                className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100"
+                className="rounded-md hover:bg-slate-100"
               >
-                <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-slate-700">{file.filename}</p>
-                  <p className="font-mono text-[11px] text-slate-400">
-                    {file.size}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+                  aria-label={t("previewArtifactAria", { title: file.filename })}
+                  title={t("previewArtifactAria", { title: file.filename })}
+                  onClick={() => void previewCloudFile(file.id)}
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-slate-700">{file.filename}</p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      {file.size}
+                    </p>
+                  </div>
+                </button>
               </li>
             ))}
           </ul>

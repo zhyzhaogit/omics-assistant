@@ -36,6 +36,29 @@ def test_adapter_emits_artifact_events_for_paths_inside_workspace(tmp_path):
     assert artifact_events[1].metadata["mime_type"] == "text/csv"
 
 
+def test_adapter_never_reports_uploaded_inputs_as_generated_artifacts(tmp_path):
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    source = uploads / "matrix.csv"
+    source.write_text("feature,s1\nf1,1\n")
+
+    class FakeA1ReadsUpload:
+        def go_stream(self, prompt):
+            yield {"output": "Read uploads/matrix.csv"}
+            yield {"output": "<solution>Checked uploads/matrix.csv.</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ReadsUpload,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("inspect matrix", files=["uploads/matrix.csv"]))
+
+    assert [event for event in events if event.type == "artifact_created"] == []
+
+
 def test_adapter_does_not_emit_artifact_for_path_outside_workspace(tmp_path):
     outside = Path("/tmp/outside-biomni-artifact.txt")
     outside.write_text("secret")

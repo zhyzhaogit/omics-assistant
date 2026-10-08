@@ -32,6 +32,8 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | POST | `/chat/sessions/{session_id}/files` | public/global mutation | protected | owner-scoped file registration | CSRF required | Path metadata must remain within authorized workspace. |
 | POST | `/chat/sessions/{session_id}/files/upload` | public/global mutation | protected | owner-scoped file upload | CSRF required | Upload target is server-computed owner workspace. |
 | GET | `/chat/sessions/{session_id}/files` | public/global | protected | owner-scoped file list | not required | Derives ownership from session. |
+| GET | `/chat/sessions/{session_id}/files/{file_id}/preview` | public/global | protected | owner-scoped uploaded-file preview | not required | Owner check precedes bounded preview generation. |
+| GET | `/chat/sessions/{session_id}/files/{file_id}/content` | public/global | protected | owner-scoped uploaded-file content | not required | Owner check precedes path resolution and file read. |
 | GET | `/chat/sessions/{session_id}/artifacts` | public/global | protected | owner-scoped artifact list | not required | Derives from session/files. |
 | GET | `/chat/sessions/{session_id}/artifacts/tree` | public/global | protected | owner-scoped artifact tree | not required | File-system traversal remains contained. |
 | GET | `/chat/sessions/{session_id}/artifacts/{artifact_id}/preview` | public/global | protected | owner-scoped artifact preview | not required | Owner check precedes path resolution. |
@@ -44,8 +46,17 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/chat/sessions/{session_id}/runs/{run_id}` | public/global | protected | owner-scoped run read | not required | Cross-user run returns 404. |
 | GET | `/chat/sessions/{session_id}/plan-approval` | public/global | protected | owner-scoped plan approval read | not required | Derives from session/run. |
 | POST | `/chat/sessions/{session_id}/runs/{run_id}/plan-approval` | public/global mutation | protected | owner-scoped plan approval write | CSRF required | Run must belong to current user. |
+| GET | `/chat/sessions/{session_id}/contract` | public/global | protected | owner-scoped contract read | not required | Reads research contract. |
+| POST | `/chat/sessions/{session_id}/contract` | public/global mutation | protected | owner-scoped contract write | CSRF required | Updates research contract. |
+| POST | `/chat/sessions/{session_id}/governance/finalize` | public/global mutation | protected | owner-scoped governance finalize | CSRF required | Triggers critic and evidence pipelines. |
+| GET | `/chat/sessions/{session_id}/bio/gene-expression` | public/global | protected | owner-scoped bio gene expression query | not required | Reads gene expression profiles in session workspace. |
+| GET | `/chat/sessions/{session_id}/bio/validation-primers` | public/global | protected | owner-scoped bio validation primers query | not required | Reads or designs qPCR primers for target genes in workspace. |
 | GET | `/chat/sessions/{session_id}/scientific-report` | public/global | protected | owner-scoped scientific report read | not required | Synthesizes governance, consensus, and critic findings. |
+| GET | `/chat/sessions/{session_id}/export-dossier` | public/global | protected | owner-scoped scientific research dossier ZIP export | not required | Bundles offline REPORT.html, data CSVs, and SHA-256 checksums. |
 | POST | `/chat/sessions/{session_id}/signoff` | public/global mutation | protected | owner-scoped scientist signoff write | CSRF required | Generates SHA-256 cryptographic attestation. |
+| GET | `/chat/sessions/{session_id}/memories` | public/global | protected | owner-scoped session memories read | not required | Recalls memories for session. |
+| POST | `/chat/projects/{project_id}/memories` | public/global mutation | protected | owner-scoped project memories write | CSRF required | Creates memory in project. |
+| POST | `/chat/memories/{memory_id}/approve` | public/global mutation | protected | owner-scoped memory approve | CSRF required | Approves candidate memory. |
 | POST | `/chat/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
 | POST | `/chat/sessions/{session_id}/messages` | public/global mutation/SSE | protected | owner-scoped message send and SSE stream | CSRF required | User cannot stream into another user's session. |
 | GET | `/replay/{share_id}` | public | public sanitized replay | share-id scoped, not owner-scoped | not required | Only sanitized, revocable public snapshot is visible. |

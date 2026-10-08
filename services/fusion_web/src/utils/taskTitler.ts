@@ -12,12 +12,27 @@ const CONVERSATIONAL_PREFIXES = [
   /^(?:please\s+(?:help\s+me\s+)?(?:to\s+)?(?:do|run|perform|execute|analyze|generate|create)?|can\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|could\s+you|i\s+want\s+to|i\s+need\s+to|run\s+a|perform\s+a|analyze\s+the|workflow\s+for)\s+/i,
 ];
 
+const NEGATED_KEYWORD_SEGMENTS = [
+  /(?:不要|请勿|不得|避免|无需|不应|不能|不可)(?:假设|使用|采用|执行|推断|运行|认为)?[^,，。！？!?\n;；]*/gi,
+  /(?:不是|并非)[^,，。！？!?\n;；]*/gi,
+  /(?:do\s+not|don't|should\s+not|must\s+not)(?:\s+(?:assume|use|run|infer|treat))?[^,，。！？!?\n;；]*/gi,
+  /without(?:\s+(?:assuming|using|running|inferring|treating))?[^,，。！？!?\n;；]*/gi,
+  /(?:not|no)\s+[^,，。！？!?\n;；]*/gi,
+];
+
 interface DomainPattern {
   keywords: string[][]; // Array of keyword groups; all groups must have at least 1 match
   title: string;
 }
 
 const DOMAIN_PATTERNS: DomainPattern[] = [
+  {
+    keywords: [
+      ["metabolom", "代谢组"],
+      ["比较", "差异", "treated", "control", "fold change", "log2", "丰度"],
+    ],
+    title: "代谢组丰度比较分析",
+  },
   // 1. Bulk RNA-seq / DESeq2
   {
     keywords: [
@@ -108,7 +123,10 @@ export function summarizeTaskTitle(rawPrompt: string | null | undefined, fallbac
     cleaned = cleaned.replace(prefix, "").trim();
   }
 
-  const lower = cleaned.toLowerCase();
+  const lower = NEGATED_KEYWORD_SEGMENTS.reduce(
+    (text, pattern) => text.replace(pattern, " "),
+    cleaned,
+  ).toLowerCase();
 
   // Check domain patterns
   for (const pattern of DOMAIN_PATTERNS) {

@@ -142,4 +142,24 @@ ls -la
     const katexEls = container.querySelectorAll('.katex');
     expect(katexEls.length).toBe(2);
   });
+
+  it('converts unclosed or truncated <observation> tags to collapsible details block without leaking raw XML', () => {
+    const raw = '模型输出结果：\n<observation>The output is too long to be added to context. Truncated output: gene log2fc padj';
+    const { container } = render(<MarkdownRenderer content={raw} density="chat" />);
+
+    expect(screen.getByTestId('collapsible-code-block')).toBeInTheDocument();
+    expect(screen.getByText('执行观测数据 (Observation)')).toBeInTheDocument();
+    expect(screen.getByText('OBSERVATION')).toBeInTheDocument();
+    expect(container.textContent).not.toContain('<observation>');
+  });
+
+  it('converts unclosed <think> tags to collapsible details block without leaking raw XML', () => {
+    const raw = '思考中：\n<think>正在比对 NCBI RefSeq 序列与引物 Tm 值';
+    const { container } = render(<MarkdownRenderer content={raw} density="chat" />);
+
+    expect(screen.getByTestId('collapsible-code-block')).toBeInTheDocument();
+    expect(screen.getByText('思考过程')).toBeInTheDocument();
+    expect(screen.getByText('THINKING')).toBeInTheDocument();
+    expect(container.textContent).not.toContain('<think>');
+  });
 });

@@ -35,6 +35,7 @@ import { routeAgentEvent } from '../services/agentEventRouter';
 import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
 import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
 import { appendTraceFromEvent, handleTraceUpdate } from './reducers/traceReducer';
+import { summarizeTaskTitle } from '../utils/taskTitler';
 
 export type { TaskStatus } from '../domain/agentEvents';
 
@@ -103,8 +104,10 @@ interface BiomniState {
   statusText: string;
   isLoading: boolean;
   isStreaming: boolean;
+  activeRunId: string | null;
   errorMessage: string | null;
   replayUrl: string | null;
+  isExportingDossier: boolean;
   artifactPreview: ArtifactPreviewState;
   planApproval: PlanApprovalState;
   focusedStepId: string | null;
@@ -127,7 +130,10 @@ interface BiomniState {
   deleteSession: (sessionId: string) => Promise<void>;
   uploadCloudFiles: (files: File[]) => Promise<void>;
   submitMessage: (message: string) => Promise<void>;
+  stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
+  exportDossier: () => Promise<void>;
+  previewCloudFile: (fileId: string) => Promise<void>;
   previewArtifact: (artifactId: string) => Promise<void>;
   previewArtifactByName: (filename: string) => Promise<boolean>;
   clearArtifactPreview: () => void;
@@ -145,92 +151,15 @@ interface BiomniState {
   dismissOnboarding: () => void;
 }
 
-const demoSessionId = 'fusion-deseq2-demo';
 const BIOMNI_ACTIVE_SESSION_KEY = 'activeSessionId';
 const BIOMNI_ACTIVE_PROJECT_KEY = 'activeProjectId';
 const BIOMNI_LOCALE_KEY = 'locale';
 const BIOMNI_HAS_SEEN_ONBOARDING_KEY = 'biomni.has_seen_onboarding';
 const DEFAULT_LOCALE: Locale = 'zh';
 
-const deseq2Artifacts: Artifact[] = [
-  {
-    id: 'artifact-manhattan',
-    filename: '01_GSE223679_virome_manhattan.png',
-    size: '842 KB',
-    type: 'image',
-    generatedAt: '14:32:08',
-  },
-  {
-    id: 'artifact-trace',
-    filename: 'execution_trace.ipynb',
-    size: '1.8 MB',
-    type: 'notebook',
-    generatedAt: '14:33:41',
-  },
-  {
-    id: 'artifact-markers',
-    filename: 'deseq2_significant_markers.csv',
-    size: '116 KB',
-    type: 'data',
-    generatedAt: '14:34:12',
-  },
-];
-
-const demoMessages: ChatMessage[] = [
-  {
-    id: 'msg-user-1',
-    role: 'user',
-    content: 'Run a reproducible bulkRNA-seq DESeq2 workflow and summarize host-microbiome differential expression signals.',
-  },
-  {
-    id: 'msg-assistant-1',
-    role: 'assistant',
-    content:
-      'I will preserve the raw data lineage, inspect the DESeq2 workflow assumptions, run the executor in a workspace boundary, and report statistically significant findings with notebook records.',
-  },
-];
-
-const demoTraces: TraceEvent[] = [
-  {
-    id: 'trace-guide',
-    title: 'Reading bulkRNA-seq DESeq2 workflow guide',
-    status: 'completed',
-    duration: '1.3s',
-    stepId: 'plan-guide',
-    details: '{\n  "tool": "retrieval",\n  "query": "bulkRNA-seq DESeq2 workflow guide",\n  "result": "best-practice normalization and design matrix notes loaded"\n}',
-  },
-  {
-    id: 'trace-executor',
-    title: 'Executing R notebook in workspace executor',
-    status: 'in_progress',
-    duration: '23.8s',
-    stepId: 'plan-run',
-    details: 'Rscript deseq2_pipeline.R --counts GSE223679_counts_matrix.tsv --metadata patient_metadata.csv\n[1] estimating size factors\n[2] fitting dispersion model',
-  },
-  {
-    id: 'trace-artifact',
-    title: 'Registering reproducible output artifacts',
-    status: 'pending',
-    duration: 'queued',
-    stepId: 'plan-report',
-    details: 'Awaiting executor completion before artifact metadata registration.',
-  },
-];
-
-const demoPlanSteps: PlanStep[] = [
-  { id: 'plan-qc', description: 'Validate count matrix, metadata pairing, and covariates', status: 'completed' },
-  { id: 'plan-guide', description: 'Check DESeq2 best-practice workflow and assumptions', status: 'completed' },
-  { id: 'plan-run', description: 'Run differential expression in isolated executor workspace', status: 'in_progress' },
-  { id: 'plan-report', description: 'Generate notebook, figures, and clinical summary', status: 'pending' },
-];
-
-function isDemoSession(sessionId: string): boolean {
-  return sessionId === demoSessionId;
-}
-
 function readInitialActiveSessionId(): string {
   const sessionId = readStoredActiveSessionId();
-  return sessionId && !isDemoSession(sessionId) ? sessionId : '';
+  return sessionId ?? '';
 }
 
 function userScopedStorageUserId(): string {
@@ -605,6 +534,16 @@ async function refreshSessionProjection(sessionId: string) {
   return { session, traces, files, artifacts, planSteps, runs, planApproval, governance };
 }
 
+async function refreshCancelledSession(sessionId: string, projectId: string) {
+  const [sessions, runs, artifacts, planSteps] = await Promise.all([
+    fusionClient.listProjectTasks(projectId),
+    fusionClient.listRuns(sessionId),
+    fusionClient.listArtifacts(sessionId),
+    fusionClient.listPlan(sessionId),
+  ]);
+  return { sessions, runs, artifacts, planSteps };
+}
+
 function previewErrorMessage(error: unknown): string {
   if (error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError')) {
     return 'Preview requires login.';
@@ -620,6 +559,9 @@ function previewErrorMessage(error: unknown): string {
 }
 
 let inFlightHydration: Promise<void> | null = null;
+let activeHydrationGeneration = 0;
+let activeSessionLoadGeneration = 0;
+let activeStreamGeneration = 0;
 
 export const useBiomniStore = create<BiomniState>((set, get) => ({
   activeSessionId: readInitialActiveSessionId(),
@@ -643,8 +585,10 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   statusText: 'Ready',
   isLoading: false,
   isStreaming: false,
+  activeRunId: null,
   errorMessage: null,
   replayUrl: null,
+  isExportingDossier: false,
   artifactPreview: { kind: 'empty' },
   planApproval: { status: 'idle' },
   focusedStepId: null,
@@ -664,32 +608,88 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   }),
   toggleProjectTasksExpanded: () => set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
   switchProject: async (projectId) => {
+    activeHydrationGeneration += 1;
+    activeSessionLoadGeneration += 1;
+    activeStreamGeneration += 1;
+    const current = get();
+    if (current.isStreaming) {
+      fusionClient.abortActiveStream();
+      if (current.activeSessionId && current.activeRunId) {
+        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
+      }
+    }
     set({ isLoading: true, statusText: 'Loading project tasks', errorMessage: null });
     try {
       const sessions = await fusionClient.listProjectTasks(projectId);
+      clearActiveSessionId();
       persistActiveProjectId(projectId);
       set({
         activeProjectId: projectId,
         sessions,
+        activeSessionId: '',
+        messages: [],
+        traces: [],
+        planSteps: [],
+        artifacts: [],
+        cloudFiles: [],
+        pendingMessageFiles: [],
+        runs: [],
+        composerDraft: '',
+        composerHistoryCursor: null,
+        isStreaming: false,
+        activeRunId: null,
         isLoading: false,
         statusText: 'Ready',
+        replayUrl: null,
+        artifactPreview: { kind: 'empty' },
+        focusedStepId: null,
+        planApproval: { status: 'idle' },
+        governance: null,
       });
     } catch (error) {
       set({ isLoading: false, statusText: 'Project needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
   createProject: async () => {
+    activeHydrationGeneration += 1;
+    activeSessionLoadGeneration += 1;
+    activeStreamGeneration += 1;
+    const current = get();
+    if (current.isStreaming) {
+      fusionClient.abortActiveStream();
+      if (current.activeSessionId && current.activeRunId) {
+        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
+      }
+    }
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
     try {
       const project = mapProject(await fusionClient.createProject(get().locale === 'zh' ? '新建 Biomni 项目' : 'New Biomni Project'));
       const sessions = await fusionClient.listProjectTasks(project.id);
+      clearActiveSessionId();
       persistActiveProjectId(project.id);
       set((state) => ({
         projects: [...state.projects, project],
         activeProjectId: project.id,
         sessions,
+        activeSessionId: '',
+        messages: [],
+        traces: [],
+        planSteps: [],
+        artifacts: [],
+        cloudFiles: [],
+        pendingMessageFiles: [],
+        runs: [],
+        composerDraft: '',
+        composerHistoryCursor: null,
+        isStreaming: false,
+        activeRunId: null,
         isLoading: false,
         statusText: 'Ready',
+        replayUrl: null,
+        artifactPreview: { kind: 'empty' },
+        focusedStepId: null,
+        planApproval: { status: 'idle' },
+        governance: null,
       }));
     } catch (error) {
       set({ isLoading: false, statusText: 'Project create needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
@@ -761,13 +761,14 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     })),
   hydrateFromApi: async () => {
     if (inFlightHydration) return inFlightHydration;
+    const hydrationGeneration = ++activeHydrationGeneration;
     inFlightHydration = (async () => {
       set({ isLoading: true, statusText: 'Loading sessions', errorMessage: null });
       try {
         const storedActiveId = readStoredActiveSessionId();
         const storedActiveProjectId = readStoredActiveProjectId();
 
-        const prefetchSessionPromise = (storedActiveId && !isDemoSession(storedActiveId))
+        const prefetchSessionPromise = storedActiveId
           ? refreshSessionProjection(storedActiveId).catch(() => null)
           : null;
 
@@ -775,12 +776,14 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
           fusionClient.listProjects(),
           fusionClient.getCapabilities().catch(() => null),
         ]);
+        if (hydrationGeneration !== activeHydrationGeneration) return;
         const projects = projectsPayload.map(mapProject);
         const preferredProjectId = storedActiveProjectId ?? get().activeProjectId;
         const activeProjectId = projects.find((project) => project.id === preferredProjectId)?.id ?? projects[0]?.id ?? defaultProject.id;
         const sessions = projects.length > 0
           ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions())
           : await fusionClient.listSessions();
+        if (hydrationGeneration !== activeHydrationGeneration) return;
         persistActiveProjectId(activeProjectId);
 
         if (sessions.length > 0) {
@@ -792,6 +795,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         if (target) {
           if (target === storedActiveId && prefetchSessionPromise) {
             const prefetched = await prefetchSessionPromise;
+            if (hydrationGeneration !== activeHydrationGeneration) return;
             if (prefetched) {
               const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
@@ -849,7 +853,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
           });
         }
       } catch (error) {
-        set({ isLoading: false, statusText: 'Offline demo', errorMessage: error instanceof Error ? error.message : String(error) });
+        set({ isLoading: false, statusText: 'Connection needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
       }
     })().finally(() => {
       inFlightHydration = null;
@@ -857,6 +861,16 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     return inFlightHydration;
   },
   startNewSession: () => {
+    activeHydrationGeneration += 1;
+    activeSessionLoadGeneration += 1;
+    activeStreamGeneration += 1;
+    const current = get();
+    if (current.isStreaming) {
+      fusionClient.abortActiveStream();
+      if (current.activeSessionId && current.activeRunId) {
+        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
+      }
+    }
     clearActiveSessionId();
     set({
       activeSessionId: '',
@@ -869,6 +883,9 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       runs: [],
       composerDraft: '',
       composerHistoryCursor: null,
+      isLoading: false,
+      isStreaming: false,
+      activeRunId: null,
       statusText: 'Ready',
       errorMessage: null,
       replayUrl: null,
@@ -878,31 +895,21 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     });
   },
   switchSession: async (sessionId) => {
-    if (isDemoSession(sessionId)) {
-      set({
-        activeSessionId: demoSessionId,
-        messages: demoMessages,
-        traces: demoTraces,
-        cloudFiles: [
-          { id: 'cloud-counts', filename: 'GSE223679_counts_matrix.tsv', size: '2.4 GB', type: 'data', generatedAt: '09:10:04' },
-          { id: 'cloud-metadata', filename: 'patient_metadata.csv', size: '4.1 MB', type: 'data', generatedAt: '09:12:51' },
-        ],
-        pendingMessageFiles: [],
-        artifacts: deseq2Artifacts,
-        planSteps: demoPlanSteps,
-        runs: [],
-        isLoading: false,
-        statusText: 'Ready',
-        replayUrl: null,
-        artifactPreview: { kind: 'empty' },
-        focusedStepId: null,
-        planApproval: { status: 'idle' },
-      });
-      return;
+    activeHydrationGeneration += 1;
+    const sessionLoadGeneration = ++activeSessionLoadGeneration;
+    activeStreamGeneration += 1;
+    const current = get();
+    const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
+    if (current.isStreaming) {
+      fusionClient.abortActiveStream();
+      if (current.activeSessionId && current.activeRunId) {
+        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
+      }
     }
-    set({ isLoading: true, statusText: 'Loading session', errorMessage: null });
+    set({ isLoading: true, isStreaming: false, activeRunId: null, statusText: 'Loading session', errorMessage: null });
     try {
       const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = await refreshSessionProjection(sessionId);
+      if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
       set({
@@ -911,11 +918,13 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         messages: (session.messages ?? []).map(mapMessage).filter((message): message is ChatMessage => message !== null),
         traces,
         cloudFiles: files.map(mapFileToArtifact),
-        pendingMessageFiles: [],
+        pendingMessageFiles: preservedPendingFiles,
         artifacts: dedupeArtifactsByPath(artifacts.map(mapFileToArtifact)),
         planSteps: planSteps.map(mapPlanStep),
         runs: runs.map(mapRun),
         isLoading: false,
+        isStreaming: false,
+        activeRunId: null,
         statusText: 'Ready',
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
@@ -925,14 +934,11 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       });
       persistActiveSessionId(session.id);
     } catch (error) {
+      if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       set({ isLoading: false, statusText: 'Session needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
   deleteSession: async (sessionId) => {
-    if (isDemoSession(sessionId)) {
-      get().startNewSession();
-      return;
-    }
     const previous = get();
     set({ sessions: previous.sessions.filter((session) => session.id !== sessionId), statusText: 'Deleting session' });
     try {
@@ -945,10 +951,12 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   },
   uploadCloudFiles: async (files) => {
     if (files.length === 0) return;
+    activeHydrationGeneration += 1;
+    activeSessionLoadGeneration += 1;
     set({ isLoading: true, statusText: 'Uploading files', errorMessage: null });
     try {
       let sessionId = get().activeSessionId;
-      if (!sessionId || isDemoSession(sessionId)) {
+      if (!sessionId) {
         const session = await fusionClient.createSession(get().activeProjectId);
         sessionId = session.id;
         persistActiveSessionId(session.id);
@@ -960,7 +968,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         uploaded.push(mapFileToArtifact(await fusionClient.uploadFile(sessionId, file)));
       }
       const uploadedPaths = uploaded.map((file) => file.path ?? file.filename);
-      const sessions = await fusionClient.listSessions().catch(() => get().sessions);
+      const sessions = await fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions);
       set((state) => ({
         cloudFiles: [...state.cloudFiles, ...uploaded],
         pendingMessageFiles: [...state.pendingMessageFiles, ...uploadedPaths],
@@ -975,7 +983,12 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   submitMessage: async (message) => {
     const trimmed = message.trim();
     if (!trimmed || get().isStreaming) return;
+    activeHydrationGeneration += 1;
+    activeSessionLoadGeneration += 1;
+    const streamGeneration = ++activeStreamGeneration;
     const messageFiles = get().pendingMessageFiles;
+    let sessionId = get().activeSessionId;
+    const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
     const userMessage: ChatMessage = { id: `local-user-${now}`, role: 'user', content: trimmed, createdAt: new Date(now).toISOString() };
     const streamingPlaceholder: ChatMessage = {
@@ -994,19 +1007,36 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       composerHistoryCursor: null,
       pendingMessageFiles: [],
       messages: [...state.messages, userMessage, streamingPlaceholder],
-      traces: isDemoSession(state.activeSessionId) ? [] : state.traces,
+      sessions: sessionId
+        ? state.sessions.map((session) => (
+            session.id === sessionId && (!session.title || session.title === session.id)
+              ? { ...session, title: optimisticTitle }
+              : session
+          ))
+        : state.sessions,
+      traces: state.traces,
       isStreaming: true,
+      activeRunId: null,
       statusText: 'Streaming',
       errorMessage: null,
     }));
     try {
-      let sessionId = get().activeSessionId;
-      if (!sessionId || isDemoSession(sessionId)) {
+      if (!sessionId) {
         const session = await fusionClient.createSession(get().activeProjectId);
+        if (streamGeneration !== activeStreamGeneration) return;
         sessionId = session.id;
         persistActiveSessionId(session.id);
         if (session.project_id) persistActiveProjectId(session.project_id);
-        set({ activeSessionId: session.id, activeProjectId: session.project_id ?? get().activeProjectId, sessions: [session, ...get().sessions], planSteps: [], artifacts: [], cloudFiles: [], runs: [], planApproval: { status: 'idle' } });
+        set({
+          activeSessionId: session.id,
+          activeProjectId: session.project_id ?? get().activeProjectId,
+          sessions: [{ ...session, title: optimisticTitle }, ...get().sessions.filter((item) => item.id !== session.id)],
+          planSteps: [],
+          artifacts: [],
+          cloudFiles: [],
+          runs: [],
+          planApproval: { status: 'idle' },
+        });
       }
       let assistantContent = '';
       await fusionClient.streamMessage(
@@ -1014,6 +1044,10 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         trimmed,
         messageFiles,
         (event) => {
+          if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+          if (event.run_id && get().activeRunId !== event.run_id) {
+            set({ activeRunId: event.run_id });
+          }
           routeAgentEvent(event as AgentEvent, {
             onAssistantDelta: (content, event) => {
               const streamingAssistantCreatedAt = event.timestamp ?? new Date().toISOString();
@@ -1038,6 +1072,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
                   { id: `assistant-${Date.now()}`, role: 'assistant', content, createdAt: event.timestamp ?? new Date().toISOString() },
                 ],
                 isStreaming: false,
+                activeRunId: null,
                 statusText: 'Ready',
               }));
             },
@@ -1046,12 +1081,25 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
             onPlanApprovalPending: (agentEvent) => set((state) => ({ planApproval: planApprovalFromEvent(agentEvent, state.planSteps) })),
             onPlanApprovalExit: () => set({ planApproval: { status: 'idle' } }),
             onPlanApprovalDecision: (agentEvent) => set((state) => ({ planApproval: planApprovalFromDecisionEvent(agentEvent, state.planApproval) })),
-            onTrace: (agentEvent) => set((state) => ({ traces: appendTrace(state, agentEvent) })),
+            onTrace: (agentEvent) => set((state) => {
+              const metadata = agentEvent.metadata ?? {};
+              const isHeartbeat = metadata.phase === 'runtime_heartbeat';
+              const elapsedSeconds = Number(metadata.elapsed_seconds);
+              const messages = isHeartbeat && Number.isFinite(elapsedSeconds)
+                ? state.messages.map((candidate) => (
+                    candidate.id === 'streaming-assistant' && candidate.isPending
+                      ? { ...candidate, pendingLabel: `分析仍在进行 · ${Math.round(elapsedSeconds)} 秒` }
+                      : candidate
+                  ))
+                : state.messages;
+              return { traces: appendTrace(state, agentEvent), messages };
+            }),
           });
         },
       );
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
       const [sessions, runs, artifacts, planSteps, projection] = await Promise.all([
-        fusionClient.listSessions().catch(() => get().sessions),
+        fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
         fusionClient.listRuns(sessionId).catch(() => []),
         fusionClient.listArtifacts(sessionId).catch(() => []),
         fusionClient.listPlan(sessionId).catch(() => []),
@@ -1067,23 +1115,104 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
         governance: projection?.governance ?? get().governance,
         isStreaming: false,
+        activeRunId: null,
         statusText: 'Ready',
       });
     } catch (error) {
+      if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
+      const isAbort =
+        (error instanceof Error && error.name === 'AbortError') ||
+        (error instanceof DOMException && error.name === 'AbortError');
+      if (isAbort) {
+        set((state) => {
+          const messages = [...state.messages];
+          const last = messages[messages.length - 1];
+          if (last?.id === 'streaming-assistant') {
+            if (last.content.trim()) {
+              messages[messages.length - 1] = {
+                ...last,
+                isPending: false,
+                pendingLabel: undefined,
+              };
+            } else {
+              messages.pop();
+            }
+          }
+          return {
+            messages,
+            isStreaming: false,
+            activeRunId: null,
+            statusText: 'Ready',
+            errorMessage: null,
+          };
+        });
+        return;
+      }
       const authExpired = error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
       const rateLimited = error instanceof ApiStatusError && error.status === 429;
       set((state) => ({
         traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
         isStreaming: false,
+        activeRunId: null,
         composerDraft: authExpired ? trimmed : state.composerDraft,
         statusText: rateLimited ? 'Retry later' : 'Connection needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       }));
     }
   },
+  stopStreaming: async () => {
+    const state = get();
+    if (!state.isStreaming) return;
+    activeStreamGeneration += 1;
+    const sessionId = state.activeSessionId;
+    const runId = state.activeRunId;
+    const projectId = state.activeProjectId;
+
+    fusionClient.abortActiveStream();
+
+    if (sessionId && runId) {
+      await fusionClient.cancelRun(sessionId, runId).catch(() => {});
+    }
+
+    set((curr) => {
+      const messages = [...curr.messages];
+      const last = messages[messages.length - 1];
+      if (last?.id === 'streaming-assistant') {
+        if (last.content.trim()) {
+          messages[messages.length - 1] = {
+            ...last,
+            isPending: false,
+            pendingLabel: undefined,
+          };
+        } else {
+          messages.pop();
+        }
+      }
+      return {
+        messages,
+        isStreaming: false,
+        activeRunId: null,
+        statusText: 'Ready',
+        errorMessage: null,
+      };
+    });
+    if (!sessionId) return;
+    try {
+      const refreshed = await refreshCancelledSession(sessionId, projectId);
+      if (get().activeSessionId !== sessionId) return;
+      set({
+        sessions: refreshed.sessions,
+        runs: refreshed.runs.map(mapRun),
+        artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
+        planSteps: refreshed.planSteps.map(mapPlanStep),
+      });
+    } catch {
+      // The stopped stream is already cleared locally; refresh is best-effort.
+    }
+  },
   createReplayLink: async () => {
     const sessionId = get().activeSessionId;
-    if (!sessionId || isDemoSession(sessionId)) return;
+    if (!sessionId) return;
     set({ statusText: 'Creating replay', errorMessage: null });
     try {
       const replayUrl = await fusionClient.createReplay(sessionId);
@@ -1092,9 +1221,48 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       set({ statusText: 'Replay needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
+  exportDossier: async () => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
+    try {
+      await fusionClient.downloadResearchDossier(sessionId);
+      set({ isExportingDossier: false, statusText: 'Dossier exported' });
+    } catch (error) {
+      set({
+        isExportingDossier: false,
+        statusText: 'Export needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  previewCloudFile: async (fileId) => {
+    const sessionId = get().activeSessionId;
+    const storedFile = get().cloudFiles.find((item) => item.id === fileId);
+    if (!sessionId) {
+      set({
+        artifactPreview: storedFile
+          ? { kind: 'text', name: storedFile.filename, content: `${storedFile.filename}\n${storedFile.size}` }
+          : { kind: 'text', content: 'Preview unavailable.' },
+      });
+      return;
+    }
+    set({ statusText: 'Loading preview', errorMessage: null });
+    try {
+      const preview = await fusionClient.previewFile(sessionId, fileId);
+      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
+    } catch (error) {
+      const content = previewErrorMessage(error);
+      set({
+        artifactPreview: { kind: 'text', name: storedFile?.filename, content },
+        statusText: 'Preview needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
   previewArtifact: async (artifactId) => {
     const sessionId = get().activeSessionId;
-    if (!sessionId || isDemoSession(sessionId)) {
+    if (!sessionId) {
       const artifact = get().artifacts.find((item) => item.id === artifactId);
       set({
         artifactPreview: artifact
@@ -1134,7 +1302,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
   archivePlanStep: async (stepId) => {
     const sessionId = get().activeSessionId;
-    if (!sessionId || isDemoSession(sessionId)) {
+    if (!sessionId) {
       set((state) => ({ planSteps: state.planSteps.filter((step) => step.id !== stepId) }));
       return;
     }
@@ -1150,7 +1318,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   approvePlan: async () => {
     const current = get().planApproval;
     const sessionId = get().activeSessionId;
-    if (current.status !== 'pending' || !sessionId || isDemoSession(sessionId)) return;
+    if (current.status !== 'pending' || !sessionId) return;
     set({ planApproval: { status: 'approved', approvalId: current.approvalId, runId: current.runId }, statusText: 'Approving plan', errorMessage: null });
     try {
       const response = await fusionClient.decidePlanApproval(sessionId, current.runId, current.approvalId, 'approve');
@@ -1166,7 +1334,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   rejectPlan: async (reason) => {
     const current = get().planApproval;
     const sessionId = get().activeSessionId;
-    if (current.status !== 'pending' || !sessionId || isDemoSession(sessionId)) return;
+    if (current.status !== 'pending' || !sessionId) return;
     set({ planApproval: { status: 'rejected', approvalId: current.approvalId, runId: current.runId, reason }, statusText: 'Rejecting plan', errorMessage: null });
     try {
       const response = await fusionClient.decidePlanApproval(sessionId, current.runId, current.approvalId, 'reject', reason);
@@ -1180,20 +1348,30 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     }
   },
   cancelRun: async (runId) => {
+    if (get().isStreaming) {
+      await get().stopStreaming();
+      return;
+    }
     const sessionId = get().activeSessionId;
-    if (!sessionId || isDemoSession(sessionId)) return;
+    if (!sessionId) return;
     set({ statusText: 'Cancelling run', errorMessage: null });
     try {
       await fusionClient.cancelRun(sessionId, runId);
-      const runs = await fusionClient.listRuns(sessionId);
-      set({ runs: runs.map(mapRun), statusText: 'Ready' });
+      const refreshed = await refreshCancelledSession(sessionId, get().activeProjectId);
+      set({
+        sessions: refreshed.sessions,
+        runs: refreshed.runs.map(mapRun),
+        artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
+        planSteps: refreshed.planSteps.map(mapPlanStep),
+        statusText: 'Ready',
+      });
     } catch (error) {
       set({ statusText: 'Cancel needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
   submitScientistSignoff: async (payload) => {
     const sessionId = get().activeSessionId;
-    if (!sessionId || isDemoSession(sessionId)) return;
+    if (!sessionId) return;
     try {
       const res = await fusionClient.submitScientistSignoff(sessionId, payload);
       if (get().governance) {
@@ -1215,6 +1393,6 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
 if (typeof window !== 'undefined') {
   window.addEventListener('biomni:auth-restored', () => {
     const { activeSessionId, hydrateFromApi } = useBiomniStore.getState();
-    if (activeSessionId && !isDemoSession(activeSessionId)) void hydrateFromApi();
+    if (activeSessionId) void hydrateFromApi();
   });
 }

@@ -44,6 +44,10 @@ plain text. You may prepend one or more <tool_call>...</tool_call> TodoWrite
 events before the required <execute>...</execute> or <solution>...</solution>
 action. A response may use <tool_call>...</tool_call> by itself only when it is
 solely updating plan-control events / control-plane state.
+
+Create the checklist once for the current user turn, then use update_step to
+advance or revise it. A later user turn may create a new checklist; the Fusion
+UI keeps earlier-turn items as history instead of replacing them.
 """
 
 

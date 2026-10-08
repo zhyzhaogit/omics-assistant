@@ -217,6 +217,65 @@ def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback(
     assert "window.confirm" in app
 
 
+def test_react_sidebar_keeps_project_rename_visible_and_uploaded_files_previewable():
+    sidebar = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+
+    rename_button = sidebar.split('aria-label={t("renameProjectAria"', 1)[1].split("</Button>", 1)[0]
+    assert "opacity-0" not in rename_button
+    assert 'title={t("renameProjectAria"' in rename_button
+    assert "previewCloudFile" in sidebar
+    assert "previewCloudFile" in store
+    assert "async previewFile" in client
+    assert "/files/${encodePathPart(fileId)}/preview" in client
+
+
+def test_react_client_streams_file_body_without_base64_copy():
+    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    upload_body = client.split("async uploadFile(sessionId: string, file: File)", 1)[1].split("async previewFile", 1)[0]
+
+    assert "body: file" in upload_body
+    assert "filename: file.name" in upload_body
+    assert "content_base64" not in upload_body
+    assert "file.arrayBuffer()" not in upload_body
+
+
+def test_react_store_resets_stale_stream_when_starting_or_switching_tasks():
+    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    new_session_body = store.split("startNewSession: () => {", 1)[1].split("switchSession:", 1)[0]
+    switch_body = store.split("switchSession: async (sessionId) => {", 1)[1].split("deleteSession:", 1)[0]
+
+    assert "fusionClient.abortActiveStream()" in new_session_body
+    assert "isStreaming: false" in new_session_body
+    assert "activeRunId: null" in new_session_body
+    assert "fusionClient.abortActiveStream()" in switch_body
+    assert "isStreaming: false" in switch_body
+    assert "activeRunId: null" in switch_body
+    assert "preservedPendingFiles" in switch_body
+
+
+def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel():
+    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    submit_body = store.split("submitMessage: async (message) => {", 1)[1].split("createReplayLink:", 1)[0]
+    stop_body = store.split("stopStreaming: async () => {", 1)[1].split("createReplayLink:", 1)[0]
+
+    assert "summarizeTaskTitle(trimmed)" in submit_body
+    assert "optimisticTitle" in submit_body
+    assert "refreshCancelledSession" in stop_body
+    assert "listProjectTasks" in store.split("async function refreshCancelledSession", 1)[1].split("function previewErrorMessage", 1)[0]
+
+
+def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message():
+    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+
+    assert "runtime_heartbeat" in store
+    assert "elapsed_seconds" in store
+    assert "pendingLabel" in store
+    assert "item.message.pendingLabel" in chat
+
+
 def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
     app = read_ui_sources()
     store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
@@ -302,24 +361,6 @@ def test_react_trace_toolbar_can_copy_expand_and_collapse_traces():
     assert 't("collapseAll")' in chat
 
 
-def test_react_current_status_replaces_runs_panel_with_compact_agent_state():
-    current_status = Path("services/fusion_web/src/components/runs/CurrentStatus.tsx").read_text(encoding="utf-8")
-    app = Path("services/fusion_web/src/App.tsx").read_text(encoding="utf-8")
-
-    assert "function deriveAgentStatus" in current_status
-    assert "isStreaming" in current_status
-    assert "latestRun" in current_status
-    assert 't("currentStatus")' in current_status
-    assert 't("cancelCurrentRunAria")' in current_status
-    assert "flex h-full min-h-0 flex-col" in app
-
-
-def test_react_current_status_badge_uses_live_derived_status_not_stale_run_status():
-    current_status = Path("services/fusion_web/src/components/runs/CurrentStatus.tsx").read_text(encoding="utf-8")
-
-    assert 't(status.labelKey)' in current_status
-    assert 't(runStatusLabelKey(run.status))' not in current_status
-
 def test_react_plan_approval_card_keeps_decision_status_visible_after_action():
     card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
@@ -369,21 +410,30 @@ def test_react_sidebar_hides_raw_session_ids_from_task_list_and_footer():
     assert "border-t border-slate-200 px-3 py-2 font-mono" not in left_nav
 
 
-def test_react_right_panel_prioritizes_current_status_plan_and_artifacts_only():
+def test_react_right_panel_keeps_only_agent_plan_and_artifacts():
     app = Path("services/fusion_web/src/App.tsx").read_text(encoding="utf-8")
-    current_status = Path("services/fusion_web/src/components/runs/CurrentStatus.tsx").read_text(encoding="utf-8")
 
-    assert "CurrentStatus" in app
+    assert "CurrentStatus" not in app
+    assert "ResearchContractCard" not in app
     assert "RuntimeCapabilities" not in app
     assert "ExecutorCapabilities" not in app
     assert "RunList" not in app
-    assert 't("currentStatus")' in current_status
-    assert 'labelKey: "planning"' in current_status
-    assert 'labelKey: "executing"' in current_status
-    assert 'labelKey: statusText === "Streaming" ? "answering" : "planning"' in current_status
-    assert 'labelKey: "completed"' in current_status
-    assert 'labelKey: "error"' in current_status
-    assert "Runs" not in current_status
+    assert "<PlanList />" in app
+    assert "<ArtifactTree />" in app
+
+
+def test_react_runtime_state_is_expressed_by_composer_action_only():
+    input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
+    workspace = Path("services/fusion_web/src/components/workspace/WorkspaceHeader.tsx").read_text(encoding="utf-8")
+    user_footer = Path("services/fusion_web/src/components/sidebar/UserFooter.tsx").read_text(encoding="utf-8")
+
+    assert "isStreaming ?" in input_console
+    assert 't("stop")' in input_console
+    assert 't("send")' in input_console
+    assert "statusText" not in workspace
+    assert "displayStatusText" not in workspace
+    assert "statusText" not in user_footer
+    assert "displayStatusText" not in user_footer
 
 
 def test_react_plan_and_artifact_panels_show_empty_states_for_lower_cognitive_load():
@@ -452,7 +502,7 @@ def test_react_chrome_uses_locale_dictionary_instead_of_mixed_english_labels():
     assert 't("showTraces")' in chat
     assert 't("hideTraces")' in chat
     assert 't("results")' in artifacts
-    assert "displayStatusText" in workspace
+    assert 't("untitledTask")' in workspace
 
     mixed_literals = [
         '"Projects"',

@@ -272,7 +272,8 @@ def test_fusion_ui_javascript_uploads_cloud_files_and_tracks_message_file_contex
 
     assert "uploadCloudFile" in script
     assert "/files/upload" in script
-    assert "content_base64" in script
+    assert "content_base64" not in script
+    assert "body: file" in script
     assert "state.files" in script
     assert "files: state.files.map" in script
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 from urllib import request as urllib_request
@@ -9,6 +10,55 @@ from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.runtime_adapter import sanitize_error_message
 
 Transport = Callable[..., Any]
+
+
+class _CancellableResponseChunks:
+    """Incremental HTTP response reader that can be closed from another thread."""
+
+    def __init__(self, request: Any, timeout_seconds: int) -> None:
+        self._request = request
+        self._timeout_seconds = timeout_seconds
+        self._response: Any | None = None
+        self._cancelled = threading.Event()
+        self._lock = threading.Lock()
+
+    def __iter__(self) -> _CancellableResponseChunks:
+        return self
+
+    def __next__(self) -> str:
+        if self._cancelled.is_set():
+            raise StopIteration
+        with self._lock:
+            if self._response is None:
+                self._response = urllib_request.urlopen(  # nosec: internal/runtime URL configured by deployer
+                    self._request,
+                    timeout=self._timeout_seconds,
+                )
+            response = self._response
+        if self._cancelled.is_set():
+            self.close()
+            raise StopIteration
+        try:
+            line = response.readline()
+        except (OSError, ValueError):
+            if self._cancelled.is_set():
+                raise StopIteration from None
+            raise
+        if not line:
+            self.close()
+            raise StopIteration
+        return line.decode("utf-8")
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            response = self._response
+            self._response = None
+        if response is not None and hasattr(response, "close"):
+            response.close()
 
 
 def parse_sse_events(raw: str) -> list[AgentEvent]:
@@ -68,6 +118,8 @@ class BiomniRuntimeClient:
         self._transport = transport or self._default_transport
         self._request_timeout_seconds = request_timeout_seconds
         self._stream_timeout_seconds = stream_timeout_seconds
+        self._active_streams: dict[str, Any] = {}
+        self._active_streams_lock = threading.Lock()
 
     def create_session(self, *, workspace_path: str | None = None, session_id: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {}
@@ -97,8 +149,20 @@ class BiomniRuntimeClient:
             )
             if isinstance(raw, str):
                 yield from parse_sse_events(raw)
-            else:
+                return
+            with self._active_streams_lock:
+                self._active_streams[session_id] = raw
+            try:
                 yield from iter_sse_events(raw)
+            finally:
+                with self._active_streams_lock:
+                    if self._active_streams.get(session_id) is raw:
+                        self._active_streams.pop(session_id, None)
+                if hasattr(raw, "close"):
+                    try:
+                        raw.close()
+                    except (RuntimeError, ValueError):
+                        pass
         except ValueError as exc:
             yield error_event(
                 "protocol_error",
@@ -114,6 +178,25 @@ class BiomniRuntimeClient:
                 details={"retryable": True},
             )
 
+    def cancel_stream(self, session_id: str) -> bool:
+        """Close the active transport for a session, if the transport supports it."""
+        with self._active_streams_lock:
+            stream = self._active_streams.get(session_id)
+        if stream is None:
+            return False
+        cancel = getattr(stream, "cancel", None)
+        close = getattr(stream, "close", None)
+        try:
+            if callable(cancel):
+                cancel()
+            elif callable(close):
+                close()
+            else:
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
+
     def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None, stream: bool = False) -> Any:
         body = None
         headers = {"Content-Type": "application/json"}
@@ -121,15 +204,7 @@ class BiomniRuntimeClient:
             body = __import__("json").dumps(json).encode("utf-8")
         req = urllib_request.Request(url, data=body, headers=headers, method=method)
         if stream:
-            def chunks() -> Iterator[str]:
-                with urllib_request.urlopen(req, timeout=self._stream_timeout_seconds) as response:  # nosec: internal/runtime URL configured by deployer
-                    while True:
-                        line = response.readline()
-                        if not line:
-                            break
-                        yield line.decode("utf-8")
-
-            return chunks()
+            return _CancellableResponseChunks(req, self._stream_timeout_seconds)
         with urllib_request.urlopen(req, timeout=self._request_timeout_seconds) as response:  # nosec: internal/runtime URL configured by deployer
             text = response.read().decode("utf-8")
             return __import__("json").loads(text)

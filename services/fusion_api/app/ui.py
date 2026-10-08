@@ -1453,27 +1453,13 @@ function renderFiles() {
   }
 }
 
-function arrayBufferToBase64(buffer) {
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 8192;
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
-  }
-  return btoa(binary);
-}
-
 async function uploadCloudFile(file) {
   const sessionId = await ensureSession();
-  const response = await fetch(`/chat/sessions/${sessionId}/files/upload`, {
+  const filename = encodeURIComponent(file.name);
+  const response = await fetch(`/chat/sessions/${sessionId}/files/upload?filename=${filename}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: file.name,
-      path: `uploads/${file.name}`,
-      mime_type: file.type || "application/octet-stream",
-      content_base64: arrayBufferToBase64(await file.arrayBuffer())
-    })
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+    body: file
   });
   if (!response.ok) throw new Error(`File upload failed: ${response.status}`);
   const uploaded = await response.json();

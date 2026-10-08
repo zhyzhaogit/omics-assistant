@@ -2,7 +2,8 @@ import json
 
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
-from services.fusion_api.app.main import create_app
+from services.fusion_api.app.main import _is_registered_input_artifact, create_app
+from services.fusion_api.app.main_models import ChatSession, StoredFile
 
 
 class FakeRuntimeClient:
@@ -99,6 +100,33 @@ def test_fusion_api_deduplicates_artifacts_by_session_path():
     assert response.status_code == 200
     artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
     assert [artifact["path"] for artifact in artifacts] == ["results/markers.csv"]
+
+
+def test_fusion_api_does_not_promote_registered_input_to_artifact():
+    session = ChatSession(
+        id="sess-1",
+        files=[
+            StoredFile(
+                id="file-1",
+                name="input.csv",
+                path="uploads/input.csv",
+                mime_type="text/csv",
+                size_bytes=42,
+            )
+        ],
+    )
+    event = AgentEvent(
+        type="artifact_created",
+        session_id=session.id,
+        metadata={
+            "name": "input.csv",
+            "path": "uploads/input.csv",
+            "mime_type": "text/csv",
+            "size_bytes": 42,
+        },
+    )
+
+    assert _is_registered_input_artifact(event, session) is True
 
 def test_fusion_api_rejects_unsafe_artifact_event_from_runtime():
     class UnsafeRuntimeClient(FakeRuntimeClient):

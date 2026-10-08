@@ -130,6 +130,13 @@ def test_match_biological_evidence():
     assert "IL6" in gene_symbols
 
 
+def test_unmatched_context_does_not_invent_biological_or_methodological_evidence():
+    svc = LiteratureEvidenceService()
+
+    assert svc.match_biological_evidence(text_context="treated samples from an unspecified assay") == []
+    assert svc.match_methodological_evidence(modality="unspecified", text_context="explore the uploaded matrix") == []
+
+
 def test_search_europe_pmc_integration():
     svc = LiteratureEvidenceService(timeout=5.0)
     results = svc.search_europe_pmc("DESeq2 RNA-seq differential expression", limit=2)

@@ -1,4 +1,3 @@
-import base64
 import json
 
 from fastapi.testclient import TestClient
@@ -125,12 +124,9 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     counts_csv = "gene,sample,group,count\nEPCAM,S1,tumor,30\nEPCAM,S2,tumor,34\nEPCAM,S3,normal,5\nEPCAM,S4,normal,7\nPTPRC,S1,tumor,8\nPTPRC,S2,tumor,9\nPTPRC,S3,normal,15\nPTPRC,S4,normal,14\n"
     upload = fusion_client.post(
         "/chat/sessions/sess-bio-workflow/files/upload",
-        json={
-            "name": "counts.csv",
-            "path": "uploads/counts.csv",
-            "mime_type": "text/csv",
-            "content_base64": base64.b64encode(counts_csv.encode("utf-8")).decode("ascii"),
-        },
+        params={"filename": "counts.csv"},
+        content=counts_csv.encode("utf-8"),
+        headers={"Content-Type": "text/csv"},
     )
     assert upload.status_code == 201
 

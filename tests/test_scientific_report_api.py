@@ -53,7 +53,7 @@ def test_scientific_report_api_unsigned_and_signoff():
     assert report_resp.status_code == 200
     report_data = report_resp.json()["report"]
     assert "macrophage activation" in report_data["title"]
-    assert "待科学家同行签署" in report_data["markdown_content"]
+    assert "未签署" in report_data["markdown_content"]
     assert report_data["signoff"] is None
 
     # Check projection has signoff: None
@@ -81,7 +81,7 @@ def test_scientific_report_api_unsigned_and_signoff():
     report_data2 = report_resp2.json()["report"]
     assert report_data2["signoff"] is not None
     assert report_data2["signoff"]["signer_name"] == "Dr. Sarah Connor"
-    assert "已由科学家正式签署归档" in report_data2["markdown_content"]
+    assert "已记录人工签署" in report_data2["markdown_content"]
     assert signoff_data["signature_hash"] in report_data2["markdown_content"]
 
     # 5. GET projection after signoff

@@ -19,25 +19,17 @@ class ResearchContract(BaseModel):
     session_id: str
     primary_question: str
     study_type: str = "observational"  # observational | experimental | clinical
-    modality: str = "bulk_rna_seq"
-    experimental_unit: str = "sample"
-    comparison: str = "treated_vs_control"
+    modality: str = "unspecified"
+    experimental_unit: str = "unspecified"
+    comparison: str = "unspecified"
     covariates: list[str] = Field(default_factory=list)
     known_batches: list[str] = Field(default_factory=list)
     inference_level: str = "association"  # association | causal
     forbidden_claim_types: list[str] = Field(
         default_factory=lambda: ["direct_causation"]
     )
-    minimum_replicates_per_group: int = 2
-    required_validation: list[str] = Field(
-        default_factory=lambda: [
-            "sample_metadata_match",
-            "count_matrix_integrity",
-            "biological_replication",
-            "design_matrix_full_rank",
-            "multiple_testing_control",
-        ]
-    )
+    minimum_replicates_per_group: int = 0
+    required_validation: list[str] = Field(default_factory=list)
     decision_rights: dict[str, str] = Field(
         default_factory=lambda: {
             "exclude_sample": "human_required",
@@ -57,9 +49,9 @@ class DatasetManifest(BaseModel):
 
     dataset_id: str
     session_id: str
-    modality: str = "bulk_rna_seq"
-    data_type: str = "gene_count_matrix"
-    organism: str = "Homo sapiens"
+    modality: str = "unspecified"
+    data_type: str = "unspecified"
+    organism: str = "unspecified"
     sample_count: int = 0
     feature_count: int = 0
     groups: dict[str, int] = Field(default_factory=dict)

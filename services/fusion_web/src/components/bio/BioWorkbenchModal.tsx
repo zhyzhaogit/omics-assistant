@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Archive,
   X,
   Maximize2,
   Minimize2,
@@ -7,29 +8,56 @@ import {
   Layers,
   TableProperties,
   BookOpen,
+  BarChart2,
   Sparkles,
   ExternalLink,
   ShieldCheck,
   CheckCircle2,
+  FlaskConical,
+  LayoutGrid,
+  Dna,
 } from "lucide-react";
-import { VolcanoPlotStudio } from "./VolcanoPlotStudio";
+import { VolcanoPlotStudio, type GenePoint } from "./VolcanoPlotStudio";
+import { ExpressionHeatmapStudio } from "./ExpressionHeatmapStudio";
 import { PcaQcStudio } from "./PcaQcStudio";
 import { DegExplorerTable } from "./DegExplorerTable";
+import { EnrichmentDotplotStudio } from "./EnrichmentDotplotStudio";
+import { MolecularValidationStudio } from "./MolecularValidationStudio";
+import { AcademicInsightsStudio } from "./AcademicInsightsStudio";
+import { MultiPanelFigureStudio } from "./MultiPanelFigureStudio";
+import { SingleGeneDossierStudio } from "./SingleGeneDossierStudio";
+import type { EnrichedTerm } from "../../utils/enrichmentParser";
 import benchmarkData from "./benchmarkData.json";
+import { useBiomniStore } from "../../store/useBiomniStore";
 
 interface BioWorkbenchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: "volcano" | "pca" | "table" | "insights";
+  initialTab?: "figures" | "dossier" | "volcano" | "heatmap" | "pca" | "enrichment" | "table" | "validation" | "insights";
+  customGenes?: GenePoint[];
+  customTerms?: EnrichedTerm[];
+  studyQuestion?: string;
 }
 
 export function BioWorkbenchModal({
   isOpen,
   onClose,
   initialTab = "volcano",
+  customGenes,
+  customTerms,
+  studyQuestion,
 }: BioWorkbenchModalProps) {
-  const [activeTab, setActiveTab] = useState<"volcano" | "pca" | "table" | "insights">(initialTab);
+  const [activeTab, setActiveTab] = useState<"figures" | "dossier" | "volcano" | "heatmap" | "pca" | "enrichment" | "table" | "validation" | "insights">(initialTab);
+  const [validationTargetGene, setValidationTargetGene] = useState<string>("CRISPLD2");
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
+  const exportDossier = useBiomniStore((state) => state.exportDossier);
+  const isExportingDossier = useBiomniStore((state) => state.isExportingDossier);
+
+  const handleOpenValidation = (geneName: string) => {
+    setValidationTargetGene(geneName);
+    setActiveTab("validation");
+  };
 
   if (!isOpen) return null;
 
@@ -44,7 +72,7 @@ export function BioWorkbenchModal({
         className={`flex flex-col rounded-xl bg-white text-slate-900 shadow-2xl border border-slate-200 transition-all ${
           isFullscreen
             ? "fixed inset-2 w-[calc(100%-16px)] h-[calc(100%-16px)]"
-            : "w-full max-w-4xl max-h-[90vh]"
+            : "w-full max-w-5xl max-h-[92vh]"
         }`}
       >
         {/* Header */}
@@ -68,7 +96,18 @@ export function BioWorkbenchModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="workbench-export-dossier-btn"
+              onClick={() => void exportDossier()}
+              disabled={isExportingDossier}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 transition-colors shadow-2xs"
+              title="一键打包导出包含离线 HTML 研报、数据表格与 SHA-256 校验清单的科研成果卷宗 (ZIP)"
+            >
+              <Archive className="h-3.5 w-3.5 text-indigo-600" />
+              <span>{isExportingDossier ? "正在打包卷宗…" : "打包导出科研卷宗 (ZIP)"}</span>
+            </button>
             <button
               type="button"
               onClick={() => setIsFullscreen(!isFullscreen)}
@@ -92,6 +131,7 @@ export function BioWorkbenchModal({
         <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-5 pt-2">
           <button
             type="button"
+            data-testid="tab-volcano-btn"
             onClick={() => setActiveTab("volcano")}
             className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
               activeTab === "volcano"
@@ -105,6 +145,21 @@ export function BioWorkbenchModal({
 
           <button
             type="button"
+            data-testid="tab-heatmap-btn"
+            onClick={() => setActiveTab("heatmap")}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+              activeTab === "heatmap"
+                ? "border-blue-600 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>差异表达热图 (Expression Heatmap)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="tab-pca-btn"
             onClick={() => setActiveTab("pca")}
             className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
               activeTab === "pca"
@@ -118,6 +173,21 @@ export function BioWorkbenchModal({
 
           <button
             type="button"
+            data-testid="tab-enrichment-btn"
+            onClick={() => setActiveTab("enrichment")}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+              activeTab === "enrichment"
+                ? "border-blue-600 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <BarChart2 className="h-3.5 w-3.5" />
+            <span>功能通路富集 (Pathway Dotplot)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="tab-table-btn"
             onClick={() => setActiveTab("table")}
             className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
               activeTab === "table"
@@ -131,6 +201,21 @@ export function BioWorkbenchModal({
 
           <button
             type="button"
+            data-testid="tab-validation-btn"
+            onClick={() => setActiveTab("validation")}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+              activeTab === "validation"
+                ? "border-blue-600 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>分子验证向导 (qPCR Studio)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="tab-insights-btn"
             onClick={() => setActiveTab("insights")}
             className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
               activeTab === "insights"
@@ -141,69 +226,90 @@ export function BioWorkbenchModal({
             <BookOpen className="h-3.5 w-3.5" />
             <span>生物学机制与文献 (Insights)</span>
           </button>
+
+          <button
+            type="button"
+            data-testid="tab-dossier-btn"
+            onClick={() => setActiveTab("dossier")}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+              activeTab === "dossier"
+                ? "border-blue-600 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Dna className="h-3.5 w-3.5" />
+            <span>单基因档案 (Gene Dossier)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="tab-figures-btn"
+            onClick={() => setActiveTab("figures")}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition ${
+              activeTab === "figures"
+                ? "border-blue-600 text-blue-600"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span>出版级图版 (Figures & PDF)</span>
+          </button>
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {activeTab === "volcano" && <VolcanoPlotStudio />}
+        <div className="flex-1 overflow-y-auto p-5" data-testid="workbench-modal-body">
+          {activeTab === "dossier" && (
+            <SingleGeneDossierStudio
+              initialGene={validationTargetGene}
+              studyQuestion={studyQuestion}
+              customGenes={customGenes}
+              onOpenValidation={handleOpenValidation}
+            />
+          )}
+          {activeTab === "figures" && (
+            <MultiPanelFigureStudio
+              studyQuestion={studyQuestion}
+              customGenes={customGenes}
+              onOpenValidation={handleOpenValidation}
+            />
+          )}
+          {activeTab === "volcano" && (
+            <VolcanoPlotStudio
+              customGenes={customGenes}
+              studyQuestion={studyQuestion}
+              sessionId={activeSessionId}
+              onOpenValidationStudio={handleOpenValidation}
+            />
+          )}
+          {activeTab === "heatmap" && (
+            <ExpressionHeatmapStudio
+              selectedGene={validationTargetGene}
+              onSelectGene={(gene) => setValidationTargetGene(gene)}
+            />
+          )}
           {activeTab === "pca" && <PcaQcStudio />}
-          {activeTab === "table" && <DegExplorerTable />}
+          {activeTab === "enrichment" && (
+            <EnrichmentDotplotStudio customTerms={customTerms} studyQuestion={studyQuestion} />
+          )}
+          {activeTab === "table" && (
+            <DegExplorerTable
+              customGenes={customGenes}
+              studyQuestion={studyQuestion}
+              sessionId={activeSessionId}
+              onOpenValidationStudio={handleOpenValidation}
+            />
+          )}
+          {activeTab === "validation" && (
+            <MolecularValidationStudio
+              sessionId={activeSessionId}
+              initialTargetGene={validationTargetGene}
+            />
+          )}
           {activeTab === "insights" && (
-            <div className="space-y-4 text-xs leading-relaxed text-slate-700">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-                <h3 className="text-sm font-bold text-slate-900 mb-2 flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 text-blue-600" />
-                  <span>核心文献基准 (Literature Benchmark)</span>
-                </h3>
-                <p className="text-slate-700">
-                  <strong>论文标题</strong>：RNA-Seq transcriptome profiling identifies CRISPLD2 as a glucocorticoid responsive gene that modulates cytokine function in airway smooth muscle cells.
-                  <br />
-                  <strong>作者与期刊</strong>：Himes BE, Jiang X, Wagner P, et al. <em>PLoS ONE</em>, 2014, 9(6): e99625.
-                  <br />
-                  <strong>数据库索引</strong>：PMID: 24926665 · GEO: GSE52778
-                </p>
-                <div className="mt-2.5">
-                  <a
-                    href="https://europepmc.org/article/MED/24926665"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-blue-600 hover:underline font-medium"
-                  >
-                    <span>在 Europe PMC 查阅文献全文</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-2.5">
-                <h3 className="text-sm font-bold text-slate-900">核心生物标志物分子生物学机制</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="rounded-md border border-red-200 bg-red-50/50 p-2.5">
-                    <div className="font-mono font-bold text-red-800 text-sm">CRISPLD2</div>
-                    <div className="text-[11px] text-red-600 font-medium">log₂FC = +2.62 · 上调</div>
-                    <p className="mt-1 text-slate-600 text-[11px]">
-                      受地塞米松显著诱导，作用于平滑肌细胞负调控 IL-6/IL-8 等促炎因子分泌，是治疗气道高反应性的保护性内源分子。
-                    </p>
-                  </div>
-
-                  <div className="rounded-md border border-red-200 bg-red-50/50 p-2.5">
-                    <div className="font-mono font-bold text-red-800 text-sm">DUSP1 (MKP-1)</div>
-                    <div className="text-[11px] text-red-600 font-medium">log₂FC = +2.96 · 上调</div>
-                    <p className="mt-1 text-slate-600 text-[11px]">
-                      双特异性磷酸酶，糖皮质激素受体激活的早期直接靶点，去磷酸化阻断 p38 MAPK 炎症信号传导。
-                    </p>
-                  </div>
-
-                  <div className="rounded-md border border-blue-200 bg-blue-50/50 p-2.5">
-                    <div className="font-mono font-bold text-blue-800 text-sm">VCAM1</div>
-                    <div className="text-[11px] text-blue-600 font-medium">log₂FC = -3.53 · 下调</div>
-                    <p className="mt-1 text-slate-600 text-[11px]">
-                      白细胞黏附分子，地塞米松下调其表达阻断嗜酸性粒细胞与 T 细胞向哮喘气道平滑肌层的黏附与浸润。
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <AcademicInsightsStudio
+              studyQuestion={studyQuestion}
+              onOpenValidation={handleOpenValidation}
+            />
           )}
         </div>
       </div>

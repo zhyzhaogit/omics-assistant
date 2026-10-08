@@ -8,9 +8,14 @@ import {
   ExternalLink,
   ChevronLeft,
   ChevronRight,
+  TrendingUp,
+  X,
+  FlaskConical,
 } from "lucide-react";
 import benchmarkData from "./benchmarkData.json";
 import { useBiomniStore } from "../../store/useBiomniStore";
+import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
+import { downloadCsvString } from "../../utils/exportUtils";
 
 export interface GeneRow {
   gene: string;
@@ -24,8 +29,24 @@ export interface GeneRow {
   detail?: string;
 }
 
-export function DegExplorerTable() {
-  const [filterTab, setFilterTab] = useState<"all" | "up" | "down" | "landmarks">("landmarks");
+interface DegExplorerTableProps {
+  customGenes?: GeneRow[];
+  studyQuestion?: string;
+  sessionId?: string;
+  initialSelectedGene?: string;
+  onOpenValidationStudio?: (geneName: string) => void;
+}
+
+export function DegExplorerTable({
+  customGenes,
+  studyQuestion,
+  sessionId,
+  initialSelectedGene,
+  onOpenValidationStudio,
+}: DegExplorerTableProps = {}) {
+  const [filterTab, setFilterTab] = useState<"all" | "up" | "down" | "landmarks">(
+    customGenes && customGenes.length > 0 ? "all" : "landmarks"
+  );
   const [search, setSearch] = useState<string>("");
   const [sortKey, setSortKey] = useState<"fc_desc" | "fc_asc" | "fdr">("fc_desc");
   const [page, setPage] = useState<number>(0);
@@ -33,7 +54,21 @@ export function DegExplorerTable() {
 
   const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
 
-  const genes: GeneRow[] = (benchmarkData.genes as GeneRow[]).filter((g) => g.is_significant);
+  const genes: GeneRow[] = useMemo(() => {
+    if (customGenes && customGenes.length > 0) {
+      const sigs = customGenes.filter((g) => g.is_significant);
+      return sigs.length > 0 ? sigs : customGenes;
+    }
+    return (benchmarkData.genes as GeneRow[]).filter((g) => g.is_significant);
+  }, [customGenes]);
+
+  const [selectedGene, setSelectedGene] = useState<GeneRow | null>(() => {
+    if (initialSelectedGene) {
+      const match = genes.find((g) => g.gene.toLowerCase() === initialSelectedGene.toLowerCase());
+      if (match) return match;
+    }
+    return null;
+  });
 
   const filteredGenes = useMemo(() => {
     let list = genes;
@@ -44,6 +79,7 @@ export function DegExplorerTable() {
       list = list.filter((g) => g.log2fc < 0);
     } else if (filterTab === "landmarks") {
       list = list.filter((g) => g.is_landmark);
+      if (list.length === 0) list = genes.slice(0, 10);
     }
 
     if (search.trim()) {
@@ -68,7 +104,8 @@ export function DegExplorerTable() {
   const pagedRows = filteredGenes.slice(page * pageSize, (page + 1) * pageSize);
 
   const handleAskAi = (g: GeneRow) => {
-    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：它在人原代气道平滑肌细胞（HASM）及糖皮质激素（地塞米松）抗炎治疗中的具体生物学机制和已知文献报道是什么？`;
+    const target = studyQuestion ? `结合【${studyQuestion}】` : "结合当前实验研究";
+    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：${target}，其具体分子机制、生物学通路与关键文献报道是什么？`;
     setComposerDraft(prompt);
   };
 
@@ -83,14 +120,7 @@ export function DegExplorerTable() {
       `"${g.title || ""} ${g.detail || ""}"`,
     ]);
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `biomni_deg_results_${filterTab}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsvString(csvContent, `biomni_deg_results_${filterTab}.csv`);
   };
 
   return (
@@ -220,52 +250,97 @@ export function DegExplorerTable() {
                 </td>
               </tr>
             ) : (
-              pagedRows.map((g) => (
-                <tr key={g.gene} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="px-3 py-2 font-mono font-bold text-slate-900">
-                    <div className="flex items-center gap-1.5">
-                      <span>{g.gene}</span>
-                      {g.is_landmark && (
-                        <span className="rounded bg-purple-100 px-1 py-0.2 text-[9px] font-semibold text-purple-800">
-                          Landmark
-                        </span>
+              pagedRows.map((g) => {
+                const isSelected = selectedGene?.gene === g.gene;
+                return (
+                  <tr
+                    key={g.gene}
+                    onClick={() => setSelectedGene((prev) => (prev?.gene === g.gene ? null : g))}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-blue-50/90 font-medium text-slate-900 border-l-2 border-l-blue-600"
+                        : "hover:bg-slate-50/80"
+                    }`}
+                  >
+                    <td className="px-3 py-2 font-mono font-bold text-slate-900">
+                      <div className="flex items-center gap-1.5">
+                        <span>{g.gene}</span>
+                        {g.is_landmark && (
+                          <span className="rounded bg-purple-100 px-1 py-0.2 text-[9px] font-semibold text-purple-800">
+                            Landmark
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 font-mono">
+                      <span
+                        className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${
+                          g.log2fc > 0 ? "bg-red-50 text-red-700" : "bg-blue-50 text-blue-700"
+                        }`}
+                      >
+                        {g.log2fc > 0 ? `+${g.log2fc}` : g.log2fc}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-600 text-[11px]">
+                      {g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-600 text-[11px]">
+                      {g.edger_fdr < 1e-10 ? "< 1e-10" : g.edger_fdr.toExponential(2)}
+                    </td>
+                    <td className="px-3 py-2 text-slate-700 max-w-sm">
+                      {g.title && <span className="font-semibold text-slate-900 mr-1">[{g.title}]</span>}
+                      <span className="text-[11px] leading-tight text-slate-600">
+                        {g.detail || "双引擎独立共识显著检出差异基因。"}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap space-x-1.5">
+                      {onOpenValidationStudio && (
+                        <button
+                          type="button"
+                          data-testid={`deg-table-row-primer-${g.gene}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenValidationStudio(g.gene);
+                          }}
+                          title="一键前往分子验证向导，设计该靶点的 qPCR 验证引物"
+                          className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 transition"
+                        >
+                          <FlaskConical className="h-3 w-3" />
+                          <span>设计引物</span>
+                        </button>
                       )}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 font-mono">
-                    <span
-                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold ${
-                        g.log2fc > 0 ? "bg-red-50 text-red-700" : "bg-blue-50 text-blue-700"
-                      }`}
-                    >
-                      {g.log2fc > 0 ? `+${g.log2fc}` : g.log2fc}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 font-mono text-slate-600 text-[11px]">
-                    {g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-slate-600 text-[11px]">
-                    {g.edger_fdr < 1e-10 ? "< 1e-10" : g.edger_fdr.toExponential(2)}
-                  </td>
-                  <td className="px-3 py-2 text-slate-700 max-w-sm">
-                    {g.title && <span className="font-semibold text-slate-900 mr-1">[{g.title}]</span>}
-                    <span className="text-[11px] leading-tight text-slate-600">
-                      {g.detail || "双引擎独立共识显著检出差异基因。"}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleAskAi(g)}
-                      title="在对话中向 AI 深入探讨该靶点"
-                      className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 transition"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      <span>追问</span>
-                    </button>
-                  </td>
-                </tr>
-              ))
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedGene((prev) => (prev?.gene === g.gene ? null : g));
+                        }}
+                        title="查看供体配对表达谱散点斜率图"
+                        className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                          isSelected
+                            ? "bg-blue-600 text-white shadow-2xs"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        <TrendingUp className="h-3 w-3" />
+                        <span>表达谱</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAskAi(g);
+                        }}
+                        title="在对话中向 AI 深入探讨该靶点"
+                        className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 transition"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>追问</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -297,6 +372,84 @@ export function DegExplorerTable() {
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Selected Gene Inspector & Expression Slope Card */}
+      {selectedGene && (
+        <div
+          data-testid="selected-gene-inspector"
+          className="rounded-lg border border-blue-200 bg-gradient-to-r from-blue-50/70 to-indigo-50/50 p-3.5 shadow-sm transition-all"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm font-bold text-slate-900">
+                  {selectedGene.gene}
+                </span>
+                {selectedGene.title && (
+                  <span className="text-xs font-medium text-slate-700">
+                    ({selectedGene.title})
+                  </span>
+                )}
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    selectedGene.log2fc > 0
+                      ? "bg-red-100 text-red-800 border border-red-200"
+                      : "bg-blue-100 text-blue-800 border border-blue-200"
+                  }`}
+                >
+                  {selectedGene.log2fc > 0 ? "显著上调" : "显著下调"}{" "}
+                  {selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc}
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  PyDESeq2 FDR = {selectedGene.deseq2_fdr < 1e-10 ? "< 1e-10" : selectedGene.deseq2_fdr.toExponential(2)} · edgeR FDR = {selectedGene.edger_fdr < 1e-10 ? "< 1e-10" : selectedGene.edger_fdr.toExponential(2)}
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-700">
+                {selectedGene.detail || "双引擎独立共识显著检出差异基因。"}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenValidationStudio && (
+                <button
+                  type="button"
+                  data-testid="deg-table-design-primers-btn"
+                  onClick={() => onOpenValidationStudio(selectedGene.gene)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 transition"
+                  title="前往分子验证向导，设计该基因引物并配置体系"
+                >
+                  <FlaskConical className="h-3.5 w-3.5" />
+                  <span>🔬 设计验证引物</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleAskAi(selectedGene)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>追问 AI 机制</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedGene(null)}
+                className="rounded p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
+                aria-label="关闭表达谱检视"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-2.5">
+            <GeneExpressionSlopeCard
+              gene={selectedGene.gene}
+              log2fc={selectedGene.log2fc}
+              fdr={selectedGene.deseq2_fdr}
+              sessionId={sessionId}
+            />
           </div>
         </div>
       )}

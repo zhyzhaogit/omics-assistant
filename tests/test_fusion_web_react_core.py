@@ -26,7 +26,6 @@ def read_ui_sources() -> str:
         "src/components/traces/TracePanel.tsx",
         "src/components/plan/PlanList.tsx",
         "src/components/artifacts/ArtifactTree.tsx",
-        "src/components/runs/CurrentStatus.tsx",
         "src/components/approval/PlanApprovalCard.tsx",
     ]
     return "\n".join(read(path) for path in paths)
@@ -55,7 +54,7 @@ def test_fusion_web_declares_react_scientific_dashboard_stack():
         assert dependency in deps or dependency in package.get("devDependencies", {})
 
 
-def test_fusion_web_store_models_general_biomni_project_task_workflow():
+def test_fusion_web_store_models_general_workflow_without_demo_scientific_state():
     store = read("src/store/useBiomniStore.ts")
 
     assert "export type { TaskStatus } from '../domain/agentEvents'" in store or 'export type { TaskStatus } from "../domain/agentEvents"' in store
@@ -65,12 +64,15 @@ def test_fusion_web_store_models_general_biomni_project_task_workflow():
     assert "export const useBiomniStore = create<BiomniState>" in store
     assert "projects:" in store
     assert "activeProjectId" in store
-    assert "DESeq2" in store
-    assert "bulkRNA-seq" in store
-    assert "01_GSE223679_virome_manhattan.png" in store
-    assert "execution_trace.ipynb" in store
-    assert "Reading bulkRNA-seq DESeq2 workflow guide" in store
-    assert "cancer virome" not in store.lower()
+    for demo_value in [
+        "fusion-deseq2-demo",
+        "GSE223679",
+        "01_GSE223679_virome_manhattan.png",
+        "execution_trace.ipynb",
+        "Reading bulkRNA-seq DESeq2 workflow guide",
+        "Offline demo",
+    ]:
+        assert demo_value not in store
 
 
 def test_fusion_web_dashboard_implements_required_three_pane_layout_and_sections():
@@ -81,7 +83,7 @@ def test_fusion_web_dashboard_implements_required_three_pane_layout_and_sections
     assert "center-pane" in ui
     assert "right-pane" in ui
     assert "flex-1" in ui
-    for key in ['t("projects")', 't("tasks")', 't("cloud")', 't("currentStatus")', 't("todo")', 't("results")']:
+    for key in ['t("projects")', 't("tasks")', 't("cloud")', 't("todo")', 't("results")']:
         assert key in ui
     for retired in ["快速任务", "我的工作方式", "Cancer Multi-omics Agent", "Biomni AI Gateway", "A1 runtime + Fusion API + executor boundary", "Strict science:"]:
         assert retired not in ui
@@ -233,12 +235,13 @@ def test_fusion_web_artifact_preview_opens_in_resizable_side_pane_not_inline_tre
 
 
 def test_fusion_web_removes_redundant_status_and_state_machine_labels():
-    current_status = read("src/components/runs/CurrentStatus.tsx")
+    app = read("src/App.tsx")
     plan = read("src/components/plan/PlanList.tsx")
     i18n = read("src/i18n.ts")
 
-    current_header = current_status.split("currentStatus", 1)[1].split("<div", 2)[1]
-    assert "t(status.labelKey)" not in current_header
+    assert "CurrentStatus" not in app
+    assert "ResearchContractCard" not in app
+    assert "currentStatusAria" not in i18n
     assert 't("stateMachine")' not in plan
     assert "stateMachine" not in i18n
 

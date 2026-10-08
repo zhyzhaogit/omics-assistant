@@ -45,7 +45,7 @@ class FusionUiSmokeResult:
     artifact_preview_visible: bool
     console_errors: list[str]
     executor_capabilities_visible: bool = True
-    current_status_visible: bool = True
+    composer_action_visible: bool = True
     refresh_restored: bool = True
     responsive_layouts: dict[str, bool] = field(default_factory=dict)
     viewport_integrity: dict[str, bool] = field(default_factory=dict)
@@ -167,8 +167,8 @@ def _validate_result(result: FusionUiSmokeResult, *, include_artifact: bool, rou
         missing.append("replay link")
     if not result.message_event_visible:
         missing.append("message event")
-    if _is_react_route(route_path) and not result.current_status_visible:
-        missing.append("current status")
+    if _is_react_route(route_path) and not result.composer_action_visible:
+        missing.append("composer send/stop action")
     if _is_react_route(route_path) and not result.refresh_restored:
         missing.append("refresh restore")
     if include_artifact and not result.artifact_visible:
@@ -321,7 +321,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
         try:
             page.goto(f"{config.base_url}{config.route_path}", wait_until="networkidle", timeout=config.timeout_ms)
             page.get_by_role("heading", name="Biomni", exact=True).wait_for(timeout=config.timeout_ms)
-            page.get_by_label("当前智能体状态").wait_for(timeout=config.timeout_ms)
+            page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
             page.evaluate(
                 """([sessionId, projectId]) => {
                     localStorage.setItem('biomni.fusion.activeSessionId', sessionId);
@@ -331,7 +331,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
             )
             page.reload(wait_until="networkidle", timeout=config.timeout_ms)
             page.get_by_role("heading", name="Biomni", exact=True).wait_for(timeout=config.timeout_ms)
-            page.get_by_label("当前智能体状态").wait_for(timeout=config.timeout_ms)
+            page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
 
             page.locator("#file-upload-input").set_input_files(str(config.upload_path))
             page.get_by_text(config.upload_path.name).first.wait_for(timeout=config.timeout_ms)
@@ -367,7 +367,10 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
             title = page.title()
             cockpit_visible = page.get_by_role("heading", name="Biomni", exact=True).count() > 0
             upload_visible = page.get_by_text(config.upload_path.name).count() > 0
-            current_status_visible = page.get_by_label("当前智能体状态").count() > 0
+            composer_action_visible = (
+                page.get_by_role("button", name="发送", exact=True).count() > 0
+                or page.get_by_label("停止当前运行").count() > 0
+            )
             browser.close()
 
     return FusionUiSmokeResult(
@@ -379,7 +382,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
         message_event_visible=message_event_visible,
         artifact_visible=artifact_visible,
         artifact_preview_visible=artifact_preview_visible,
-        current_status_visible=current_status_visible,
+        composer_action_visible=composer_action_visible,
         refresh_restored=refresh_restored,
         console_errors=console_errors,
     )

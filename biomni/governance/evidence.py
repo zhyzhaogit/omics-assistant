@@ -46,7 +46,7 @@ class ArtifactRecord(BaseModel):
     derived_from_job: str | None = None
     software: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
-    validation_status: Literal["PASSED", "WARNING", "UNCHECKED"] = "PASSED"
+    validation_status: Literal["PASSED", "WARNING", "UNCHECKED"] = "UNCHECKED"
 
     def to_dict(self) -> dict[str, Any]:
         return self.model_dump()

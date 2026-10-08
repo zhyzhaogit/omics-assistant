@@ -850,6 +850,8 @@ class BiomniRuntimeAdapter:
         if not resolved.is_file():
             return None
         relative = resolved.relative_to(workspace).as_posix()
+        if relative == "uploads" or relative.startswith("uploads/"):
+            return None
         mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
         return artifact_created(
             name=resolved.name,
@@ -916,7 +918,9 @@ class BiomniRuntimeAdapter:
             try:
                 if not path.is_file():
                     continue
-                path.resolve().relative_to(workspace)
+                relative = path.resolve().relative_to(workspace)
+                if relative.parts and relative.parts[0] == "uploads":
+                    continue
             except (OSError, ValueError):
                 continue
             yield path

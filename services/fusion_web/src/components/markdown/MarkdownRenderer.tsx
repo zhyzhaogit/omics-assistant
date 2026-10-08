@@ -5,6 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import {
+  Activity,
   Check,
   ChevronDown,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   FileSpreadsheet,
   FileText,
   Image,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 import { useBiomniStore } from "../../store/useBiomniStore";
@@ -105,7 +107,23 @@ function CollapsibleCodeBlock({
   const cleanCode = code.replace(/\n$/, "");
   const lines = cleanCode.split("\n");
   const lineCount = lines.length;
-  const displayLang = language ? language.toUpperCase() : "SCRIPT";
+
+  const isObservation = language?.toLowerCase() === "observation";
+  const isThought = language?.toLowerCase() === "thought" || language?.toLowerCase() === "think";
+
+  const displayLang = isObservation
+    ? "OBSERVATION"
+    : isThought
+      ? "THINKING"
+      : language
+        ? language.toUpperCase()
+        : "SCRIPT";
+
+  const customLabel = isObservation
+    ? "执行观测数据 (Observation)"
+    : isThought
+      ? "思考过程"
+      : null;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -121,7 +139,13 @@ function CollapsibleCodeBlock({
   return (
     <div
       data-testid="collapsible-code-block"
-      className="my-2.5 rounded-lg border border-slate-200 bg-slate-50/80 overflow-hidden text-[13px] font-sans shadow-2xs"
+      className={`my-2.5 rounded-lg border overflow-hidden text-[13px] font-sans shadow-2xs ${
+        isObservation
+          ? "border-blue-200 bg-blue-50/40"
+          : isThought
+            ? "border-amber-200 bg-amber-50/40"
+            : "border-slate-200 bg-slate-50/80"
+      }`}
     >
       <div
         role="button"
@@ -143,10 +167,29 @@ function CollapsibleCodeBlock({
           ) : (
             <ChevronRight className="h-4 w-4 text-slate-500 shrink-0 transition-transform" />
           )}
-          <Terminal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-          <span className="font-semibold text-slate-800 text-[11px] px-1.5 py-0.5 rounded bg-slate-200/80 tracking-wide font-mono shrink-0">
+          {isThought ? (
+            <Sparkles className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+          ) : isObservation ? (
+            <Activity className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+          ) : (
+            <Terminal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+          )}
+          <span
+            className={`font-semibold text-[11px] px-1.5 py-0.5 rounded tracking-wide font-mono shrink-0 ${
+              isThought
+                ? "bg-amber-100 text-amber-800 border border-amber-300/60"
+                : isObservation
+                  ? "bg-blue-100 text-blue-800 border border-blue-300/60"
+                  : "bg-slate-200/80 text-slate-800"
+            }`}
+          >
             {displayLang}
           </span>
+          {customLabel ? (
+            <span className="text-slate-700 text-xs font-medium truncate">
+              {customLabel}
+            </span>
+          ) : null}
           <span className="text-slate-500 text-xs font-mono shrink-0">
             {lineCount} {lineCount === 1 ? "line" : "lines"}
           </span>
@@ -226,9 +269,10 @@ function preprocessMarkdown(raw: string): string {
   // 1. 规范化 LaTeX 数学公式（将 \[ ... \]、[ \command ... ]、\( ... \) 转换为 KaTeX 可解析格式）
   let text = normalizeLaTeX(raw);
 
-  // 2. 将 <execute> ... </execute> 转换为 Markdown 代码块
-  text = text.replace(/<execute>([\s\S]*?)<\/execute>/gi, (_, code) => {
+  // 2. 将 <execute> ... </execute> 转换为 Markdown 代码块（兼容流式或截断未闭合场景）
+  text = text.replace(/<execute>([\s\S]*?)(?:<\/execute>|$)/gi, (_, code) => {
     const trimmed = code.trim();
+    if (!trimmed) return "";
     let lang = "python";
     if (/^#!(?:R|r)/.test(trimmed)) {
       lang = "r";
@@ -238,10 +282,20 @@ function preprocessMarkdown(raw: string): string {
     return `\n\n\`\`\`${lang}\n${trimmed}\n\`\`\`\n\n`;
   });
 
-  // 3. 将 <think> ... </think> 转换为原生 HTML details 折叠块
-  text = text.replace(/<think>([\s\S]*?)<\/think>/gi, (_, thought) => {
-    return `\n\n<details className="biomni-think-details border border-slate-200 rounded p-2 my-2 bg-slate-50 text-xs text-slate-600"><summary className="cursor-pointer font-medium text-slate-700 select-none">思考过程</summary>\n\n${thought.trim()}\n\n</details>\n\n`;
+  // 3. 将 <think> ... </think> 转换为 Markdown 代码块（兼容流式或截断未闭合场景）
+  text = text.replace(/<think>([\s\S]*?)(?:<\/think>|$)/gi, (_, thought) => {
+    const trimmed = thought.trim();
+    if (!trimmed) return "";
+    return `\n\n\`\`\`thought\n${trimmed}\n\`\`\`\n\n`;
   });
+
+  // 3.5 将 <observation> ... </observation> 转换为 Markdown 代码块（兼容流式或截断未闭合场景），剥除 <solution>
+  text = text.replace(/<observation>([\s\S]*?)(?:<\/observation>|$)/gi, (_, obs) => {
+    const trimmed = obs.trim();
+    if (!trimmed) return "";
+    return `\n\n\`\`\`observation\n${trimmed}\n\`\`\`\n\n`;
+  });
+  text = text.replace(/<\/?(?:observation|think|execute|solution)>/gi, "");
 
   // 4. 将裸露的生信产物文件名包裹为反引号行内代码，以便渲染为可点击交互药丸（排除代码块与数学公式）
   const codeBlocks: string[] = [];

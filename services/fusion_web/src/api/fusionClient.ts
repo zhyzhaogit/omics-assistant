@@ -221,6 +221,37 @@ export class ApiStatusError extends Error {
   }
 }
 
+export interface PrimerDetails {
+  name: string;
+  sequence: string;
+  length: number;
+  tm: number;
+  gc_percent: number;
+  gc_clamp: boolean;
+}
+
+export interface ValidationPrimerTarget {
+  gene: string;
+  refseq_accession: string;
+  description: string;
+  role: string;
+  regulation: 'up' | 'down' | 'control';
+  mean_logfc: number;
+  padj: number;
+  forward_primer: PrimerDetails;
+  reverse_primer: PrimerDetails;
+  amplicon_size: number;
+  exon_junction_spanning: boolean;
+  recommended_annealing_temp: number;
+  status: string;
+}
+
+export interface ValidationPrimersResponse {
+  query: string;
+  total: number;
+  targets: ValidationPrimerTarget[];
+}
+
 export function abortActiveFusionStream(): void {
   activeStreamController?.abort();
   activeStreamController = null;
@@ -250,16 +281,6 @@ async function requireOk(response: Response, label: string): Promise<Response> {
     throw new ApiStatusError(label, response, detail);
   }
   return response;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  let binary = '';
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 8192;
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
-  }
-  return btoa(binary);
 }
 
 export class FusionClient {
@@ -405,20 +426,28 @@ export class FusionClient {
   }
 
   async uploadFile(sessionId: string, file: File): Promise<ApiFile> {
+    const params = new URLSearchParams({ filename: file.name });
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/upload`), {
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/upload?${params.toString()}`), {
         method: 'POST',
-        headers: jsonHeaders,
-        body: JSON.stringify({
-          name: file.name,
-          path: `uploads/${file.name}`,
-          mime_type: file.type || 'application/octet-stream',
-          content_base64: arrayBufferToBase64(await file.arrayBuffer()),
-        }),
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
       }),
       'File upload',
     );
     return (await readJson(response)) as unknown as ApiFile;
+  }
+
+  async previewFile(sessionId: string, fileId: string): Promise<ArtifactPreview> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/preview`)),
+      'File preview',
+    );
+    return (await readJson(response)) as ArtifactPreview;
+  }
+
+  fileContentUrl(sessionId: string, fileId: string): string {
+    return this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/content`);
   }
 
   async listArtifacts(sessionId: string): Promise<ApiFile[]> {
@@ -528,6 +557,35 @@ export class FusionClient {
     return (await readJson(response)) as { status: string; signoff: ScientistSignoffState; report: ScientificReportState };
   }
 
+  async exportResearchDossier(sessionId: string): Promise<Blob> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/export-dossier`)),
+      'Scientific dossier export',
+    );
+    return await response.blob();
+  }
+
+  async downloadResearchDossier(sessionId: string): Promise<void> {
+    const blob = await this.exportResearchDossier(sessionId);
+    const downloadUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    link.download = `biomni_research_dossier_${sessionId}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    window.URL.revokeObjectURL(downloadUrl);
+    link.remove();
+  }
+
+  async getValidationPrimers(sessionId: string, gene?: string): Promise<ValidationPrimersResponse> {
+    const query = gene ? `?gene=${encodeURIComponent(gene)}` : '';
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/bio/validation-primers${query}`)),
+      'Validation primers query',
+    );
+    return (await readJson(response)) as unknown as ValidationPrimersResponse;
+  }
+
   async streamMessage(
     sessionId: string,
     message: string,
@@ -555,6 +613,10 @@ export class FusionClient {
     } finally {
       if (controller && activeStreamController === controller) activeStreamController = null;
     }
+  }
+
+  abortActiveStream(): void {
+    abortActiveFusionStream();
   }
 }
 

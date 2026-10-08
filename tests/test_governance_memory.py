@@ -172,6 +172,24 @@ def test_cross_session_recall_with_storage():
     assert len(recalled_c) == 0
 
 
+def test_distilled_memory_does_not_invent_scope_or_approval():
+    service = GovernedMemoryService()
+
+    memory = service.distill_from_session(
+        session_id="sess-generic",
+        contract={},
+        claim={"claim_id": "claim-1", "statement": "Exploratory pattern observed."},
+        signoff={"signer_name": "Reviewer", "decision": "REVISE_REQUIRED"},
+        project_id="proj-1",
+    )
+
+    assert memory.organism == "unspecified"
+    assert memory.assay == "unspecified"
+    assert memory.condition == "unspecified"
+    assert memory.approved_by is None
+    assert memory.confidence == MemoryConfidence.MEDIUM
+
+
 def test_critic_memory_contradiction_detection():
     critic = CriticAgent()
     approved_memory = ScientificMemory(

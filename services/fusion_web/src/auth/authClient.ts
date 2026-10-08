@@ -44,7 +44,18 @@ export class RateLimitError extends Error {
 }
 
 let csrfToken: string | null = null;
+let csrfTokenRequest: Promise<string> | null = null;
 let authMode: AuthMode = 'disabled';
+
+function csrfCookieToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  const prefix = 'biomni_csrf=';
+  const value = document.cookie
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(prefix));
+  return value ? decodeURIComponent(value.slice(prefix.length)) : null;
+}
 
 async function readJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
@@ -87,6 +98,18 @@ export async function fetchCsrfToken(): Promise<string> {
   return csrfToken;
 }
 
+async function currentCsrfToken(): Promise<string> {
+  const cookieToken = csrfCookieToken();
+  if (cookieToken) csrfToken = cookieToken;
+  if (csrfToken) return csrfToken;
+  if (!csrfTokenRequest) {
+    csrfTokenRequest = fetchCsrfToken().finally(() => {
+      csrfTokenRequest = null;
+    });
+  }
+  return csrfTokenRequest;
+}
+
 function isMutation(method: string): boolean {
   return !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
 }
@@ -99,7 +122,7 @@ function mergeHeaders(initHeaders: HeadersInit | undefined, csrf: string | null)
 
 export async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const method = init.method ?? 'GET';
-  const csrf = authMode !== 'disabled' && isMutation(method) ? await fetchCsrfToken() : null;
+  const csrf = authMode !== 'disabled' && isMutation(method) ? await currentCsrfToken() : null;
   const response = await fetch(input, {
     ...init,
     credentials: 'same-origin',
@@ -113,7 +136,7 @@ export async function authenticatedFetch(input: RequestInfo | URL, init: Request
 }
 
 export async function loginWithPassword(username: string, password: string): Promise<AuthMeResponse> {
-  const token = await fetchCsrfToken();
+  const token = await currentCsrfToken();
   const response = await fetch('/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
@@ -131,7 +154,7 @@ export async function loginWithPassword(username: string, password: string): Pro
 }
 
 export async function registerUser(username: string, password: string, displayName: string): Promise<AuthMeResponse> {
-  const token = await fetchCsrfToken();
+  const token = await currentCsrfToken();
   const response = await fetch('/auth/register', {
     method: 'POST',
     credentials: 'same-origin',
@@ -150,11 +173,12 @@ export async function registerUser(username: string, password: string, displayNa
 }
 
 export async function logoutRequest(): Promise<void> {
-  const token = await fetchCsrfToken();
+  const token = await currentCsrfToken();
   await fetch('/auth/logout', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'X-CSRF-Token': token },
   });
   csrfToken = null;
+  csrfTokenRequest = null;
 }
