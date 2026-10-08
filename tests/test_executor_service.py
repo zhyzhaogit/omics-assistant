@@ -433,7 +433,7 @@ def test_cancelled_session_run_kills_descendants_and_reports_namespace_reset(tmp
     def execute():
         result["response"] = client.post("/execute", json={
             "language": "python",
-            "code": "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 1; touch cancelled-marker'])\ntime.sleep(10)",
+            "code": "import subprocess, time\nfrom pathlib import Path\nsubprocess.Popen(['bash', '-lc', 'sleep 1; touch cancelled-marker'])\nPath('execution-started').touch()\ntime.sleep(10)",
             "workspace_path": str(workspace),
             "timeout_seconds": 20,
             "session_key": "cancel-session",
@@ -442,14 +442,13 @@ def test_cancelled_session_run_kills_descendants_and_reports_namespace_reset(tmp
 
     worker = threading.Thread(target=execute)
     worker.start()
+    started_marker = workspace / "execution-started"
     deadline = time.monotonic() + 2
-    cancel = None
-    while time.monotonic() < deadline:
-        cancel = client.post("/runs/run-cancel/cancel")
-        if cancel.json()["cancelled"]:
-            break
+    while time.monotonic() < deadline and not started_marker.exists():
         time.sleep(0.02)
-    assert cancel is not None
+    assert started_marker.exists()
+
+    cancel = client.post("/runs/run-cancel/cancel")
     assert cancel.json() == {
         "run_id": "run-cancel",
         "accepted": True,
