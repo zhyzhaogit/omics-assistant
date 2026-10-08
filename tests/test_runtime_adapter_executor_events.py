@@ -248,3 +248,26 @@ def test_runtime_adapter_does_not_bypass_a1_for_simple_python_pi_alias(tmp_path)
     assert events[-2].type == "final_answer"
     assert events[-2].content == "π ≈ 3.141592653589793"
     assert events[-1].metadata["ok"] is True
+
+
+def test_runtime_adapter_executes_and_reports_first_block_of_multi_action_response(tmp_path):
+    class MultiActionA1:
+        def go_stream(self, prompt):
+            yield {"output": "<execute>print(2 + 2)</execute><execute>print(999)</execute>"}
+            yield {"output": "<solution>calculated</solution>"}
+
+    executor = FakeExecutorClient()
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=MultiActionA1,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+        executor_client=executor,
+    )
+    events = list(adapter.stream_message("calculate"))
+    call = next(event for event in events if event.type == "tool_call_started")
+    execution = next(event for event in events if event.type == "execution_started")
+
+    assert call.content == "print(2 + 2)"
+    assert execution.content == call.content == executor.calls[0]["code"]
+    assert len(executor.calls) == 1

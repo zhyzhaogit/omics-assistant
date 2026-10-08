@@ -88,12 +88,9 @@ def extract_legacy_solution(text: str | None) -> str | None:
 def extract_legacy_execute(text: str | None) -> str | None:
     if not text:
         return None
-    matches = _EXECUTE_RE.findall(text)
-    for match in reversed(matches):
-        cleaned = match.strip()
-        if cleaned:
-            return cleaned
-    return None
+    # Match A1's execution node: only the first action runs before observation.
+    match = _EXECUTE_RE.search(text)
+    return match.group(1).strip() if match else None
 
 
 def extract_legacy_observation(text: str | None) -> str | None:

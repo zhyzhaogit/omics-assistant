@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
-from typing import Literal
+from typing import Any, Literal
 
 from biomni.agent.plan_tools import is_plan_tool_call
-
 
 A1NextStep = Literal["execute", "generate", "end"]
 
@@ -95,6 +93,12 @@ def normalize_a1_model_response_content(content: Any) -> str:
     normalized = normalize_markdown_code_block_to_execute(message)
     if _EXECUTE_RE.search(normalized) and _SOLUTION_RE.search(normalized):
         normalized = _SOLUTION_RE.sub("", normalized).strip()
+    first_execute = _EXECUTE_RE.search(normalized)
+    if first_execute:
+        # One model turn may request only one environment interaction. Keeping
+        # later blocks in graph state makes the model believe unexecuted code
+        # ran after A1 executes only the first block.
+        normalized = normalized[: first_execute.end()].strip()
     return normalized
 
 

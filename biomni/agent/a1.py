@@ -1098,7 +1098,7 @@ After that, you have two options:
    - For R code: <execute> #!R\nlibrary(ggplot2)\nprint("Hello from R") </execute>
    - For Bash scripts and commands: <execute> #!BASH\necho "Hello from Bash"\nls -la </execute>
    - For CLI softwares, use Bash scripts.
-   - IMPORTANT: NEVER emit <solution> in the same response as <execute>. If you emit <execute>, STOP immediately and wait for the environment to provide <observe> output before generating conclusions.
+   - IMPORTANT: Emit exactly ONE <execute> block per response and NEVER emit <solution> in that response. STOP immediately after </execute> and wait for real environment output before writing more code, updating completed steps, or generating conclusions.
    - CRITICAL: When planning or writing code, NEVER simulate multiple future rounds, fabricate tool executions, or imagine fake environment outputs/failures in a single turn. In your first turn, output your initial checklist with TodoWrite and IMMEDIATELY emit an <execute>...</execute> code block with executable Python/R code to start real execution in the environment. NEVER emit <solution> before receiving real <observe> results from code execution.
 
 2) When you think it is ready, directly provide a publication-grade scientific report enclosed using "<solution>" tag, for example: <solution> ... </solution>. IMPORTANT: You must end the solution block with </solution> tag.

@@ -46,6 +46,27 @@ def test_normalize_a1_model_response_content_closes_solution_and_think_and_wraps
     assert normalize_a1_model_response_content("```python\nprint(2)\n```") == "<execute>print(2)</execute>"
 
 
+def test_normalize_a1_model_response_content_keeps_only_the_first_execute_action():
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+
+    plan = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create",'
+        '"steps":[{"title":"Inspect input","status":"pending"}]}}</tool_call>'
+    )
+    trailing_update = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+    normalized = normalize_a1_model_response_content(
+        f"{plan}\n<execute>print('first')</execute>\n"
+        f"{trailing_update}\n<execute>print('phantom')</execute>\n"
+        "This prose describes work that did not run."
+        "<solution>Files were created.</solution>"
+    )
+
+    assert normalized == f"{plan}\n<execute>print('first')</execute>"
+
+
 def test_missing_action_tag_recovery_always_prompts_to_regenerate():
     from biomni.agent.response_parser import choose_a1_missing_action_tag_recovery
 
@@ -62,16 +83,14 @@ def test_missing_action_tag_recovery_always_prompts_to_regenerate():
 
 
 def test_missing_action_tag_recovery_counts_legacy_no_tag_messages():
-    from langchain_core.messages import AIMessage
-
     from biomni.agent.response_parser import count_a1_format_retry_messages
+    from langchain_core.messages import AIMessage
 
     assert count_a1_format_retry_messages([AIMessage(content="There are no tags in this response")]) == 1
 
 
 def test_a1_route_helpers_validate_next_step_state():
     import pytest
-
     from biomni.agent.response_parser import route_a1_next_step, route_a1_self_critic_next_step
 
     assert route_a1_next_step({"next_step": "execute"}) == "execute"
@@ -124,4 +143,3 @@ def test_extract_last_xml_tag_returns_last_complete_or_open_value():
     assert extract_last_a1_xml_tag("prefix <solution>open value", "solution") == "open value"
     assert extract_last_a1_xml_tag("no tags", "solution") is None
     assert extract_last_a1_xml_tag(None, "solution") is None
-

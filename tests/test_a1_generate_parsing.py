@@ -247,6 +247,29 @@ def test_generate_normalizes_markdown_code_block_to_execute_tag():
     assert "print(2 + 4)" in new_state["messages"][-1].content
 
 
+def test_generate_discards_actions_after_the_first_execute_block():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    plan = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create",'
+        '"steps":[{"title":"Inspect input","status":"pending"}]}}</tool_call>'
+    )
+    agent.llm.invoke.return_value = AIMessage(
+        content=(
+            f"{plan}\n<execute>print('first')</execute>\n"
+            '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+            '"step_num":1,"status":"completed"}}</tool_call>\n'
+            "<execute>print('phantom')</execute>\n"
+            "<solution>Phantom outputs were created.</solution>"
+        )
+    )
+
+    new_state = generate({"messages": []})
+
+    assert new_state["next_step"] == "execute"
+    assert new_state["messages"][-1].content == f"{plan}\n<execute>print('first')</execute>"
+
+
 def test_execute_accepts_uppercase_execute_tags_and_uses_bash_runner():
     agent = _make_minimal_agent()
     execute = _extract_configured_node(agent, "execute")
