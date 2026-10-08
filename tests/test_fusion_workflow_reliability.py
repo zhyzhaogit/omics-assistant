@@ -181,6 +181,30 @@ def test_unconfirmed_cancellation_cannot_release_run_or_emit_terminal_event(tmp_
     assert retry.status_code == 409
 
 
+def test_cancellation_request_is_persisted_before_runtime_is_signalled(tmp_path):
+    class ObservingRuntime(Runtime):
+        storage = None
+
+        def cancel_run(self, session_id, run_id):
+            events = self.storage.list_events(session_id, run_id)
+            assert any(event.metadata.get("phase") == "cancellation_requested" for event in events)
+            return {"accepted": True, "terminated": False, "namespace_reset": False}
+
+    runtime = ObservingRuntime()
+    app = create_app(runtime_client_factory=lambda: runtime, storage_path=str(tmp_path / "cancel.sqlite3"))
+    runtime.storage = app.state.storage
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-order"})
+    app.state.storage.create_run(RunRecord(id="run-order", session_id="sess-order"))
+
+    response = client.post("/chat/sessions/sess-order/runs/run-order/cancel")
+
+    assert response.status_code == 202
+    assert response.json()["accepted"] is True
+    assert response.json()["terminated"] is False
+    assert app.state.storage.get_run("sess-order", "run-order").status == "running"
+
+
 @pytest.mark.parametrize("stage", ["governance", "snapshot"])
 def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, monkeypatch, stage):
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path))

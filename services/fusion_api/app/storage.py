@@ -78,6 +78,7 @@ class FusionStorage:
     def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None: ...
     def fail_stale_running_runs(self, *, error_summary: str) -> int: ...
     def append_event(self, event: EventRecord) -> None: ...
+    def append_next_event(self, event: EventRecord) -> EventRecord: ...
     def list_runs(self, session_id: str) -> list[RunRecord]: ...
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None: ...
     def get_run_for_user(
@@ -346,6 +347,15 @@ class MemoryFusionStorage(FusionStorage):
         return count
 
     def append_event(self, event: EventRecord) -> None:
+        with self._run_lock:
+            self._append_event_locked(event, assign_sequence=False)
+
+    def append_next_event(self, event: EventRecord) -> EventRecord:
+        with self._run_lock:
+            self._append_event_locked(event, assign_sequence=True)
+        return event
+
+    def _append_event_locked(self, event: EventRecord, *, assign_sequence: bool) -> None:
         run = self.runs.get(event.run_id)
         if run is None:
             raise ValueError("run does not exist")
@@ -355,6 +365,8 @@ class MemoryFusionStorage(FusionStorage):
         if any(existing.event_id == event.event_id for existing in self.events):
             raise ValueError("event_id already exists")
         expected = len([existing for existing in self.events if existing.run_id == event.run_id]) + 1
+        if assign_sequence:
+            event.sequence = expected
         if event.sequence != expected:
             raise ValueError(f"event sequence must be {expected}")
         self.events.append(event)
@@ -771,6 +783,7 @@ class _closing_connection:
 class SQLiteFusionStorage(FusionStorage):
     def __init__(self, path: str) -> None:
         self.path = Path(path)
+        self._event_lock = threading.RLock()
         self._memory_conn: sqlite3.Connection | None = None
         if str(path) == ":memory:":
             self._memory_conn = sqlite3.connect(":memory:")
@@ -1547,42 +1560,55 @@ class SQLiteFusionStorage(FusionStorage):
                 return int(result.rowcount or 0)
 
     def append_event(self, event: EventRecord) -> None:
-        with self._connection_context() as conn:
-            with conn:
-                run = conn.execute("SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)).fetchone()
-                if run is None:
-                    raise ValueError("run does not exist")
-                if run["session_id"] != event.session_id:
-                    raise ValueError("event session does not match run")
-                event.owner_user_id = run["owner_user_id"]
-                expected = conn.execute(
-                    "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
-                    (event.run_id,),
-                ).fetchone()[0]
-                if event.sequence != expected:
-                    raise ValueError(f"event sequence must be {expected}")
-                try:
-                    conn.execute(
-                        """
-                        INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            event.event_id,
-                            event.run_id,
-                            event.session_id,
-                            event.owner_user_id,
-                            event.sequence,
-                            event.type,
-                            json.dumps(event.payload, ensure_ascii=False),
-                            event.error_summary,
-                            json.dumps(event.metadata, ensure_ascii=False),
-                            event.created_at,
-                        ),
-                    )
-                except sqlite3.IntegrityError as exc:
-                    raise ValueError("event_id or sequence already exists") from exc
-                self._touch(conn, event.session_id)
+        self._write_event(event, assign_sequence=False)
+
+    def append_next_event(self, event: EventRecord) -> EventRecord:
+        self._write_event(event, assign_sequence=True)
+        return event
+
+    def _write_event(self, event: EventRecord, *, assign_sequence: bool) -> None:
+        with self._event_lock:
+            with self._connection_context() as conn:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    run = conn.execute(
+                        "SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)
+                    ).fetchone()
+                    if run is None:
+                        raise ValueError("run does not exist")
+                    if run["session_id"] != event.session_id:
+                        raise ValueError("event session does not match run")
+                    event.owner_user_id = run["owner_user_id"]
+                    expected = conn.execute(
+                        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
+                        (event.run_id,),
+                    ).fetchone()[0]
+                    if assign_sequence:
+                        event.sequence = expected
+                    if event.sequence != expected:
+                        raise ValueError(f"event sequence must be {expected}")
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                event.event_id,
+                                event.run_id,
+                                event.session_id,
+                                event.owner_user_id,
+                                event.sequence,
+                                event.type,
+                                json.dumps(event.payload, ensure_ascii=False),
+                                event.error_summary,
+                                json.dumps(event.metadata, ensure_ascii=False),
+                                event.created_at,
+                            ),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError("event_id or sequence already exists") from exc
+                    self._touch(conn, event.session_id)
 
     def list_runs(self, session_id: str) -> list[RunRecord]:
         with self._connection_context() as conn:

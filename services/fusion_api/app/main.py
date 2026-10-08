@@ -675,24 +675,49 @@ def create_app(
         run = storage.get_run(session_id, run_id)
         if run is None or run.status != "running":
             raise HTTPException(status_code=404, detail="Running run not found")
+        requested_event = AgentEvent(
+            type="trace",
+            session_id=session_id,
+            run_id=run_id,
+            content="Cancellation requested; waiting for execution termination.",
+            metadata={"cancelled_by": "user", "phase": "cancellation_requested"},
+        )
+        _append_control_event(storage, session_id, run_id, requested_event)
+        storage.add_trace(session_id, StoredTrace(type=requested_event.type, payload=requested_event.to_dict()))
         acknowledgement = cancel_active_runtime_stream(session_id, run_id)
         if not acknowledgement["accepted"]:
+            rejected_event = AgentEvent(
+                type="trace",
+                session_id=session_id,
+                run_id=run_id,
+                content="Runtime did not confirm cancellation; the run remains active.",
+                metadata={"cancelled_by": "user", "phase": "cancellation_rejected", **acknowledgement},
+            )
+            _append_control_event(storage, session_id, run_id, rejected_event)
+            storage.add_trace(session_id, StoredTrace(type=rejected_event.type, payload=rejected_event.to_dict()))
             raise HTTPException(status_code=503, detail="Runtime did not confirm cancellation; the run remains active.")
         if acknowledgement["terminated"]:
             run = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.") or run
             _reconcile_workspace_artifacts(
                 storage, session, artifact_workspace_root, _run_workspace_snapshot(run.metadata), run_id=run_id,
             )
-        event = AgentEvent(
-            type="run_cancelled" if acknowledgement["terminated"] else "trace",
-            session_id=session_id,
-            run_id=run_id,
-            content=("Run cancelled by user." if acknowledgement["terminated"]
-                     else "Cancellation requested; waiting for execution termination."),
-            metadata={"cancelled_by": "user", "phase": "cancellation_requested", **acknowledgement},
-        )
-        _append_control_event(storage, session_id, run_id, event)
-        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+            event = AgentEvent(
+                type="run_cancelled",
+                session_id=session_id,
+                run_id=run_id,
+                content="Run cancelled by user.",
+                metadata={"cancelled_by": "user", **acknowledgement},
+            )
+            _append_control_event(storage, session_id, run_id, event)
+            storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+        else:
+            event = AgentEvent(
+                type=requested_event.type,
+                session_id=session_id,
+                run_id=run_id,
+                content=requested_event.content,
+                metadata={**requested_event.metadata, **acknowledgement},
+            )
         return {"run": run.to_dict(), "event": event.to_dict(),
                 "runtime_terminated": acknowledgement["terminated"], **acknowledgement}
 
@@ -1083,7 +1108,6 @@ def create_app(
         def generate() -> Iterator[str]:
             final_content: str | None = None
             assistant_delta_parts: list[str] = []
-            sequence = 0
             ok = True
             error_summary: str | None = None
             pending_done: AgentEvent | None = None
@@ -1114,13 +1138,12 @@ def create_app(
                         content="Runtime request started.",
                         metadata={"phase": "runtime_started", "task_context": task_context},
                     )
-                    sequence += 1
-                    storage.append_event(
+                    storage.append_next_event(
                         EventRecord(
                             event_id=f"event-{uuid4().hex}",
                             run_id=run_id,
                             session_id=session_id,
-                            sequence=sequence,
+                            sequence=0,
                             type=started.type,
                             payload=started.to_dict(),
                             metadata=dict(started.metadata or {}),
@@ -1206,15 +1229,14 @@ def create_app(
                                 details={"retryable": False},
                             )
                             unsafe = _event_with_run_id(_sanitize_runtime_event(unsafe), run_id)
-                            sequence += 1
                             ok = False
                             error_summary = unsafe.content
-                            storage.append_event(
+                            storage.append_next_event(
                                 EventRecord(
                                     event_id=f"event-{uuid4().hex}",
                                     run_id=run_id,
                                     session_id=session_id,
-                                    sequence=sequence,
+                                    sequence=0,
                                     type=unsafe.type,
                                     payload=unsafe.to_dict(),
                                     error_summary=error_summary,
@@ -1243,7 +1265,6 @@ def create_app(
                             timestamp=event.timestamp,
                         )
                     payload = event.to_dict()
-                    sequence += 1
                     if event.type in {"error", "failure_converged"}:
                         ok = False
                         error_summary = (
@@ -1253,12 +1274,12 @@ def create_app(
                         )
                     if event.type == "done" and event.metadata.get("ok") is False:
                         ok = False
-                    storage.append_event(
+                    storage.append_next_event(
                         EventRecord(
                             event_id=f"event-{uuid4().hex}",
                             run_id=run_id,
                             session_id=session_id,
-                            sequence=sequence,
+                            sequence=0,
                             type=event.type,
                             payload=payload,
                             error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
@@ -1290,13 +1311,12 @@ def create_app(
                         content=error_summary,
                         metadata={"cancelled_by": "client_disconnect", "phase": "cancellation_requested", **acknowledgement},
                     )
-                    sequence = len(storage.list_events(session_id, run_id)) + 1
-                    storage.append_event(
+                    storage.append_next_event(
                         EventRecord(
                             event_id=f"event-{uuid4().hex}",
                             run_id=run_id,
                             session_id=session_id,
-                            sequence=sequence,
+                            sequence=0,
                             type=cancelled_event.type,
                             payload=cancelled_event.to_dict(),
                             metadata=dict(cancelled_event.metadata or {}),
@@ -1310,10 +1330,9 @@ def create_app(
                 error_summary = sanitize_failure_message(str(exc)) or "Runtime execution failed."
                 _logger.exception("Runtime failed for run %s", run_id)
                 failed = error_event("runtime_exception", error_summary, session_id=session_id, run_id=run_id)
-                sequence += 1
-                storage.append_event(EventRecord(
+                storage.append_next_event(EventRecord(
                     event_id=f"event-{uuid4().hex}", run_id=run_id, session_id=session_id,
-                    sequence=sequence, type=failed.type, payload=failed.to_dict(), error_summary=error_summary,
+                    sequence=0, type=failed.type, payload=failed.to_dict(), error_summary=error_summary,
                     metadata=dict(failed.metadata or {}), created_at=failed.timestamp,
                 ))
                 storage.add_trace(session_id, StoredTrace(type=failed.type, payload=failed.to_dict()))
@@ -1321,12 +1340,23 @@ def create_app(
             finally:
                 if not ok:
                     cancel_active_runtime_stream(session_id, run_id)
+                cancellation_requested = _has_cancellation_request(storage, session_id, run_id)
+                final_cancellation_ack = (
+                    cancel_active_runtime_stream(session_id, run_id)
+                    if cancellation_requested
+                    else None
+                )
                 try:
                     assistant_content = final_content or "".join(assistant_delta_parts)
                     if assistant_content:
                         storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
                     _reconcile_workspace_artifacts(storage, session, artifact_workspace_root, workspace_before, run_id=run_id)
-                    if ok and not _has_cancellation_request(storage, session_id, run_id):
+                    cancellation_rejected = bool(
+                        final_cancellation_ack is not None
+                        and not final_cancellation_ack["accepted"]
+                        and not final_cancellation_ack["terminated"]
+                    )
+                    if ok and (not cancellation_requested or cancellation_rejected):
                         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
                         if storage.get_run(session_id, run_id).status != "cancelled":
                             finalize_session_governance(storage, session_id, workspace_dir=workspace_dir, run_id=run_id)
@@ -1338,14 +1368,20 @@ def create_app(
                 finally:
                     current_run = storage.get_run(session_id, run_id)
                     if current_run and current_run.status == "running":
-                        if _has_cancellation_request(storage, session_id, run_id):
-                            acknowledgement = cancel_active_runtime_stream(session_id, run_id)
-                            if acknowledgement["terminated"]:
+                        if cancellation_requested and final_cancellation_ack is not None:
+                            if final_cancellation_ack["terminated"]:
                                 storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
                                 cancellation_event = AgentEvent(
                                     type="run_cancelled", session_id=session_id, run_id=run_id,
                                     content="Run cancelled by user.",
-                                    metadata={"cancelled_by": "user", **acknowledgement},
+                                    metadata={"cancelled_by": "user", **final_cancellation_ack},
+                                )
+                            elif not final_cancellation_ack["accepted"]:
+                                storage.complete_run(
+                                    session_id,
+                                    run_id,
+                                    status="completed" if ok else "failed",
+                                    error_summary=error_summary,
                                 )
                         else:
                             storage.complete_run(session_id, run_id, status="completed" if ok else "failed", error_summary=error_summary)
@@ -1954,9 +1990,9 @@ def _reconcile_workspace_artifacts(
         if run_id:
             event = AgentEvent(type="artifact_created", session_id=session.id, run_id=run_id,
                                metadata={**artifact.to_dict(), "source_path": relative_path})
-            storage.append_event(EventRecord(
+            storage.append_next_event(EventRecord(
                 event_id=f"event-{uuid4().hex}", run_id=run_id, session_id=session.id,
-                sequence=len(storage.list_events(session.id, run_id)) + 1, type=event.type,
+                sequence=0, type=event.type,
                 payload=event.to_dict(), metadata=event.metadata, created_at=event.timestamp,
             ))
 
@@ -2186,23 +2222,26 @@ def _append_control_event(
     run_id: str,
     event: AgentEvent,
 ) -> EventRecord:
-    sequence = len(storage.list_events(session_id, run_id)) + 1
     record = EventRecord(
         event_id=f"event-{uuid4().hex}",
         run_id=run_id,
         session_id=session_id,
-        sequence=sequence,
+        sequence=0,
         type=event.type,
         payload=event.to_dict(),
         metadata=dict(event.metadata or {}),
         created_at=event.timestamp,
     )
-    storage.append_event(record)
-    return record
+    return storage.append_next_event(record)
 
 
 def _has_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:
-    return any(event.metadata.get("phase") == "cancellation_requested" for event in storage.list_events(session_id, run_id))
+    cancellation_phases = [
+        event.metadata.get("phase")
+        for event in storage.list_events(session_id, run_id)
+        if event.metadata.get("phase") in {"cancellation_requested", "cancellation_rejected"}
+    ]
+    return bool(cancellation_phases and cancellation_phases[-1] == "cancellation_requested")
 
 
 def _update_plan_step_from_event(

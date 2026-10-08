@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 
 import pytest
 from biomni.agent.events import AgentEvent
@@ -181,6 +182,43 @@ def test_event_store_rejects_duplicate_sequence_and_sequence_gaps(tmp_path, stor
         )
 
     assert [event.sequence for event in storage.list_events("sess-1", "run-1")] == [1]
+
+
+@pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
+def test_event_store_atomically_assigns_concurrent_run_sequences(tmp_path, storage_kind):
+    storage = (
+        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
+    )
+    storage.save_session(ChatSession(id="sess-concurrent"))
+    storage.create_run(RunRecord(id="run-concurrent", session_id="sess-concurrent"))
+    barrier = threading.Barrier(8)
+    errors = []
+
+    def append(index):
+        try:
+            barrier.wait(timeout=2)
+            storage.append_next_event(
+                EventRecord(
+                    event_id=f"event-{index}",
+                    run_id="run-concurrent",
+                    session_id="sess-concurrent",
+                    sequence=0,
+                    type="trace",
+                    payload={"type": "trace", "metadata": {"index": index}},
+                )
+            )
+        except Exception as exc:  # pragma: no cover - asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=append, args=(index,)) for index in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=3)
+
+    assert not errors
+    assert all(not thread.is_alive() for thread in threads)
+    assert [event.sequence for event in storage.list_events("sess-concurrent", "run-concurrent")] == list(range(1, 9))
 
 
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])

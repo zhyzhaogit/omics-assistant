@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
@@ -42,10 +44,11 @@ def test_fusion_api_cancels_running_run_and_records_ordered_event():
     assert body["run"]["status"] == "cancelled"
     assert body["run"]["ended_at"] is not None
     detail = client.get("/chat/sessions/sess-cancel/runs/run-cancel").json()
-    assert [event["type"] for event in detail["events"]] == ["trace", "run_cancelled"]
-    assert [event["sequence"] for event in detail["events"]] == [1, 2]
-    assert detail["events"][1]["payload"]["metadata"]["cancelled_by"] == "user"
-    assert detail["events"][1]["payload"]["metadata"]["terminated"] is True
+    assert [event["type"] for event in detail["events"]] == ["trace", "trace", "run_cancelled"]
+    assert [event["sequence"] for event in detail["events"]] == [1, 2, 3]
+    assert detail["events"][1]["payload"]["metadata"]["phase"] == "cancellation_requested"
+    assert detail["events"][2]["payload"]["metadata"]["cancelled_by"] == "user"
+    assert detail["events"][2]["payload"]["metadata"]["terminated"] is True
 
     repeated = client.post("/chat/sessions/sess-cancel/runs/run-cancel/cancel")
     assert repeated.status_code == 404
@@ -88,6 +91,190 @@ def test_transport_only_cancellation_is_not_execution_termination():
     assert response.status_code == 503
     assert client.app.state.fusion_storage.get_run("sess-transport", "run-transport").status == "running"
     assert runtime.cancelled_sessions == []
+
+
+@pytest.mark.parametrize("runtime_ok, expected_status", [(True, "completed"), (False, "failed")])
+def test_rejected_cancellation_preserves_normal_terminal_status(tmp_path, runtime_ok, expected_status):
+    entered = threading.Event()
+    release = threading.Event()
+    finalizer_probed = threading.Event()
+    cancel_calls = 0
+    cancel_lock = threading.Lock()
+
+    class RejectingRuntime(EmptyRuntimeClient):
+        def stream_message(self, session_id, message, **kwargs):
+            entered.set()
+            release.wait(timeout=2)
+            if runtime_ok:
+                yield AgentEvent(type="final_answer", session_id=session_id, content="Completed normally.")
+            else:
+                yield AgentEvent(
+                    type="error",
+                    session_id=session_id,
+                    content="Runtime failed normally.",
+                    metadata={"error_code": "runtime_error", "retryable": False},
+                )
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": runtime_ok})
+
+        def cancel_run(self, session_id, run_id):
+            nonlocal cancel_calls
+            with cancel_lock:
+                cancel_calls += 1
+                call_number = cancel_calls
+            if call_number == 1:
+                release.set()
+                assert finalizer_probed.wait(timeout=2)
+            elif call_number >= 4:
+                finalizer_probed.set()
+            return {"accepted": False, "terminated": False, "namespace_reset": False}
+
+    app = create_app(
+        runtime_client_factory=RejectingRuntime,
+        storage_path=str(tmp_path / "cancel.sqlite3"),
+        workspace_root=str(tmp_path),
+    )
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-rejected"})
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post("/chat/sessions/sess-rejected/messages", json={"message": "finish normally"}),
+        )
+    )
+    worker.start()
+    assert entered.wait(timeout=1)
+    run = app.state.storage.list_runs("sess-rejected")[0]
+
+    cancelled = client.post(f"/chat/sessions/sess-rejected/runs/{run.id}/cancel")
+
+    worker.join(timeout=3)
+    assert cancelled.status_code == 503
+    assert not worker.is_alive()
+    assert result["response"].status_code == 200
+    assert app.state.storage.get_run("sess-rejected", run.id).status == expected_status
+    phases = [
+        event.metadata.get("phase")
+        for event in app.state.storage.list_events("sess-rejected", run.id)
+        if event.metadata.get("phase", "").startswith("cancellation_")
+    ]
+    assert phases == ["cancellation_requested", "cancellation_rejected"]
+
+
+def test_concurrent_cancel_and_runtime_error_keep_contiguous_events_and_cancelled_status(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+    cancel_calls = 0
+    cancel_lock = threading.Lock()
+
+    class RacingRuntime(EmptyRuntimeClient):
+        def stream_message(self, session_id, message, **kwargs):
+            entered.set()
+            release.wait(timeout=2)
+            yield AgentEvent(
+                type="error",
+                session_id=session_id,
+                content="Run cancelled.",
+                metadata={"error_code": "run_cancelled", "retryable": False},
+            )
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
+
+        def cancel_run(self, session_id, run_id):
+            nonlocal cancel_calls
+            with cancel_lock:
+                cancel_calls += 1
+                terminated = cancel_calls > 1
+            release.set()
+            return {"accepted": True, "terminated": terminated, "namespace_reset": False}
+
+    app = create_app(
+        runtime_client_factory=RacingRuntime,
+        storage_path=str(tmp_path / "cancel.sqlite3"),
+        workspace_root=str(tmp_path),
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    client.post("/chat/sessions", json={"session_id": "sess-race"})
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post("/chat/sessions/sess-race/messages", json={"message": "wait for cancellation"}),
+        )
+    )
+    worker.start()
+    assert entered.wait(timeout=1)
+    run = app.state.storage.list_runs("sess-race")[0]
+
+    cancelled = client.post(f"/chat/sessions/sess-race/runs/{run.id}/cancel")
+
+    worker.join(timeout=3)
+    assert cancelled.status_code == 202
+    assert not worker.is_alive()
+    assert result["response"].status_code == 200
+    terminal_run = app.state.storage.get_run("sess-race", run.id)
+    assert terminal_run.status == "cancelled"
+    events = app.state.storage.list_events("sess-race", run.id)
+    assert [event.sequence for event in events] == list(range(1, len(events) + 1))
+    assert any(event.metadata.get("phase") == "cancellation_requested" for event in events)
+
+
+def test_final_cancellation_ack_precedes_throwable_result_finalization(tmp_path, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    finalizer_probed = threading.Event()
+    cancel_calls = 0
+    cancel_lock = threading.Lock()
+
+    class EventuallyTerminatedRuntime(EmptyRuntimeClient):
+        def stream_message(self, session_id, message, **kwargs):
+            entered.set()
+            release.wait(timeout=2)
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Partial result.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+        def cancel_run(self, session_id, run_id):
+            nonlocal cancel_calls
+            with cancel_lock:
+                cancel_calls += 1
+                call_number = cancel_calls
+            if call_number == 1:
+                release.set()
+                assert finalizer_probed.wait(timeout=2)
+            terminated = call_number >= 4
+            if terminated:
+                finalizer_probed.set()
+            return {"accepted": True, "terminated": terminated, "namespace_reset": terminated}
+
+    def broken_reconciliation(*args, **kwargs):
+        raise RuntimeError("artifact reconciliation failed")
+
+    monkeypatch.setattr("services.fusion_api.app.main._reconcile_workspace_artifacts", broken_reconciliation)
+    app = create_app(
+        runtime_client_factory=EventuallyTerminatedRuntime,
+        storage_path=str(tmp_path / "cancel.sqlite3"),
+        workspace_root=str(tmp_path),
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    client.post("/chat/sessions", json={"session_id": "sess-final-ack"})
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post("/chat/sessions/sess-final-ack/messages", json={"message": "finish cancellation"}),
+        )
+    )
+    worker.start()
+    assert entered.wait(timeout=1)
+    run = app.state.storage.list_runs("sess-final-ack")[0]
+
+    cancelled = client.post(f"/chat/sessions/sess-final-ack/runs/{run.id}/cancel")
+
+    worker.join(timeout=3)
+    assert cancelled.status_code == 202
+    assert not worker.is_alive()
+    assert result["response"].status_code == 200
+    assert cancel_calls == 4
+    assert app.state.storage.get_run("sess-final-ack", run.id).status == "cancelled"
 
 
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
