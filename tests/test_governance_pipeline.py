@@ -274,4 +274,111 @@ def test_explicit_missing_condition_column_is_not_replaced(tmp_path):
     _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
     finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
     assert storage.get_dataset_manifest(session.id)["validation_status"] == "FAILED"
-    assert any(item["severity"] == "HARD_FAIL" for item in storage.get_validation_results(session.id))
+    results = storage.get_validation_results(session.id)
+    failure = next(item for item in results if item["check_name"] == "condition_column_available")
+    assert failure["passed"] is False
+    assert failure["severity"] == "HARD_FAIL"
+    assert failure["details"]["status"] == "FAILED"
+    assert not any(item["check_name"] == "input_files_readable" for item in results)
+
+
+def test_unmapped_condition_role_is_not_run_not_unreadable(tmp_path):
+    storage, session = _storage_with_session()
+    ensure_session_contract(storage, session, "比较 treated 和 control 的 bulk RNA-seq 差异表达")
+    pd.DataFrame(
+        {
+            "s1": [10, 20],
+            "s2": [11, 19],
+            "s3": [12, 21],
+            "s4": [9, 18],
+            "s5": [30, 8],
+            "s6": [32, 7],
+            "s7": [29, 9],
+            "s8": [31, 6],
+        },
+        index=["GeneA", "GeneB"],
+    ).to_csv(tmp_path / "counts.csv")
+    pd.DataFrame(
+        {
+            "donor_id": ["d1", "d2", "d3", "d4", "d1", "d2", "d3", "d4"],
+            "dexamethasone": ["untreated"] * 4 + ["treated_1uM_18h"] * 4,
+        },
+        index=[f"s{i}" for i in range(1, 9)],
+    ).to_csv(tmp_path / "metadata.csv")
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
+
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+
+    manifest = storage.get_dataset_manifest(session.id)
+    assert manifest["sample_count"] == 8
+    assert manifest["feature_count"] == 2
+    assert manifest["groups"] == {}
+    assert manifest["validation_status"] == "NOT_RUN"
+    results = storage.get_validation_results(session.id)
+    mapping = next(item for item in results if item["check_name"] == "condition_column_mapping")
+    assert mapping["passed"] is False
+    assert mapping["severity"] == "INFO"
+    assert mapping["details"]["status"] == "NOT_RUN"
+    assert not any(item["check_name"] == "input_files_readable" for item in results)
+
+
+def test_explicit_condition_and_paired_roles_run_deterministic_validation(tmp_path):
+    storage, session = _storage_with_session()
+    contract = ensure_session_contract(storage, session, "比较 treated 和 control 的 bulk RNA-seq 差异表达")
+    contract.update(
+        condition_col="dexamethasone",
+        subject_col="donor_id",
+        covariates=["donor_id"],
+        contrast=["treated_1uM_18h", "untreated"],
+    )
+    storage.save_research_contract(session.id, contract)
+    pd.DataFrame(
+        {
+            "s1": [10, 20],
+            "s2": [11, 19],
+            "s3": [12, 21],
+            "s4": [9, 18],
+            "s5": [30, 8],
+            "s6": [32, 7],
+            "s7": [29, 9],
+            "s8": [31, 6],
+        },
+        index=["GeneA", "GeneB"],
+    ).to_csv(tmp_path / "counts.csv")
+    pd.DataFrame(
+        {
+            "donor_id": ["d1", "d2", "d3", "d4", "d1", "d2", "d3", "d4"],
+            "dexamethasone": ["untreated"] * 4 + ["treated_1uM_18h"] * 4,
+        },
+        index=[f"s{i}" for i in range(1, 9)],
+    ).to_csv(tmp_path / "metadata.csv")
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
+
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+
+    manifest = storage.get_dataset_manifest(session.id)
+    assert manifest["groups"] == {"untreated": 4, "treated_1uM_18h": 4}
+    assert manifest["validation_status"] == "PASSED"
+    results = storage.get_validation_results(session.id)
+    assert next(item for item in results if item["check_name"] == "paired_design_consistency")["passed"] is True
+    assert next(item for item in results if item["check_name"] == "contrast_validity")["passed"] is True
+
+
+def test_csv_parser_error_is_input_files_readable_hard_failure(tmp_path):
+    storage, session = _storage_with_session()
+    ensure_session_contract(storage, session, "比较 treated 和 control 的 bulk RNA-seq 差异表达")
+    (tmp_path / "counts.csv").write_text('gene,s1,s2\nGeneA,"10,20\n', encoding="utf-8")
+    (tmp_path / "metadata.csv").write_text(
+        "sample,condition\ns1,control\ns2,treated\n",
+        encoding="utf-8",
+    )
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
+
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+
+    assert storage.get_dataset_manifest(session.id)["validation_status"] == "FAILED"
+    results = storage.get_validation_results(session.id)
+    failure = next(item for item in results if item["check_name"] == "input_files_readable")
+    assert failure["passed"] is False
+    assert failure["severity"] == "HARD_FAIL"
+    assert failure["details"]["status"] == "FAILED"

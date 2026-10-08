@@ -347,47 +347,6 @@ def finalize_session_governance(
         try:
             counts_frame = pd.read_csv(matrix_path, index_col=0)
             metadata_frame = pd.read_csv(metadata_path, index_col=0)
-            metadata_ids = set(metadata_frame.index.astype(str))
-            if set(counts_frame.index.astype(str)) == metadata_ids:
-                counts_frame = counts_frame.T
-
-            sample_count = len(metadata_frame)
-            feature_count = len(counts_frame)
-            condition_candidates = [column for column in ("condition", "dex", "treatment", "group", "status") if column in metadata_frame.columns]
-            condition_column = contract.get("condition_col")
-            if not condition_column and len(condition_candidates) == 1:
-                condition_column = condition_candidates[0]
-            if not condition_column:
-                raise ValueError("Specify the condition column; the metadata has no unambiguous group mapping.")
-            if condition_column not in metadata_frame.columns:
-                raise ValueError(f"Specified condition column '{condition_column}' is missing from metadata.")
-            if condition_column in metadata_frame.columns:
-                groups = {
-                    str(group): int(count)
-                    for group, count in metadata_frame[condition_column].value_counts().items()
-                }
-            covariates = list(contract.get("covariates") or [])
-            subject_column = contract.get("subject_col")
-            if modality == "bulk_rna_seq":
-                input_validations = DeterministicGateRunner.validate_bulk_rna_inputs(
-                    counts=counts_frame,
-                    metadata=metadata_frame,
-                    condition_col=condition_column,
-                    covariates=covariates or None,
-                    subject_col=subject_column,
-                    contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
-                    min_replicates=int(contract.get("minimum_replicates_per_group", 2)),
-                )
-                validation_results.extend(result.to_dict() for result in input_validations)
-                input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
-            else:
-                validation_results.append(
-                    _not_run_validation(
-                        "modality_specific_input_validation",
-                        f"No deterministic input validator is configured for modality '{modality}'.",
-                        gate_type="computational",
-                    )
-                )
         except Exception as exc:
             input_status = "FAILED"
             validation_results.append(
@@ -396,10 +355,70 @@ def finalize_session_governance(
                     check_name="input_files_readable",
                     passed=False,
                     severity="HARD_FAIL",
-                    message=f"Input files could not be validated: {exc}",
+                    message=f"Input files could not be read: {exc}",
                     details={"status": "FAILED"},
                 ).to_dict()
             )
+        else:
+            metadata_ids = set(metadata_frame.index.astype(str))
+            if set(counts_frame.index.astype(str)) == metadata_ids:
+                counts_frame = counts_frame.T
+
+            sample_count = len(metadata_frame)
+            feature_count = len(counts_frame)
+            condition_candidates = [column for column in ("condition", "dex", "treatment", "group", "status") if column in metadata_frame.columns]
+            explicit_condition_column = contract.get("condition_col")
+            condition_column = explicit_condition_column
+            if not explicit_condition_column and len(condition_candidates) == 1:
+                condition_column = condition_candidates[0]
+            if explicit_condition_column and explicit_condition_column not in metadata_frame.columns:
+                input_status = "FAILED"
+                validation_results.append(
+                    ValidationResult(
+                        gate_type="statistical",
+                        check_name="condition_column_available",
+                        passed=False,
+                        severity="HARD_FAIL",
+                        message=(
+                            f"Specified condition column '{explicit_condition_column}' is missing from metadata."
+                        ),
+                        details={"status": "FAILED"},
+                    ).to_dict()
+                )
+            elif condition_column is None:
+                validation_results.append(
+                    _not_run_validation(
+                        "condition_column_mapping",
+                        "Deterministic input validation was not run because the metadata has no explicit or unambiguous condition-column mapping.",
+                    )
+                )
+            else:
+                groups = {
+                    str(group): int(count)
+                    for group, count in metadata_frame[condition_column].value_counts().items()
+                }
+                covariates = list(contract.get("covariates") or [])
+                subject_column = contract.get("subject_col")
+                if modality == "bulk_rna_seq":
+                    input_validations = DeterministicGateRunner.validate_bulk_rna_inputs(
+                        counts=counts_frame,
+                        metadata=metadata_frame,
+                        condition_col=condition_column,
+                        covariates=covariates or None,
+                        subject_col=subject_column,
+                        contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
+                        min_replicates=int(contract.get("minimum_replicates_per_group", 2)),
+                    )
+                    validation_results.extend(result.to_dict() for result in input_validations)
+                    input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
+                else:
+                    validation_results.append(
+                        _not_run_validation(
+                            "modality_specific_input_validation",
+                            f"No deterministic input validator is configured for modality '{modality}'.",
+                            gate_type="computational",
+                        )
+                    )
     else:
         required_checks = contract.get("required_validation") or ["input_dataset_available"]
         validation_results.extend(
