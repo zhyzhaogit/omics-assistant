@@ -26,6 +26,7 @@ from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
+from biomni.governance.contract import StudyDesign  # noqa: TC002 - Pydantic resolves this request field at runtime.
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.report import ResearchDossierExporter, ScientificReportGenerator, ScientistSignoff
 from fastapi import FastAPI, HTTPException, Request
@@ -41,6 +42,7 @@ from services.fusion_api.app.governance_pipeline import (
     compute_file_sha256,
     ensure_session_contract,
     finalize_session_governance,
+    prepare_confirmed_design,
 )
 from services.fusion_api.app.main_models import (
     DEFAULT_PROJECT_ID,
@@ -134,6 +136,7 @@ class UpdateProjectRequest(BaseModel):
 class ChatMessageRequest(BaseModel):
     message: str = Field(min_length=1)
     files: list[str] = Field(default_factory=list)
+    design_context: StudyDesign | None = None
     orchestrator: bool = False
     tool_loop: bool = False
     mode: str | None = None
@@ -778,6 +781,11 @@ def create_app(
     @app.post("/chat/sessions/{session_id}/contract")
     def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
         _get_session_or_404(storage, session_id)
+        if any(key in request for key in (
+            "matrix_file_id", "metadata_file_id", "design_input_hashes", "design_input_paths",
+            "design_confirmed_at", "design_confirmed_by",
+        )):
+            raise HTTPException(status_code=422, detail="Confirm input bindings through message design_context, not raw contract replacement.")
         storage.save_research_contract(session_id, request)
         return {"contract": request}
 
@@ -1082,6 +1090,15 @@ def create_app(
     @app.post("/chat/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
     def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
         session = _get_session_or_404(storage, session_id)
+        confirmed_design = None
+        if request.design_context is not None:
+            workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+            try:
+                confirmed_design = prepare_confirmed_design(
+                    request.design_context, session, workspace, user_id=_current_user().id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         settle_requested_cancellations(session)
         run_id = f"run-{uuid4().hex}"
         workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
@@ -1096,6 +1113,9 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
+            contract = ensure_session_contract(
+                storage, session, request.message, confirmed_design=confirmed_design,
+            )
             if not session.messages and not session.title:
                 storage.update_session_title(session_id, _title_from_message(request.message))
             history = [{"role": message.role, "content": message.content} for message in session.messages]
@@ -1115,17 +1135,25 @@ def create_app(
             cancellation_event: AgentEvent | None = None
             suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
             try:
-                contract = ensure_session_contract(storage, session, request.message)
                 workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-                finalize_session_governance(storage, session_id, workspace_dir=workspace, run_id=run_id)
+                # Reuse server-owned digests within this request, not client hashes or a cross-run cache.
+                prepared_hashes = (confirmed_design or {}).get("design_input_hashes", {})
+                input_hashes = {
+                    item.id: prepared_hashes.get(item.id) or compute_file_sha256(
+                        _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
+                    )
+                    for item in session.files
+                }
+                current_design = finalize_session_governance(
+                    storage, session_id, workspace_dir=workspace, run_id=run_id, input_hashes=input_hashes,
+                )
                 task_context = {
                     "modality_hint": contract.get("modality", "unspecified"),
                     "comparison_hint": contract.get("comparison", "unspecified"),
                     "hint_source": "keyword_hint_not_confirmed_design",
+                    "confirmed_design": current_design,
                     "inputs": [
-                        {**item.to_dict(), "sha256": compute_file_sha256(
-                            _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
-                        )}
+                        {**item.to_dict(), "sha256": input_hashes[item.id]}
                         for item in session.files
                     ],
                     "input_validation": storage.get_validation_results(session_id),

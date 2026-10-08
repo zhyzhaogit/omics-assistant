@@ -34,7 +34,7 @@ def test_react_composer_enter_sends_and_modified_enter_keeps_newline():
 def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_files():
     app = read_ui_sources()
     store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
-    submit_body = store.split("submitMessage: async (message) => {", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "pendingMessageFiles" in store
     assert "pendingAttachments" in app
@@ -257,7 +257,7 @@ def test_react_store_resets_stale_stream_when_starting_or_switching_tasks():
 
 def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel():
     store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
-    submit_body = store.split("submitMessage: async (message) => {", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
     stop_body = store.split("stopStreaming: async () => {", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "summarizeTaskTitle(trimmed)" in submit_body
@@ -312,7 +312,7 @@ def test_react_chat_stream_places_meaningful_traces_inside_each_conversation_tur
 def test_react_streaming_assistant_placeholder_renders_before_first_token_delta():
     chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
     store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
-    submit_body = store.split("submitMessage: async (message) => {", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "isPending?: boolean" in store
     assert "pendingLabel?: string" in store

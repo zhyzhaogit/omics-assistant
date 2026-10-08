@@ -1,93 +1,206 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ExperimentalDesignWizardModal } from './ExperimentalDesignWizardModal';
 import { useBiomniStore } from '../../store/useBiomniStore';
+import { ApiStatusError } from '../../api/fusionClient';
+
+const csvFile = (id: string, filename: string) => ({
+  id,
+  filename,
+  size: '1 KB',
+  type: 'data' as const,
+  generatedAt: 'now',
+  path: `uploads/${filename}`,
+  mimeType: 'text/csv',
+});
+
+function fillValidDesign() {
+  fireEvent.change(screen.getByLabelText('组学类型'), { target: { value: 'bulk_rna_seq' } });
+  fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+  fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'metadata-1' } });
+  fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+  fireEvent.change(screen.getByLabelText('检验组原始值'), { target: { value: 'treated' } });
+  fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'control' } });
+}
 
 describe('ExperimentalDesignWizardModal', () => {
-  const onCloseMock = vi.fn();
+  const onClose = vi.fn();
+  const submitMessage = vi.fn(async (_message, _design, onAccepted?: () => void) => { onAccepted?.(); });
 
   beforeEach(() => {
-    vi.restoreAllMocks();
-    onCloseMock.mockClear();
+    vi.clearAllMocks();
     useBiomniStore.setState({
+      activeProjectId: 'project-1',
+      activeSessionId: 'session-1',
+      cloudFiles: [csvFile('matrix-1', 'counts.csv'), csvFile('metadata-1', 'metadata.csv')],
       composerDraft: '',
+      governance: null,
       isStreaming: false,
-      submitMessage: vi.fn().mockResolvedValue(undefined),
-      uploadCloudFiles: vi.fn().mockResolvedValue(undefined),
+      submitMessage,
     });
   });
 
-  it('renders correctly with default airway samples when open', () => {
-    render(<ExperimentalDesignWizardModal isOpen={true} onClose={onCloseMock} />);
+  it('shows only uploaded CSV inputs and makes no inferred design claims', () => {
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
 
-    expect(screen.getByText('实验设计与样本分组向导')).toBeInTheDocument();
-    expect(screen.getByText('经典气道平滑肌配对转录组')).toBeInTheDocument();
-    expect(screen.getByText('SRR1039508')).toBeInTheDocument();
-    expect(screen.getByText('SRR1039521')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '确认分组比较设计' })).toBeInTheDocument();
+    expect(screen.getAllByText('counts.csv')).toHaveLength(2);
+    expect(screen.getAllByText('metadata.csv')).toHaveLength(2);
+    expect(screen.queryByText(/GSE52778|自动推断|双引擎|预载/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确认并开始分析' })).toBeDisabled();
   });
 
-  it('does not render when isOpen is false', () => {
-    render(<ExperimentalDesignWizardModal isOpen={false} onClose={onCloseMock} />);
-    expect(screen.queryByText('实验设计与样本分组向导')).not.toBeInTheDocument();
+  it('submits exact selected input IDs and explicit roles without guessing', async () => {
+    useBiomniStore.setState({ composerDraft: '请比较 treated 和 control，并输出可复现结果。' });
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+
+    fireEvent.change(screen.getByLabelText('组学类型'), { target: { value: 'bulk_rna_seq' } });
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'metadata-1' } });
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'dex' } });
+    fireEvent.change(screen.getByLabelText('检验组原始值'), { target: { value: 'trt' } });
+    fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'untrt' } });
+    fireEvent.change(screen.getByLabelText('个体或配对列（可选）'), { target: { value: 'donor_id' } });
+    fireEvent.change(screen.getByLabelText('其他协变量（可选）'), { target: { value: 'batch, sex' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+
+    await waitFor(() => expect(submitMessage).toHaveBeenCalledOnce());
+    expect(submitMessage.mock.calls[0][0]).toBe('请比较 treated 和 control，并输出可复现结果。');
+    expect(submitMessage.mock.calls[0][1]).toEqual({
+      modality: 'bulk_rna_seq',
+      matrix_file_id: 'matrix-1',
+      metadata_file_id: 'metadata-1',
+      condition_col: 'dex',
+      contrast: ['trt', 'untrt'],
+      subject_col: 'donor_id',
+      covariates: ['batch', 'sex', 'donor_id'],
+    });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('allows toggling sample condition', () => {
-    render(<ExperimentalDesignWizardModal isOpen={true} onClose={onCloseMock} />);
+  it('rejects reused inputs, equal contrast levels, and the condition column as a covariate', () => {
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
 
-    const initialControlBtns = screen.getAllByRole('button', { name: /设为 对照组/i });
-    expect(initialControlBtns).toHaveLength(4);
+    fireEvent.change(screen.getByLabelText('组学类型'), { target: { value: 'bulk_rna_seq' } });
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+    fireEvent.change(screen.getByLabelText('检验组原始值'), { target: { value: 'treated' } });
+    fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'treated' } });
+    fireEvent.change(screen.getByLabelText('其他协变量（可选）'), { target: { value: 'condition' } });
 
-    const toggleToTreatedBtns = screen.getAllByRole('button', { name: /设为 处理组/i });
-    expect(toggleToTreatedBtns).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
 
-    fireEvent.click(toggleToTreatedBtns[0]);
+    expect(submitMessage).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('矩阵和元数据必须选择两个不同的文件');
 
-    // Should now have 5 "设为 对照组" buttons and 3 "设为 处理组" buttons
-    expect(screen.getAllByRole('button', { name: /设为 对照组/i })).toHaveLength(5);
-    expect(screen.getAllByRole('button', { name: /设为 处理组/i })).toHaveLength(3);
+    fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'metadata-1' } });
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+    fireEvent.change(screen.getByLabelText('检验组原始值'), { target: { value: 'treated' } });
+    fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'treated' } });
+    fireEvent.change(screen.getByLabelText('其他协变量（可选）'), { target: { value: 'condition' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('检验组和参照组必须填写两个不同的原始值');
+
+    fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'control' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('分组列不能同时作为协变量');
+    expect(submitMessage).not.toHaveBeenCalled();
   });
 
-  it('switches to custom dataset source and allows uploading a counts matrix file', async () => {
-    const uploadCloudFilesMock = vi.fn().mockResolvedValue(undefined);
-    useBiomniStore.setState({ uploadCloudFiles: uploadCloudFilesMock });
+  it('resets unsubmitted form values when the active task changes', () => {
+    const { rerender } = render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+    expect(screen.getByLabelText('分组列名')).toHaveValue('condition');
 
-    render(<ExperimentalDesignWizardModal isOpen={true} onClose={onCloseMock} />);
+    useBiomniStore.setState({ activeSessionId: 'session-2' });
+    rerender(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
 
-    // Click custom dataset option
-    fireEvent.click(screen.getByText('自定义实验样本矩阵'));
-    expect(screen.getByText('上传表达矩阵或样本元数据表')).toBeInTheDocument();
+    expect(screen.getByLabelText('分组列名')).toHaveValue('');
+  });
 
-    const fileInput = screen.getByTestId('wizard-matrix-file-input');
-    const mockCsv = `gene_id,Sample_Donor1_ctrl,Sample_Donor1_treated,Sample_Donor2_ctrl,Sample_Donor2_treated\nENSG1,10,20,30,40`;
-    const file = new File([mockCsv], 'test_counts.csv', { type: 'text/csv' });
+  it('clears a selected input when the same file ID points to changed content', async () => {
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+    expect(screen.getByLabelText('计数或特征矩阵')).toHaveValue('matrix-1');
 
-    // Mock File.prototype.text
-    file.text = () => Promise.resolve(mockCsv);
-
-    fireEvent.change(fileInput, { target: { files: [file] } });
-
-    await waitFor(() => {
-      expect(screen.getByText(/已成功解析并挂载矩阵文件：/i)).toBeInTheDocument();
-      expect(screen.getByText('Sample_Donor1_ctrl')).toBeInTheDocument();
-      expect(screen.getByText('Sample_Donor2_treated')).toBeInTheDocument();
+    useBiomniStore.setState({
+      cloudFiles: [
+        { ...csvFile('matrix-1', 'counts.csv'), sha256: 'changed-hash' },
+        csvFile('metadata-1', 'metadata.csv'),
+      ],
     });
 
-    expect(uploadCloudFilesMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByLabelText('计数或特征矩阵')).toHaveValue(''));
+    expect(screen.getByLabelText('分组列名')).toHaveValue('');
   });
 
-  it('applies design and invokes submitMessage with paired model formula', async () => {
-    const submitMessageMock = vi.fn().mockResolvedValue(undefined);
-    useBiomniStore.setState({ submitMessage: submitMessageMock });
+  it('clears role fields when the user selects a different input ID', () => {
+    useBiomniStore.setState({
+      cloudFiles: [
+        csvFile('matrix-1', 'counts.csv'),
+        csvFile('matrix-2', 'replacement-counts.csv'),
+        csvFile('metadata-1', 'metadata.csv'),
+      ],
+    });
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'metadata-1' } });
+    fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
+    fireEvent.change(screen.getByLabelText('检验组原始值'), { target: { value: 'treated' } });
+    fireEvent.change(screen.getByLabelText('参照组原始值'), { target: { value: 'control' } });
+    fireEvent.change(screen.getByLabelText('个体或配对列（可选）'), { target: { value: 'donor' } });
+    fireEvent.change(screen.getByLabelText('其他协变量（可选）'), { target: { value: 'batch' } });
 
-    render(<ExperimentalDesignWizardModal isOpen={true} onClose={onCloseMock} />);
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-2' } });
 
-    const runButton = screen.getByRole('button', { name: /启动双引擎科学分析/i });
-    fireEvent.click(runButton);
+    expect(screen.getByLabelText('分组列名')).toHaveValue('');
+    expect(screen.getByLabelText('检验组原始值')).toHaveValue('');
+    expect(screen.getByLabelText('参照组原始值')).toHaveValue('');
+    expect(screen.getByLabelText('个体或配对列（可选）')).toHaveValue('');
+    expect(screen.getByLabelText('其他协变量（可选）')).toHaveValue('');
+  });
 
-    expect(onCloseMock).toHaveBeenCalledTimes(1);
-    expect(submitMessageMock).toHaveBeenCalledTimes(1);
-    const sentPrompt = submitMessageMock.mock.calls[0][0];
-    expect(sentPrompt).toContain('~ donor + condition（自身配对设计）');
-    expect(sentPrompt).toContain('FDR < 0.05');
+  it('blocks confirmation while another analysis is streaming', () => {
+    useBiomniStore.setState({ isStreaming: true });
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    expect(screen.getByRole('button', { name: '分析进行中' })).toBeDisabled();
+  });
+
+  it('keeps the form and exact fields open after a server design rejection, then permits retry', async () => {
+    submitMessage.mockRejectedValueOnce(new ApiStatusError(
+      'SSE request', new Response('', { status: 422 }), '{"detail":"Unknown condition column"}',
+    ));
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fillValidDesign();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Unknown condition column'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('分组列名')).toHaveValue('condition');
+    expect(screen.getByLabelText('计数或特征矩阵')).toHaveValue('matrix-1');
+
+    submitMessage.mockImplementationOnce(async (_message, _design, onAccepted) => { onAccepted?.(); });
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it('closes on acceptance without waiting for the model run to finish', async () => {
+    let accept: (() => void) | undefined;
+    submitMessage.mockImplementationOnce((_message, _design, onAccepted) => {
+      accept = onAccepted;
+      return new Promise<void>(() => undefined);
+    });
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fillValidDesign();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认并开始分析' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => accept?.());
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

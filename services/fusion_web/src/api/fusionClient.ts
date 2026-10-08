@@ -1,4 +1,4 @@
-import type { GovernanceState, ScientistSignoffState, ScientificReportState } from '../domain/agentEvents';
+import type { GovernanceState, ScientistSignoffState, ScientificReportState, StudyDesignContext } from '../domain/agentEvents';
 
 export interface SessionSummary {
   id: string;
@@ -601,6 +601,7 @@ export class FusionClient {
     files: string[],
     onEvent: (event: ApiAgentEvent) => void,
     signal?: AbortSignal,
+    designContext?: StudyDesignContext,
   ): Promise<void> {
     const controller = signal ? null : new AbortController();
     const streamSignal = signal ?? controller?.signal;
@@ -612,7 +613,11 @@ export class FusionClient {
       await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/messages`), {
         method: 'POST',
         headers: { ...jsonHeaders, Accept: 'text/event-stream' },
-        body: JSON.stringify({ message, files }),
+        body: JSON.stringify({
+          message,
+          files,
+          ...(designContext ? { design_context: designContext } : {}),
+        }),
         signal: streamSignal,
       }),
       'SSE request',

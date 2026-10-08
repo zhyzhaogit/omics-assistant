@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from biomni.governance import (
     ResultProvenance,
     ValidationResult,
 )
+from biomni.governance.contract import StudyDesign
 
 if TYPE_CHECKING:
     from services.fusion_api.app.main_models import ChatSession, StoredFile
@@ -107,6 +109,8 @@ def ensure_session_contract(
     storage: FusionStorage,
     session: ChatSession,
     user_prompt: str,
+    *,
+    confirmed_design: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a minimal contract without inventing modality or comparison.
 
@@ -131,6 +135,9 @@ def ensure_session_contract(
             changed = True
         if changed:
             storage.save_research_contract(session.id, updated)
+        if confirmed_design is not None:
+            updated = _merge_confirmed_design(updated, confirmed_design)
+            storage.save_research_contract(session.id, updated)
         return updated
 
     lines = [line.strip() for line in user_prompt.splitlines() if line.strip()]
@@ -147,8 +154,106 @@ def ensure_session_contract(
             "routine_plotting": "autonomous",
         },
     )
-    storage.save_research_contract(session.id, contract.to_dict())
-    return contract.to_dict()
+    values = contract.to_dict()
+    if confirmed_design is not None:
+        values = _merge_confirmed_design(values, confirmed_design)
+    storage.save_research_contract(session.id, values)
+    return values
+
+
+def _merge_confirmed_design(contract: dict[str, Any], design: dict[str, Any]) -> dict[str, Any]:
+    updated = {**contract, **design}
+    updated["comparison"] = f"{design['contrast'][0]}_vs_{design['contrast'][1]}"
+    if contract.get("modality") != design["modality"]:
+        is_rna = design["modality"] == "bulk_rna_seq"
+        updated.update(
+            experimental_unit="sample" if is_rna else "unspecified",
+            minimum_replicates_per_group=2 if is_rna else 0,
+            required_validation=list(_BULK_RNA_REQUIRED_VALIDATION) if is_rna else [],
+        )
+    return updated
+
+
+def _registered_input_path(workspace: Path, item: StoredFile) -> Path:
+    path = (workspace / item.path).resolve()
+    if not path.is_relative_to(workspace.resolve()) or not path.is_file():
+        raise ValueError("Selected input is missing or outside the session workspace.")
+    return path
+
+
+def _read_metadata(path: Path, condition_col: str | None, subject_col: str | None) -> pd.DataFrame:
+    # Identity and categorical role labels are literal; numeric covariates retain inferred types.
+    first_column = pd.read_csv(path, nrows=0).columns[0]
+    literal_columns = {column: str for column in (first_column, condition_col, subject_col) if column}
+    return pd.read_csv(path, index_col=0, dtype=literal_columns, keep_default_na=False, na_values=[""])
+
+
+def prepare_confirmed_design(
+    design: StudyDesign, session: ChatSession, workspace: Path, *, user_id: str,
+) -> dict[str, Any]:
+    """Validate human-requested binding before accepting a run; stamp server facts."""
+    by_id = {item.id: item for item in session.files}
+    ids = (design.matrix_file_id, design.metadata_file_id)
+    if any(fid not in by_id for fid in ids):
+        raise ValueError("Both selected inputs must belong to this session.")
+    paths = [_registered_input_path(workspace, by_id[fid]) for fid in ids]
+    if paths[0] == paths[1] or any(path.suffix.lower() != ".csv" for path in paths):
+        raise ValueError("Select two distinct CSV input files.")
+    try:
+        # Full statistical/content checks remain the gate's job; inspect matrix readability here.
+        pd.read_csv(paths[0], index_col=0, nrows=5)
+        metadata = _read_metadata(paths[1], design.condition_col, design.subject_col)
+    except Exception as exc:
+        raise ValueError("Selected CSV inputs could not be read.") from exc
+    columns = [design.condition_col, *design.covariates]
+    if any(column not in metadata.columns for column in columns):
+        raise ValueError("A selected condition, subject or covariate column is missing from metadata.")
+    levels = set(metadata[design.condition_col].dropna().astype(str))
+    if not set(design.contrast).issubset(levels):
+        raise ValueError("Test and reference must be exact levels present in the metadata condition column.")
+    hashes = {fid: compute_file_sha256(path) for fid, path in zip(ids, paths, strict=True)}
+    if not all(hashes.values()):
+        raise ValueError("Selected input hashes could not be read.")
+    return {
+        **design.model_dump(mode="json"),
+        "design_input_hashes": hashes,
+        "design_input_paths": {fid: by_id[fid].path for fid in ids},
+        "design_confirmed_at": datetime.now(UTC).isoformat(),
+        "design_confirmed_by": user_id,
+    }
+
+
+def current_confirmed_design(
+    contract: dict[str, Any], session: ChatSession, workspace: Path | None,
+    *, input_hashes: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return only an unchanged selected binding, not keyword or raw-contract hints."""
+    if workspace is None or not contract.get("design_confirmed_at"):
+        return None
+    try:
+        design = StudyDesign.model_validate({
+            key: contract.get(key) for key in StudyDesign.model_fields
+        })
+        ids = (design.matrix_file_id, design.metadata_file_id)
+        by_id = {item.id: item for item in session.files}
+        hashes = contract.get("design_input_hashes") or {}
+        stored_paths = contract.get("design_input_paths") or {}
+        if set(hashes) != set(ids) or set(stored_paths) != set(ids):
+            return None
+        for fid in ids:
+            item = by_id[fid]
+            path = _registered_input_path(workspace, item)
+            digest = input_hashes.get(fid, "") if input_hashes is not None else compute_file_sha256(path)
+            if item.path != stored_paths[fid] or digest != hashes[fid]:
+                return None
+    except (KeyError, ValueError, OSError):
+        return None
+    return {
+        **design.model_dump(mode="json"),
+        "design_input_hashes": hashes,
+        "design_input_paths": stored_paths,
+        "design_confirmed_at": contract["design_confirmed_at"],
+    }
 
 
 def compute_file_sha256(filepath: Path) -> str:
@@ -300,7 +405,8 @@ def finalize_session_governance(
     workspace_dir: Path | None = None,
     *,
     run_id: str | None = None,
-) -> None:
+    input_hashes: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     """Persist evidence-backed manifests, validations, provenance, and claims."""
     session = storage.get_session(session_id)
     if session is None:
@@ -333,20 +439,34 @@ def finalize_session_governance(
     de_file = find_registered("de_results.csv")
 
     contract = storage.get_research_contract(session_id) or {}
-    matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir, session.files)
+    has_confirmation = bool(contract.get("design_confirmed_at"))
+    confirmed = current_confirmed_design(contract, session, workspace_dir, input_hashes=input_hashes)
+    if has_confirmation:
+        # A stale binding must never be rescued by guessing other files from their names.
+        by_id = {item.id: item for item in session.files}
+        matrix_path = _registered_input_path(workspace_dir, by_id[confirmed["matrix_file_id"]]) if confirmed else None
+        metadata_path = _registered_input_path(workspace_dir, by_id[confirmed["metadata_file_id"]]) if confirmed else None
+    else:
+        matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir, session.files)
     modality = contract.get("modality") or "unspecified"
     sample_count = 0
     feature_count = 0
     groups: dict[str, int] = {}
     input_status = "NOT_RUN"
     validation_results: list[dict[str, Any]] = []
+    if has_confirmation and confirmed is None:
+        validation_results.append(_not_run_validation(
+            "confirmed_design_current",
+            "Selected inputs changed or are missing. Reconfirm the study design before validation.",
+            gate_type="computational",
+        ))
     counts_frame: pd.DataFrame | None = None
     metadata_frame: pd.DataFrame | None = None
 
     if matrix_path is not None and metadata_path is not None:
         try:
             counts_frame = pd.read_csv(matrix_path, index_col=0)
-            metadata_frame = pd.read_csv(metadata_path, index_col=0)
+            metadata_frame = _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
         except Exception as exc:
             input_status = "FAILED"
             validation_results.append(
@@ -433,9 +553,9 @@ def finalize_session_governance(
     file_hashes: dict[str, str] = {
         artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256
     }
-    for input_path in (matrix_path, metadata_path):
+    for kind, input_path in (("matrix", matrix_path), ("metadata", metadata_path)):
         if input_path is not None:
-            digest = compute_file_sha256(input_path)
+            digest = confirmed["design_input_hashes"][confirmed[f"{kind}_file_id"]] if confirmed else compute_file_sha256(input_path)
             if digest:
                 file_hashes[input_path.name] = digest
 
@@ -608,5 +728,5 @@ def finalize_session_governance(
             memories=[],
         )
         storage.save_critic_review(session_id, critic_review.to_dict())
-
     storage.save_validation_results(session_id, validation_results)
+    return confirmed

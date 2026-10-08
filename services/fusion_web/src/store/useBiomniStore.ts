@@ -29,6 +29,7 @@ import {
   type PlanApprovalStep,
   type TaskStatus,
   type TraceRecord,
+  type StudyDesignContext,
   normalizeTaskStatus,
 } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
@@ -130,7 +131,7 @@ interface BiomniState {
   switchSession: (sessionId: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   uploadCloudFiles: (files: File[]) => Promise<void>;
-  submitMessage: (message: string) => Promise<void>;
+  submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
   exportDossier: () => Promise<void>;
@@ -982,9 +983,14 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       set({ isLoading: false, statusText: 'Upload needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
-  submitMessage: async (message) => {
+  submitMessage: async (message, designContext, onAccepted) => {
     const trimmed = message.trim();
     if (!trimmed || get().isStreaming) return;
+    const previousMessages = get().messages;
+    const previousSessions = get().sessions;
+    const previousComposerDraft = get().composerDraft;
+    const previousComposerHistory = get().composerHistory;
+    const previousComposerHistoryCursor = get().composerHistoryCursor;
     activeHydrationGeneration += 1;
     activeSessionLoadGeneration += 1;
     const streamGeneration = ++activeStreamGeneration;
@@ -1041,12 +1047,17 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         });
       }
       let assistantContent = '';
+      let accepted = false;
       await fusionClient.streamMessage(
         sessionId,
         trimmed,
         messageFiles,
         (event) => {
           if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+          if (!accepted) {
+            accepted = true;
+            onAccepted?.();
+          }
           if (event.run_id && get().activeRunId !== event.run_id) {
             set({ activeRunId: event.run_id });
           }
@@ -1104,6 +1115,8 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
             }),
           });
         },
+        undefined,
+        designContext,
       );
       if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
       const [sessions, runs, artifacts, planSteps, projection] = await Promise.all([
@@ -1131,6 +1144,22 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       });
     } catch (error) {
       if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
+      const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
+      if (rejectedDesign) {
+        set({
+          messages: previousMessages,
+          sessions: previousSessions,
+          pendingMessageFiles: messageFiles,
+          composerDraft: previousComposerDraft || trimmed,
+          composerHistory: previousComposerHistory,
+          composerHistoryCursor: previousComposerHistoryCursor,
+          isStreaming: false,
+          activeRunId: null,
+          statusText: 'Ready',
+          errorMessage: null,
+        });
+        throw error;
+      }
       const isAbort =
         (error instanceof Error && error.name === 'AbortError') ||
         (error instanceof DOMException && error.name === 'AbortError');

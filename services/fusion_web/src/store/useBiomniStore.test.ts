@@ -13,6 +13,7 @@ const client = vi.hoisted(() => ({
   listProjectTasks: vi.fn(),
   listProjects: vi.fn(),
   listSessions: vi.fn(),
+  streamMessage: vi.fn(),
   uploadFile: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
 });
 
 import { useBiomniStore } from './useBiomniStore';
+import { ApiStatusError } from '../api/fusionClient';
 
 describe('project context transitions', () => {
   beforeEach(() => {
@@ -35,6 +37,7 @@ describe('project context transitions', () => {
     client.listRuns.mockResolvedValue([]);
     client.listArtifacts.mockResolvedValue([]);
     client.listPlan.mockResolvedValue([]);
+    client.streamMessage.mockResolvedValue(undefined);
     useBiomniStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
@@ -198,4 +201,78 @@ describe('project context transitions', () => {
     ]);
     expect(state.runs.map((run) => run.rawStatus)).toEqual(['cancelled', 'completed']);
   });
+
+  it('forwards a confirmed design only with the message that submitted it', async () => {
+    useBiomniStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      pendingMessageFiles: ['uploads/counts.csv', 'uploads/metadata.csv'],
+    });
+    const designContext = {
+      modality: 'bulk_rna_seq' as const,
+      matrix_file_id: 'matrix-id',
+      metadata_file_id: 'metadata-id',
+      condition_col: 'condition',
+      contrast: ['treated', 'control'] as [string, string],
+      covariates: [],
+    };
+
+    await useBiomniStore.getState().submitMessage('Compare the groups', designContext);
+
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-old',
+      'Compare the groups',
+      ['uploads/counts.csv', 'uploads/metadata.csv'],
+      expect.any(Function),
+      undefined,
+      designContext,
+    );
+  });
+
+  it('rolls back only the rejected optimistic design message and restores user input on 422', async () => {
+    const originalMessages = [{ id: 'existing', role: 'assistant' as const, content: 'previous result' }];
+    const originalSessions = [{ id: 'session-old', project_id: 'project-old', title: null }];
+    useBiomniStore.setState({
+      messages: originalMessages,
+      sessions: originalSessions,
+      composerDraft: 'Compare treated and control',
+      pendingMessageFiles: ['uploads/counts.csv', 'uploads/metadata.csv'],
+    });
+    client.streamMessage.mockRejectedValue(new ApiStatusError(
+      'SSE request',
+      new Response('', { status: 422 }),
+      '{"detail":"Unknown condition column"}',
+    ));
+    const designContext = {
+      modality: 'bulk_rna_seq' as const,
+      matrix_file_id: 'matrix-id',
+      metadata_file_id: 'metadata-id',
+      condition_col: 'missing',
+      contrast: ['treated', 'control'] as [string, string],
+      covariates: [],
+    };
+
+    await expect(useBiomniStore.getState().submitMessage('Compare treated and control', designContext))
+      .rejects.toMatchObject({ status: 422 });
+
+    const state = useBiomniStore.getState();
+    expect(state.messages).toEqual(originalMessages);
+    expect(state.sessions).toEqual(originalSessions);
+    expect(state.pendingMessageFiles).toEqual(['uploads/counts.csv', 'uploads/metadata.csv']);
+    expect(state.composerDraft).toBe('Compare treated and control');
+    expect(state.isStreaming).toBe(false);
+    expect(state.activeRunId).toBeNull();
+  });
+
+  it('reports acceptance once on the first guarded SSE event', async () => {
+    const onAccepted = vi.fn();
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-accepted', content: 'accepted' });
+    });
+
+    await useBiomniStore.getState().submitMessage('ordinary request', undefined, onAccepted);
+
+    expect(onAccepted).toHaveBeenCalledOnce();
+  });
+
 });

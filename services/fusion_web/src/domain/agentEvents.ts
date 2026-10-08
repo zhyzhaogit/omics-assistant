@@ -1,5 +1,26 @@
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 
+export type StudyModality =
+  | 'bulk_rna_seq'
+  | 'metabolomics'
+  | 'proteomics'
+  | 'single_cell'
+  | 'spatial'
+  | 'epigenomics'
+  | 'genomics'
+  | 'unspecified';
+
+export interface StudyDesignContext {
+  modality: StudyModality;
+  organism?: string | null;
+  matrix_file_id: string;
+  metadata_file_id: string;
+  condition_col: string;
+  contrast: [string, string];
+  subject_col?: string | null;
+  covariates: string[];
+}
+
 export interface AgentEvent {
   type: string;
   session_id?: string;
@@ -77,7 +98,7 @@ export interface ResearchContractState {
   project_id?: string;
   primary_question: string;
   study_type?: string;
-  modality?: string;
+  modality?: StudyModality;
   experimental_unit?: string;
   comparison?: string;
   minimum_replicates_per_group?: number;
@@ -85,6 +106,16 @@ export interface ResearchContractState {
   forbidden_claim_types?: string[];
   decision_rights?: Record<string, string>;
   required_validation?: string[];
+  organism?: string | null;
+  matrix_file_id?: string;
+  metadata_file_id?: string;
+  condition_col?: string;
+  contrast?: [string, string];
+  subject_col?: string | null;
+  covariates?: string[];
+  design_input_hashes?: Record<string, string>;
+  design_input_paths?: Record<string, string>;
+  design_confirmed_at?: string;
 }
 
 export interface ValidationResultState {

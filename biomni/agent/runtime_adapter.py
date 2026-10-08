@@ -329,6 +329,8 @@ class BiomniRuntimeAdapter:
                     "[已记录任务上下文]\n"
                     f"{context_json}\n"
                     "其中 modality_hint/comparison_hint 只是待核对提示，不是已确认的实验设计。"
+                    "confirmed_design 若非空，是用户通过界面确认且已绑定当前输入哈希的列角色与对比方向；"
+                    "执行时仍须读取文件核对，不能把用户确认等同于统计门禁通过或生物学独立性证明。"
                     "只补问会影响分析正确性的关键缺失项，不要猜测分组、配对或批次，"
                     "不要套用 RNA 分析流程。\n\n"
                     f"{a1_message}"
