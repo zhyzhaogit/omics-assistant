@@ -51,7 +51,8 @@ def test_fusion_api_opt_in_orchestrator_streams_plan_trace_artifact_final_answer
         "done",
     ]
     assert payloads[1]["metadata"]["phase"] == "fusion_orchestrator_started"
-    assert payloads[7]["metadata"]["path"] == "results/orchestrator_summary.csv"
+    assert payloads[7]["metadata"]["source_path"] == "results/orchestrator_summary.csv"
+    assert payloads[7]["metadata"]["path"].startswith(".artifacts/")
     assert payloads[9]["content"].startswith("Fusion Agent Orchestrator completed")
 
     artifact_path = tmp_path / "workspace/sess-orch/results/orchestrator_summary.csv"
@@ -66,7 +67,8 @@ def test_fusion_api_opt_in_orchestrator_streams_plan_trace_artifact_final_answer
     plan = client.get("/chat/sessions/sess-orch/plan").json()["steps"]
     assert [(step["id"], step["status"]) for step in plan] == [("orchestrator-step-1", "completed")]
     artifacts = client.get("/chat/sessions/sess-orch/artifacts").json()["artifacts"]
-    assert artifacts[0]["path"] == "results/orchestrator_summary.csv"
+    assert artifacts[0]["path"].startswith(".artifacts/")
+    assert artifacts[0]["path"].endswith("results/orchestrator_summary.csv")
 
     replay_id = client.post("/chat/sessions/sess-orch/replay").json()["id"]
     replay = client.get(f"/replay/{replay_id}").json()
@@ -104,7 +106,9 @@ def test_fusion_api_orchestrator_deduplicates_repeated_artifact_path_and_preserv
     assert first.status_code == 200
     assert second.status_code == 200
     artifacts = client.get("/chat/sessions/sess-dedupe/artifacts").json()["artifacts"]
-    assert [artifact["path"] for artifact in artifacts] == ["results/orchestrator_summary.csv"]
+    assert len(artifacts) == 2
+    assert len({artifact["path"] for artifact in artifacts}) == 2
+    assert all(artifact["path"].endswith("results/orchestrator_summary.csv") for artifact in artifacts)
 
     run = client.get("/chat/sessions/sess-dedupe/runs").json()["runs"][-1]
     event_types = [

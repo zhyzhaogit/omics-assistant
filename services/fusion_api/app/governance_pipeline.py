@@ -7,16 +7,14 @@ it is never replaced with demonstration values.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
+import math
 import re
-from typing import Any
-import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-
 from biomni.critic import CriticAgent
 from biomni.governance import (
     ArtifactRecord,
@@ -27,9 +25,10 @@ from biomni.governance import (
     ResultProvenance,
     ValidationResult,
 )
-from services.fusion_api.app.main_models import ChatSession, StoredFile
-from services.fusion_api.app.storage import FusionStorage
 
+if TYPE_CHECKING:
+    from services.fusion_api.app.main_models import ChatSession, StoredFile
+    from services.fusion_api.app.storage import FusionStorage
 
 _BULK_RNA_REQUIRED_VALIDATION = [
     "sample_metadata_match",
@@ -177,24 +176,35 @@ def _not_run_validation(check_name: str, message: str, *, gate_type: str = "stat
     ).to_dict()
 
 
-def _workspace_csv_inputs(workspace_dir: Path | None) -> tuple[Path | None, Path | None]:
+def _workspace_csv_inputs(workspace_dir: Path | None, registered_inputs: list[StoredFile] | None = None) -> tuple[Path | None, Path | None]:
     if workspace_dir is None:
         return None, None
     matrix_path: Path | None = None
     metadata_path: Path | None = None
-    for path in sorted(workspace_dir.rglob("*.csv")):
+    candidates = (
+        [workspace_dir / item.path for item in registered_inputs]
+        if registered_inputs is not None else list(workspace_dir.rglob("*.csv"))
+    )
+    matrices: list[Path] = []
+    metadata_files: list[Path] = []
+    for path in sorted(candidates):
+        relative = path.relative_to(workspace_dir)
+        if not path.is_file() or path.suffix.lower() != ".csv" or relative.parts[0] in {".artifacts", "results"}:
+            continue
         filename = path.name.lower()
         is_metadata = bool(
             re.search(r"(?:^|[_.-])(?:meta(?:data)?|pheno(?:type)?)(?:[_.-]|$)", filename)
         ) or filename in {"samples.csv", "sample_info.csv"}
-        if metadata_path is None and is_metadata:
-            metadata_path = path
+        if is_metadata:
+            metadata_files.append(path)
             continue
-        if matrix_path is None and any(
+        if any(
             token in filename
             for token in ("count", "matrix", "abundance", "intensity", "expression", "raw")
         ):
-            matrix_path = path
+            matrices.append(path)
+    matrix_path = matrices[0] if len(matrices) == 1 else None
+    metadata_path = metadata_files[0] if len(metadata_files) == 1 else None
     return matrix_path, metadata_path
 
 
@@ -206,32 +216,6 @@ def _matrix_data_type(modality: str, matrix_path: Path | None) -> str:
         "metabolomics": "metabolite_abundance_matrix",
         "proteomics": "protein_abundance_matrix",
     }.get(modality, "numeric_matrix")
-
-
-def _discover_artifact(
-    storage: FusionStorage,
-    session_id: str,
-    workspace_dir: Path | None,
-    filename: str,
-    *,
-    mime_type: str,
-) -> StoredFile | None:
-    if workspace_dir is None:
-        return None
-    for candidate in sorted(workspace_dir.rglob(filename)):
-        if not candidate.is_file():
-            continue
-        artifact = StoredFile(
-            id=f"art-{uuid.uuid4().hex[:12]}",
-            name=filename,
-            path=str(candidate.relative_to(workspace_dir)),
-            mime_type=mime_type,
-            size_bytes=candidate.stat().st_size,
-            sha256=compute_file_sha256(candidate),
-        )
-        storage.add_file(session_id, artifact, kind="artifact")
-        return artifact
-    return None
 
 
 def _read_consensus_metrics(workspace_dir: Path | None) -> tuple[dict[str, Any] | None, str | None]:
@@ -284,6 +268,8 @@ def _parse_de_result(
 
     lfc = pd.to_numeric(result[lfc_column], errors="coerce")
     padj = pd.to_numeric(result[padj_column], errors="coerce")
+    if ((padj.dropna() < 0) | (padj.dropna() > 1)).any() or not lfc.dropna().map(math.isfinite).all():
+        return result, None, [], "Differential-expression result contains invalid adjusted p-values or fold changes."
     valid = lfc.notna() & padj.notna()
     significant = result.loc[valid & (padj < 0.05) & (lfc.abs() >= 1.0)].copy()
     sig_lfc = pd.to_numeric(significant[lfc_column], errors="coerce")
@@ -312,6 +298,8 @@ def finalize_session_governance(
     storage: FusionStorage,
     session_id: str,
     workspace_dir: Path | None = None,
+    *,
+    run_id: str | None = None,
 ) -> None:
     """Persist evidence-backed manifests, validations, provenance, and claims."""
     session = storage.get_session(session_id)
@@ -319,6 +307,13 @@ def finalize_session_governance(
         return
 
     artifacts = list(session.artifacts)
+    run = storage.get_run(session_id, run_id) if run_id else None
+    run_events = storage.list_events(session_id, run_id) if run_id else []
+    current_ids = {
+        (event.payload.get("metadata") or {}).get("id")
+        for event in run_events if event.type == "artifact_created"
+    }
+    artifacts = [artifact for artifact in artifacts if artifact.id in current_ids]
     for artifact in artifacts:
         if artifact.sha256 or workspace_dir is None:
             continue
@@ -330,35 +325,15 @@ def finalize_session_governance(
 
     def find_registered(filename: str) -> StoredFile | None:
         return next(
-            (artifact for artifact in artifacts if artifact.name == filename or artifact.path.endswith(filename)),
+            (artifact for artifact in artifacts if artifact.name == filename or Path(artifact.path).name == filename),
             None,
         )
 
-    consensus_file = find_registered("consensus_de_results.csv") or _discover_artifact(
-        storage,
-        session_id,
-        workspace_dir,
-        "consensus_de_results.csv",
-        mime_type="text/csv",
-    )
-    de_file = find_registered("de_results.csv") or _discover_artifact(
-        storage,
-        session_id,
-        workspace_dir,
-        "de_results.csv",
-        mime_type="text/csv",
-    )
-    volcano_file = find_registered("volcano_plot.png") or _discover_artifact(
-        storage,
-        session_id,
-        workspace_dir,
-        "volcano_plot.png",
-        mime_type="image/png",
-    )
-    artifacts = list(storage.get_session(session_id).artifacts)  # include newly discovered artifacts
+    consensus_file = find_registered("consensus_de_results.csv")
+    de_file = find_registered("de_results.csv")
 
     contract = storage.get_research_contract(session_id) or {}
-    matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir)
+    matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir, session.files)
     modality = contract.get("modality") or "unspecified"
     sample_count = 0
     feature_count = 0
@@ -378,29 +353,21 @@ def finalize_session_governance(
 
             sample_count = len(metadata_frame)
             feature_count = len(counts_frame)
-            condition_candidates = ("condition", "dex", "treatment", "group", "status")
-            condition_column = next(
-                (column for column in condition_candidates if column in metadata_frame.columns),
-                "condition",
-            )
+            condition_candidates = [column for column in ("condition", "dex", "treatment", "group", "status") if column in metadata_frame.columns]
+            condition_column = contract.get("condition_col")
+            if not condition_column and len(condition_candidates) == 1:
+                condition_column = condition_candidates[0]
+            if not condition_column:
+                raise ValueError("Specify the condition column; the metadata has no unambiguous group mapping.")
+            if condition_column not in metadata_frame.columns:
+                raise ValueError(f"Specified condition column '{condition_column}' is missing from metadata.")
             if condition_column in metadata_frame.columns:
                 groups = {
                     str(group): int(count)
                     for group, count in metadata_frame[condition_column].value_counts().items()
                 }
-            covariates = [
-                column
-                for column in metadata_frame.columns
-                if column != condition_column and column.lower() not in ("id", "sample", "geo_id")
-            ]
-            subject_column = next(
-                (
-                    column
-                    for column in ("celltype", "donor", "patient", "subject", "individual")
-                    if column in metadata_frame.columns
-                ),
-                None,
-            )
+            covariates = list(contract.get("covariates") or [])
+            subject_column = contract.get("subject_col")
             if modality == "bulk_rna_seq":
                 input_validations = DeterministicGateRunner.validate_bulk_rna_inputs(
                     counts=counts_frame,
@@ -408,6 +375,8 @@ def finalize_session_governance(
                     condition_col=condition_column,
                     covariates=covariates or None,
                     subject_col=subject_column,
+                    contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
+                    min_replicates=int(contract.get("minimum_replicates_per_group", 2)),
                 )
                 validation_results.extend(result.to_dict() for result in input_validations)
                 input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
@@ -465,7 +434,11 @@ def finalize_session_governance(
     )
     storage.save_dataset_manifest(session_id, manifest.to_dict())
 
-    consensus_metrics, consensus_error = _read_consensus_metrics(workspace_dir)
+    metrics_artifact = find_registered("consensus_metrics.json")
+    consensus_metrics, consensus_error = (
+        _read_consensus_metrics((workspace_dir / metrics_artifact.path).parent)
+        if metrics_artifact is not None and workspace_dir is not None else (None, None)
+    )
     consensus_gate: ValidationResult | None = None
     if consensus_metrics is not None:
         consensus_gate = DeterministicGateRunner.validate_dual_engine_consensus(
@@ -517,7 +490,7 @@ def finalize_session_governance(
             )
 
     claim: Claim | None = None
-    if input_status == "PASSED" and effect_summary is not None and target_result is not None:
+    if run is not None and input_status == "PASSED" and effect_summary is not None and target_result is not None:
         if consensus_metrics is not None:
             effect_summary.update(
                 jaccard_index=consensus_metrics["jaccard_index"],
@@ -531,8 +504,7 @@ def finalize_session_governance(
                 f"with Jaccard {consensus_metrics['jaccard_index'] * 100:.1f}% and "
                 f"fold-change Pearson r={consensus_metrics['log2fc_pearson_r']:.2f}."
             )
-            confidence = "high" if consensus_gate and consensus_gate.passed and consensus_gate.severity == "INFO" else "moderate"
-            claim_status = "supported" if consensus_gate and consensus_gate.passed else "provisional"
+            confidence = "moderate"
         else:
             statement = (
                 "Differential-expression analysis identified "
@@ -540,7 +512,6 @@ def finalize_session_governance(
                 f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated)."
             )
             confidence = "moderate"
-            claim_status = "supported"
 
         claim_validations = DeterministicGateRunner.validate_claim_scientific_integrity(
             statement=statement,
@@ -550,8 +521,10 @@ def finalize_session_governance(
         )
         validation_results.extend(result.to_dict() for result in claim_validations)
 
-        latest_runs = storage.list_runs(session_id)
-        execution_id = latest_runs[-1].id if latest_runs else f"untracked-{session_id}"
+        execution_id = run.id
+        execution_records = [event for event in run_events if event.type in {"execution_started", "execution_completed"}]
+        execution_metadata = next((event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {})
+        code_hashes = [event.metadata.get("code_sha256") for event in execution_records if event.metadata.get("code_sha256")]
         output_records = [
             ArtifactRecord(
                 artifact_id=artifact.id,
@@ -567,25 +540,29 @@ def finalize_session_governance(
         ]
         provenance = ResultProvenance(
             execution_id=execution_id,
-            runner_backend="unknown",
+            runner_backend="executor" if execution_records else "unknown",
+            code_hash=code_hashes[-1] if code_hashes else None,
             input_hashes={
                 name: digest
                 for name, digest in file_hashes.items()
                 if name in {path.name for path in (matrix_path, metadata_path) if path is not None}
             },
             output_artifacts=output_records,
-            parameters={"fdr_threshold": 0.05, "abs_log2fc_threshold": 1.0},
-            executed_at=datetime.now(timezone.utc).isoformat(),
-            host_info={"provenance_status": "PARTIAL"},
+            parameters=dict(execution_metadata.get("parameters") or {}),
+            executed_at=run.started_at,
+            host_info={"provenance_status": "PARTIAL", "execution_metadata": execution_metadata},
         )
         limitations = ["No causal inference is supported by this differential-expression result alone."]
+        # CSV contents do not prove which execution generated an individual output.
+        claim_status = "provisional"
+        limitations.append("Execution provenance is partial; the generating execution is not verified for each output.")
         if groups:
             limitations.append(f"Observed group sizes: {groups}.")
         if consensus_metrics is None:
             limitations.append("No validated dual-engine consensus metrics were available.")
 
         claim = Claim(
-            claim_id=f"CLAIM-{session_id.replace('sess-', '')[:8].upper()}",
+            claim_id=f"CLAIM-{run.id}",
             session_id=session_id,
             statement=statement,
             claim_type="differential_expression",

@@ -1,13 +1,15 @@
 import pytest
-from fastapi.testclient import TestClient
-
 from biomni.agent.events import AgentEvent
+from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
 from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
 
 
 class EmptyRuntimeClient:
+    def cancel_run(self, session_id, run_id):
+        return {"accepted": True, "terminated": True, "namespace_reset": False}
+
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id or "sess-cancel", "workspace_path": workspace_path}
 
@@ -42,7 +44,8 @@ def test_fusion_api_cancels_running_run_and_records_ordered_event():
     detail = client.get("/chat/sessions/sess-cancel/runs/run-cancel").json()
     assert [event["type"] for event in detail["events"]] == ["trace", "run_cancelled"]
     assert [event["sequence"] for event in detail["events"]] == [1, 2]
-    assert detail["events"][1]["payload"]["metadata"] == {"cancelled_by": "user"}
+    assert detail["events"][1]["payload"]["metadata"]["cancelled_by"] == "user"
+    assert detail["events"][1]["payload"]["metadata"]["terminated"] is True
 
     repeated = client.post("/chat/sessions/sess-cancel/runs/run-cancel/cancel")
     assert repeated.status_code == 404
@@ -64,8 +67,10 @@ def test_fusion_api_cancel_missing_or_completed_run_returns_404():
     assert completed.status_code == 404
 
 
-def test_fusion_api_cancel_closes_active_runtime_transport():
+def test_transport_only_cancellation_is_not_execution_termination():
     class CancellableRuntimeClient(EmptyRuntimeClient):
+        cancel_run = None
+
         def __init__(self):
             self.cancelled_sessions = []
 
@@ -80,9 +85,9 @@ def test_fusion_api_cancel_closes_active_runtime_transport():
 
     response = client.post("/chat/sessions/sess-transport/runs/run-transport/cancel")
 
-    assert response.status_code == 202
-    assert response.json()["runtime_stream_closed"] is True
-    assert runtime.cancelled_sessions == ["sess-transport"]
+    assert response.status_code == 503
+    assert client.app.state.fusion_storage.get_run("sess-transport", "run-transport").status == "running"
+    assert runtime.cancelled_sessions == []
 
 
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
@@ -151,6 +156,9 @@ async def test_fusion_api_streaming_cancels_when_storage_marked_cancelled():
     cancelled_item = await anext(gen)
     assert "run_cancelled" in cancelled_item
 
+    terminal = await anext(gen)
+    assert '"ok": false' in terminal
+
     with pytest.raises(StopAsyncIteration):
         await anext(gen)
 
@@ -161,7 +169,7 @@ async def test_fusion_api_streaming_cancels_when_storage_marked_cancelled():
 async def test_fusion_api_generator_exit_marks_run_cancelled():
     from services.fusion_api.app.main import ChatMessageRequest
 
-    class HangingRuntimeClient:
+    class HangingRuntimeClient(EmptyRuntimeClient):
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": session_id or "sess-gen-exit", "workspace_path": workspace_path}
 
@@ -201,7 +209,7 @@ async def test_fusion_api_generator_exit_registers_workspace_results_created_bef
 
     workspace = tmp_path / "sess-results"
 
-    class ResultWritingRuntimeClient:
+    class ResultWritingRuntimeClient(EmptyRuntimeClient):
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": session_id or "sess-results", "workspace_path": workspace_path}
 
@@ -232,6 +240,9 @@ async def test_fusion_api_generator_exit_registers_workspace_results_created_bef
     await stream.aclose()
 
     artifacts = storage.get_session("sess-results").artifacts
+    run_id = storage.list_runs("sess-results")[0].id
+    assert artifacts[0].path.startswith(f".artifacts/{run_id}/")
+    assert artifacts[0].path.endswith("results/partial.csv")
     assert [(artifact.name, artifact.path) for artifact in artifacts] == [
-        ("partial.csv", "results/partial.csv")
+        ("partial.csv", artifacts[0].path)
     ]

@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 
 from biomni.agent.events import AgentEvent
@@ -20,22 +21,28 @@ class FakeRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
-def _client(db_path):
-    return TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), storage_path=str(db_path)))
-
-
+def _client(db_path, workspace_root):
+    return TestClient(
+        create_app(
+            runtime_client_factory=lambda: FakeRuntimeClient(),
+            storage_path=str(db_path),
+            workspace_root=str(workspace_root),
+        )
+    )
 
 
 def test_sqlite_storage_migrates_duplicate_artifact_paths_to_single_row(tmp_path):
-    from services.fusion_api.app.storage import SQLiteFusionStorage
     from services.fusion_api.app.main_models import ChatSession, StoredFile
+    from services.fusion_api.app.storage import SQLiteFusionStorage
 
     db_path = tmp_path / "fusion.db"
     storage = SQLiteFusionStorage(db_path)
     storage.save_session(ChatSession(id="sess-dup"))
     storage.add_file(
         "sess-dup",
-        StoredFile(id="artifact-old", name="markers.csv", path="results/markers.csv", mime_type="text/csv", size_bytes=1),
+        StoredFile(
+            id="artifact-old", name="markers.csv", path="results/markers.csv", mime_type="text/csv", size_bytes=1
+        ),
         kind="artifact",
     )
     with storage._connection_context() as conn:  # seed legacy duplicate rows that predate the unique index migration
@@ -45,7 +52,16 @@ def test_sqlite_storage_migrates_duplicate_artifact_paths_to_single_row(tmp_path
             INSERT INTO files(id, session_id, kind, name, path, mime_type, size_bytes, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            ("artifact-new", "sess-dup", "artifact", "markers.csv", "results/markers.csv", "text/csv", 42, "2999-01-01T00:00:00+00:00"),
+            (
+                "artifact-new",
+                "sess-dup",
+                "artifact",
+                "markers.csv",
+                "results/markers.csv",
+                "text/csv",
+                42,
+                "2999-01-01T00:00:00+00:00",
+            ),
         )
 
     restarted = SQLiteFusionStorage(db_path)
@@ -55,9 +71,10 @@ def test_sqlite_storage_migrates_duplicate_artifact_paths_to_single_row(tmp_path
         ("artifact-new", "results/markers.csv", 42)
     ]
 
+
 def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_across_app_restarts(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(db_path)
+    client = _client(db_path, tmp_path)
 
     create_response = client.post(
         "/chat/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"}
@@ -68,11 +85,14 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
         json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
     )
     assert file_response.status_code == 200
+    plot = tmp_path / "workspace/sess-persist/artifacts/plot.png"
+    plot.parent.mkdir(parents=True, exist_ok=True)
+    plot.write_bytes(b"plotdata")
     stream_response = client.post("/chat/sessions/sess-persist/messages", json={"message": "hello"})
     assert stream_response.status_code == 200
     assert "event: final_answer" in stream_response.text
 
-    restarted = _client(db_path)
+    restarted = _client(db_path, tmp_path)
 
     session = restarted.get("/chat/sessions/sess-persist").json()
     assert session["id"] == "sess-persist"
@@ -92,17 +112,19 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
     artifacts = restarted.get("/chat/sessions/sess-persist/artifacts").json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["name"] == "plot.png"
-    assert artifacts[0]["path"] == "artifacts/plot.png"
+    run_id = restarted.get("/chat/sessions/sess-persist/runs").json()["runs"][0]["id"]
+    digest = hashlib.sha256(b"plotdata").hexdigest()
+    assert artifacts[0]["path"] == f".artifacts/{run_id}/{digest}/artifacts/plot.png"
 
 
 def test_sqlite_storage_lists_sessions_after_restart(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(db_path)
+    client = _client(db_path, tmp_path)
     client.post("/chat/sessions", json={"session_id": "sess-a", "workspace_path": "workspace/a"})
     client.post("/chat/sessions", json={"session_id": "sess-b", "workspace_path": "workspace/b"})
     client.post("/chat/sessions/sess-a/messages", json={"message": "hello"})
 
-    restarted = _client(db_path)
+    restarted = _client(db_path, tmp_path)
 
     response = restarted.get("/chat/sessions")
 
@@ -114,7 +136,7 @@ def test_sqlite_storage_lists_sessions_after_restart(tmp_path):
 
 
 def test_sqlite_storage_keeps_unsafe_path_rejection(tmp_path):
-    client = _client(tmp_path / "fusion.sqlite3")
+    client = _client(tmp_path / "fusion.sqlite3", tmp_path)
     client.post("/chat/sessions", json={"session_id": "sess-persist"})
 
     response = client.post(
@@ -129,7 +151,7 @@ def test_sqlite_storage_keeps_unsafe_path_rejection(tmp_path):
 
 def test_sqlite_archive_task_updates_only_active_projection_and_keeps_trace_history(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(db_path)
+    client = _client(db_path, tmp_path)
     client.post("/chat/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"})
 
     from services.fusion_api.app.main_models import StoredPlanStep, StoredTrace
@@ -143,7 +165,9 @@ def test_sqlite_archive_task_updates_only_active_projection_and_keeps_trace_hist
             StoredPlanStep(id="task-b", title="Task B", order_index=1),
         ],
     )
-    storage.add_trace("sess-persist", StoredTrace(type="plan_step_completed", payload={"metadata": {"step_id": "task-a"}}))
+    storage.add_trace(
+        "sess-persist", StoredTrace(type="plan_step_completed", payload={"metadata": {"step_id": "task-a"}})
+    )
 
     response = client.delete("/chat/sessions/sess-persist/tasks/task-a")
 

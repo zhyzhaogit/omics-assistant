@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
@@ -89,3 +91,148 @@ def test_empty_runtime_stream_cannot_be_success(tmp_path):
     response = client.post("/chat/sessions/sess-empty/messages", json={"message": "inspect"})
     assert "event: error" in response.text
     assert app.state.storage.list_runs("sess-empty")[0].status == "failed"
+
+
+def test_fusion_passes_run_identity_and_cancel_control_to_runtime(tmp_path):
+    class CancellableRuntime(Runtime):
+        def __init__(self):
+            self.received_run = None
+            self.cancelled = []
+
+        def stream_message(self, session_id, message, *, run_id=None, files=None, history=None):
+            self.received_run = run_id
+            yield from super().stream_message(session_id, message)
+
+        def cancel_run(self, session_id, run_id):
+            self.cancelled.append((session_id, run_id))
+            return {"accepted": True, "terminated": True, "namespace_reset": True}
+
+    runtime = CancellableRuntime()
+    app = create_app(runtime_client_factory=lambda: runtime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-identity"})
+    client.post("/chat/sessions/sess-identity/messages", json={"message": "inspect"})
+    assert runtime.received_run == app.state.storage.list_runs("sess-identity")[0].id
+    app.state.storage.create_run(RunRecord(id="run-cancel-control", session_id="sess-identity"))
+    response = client.post("/chat/sessions/sess-identity/runs/run-cancel-control/cancel")
+    assert response.json()["runtime_terminated"] is True
+    assert response.json()["namespace_reset"] is True
+    assert runtime.cancelled == [("sess-identity", "run-cancel-control")]
+
+
+def test_input_context_reaches_default_runtime(tmp_path):
+    contexts = []
+
+    class ContextRuntime(Runtime):
+        def stream_message(self, session_id, message, *, task_context=None, **kwargs):
+            contexts.append(task_context)
+            yield from super().stream_message(session_id, message)
+
+    app = create_app(runtime_client_factory=ContextRuntime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-context"})
+    client.post("/chat/sessions/sess-context/messages", json={"message": "检查代谢组矩阵"})
+    assert contexts[0]["modality_hint"] == "metabolomics"
+    assert contexts[0]["hint_source"] == "keyword_hint_not_confirmed_design"
+    assert contexts[0]["input_validation"]
+    assert contexts[0]["inputs"] == []
+
+
+@pytest.mark.parametrize("stage", ["contract", "message"])
+def test_preparation_failure_never_strands_running_run(tmp_path, monkeypatch, stage):
+    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path))
+    client = TestClient(app, raise_server_exceptions=False)
+    client.post("/chat/sessions", json={"session_id": "sess-preparation"})
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("preparation failed")
+
+    with monkeypatch.context() as patch:
+        if stage == "contract":
+            patch.setattr("services.fusion_api.app.main.ensure_session_contract", broken)
+        else:
+            patch.setattr(app.state.storage, "add_message", broken)
+        client.post("/chat/sessions/sess-preparation/messages", json={"message": "inspect"})
+    run = app.state.storage.list_runs("sess-preparation")[0]
+    assert run.status == "failed"
+    assert "preparation failed" in run.error_summary
+    retry = client.post("/chat/sessions/sess-preparation/messages", json={"message": "retry"})
+    assert retry.status_code == 200
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_unconfirmed_cancellation_cannot_release_run_or_emit_terminal_event(tmp_path, accepted):
+    class PendingRuntime(Runtime):
+        def cancel_run(self, session_id, run_id):
+            return {"accepted": accepted, "terminated": False, "namespace_reset": False}
+
+    app = create_app(runtime_client_factory=PendingRuntime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-pending-cancel"})
+    storage = app.state.storage
+    storage.create_run(RunRecord(id="run-pending", session_id="sess-pending-cancel"))
+    response = client.post("/chat/sessions/sess-pending-cancel/runs/run-pending/cancel")
+    assert response.status_code == (202 if accepted else 503)
+    run = storage.get_run("sess-pending-cancel", "run-pending")
+    assert run.status == "running"
+    assert run.ended_at is None
+    assert not any(event.type == "run_cancelled" for event in storage.list_events(run.session_id, run.id))
+    retry = client.post("/chat/sessions/sess-pending-cancel/messages", json={"message": "second task"})
+    assert retry.status_code == 409
+
+
+@pytest.mark.parametrize("stage", ["governance", "snapshot"])
+def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, monkeypatch, stage):
+    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-finalization"})
+    if stage == "snapshot":
+        def broken(*args, **kwargs):
+            raise RuntimeError("finalization exploded")
+        monkeypatch.setattr("services.fusion_api.app.main._reconcile_workspace_artifacts", broken)
+    else:
+        from services.fusion_api.app import main
+        original = main.finalize_session_governance
+        calls = 0
+
+        def broken(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                raise RuntimeError("finalization exploded")
+            return original(*args, **kwargs)
+        monkeypatch.setattr(main, "finalize_session_governance", broken)
+    response = client.post("/chat/sessions/sess-finalization/messages", json={"message": "inspect"})
+    payloads = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert app.state.storage.list_runs("sess-finalization")[0].status == "failed"
+    assert any(event["type"] == "error" for event in payloads)
+    assert [event["metadata"]["ok"] for event in payloads if event["type"] == "done"] == [False]
+
+
+@pytest.mark.anyio
+async def test_disconnected_pending_cancel_is_reconciled_after_runtime_finishes(tmp_path):
+    from services.fusion_api.app.main import ChatMessageRequest
+
+    class PendingRuntime(Runtime):
+        terminated = False
+
+        def cancel_run(self, session_id, run_id):
+            return {"accepted": True, "terminated": self.terminated, "namespace_reset": self.terminated}
+
+    runtime = PendingRuntime()
+    app = create_app(runtime_client_factory=lambda: runtime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-disconnect-pending"})
+    route = next(route for route in app.routes if getattr(route, "path", None) == "/chat/sessions/{session_id}/messages")
+    response = route.endpoint("sess-disconnect-pending", ChatMessageRequest(message="inspect"))
+    await anext(response.body_iterator)
+    await response.body_iterator.aclose()
+    run = app.state.storage.list_runs("sess-disconnect-pending")[0]
+    assert run.status == "running"
+    runtime.terminated = True
+    # Reconciliation on the next read proves release without a background scheduler.
+    runs = client.get("/chat/sessions/sess-disconnect-pending/runs").json()["runs"]
+    assert runs[0]["status"] == "cancelled"
+    assert any(event.metadata.get("namespace_reset") for event in app.state.storage.list_events(run.session_id, run.id))
+    retry = client.post("/chat/sessions/sess-disconnect-pending/messages", json={"message": "next task"})
+    assert retry.status_code == 200

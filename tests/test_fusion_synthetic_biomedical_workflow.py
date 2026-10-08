@@ -1,7 +1,6 @@
 import json
 
 from fastapi.testclient import TestClient
-
 from services.biomni_runtime.app import main as runtime_main
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
@@ -139,7 +138,11 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     assert "top marker EPCAM 26.00" in stream.text
     assert "Synthetic differential expression workflow completed." in stream.text
     artifacts = fusion_client.get("/chat/sessions/sess-bio-workflow/artifacts").json()["artifacts"]
-    assert [artifact["path"] for artifact in artifacts] == ["results/markers.csv", "results/summary.txt"]
+    run_id = fusion_client.app.state.storage.list_runs("sess-bio-workflow")[0].id
+    output_paths = [artifact["path"] for artifact in artifacts]
+    assert [path.rsplit("/", 1)[-1] for path in output_paths] == ["markers.csv", "summary.txt"]
+    assert all(path.startswith(f".artifacts/{run_id}/") for path in output_paths)
+    assert [artifact["path"] for artifact in artifacts] == output_paths
     markers = next(artifact for artifact in artifacts if artifact["name"] == "markers.csv")
     preview = fusion_client.get(f"/chat/sessions/sess-bio-workflow/artifacts/{markers['id']}/preview").json()
     assert preview["kind"] == "table"
@@ -148,4 +151,4 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
 
     replay_id = fusion_client.post("/chat/sessions/sess-bio-workflow/replay").json()["id"]
     replay = fusion_client.get(f"/replay/{replay_id}").json()
-    assert [artifact["path"] for artifact in replay["artifacts"]] == ["results/markers.csv", "results/summary.txt"]
+    assert [artifact["path"] for artifact in replay["artifacts"]] == output_paths

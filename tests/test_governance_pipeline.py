@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import pandas as pd
-
 from services.fusion_api.app.governance_pipeline import (
     ensure_session_contract,
     finalize_session_governance,
 )
-from services.fusion_api.app.main_models import ChatSession
+from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord, StoredFile
 from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
 
 
@@ -15,6 +14,14 @@ def _storage_with_session(session_id: str = "sess-governance-pipeline") -> tuple
     session = ChatSession(id=session_id)
     storage.save_session(session)
     return storage, session
+
+
+def _register_inputs(storage, session, *paths):
+    for path in paths:
+        storage.add_file(session.id, StoredFile(
+            id=f"input-{path.name}", name=path.name, path=path.name,
+            mime_type="text/csv", size_bytes=path.stat().st_size,
+        ), kind="file")
 
 
 def test_generic_prompt_does_not_invent_bulk_rna_contract() -> None:
@@ -82,6 +89,7 @@ def test_generic_matrix_manifest_does_not_call_it_a_gene_count_matrix(tmp_path) 
         "feature,s1,s2\nf1,1,2\nf2,3,4\n",
         encoding="utf-8",
     )
+    _register_inputs(storage, session, tmp_path / "generic_matrix.csv")
 
     finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
 
@@ -112,6 +120,7 @@ def test_metabolomics_inputs_are_summarized_without_bulk_rna_validation(tmp_path
         "treated_2,treated\n",
         encoding="utf-8",
     )
+    _register_inputs(storage, session, tmp_path / "metabolomics_abundance.csv", tmp_path / "sample_metadata.csv")
 
     finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
 
@@ -168,6 +177,7 @@ def test_finalize_with_inputs_but_without_results_does_not_invent_scientific_out
     )
     counts.to_csv(tmp_path / "counts.csv")
     metadata.to_csv(tmp_path / "metadata.csv")
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
 
     finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
 
@@ -205,6 +215,7 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
         {"condition": ["control", "control", "treated", "treated"]},
         index=["control_1", "control_2", "treated_1", "treated_2"],
     ).to_csv(tmp_path / "metadata.csv")
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
     pd.DataFrame(
         {
             "gene": ["GeneA", "GeneB", "GeneC"],
@@ -213,7 +224,15 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
         }
     ).to_csv(tmp_path / "de_results.csv", index=False)
 
-    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+    run = RunRecord(id="run-result", session_id=session.id)
+    storage.create_run(run)
+    artifact = StoredFile(id="artifact-result", name="de_results.csv", path="de_results.csv", mime_type="text/csv", size_bytes=1)
+    storage.add_file(session.id, artifact, kind="artifact")
+    storage.append_event(EventRecord(
+        event_id="event-result", run_id=run.id, session_id=session.id, sequence=1,
+        type="artifact_created", payload={"metadata": artifact.to_dict()},
+    ))
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path, run_id=run.id)
 
     claims = storage.get_claims(session.id)
     assert len(claims) == 1
@@ -225,7 +244,34 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
     assert claim["effect_summary"]["top_down"] == "GeneB"
     assert "Dual-engine" not in claim["statement"]
     assert claim["confidence"] == "moderate"
+    assert claim["status"] == "provisional"
+    assert any("execution" in limitation.lower() for limitation in claim["limitations"])
     assert claim["provenance"]["runner_backend"] == "unknown"
     assert claim["provenance"]["image"] is None
     assert claim["provenance"]["image_digest"] is None
     assert claim["provenance"]["code_hash"] is None
+    assert claim["provenance"]["execution_id"] == run.id
+    assert claim["provenance"]["executed_at"] == run.started_at
+
+
+def test_unregistered_workspace_csvs_are_not_inputs(tmp_path):
+    storage, session = _storage_with_session()
+    ensure_session_contract(storage, session, "bulk RNA-seq")
+    (tmp_path / "counts.csv").write_text("gene,s1,s2\nG1,1,2\n")
+    (tmp_path / "metadata.csv").write_text("sample,condition\ns1,control\ns2,treated\n")
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+    assert storage.get_dataset_manifest(session.id)["validation_status"] == "NOT_RUN"
+    assert storage.get_dataset_manifest(session.id)["sample_count"] == 0
+
+
+def test_explicit_missing_condition_column_is_not_replaced(tmp_path):
+    storage, session = _storage_with_session()
+    contract = ensure_session_contract(storage, session, "bulk RNA-seq")
+    contract["condition_col"] = "arm"
+    storage.save_research_contract(session.id, contract)
+    (tmp_path / "counts.csv").write_text("gene,c1,c2,t1,t2\nG1,1,2,3,4\n")
+    (tmp_path / "metadata.csv").write_text("sample,condition\nc1,control\nc2,control\nt1,treated\nt2,treated\n")
+    _register_inputs(storage, session, tmp_path / "counts.csv", tmp_path / "metadata.csv")
+    finalize_session_governance(storage, session.id, workspace_dir=tmp_path)
+    assert storage.get_dataset_manifest(session.id)["validation_status"] == "FAILED"
+    assert any(item["severity"] == "HARD_FAIL" for item in storage.get_validation_results(session.id))

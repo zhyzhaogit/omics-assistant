@@ -84,7 +84,7 @@ def test_fusion_api_artifact_content_rejects_symlink_escape(tmp_path):
     plot = next(artifact for artifact in artifacts if artifact["name"] == "plot.png")
     outside = tmp_path / "outside-secret.txt"
     outside.write_text("secret", encoding="utf-8")
-    artifact_path = tmp_path / "sess-content/results/figures/plot.png"
+    artifact_path = tmp_path / "sess-content" / plot["path"]
     artifact_path.unlink()
     artifact_path.symlink_to(outside)
 
@@ -98,7 +98,7 @@ def test_fusion_api_artifact_content_returns_404_for_missing_artifact_or_file(tm
     client = _client(tmp_path)
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     plot = next(artifact for artifact in artifacts if artifact["name"] == "plot.png")
-    (tmp_path / "sess-content/results/figures/plot.png").unlink()
+    (tmp_path / "sess-content" / plot["path"]).unlink()
 
     missing_file = client.get(f"/chat/sessions/sess-content/artifacts/{plot['id']}/content")
     missing_artifact = client.get("/chat/sessions/sess-content/artifacts/artifact-missing/content")

@@ -148,7 +148,7 @@ def test_fusion_api_artifact_preview_reuses_workspace_escape_protection(tmp_path
     text_artifact = next(artifact for artifact in artifacts if artifact["name"] == "summary.txt")
     outside = tmp_path / "outside-secret.txt"
     outside.write_text("secret", encoding="utf-8")
-    artifact_path = tmp_path / "sess-preview/results/summary.txt"
+    artifact_path = tmp_path / "sess-preview" / text_artifact["path"]
     artifact_path.unlink()
     artifact_path.symlink_to(outside)
 

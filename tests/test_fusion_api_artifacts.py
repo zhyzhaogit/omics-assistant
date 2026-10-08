@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 from biomni.agent.events import AgentEvent
@@ -58,9 +59,20 @@ def test_fusion_api_rejects_path_traversal_file_metadata():
     assert response.json()["detail"] == "Unsafe path"
 
 
-def test_fusion_api_persists_artifact_events_and_lists_artifacts():
-    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+def _write_output(tmp_path, relative_path, content):
+    path = tmp_path / "workspace/sess-1" / relative_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+def _expected_snapshot_path(run_id, relative_path, content):
+    return f".artifacts/{run_id}/{hashlib.sha256(content).hexdigest()}/{relative_path}"
+
+
+def test_fusion_api_persists_artifact_events_and_lists_artifacts(tmp_path):
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    _write_output(tmp_path, "artifacts/plot.png", b"plotdata")
 
     stream_response = client.post("/chat/sessions/sess-1/messages", json={"message": "make plot"})
 
@@ -69,13 +81,12 @@ def test_fusion_api_persists_artifact_events_and_lists_artifacts():
     artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["name"] == "plot.png"
-    assert artifacts[0]["path"] == "artifacts/plot.png"
+    run_id = client.get("/chat/sessions/sess-1/runs").json()["runs"][0]["id"]
+    assert artifacts[0]["path"] == _expected_snapshot_path(run_id, "artifacts/plot.png", b"plotdata")
     assert artifacts[0]["mime_type"] == "image/png"
 
 
-
-
-def test_fusion_api_deduplicates_artifacts_by_session_path():
+def test_fusion_api_deduplicates_identical_artifacts_within_run(tmp_path):
     class DuplicateArtifactRuntimeClient(FakeRuntimeClient):
         def stream_message(self, session_id, message, *, files=None):
             for _ in range(2):
@@ -92,14 +103,24 @@ def test_fusion_api_deduplicates_artifacts_by_session_path():
             yield AgentEvent(type="final_answer", session_id=session_id, content="done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-    client = TestClient(create_app(runtime_client_factory=lambda: DuplicateArtifactRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: DuplicateArtifactRuntimeClient(), workspace_root=str(tmp_path))
+    )
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    _write_output(tmp_path, "results/markers.csv", b"gene,score\nA,1\n")
 
     response = client.post("/chat/sessions/sess-1/messages", json={"message": "make markers"})
 
     assert response.status_code == 200
     artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
-    assert [artifact["path"] for artifact in artifacts] == ["results/markers.csv"]
+    run_id = client.get("/chat/sessions/sess-1/runs").json()["runs"][0]["id"]
+    assert [artifact["path"] for artifact in artifacts] == [
+        _expected_snapshot_path(run_id, "results/markers.csv", b"gene,score\nA,1\n")
+    ]
+    payloads = [
+        json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")
+    ]
+    assert [payload["type"] for payload in payloads].count("artifact_created") == 1
 
 
 def test_fusion_api_does_not_promote_registered_input_to_artifact():
@@ -128,6 +149,7 @@ def test_fusion_api_does_not_promote_registered_input_to_artifact():
 
     assert _is_registered_input_artifact(event, session) is True
 
+
 def test_fusion_api_rejects_unsafe_artifact_event_from_runtime():
     class UnsafeRuntimeClient(FakeRuntimeClient):
         def stream_message(self, session_id, message, *, files=None):
@@ -151,13 +173,17 @@ def test_fusion_api_rejects_unsafe_artifact_event_from_runtime():
     assert traces[0]["payload"]["metadata"]["error_code"] == "unsafe_artifact_path"
 
 
-def test_fusion_api_artifact_sse_includes_persisted_artifact_id_for_ui_preview():
-    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+def test_fusion_api_artifact_sse_includes_persisted_artifact_id_for_ui_preview(tmp_path):
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    _write_output(tmp_path, "artifacts/plot.png", b"plotdata")
 
     response = client.post("/chat/sessions/sess-1/messages", json={"message": "make plot"})
 
-    payloads = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
+    payloads = [
+        json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")
+    ]
     artifact_events = [payload for payload in payloads if payload["type"] == "artifact_created"]
     assert len(artifact_events) == 1
     assert artifact_events[0]["metadata"]["id"].startswith("artifact-")
+    assert artifact_events[0]["metadata"]["source_path"] == "artifacts/plot.png"

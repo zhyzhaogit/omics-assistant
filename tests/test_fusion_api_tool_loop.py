@@ -66,6 +66,9 @@ class FakeModelOwnedToolLoop:
             run_id=run_id,
             metadata={"action_id": "action-pi", "exit_code": 0, "ok": True, "source": "tool_loop"},
         )
+        output = self.workspace / "results" / "pi.txt"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("3.141592653589793")
         yield AgentEvent(
             type="artifact_created",
             session_id=session_id,
@@ -160,7 +163,8 @@ def test_fusion_api_tool_loop_mode_is_explicit_opt_in_and_persists_replayable_ev
     assert [trace["type"] for trace in replay["traces"]] == [payload["type"] for payload in payloads]
     assert [event["type"] for event in replay["run_events"]] == [payload["type"] for payload in payloads]
     assert replay["messages"][1]["content"] == "pi is 3.141592653589793"
-    assert replay["artifacts"][0]["path"] == "results/pi.txt"
+    assert replay["artifacts"][0]["path"].startswith(".artifacts/")
+    assert replay["artifacts"][0]["path"].endswith("results/pi.txt")
 
 
 def test_fusion_api_tool_loop_mode_alias_does_not_change_default_a1_route(tmp_path, monkeypatch):
@@ -214,4 +218,6 @@ def test_fusion_api_tool_loop_uses_executor_tool_factory_for_opt_in_mode(tmp_pat
     assert [payload["type"] for payload in payloads][-3:] == ["plan_step_completed", "final_answer", "done"]
 
     artifacts = client.get("/chat/sessions/sess-exec-tool-loop/artifacts").json()["artifacts"]
-    assert [artifact["path"] for artifact in artifacts] == ["results/synthetic_task.csv"]
+    assert len(artifacts) == 1
+    assert artifacts[0]["path"].startswith(".artifacts/")
+    assert artifacts[0]["path"].endswith("results/synthetic_task.csv")

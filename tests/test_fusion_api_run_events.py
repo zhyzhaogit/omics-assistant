@@ -37,16 +37,24 @@ class SecretFailureRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
 
 
-def _client(runtime_client, db_path=None):
+def _client(runtime_client, workspace_root, db_path=None):
     kwargs = {"runtime_client_factory": lambda: runtime_client}
     if db_path is not None:
         kwargs["storage_path"] = str(db_path)
+    kwargs["workspace_root"] = str(workspace_root)
     return TestClient(create_app(**kwargs))
 
 
-def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail():
-    client = _client(RunEventRuntimeClient())
-    client.post("/chat/sessions", json={"session_id": "sess-run"})
+def _write_run_output(tmp_path):
+    path = tmp_path / "workspace/sess-run/artifacts/result.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"a,b\n1,2\n")
+
+
+def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail(tmp_path):
+    client = _client(RunEventRuntimeClient(), tmp_path)
+    client.post("/chat/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
+    _write_run_output(tmp_path)
 
     stream_response = client.post("/chat/sessions/sess-run/messages", json={"message": "summarize"})
 
@@ -62,9 +70,7 @@ def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail():
     detail = client.get(f"/chat/sessions/sess-run/runs/{runs[0]['id']}").json()
     events = detail["events"]
     sse_event_types = [
-        line.removeprefix("event: ").strip()
-        for line in stream_response.text.splitlines()
-        if line.startswith("event: ")
+        line.removeprefix("event: ").strip() for line in stream_response.text.splitlines() if line.startswith("event: ")
     ]
     assert [event["type"] for event in events] == sse_event_types
     assert [event["sequence"] for event in events] == [1, 2, 3, 4, 5]
@@ -82,15 +88,16 @@ def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail():
 
 def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trace_rows_are_removed(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(RunEventRuntimeClient(), db_path)
-    client.post("/chat/sessions", json={"session_id": "sess-run"})
+    client = _client(RunEventRuntimeClient(), tmp_path, db_path)
+    client.post("/chat/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
+    _write_run_output(tmp_path)
     client.post("/chat/sessions/sess-run/messages", json={"message": "summarize"})
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM events WHERE session_id = 'sess-run'").fetchone()[0] == 5
         conn.execute("DELETE FROM traces WHERE session_id = 'sess-run'")
 
-    restarted = _client(RunEventRuntimeClient(), db_path)
+    restarted = _client(RunEventRuntimeClient(), tmp_path, db_path)
     traces = restarted.get("/chat/sessions/sess-run/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == [
         "retrieval_started",
@@ -112,8 +119,8 @@ def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trac
     assert [event["type"] for event in replay["run_events"]][0] == "trace"
 
 
-def test_fusion_api_run_events_store_sanitized_failures_without_secret_leaks():
-    client = _client(SecretFailureRuntimeClient())
+def test_fusion_api_run_events_store_sanitized_failures_without_secret_leaks(tmp_path):
+    client = _client(SecretFailureRuntimeClient(), tmp_path)
     client.post("/chat/sessions", json={"session_id": "sess-fail"})
 
     response = client.post("/chat/sessions/sess-fail/messages", json={"message": "fail"})
@@ -226,8 +233,8 @@ class RuntimeClientWithInternalRunMetadata:
         yield AgentEvent(type="done", session_id=session_id, run_id="runtime-internal-run", metadata={"ok": True})
 
 
-def test_fusion_api_normalizes_runtime_internal_run_id_in_event_metadata():
-    client = _client(RuntimeClientWithInternalRunMetadata())
+def test_fusion_api_normalizes_runtime_internal_run_id_in_event_metadata(tmp_path):
+    client = _client(RuntimeClientWithInternalRunMetadata(), tmp_path)
     client.post("/chat/sessions", json={"session_id": "sess-internal-run"})
 
     response = client.post("/chat/sessions/sess-internal-run/messages", json={"message": "execute"})

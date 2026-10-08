@@ -1,3 +1,5 @@
+import hashlib
+
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
@@ -18,26 +20,35 @@ class FakeRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
-def _client(db_path=None):
+def _client(workspace_root, db_path=None):
     kwargs = {"runtime_client_factory": lambda: FakeRuntimeClient()}
     if db_path is not None:
         kwargs["storage_path"] = str(db_path)
+    kwargs["workspace_root"] = str(workspace_root)
     return TestClient(create_app(**kwargs))
 
 
-def _populate_session(client: TestClient) -> None:
+def _populate_session(client: TestClient, workspace_root) -> None:
     client.post("/chat/sessions", json={"session_id": "sess-replay", "workspace_path": "workspace/sess-replay"})
     client.post(
         "/chat/sessions/sess-replay/files",
         json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
     )
+    result = workspace_root / "workspace/sess-replay/artifacts/result.csv"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_bytes(b"a,b\n1,2\n")
     response = client.post("/chat/sessions/sess-replay/messages", json={"message": "summarize"})
     assert response.status_code == 200
 
 
-def test_fusion_api_creates_replay_snapshot_with_session_activity():
-    client = _client()
-    _populate_session(client)
+def _result_snapshot_path(run_id):
+    digest = hashlib.sha256(b"a,b\n1,2\n").hexdigest()
+    return f".artifacts/{run_id}/{digest}/artifacts/result.csv"
+
+
+def test_fusion_api_creates_replay_snapshot_with_session_activity(tmp_path):
+    client = _client(tmp_path)
+    _populate_session(client, tmp_path)
 
     create_response = client.post("/chat/sessions/sess-replay/replay")
 
@@ -60,16 +71,16 @@ def test_fusion_api_creates_replay_snapshot_with_session_activity():
         "done",
     ]
     assert replay["files"][0]["path"] == "uploads/input.csv"
-    assert replay["artifacts"][0]["path"] == "artifacts/result.csv"
+    assert replay["artifacts"][0]["path"] == _result_snapshot_path(replay["runs"][0]["id"])
 
 
 def test_fusion_api_replay_persists_across_sqlite_app_restarts(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(db_path)
-    _populate_session(client)
+    client = _client(tmp_path, db_path)
+    _populate_session(client, tmp_path)
     created = client.post("/chat/sessions/sess-replay/replay").json()
 
-    restarted = _client(db_path)
+    restarted = _client(tmp_path, db_path)
     replay_response = restarted.get(f"/replay/{created['id']}")
 
     assert replay_response.status_code == 200
@@ -80,8 +91,8 @@ def test_fusion_api_replay_persists_across_sqlite_app_restarts(tmp_path):
     assert replay["artifacts"][0]["name"] == "result.csv"
 
 
-def test_fusion_api_replay_returns_404_for_missing_session_or_share():
-    client = _client()
+def test_fusion_api_replay_returns_404_for_missing_session_or_share(tmp_path):
+    client = _client(tmp_path)
 
     missing_session = client.post("/chat/sessions/missing/replay")
     missing_share = client.get("/replay/share-missing")
@@ -92,9 +103,9 @@ def test_fusion_api_replay_returns_404_for_missing_session_or_share():
     assert missing_share.json()["detail"] == "Replay not found"
 
 
-def test_fusion_api_serves_replay_html_view_for_browser_sharing():
-    client = _client()
-    _populate_session(client)
+def test_fusion_api_serves_replay_html_view_for_browser_sharing(tmp_path):
+    client = _client(tmp_path)
+    _populate_session(client, tmp_path)
     created = client.post("/chat/sessions/sess-replay/replay").json()
 
     response = client.get(f"/replay/{created['id']}/view")
@@ -104,4 +115,5 @@ def test_fusion_api_serves_replay_html_view_for_browser_sharing():
     assert "Biomni Fusion Replay" in response.text
     assert "answer: summarize" in response.text
     assert "artifact_created" in response.text
-    assert "artifacts/result.csv" in response.text
+    run_id = client.get("/chat/sessions/sess-replay/runs").json()["runs"][0]["id"]
+    assert _result_snapshot_path(run_id) in response.text

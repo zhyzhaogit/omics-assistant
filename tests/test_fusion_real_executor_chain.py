@@ -1,7 +1,6 @@
 import json
 
 from fastapi.testclient import TestClient
-
 from services.biomni_runtime.app import main as runtime_main
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
@@ -137,7 +136,7 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     assert "Executor workspace path is required" not in stream_response.text
 
     artifacts = fusion_client.get("/chat/sessions/sess-real-chain/artifacts").json()["artifacts"]
-    assert [(artifact["name"], artifact["path"], artifact["mime_type"]) for artifact in artifacts] == [
+    assert [(artifact["name"], artifact["path"].split("/")[-1], artifact["mime_type"]) for artifact in artifacts] == [
         ("pi.txt", "pi.txt", "text/plain")
     ]
     preview = fusion_client.get(f"/chat/sessions/sess-real-chain/artifacts/{artifacts[0]['id']}/preview").json()
@@ -151,5 +150,5 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
 
     replay_response = fusion_client.post("/chat/sessions/sess-real-chain/replay")
     replay = fusion_client.get(f"/replay/{replay_response.json()['id']}").json()
-    assert [artifact["path"] for artifact in replay["artifacts"]] == ["pi.txt"]
+    assert [artifact["path"] for artifact in replay["artifacts"]] == [artifacts[0]["path"]]
     assert [event["type"] for event in replay["run_events"]] == event_types

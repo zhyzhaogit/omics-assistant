@@ -1,3 +1,5 @@
+import hashlib
+
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
@@ -42,15 +44,26 @@ class TreeRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
-def _client(db_path=None):
+def _client(workspace_root, db_path=None):
     kwargs = {"runtime_client_factory": lambda: TreeRuntimeClient()}
     if db_path is not None:
         kwargs["storage_path"] = str(db_path)
+    kwargs["workspace_root"] = str(workspace_root)
     return TestClient(create_app(**kwargs))
 
 
-def _create_and_run(client: TestClient) -> None:
+def _create_and_run(client: TestClient, workspace_root) -> None:
     client.post("/chat/sessions", json={"session_id": "sess-tree", "workspace_path": "workspace/sess-tree"})
+    workspace = workspace_root / "workspace/sess-tree"
+    outputs = {
+        "results/01_scrna_atlas/summary_dashboard.png": b"dashboard",
+        "results/tables/markers.csv": b"gene,score\nA,1\n",
+        "notebooks/analysis.ipynb": b'{"cells": []}',
+    }
+    for relative_path, content in outputs.items():
+        path = workspace / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
     response = client.post("/chat/sessions/sess-tree/messages", json={"message": "build outputs"})
     assert response.status_code == 200
     assert "summary_dashboard.png" in response.text
@@ -60,50 +73,63 @@ def _child(node, name):
     return next(child for child in node["children"] if child["name"] == name)
 
 
-def test_fusion_api_returns_hierarchical_artifact_tree_with_preview_kinds():
-    client = _client()
-    _create_and_run(client)
+def _archived_path(source_path, content, run_id):
+    digest = hashlib.sha256(content).hexdigest()
+    return f".artifacts/{run_id}/{digest}/{source_path}"
+
+
+def _node_at_path(tree, path):
+    node = {"children": tree}
+    for part in path.split("/"):
+        node = _child(node, part)
+    return node
+
+
+def test_fusion_api_returns_hierarchical_artifact_tree_with_preview_kinds(tmp_path):
+    client = _client(tmp_path)
+    _create_and_run(client, tmp_path)
 
     response = client.get("/chat/sessions/sess-tree/artifacts/tree")
 
     assert response.status_code == 200
     tree = response.json()["tree"]
-    assert [node["name"] for node in tree] == ["notebooks", "results"]
+    assert [node["name"] for node in tree] == [".artifacts"]
+    run_id = client.get("/chat/sessions/sess-tree/runs").json()["runs"][0]["id"]
 
-    results = _child({"children": tree}, "results")
-    atlas = _child(results, "01_scrna_atlas")
-    dashboard = _child(atlas, "summary_dashboard.png")
+    dashboard_path = _archived_path("results/01_scrna_atlas/summary_dashboard.png", b"dashboard", run_id)
+    dashboard = _node_at_path(tree, dashboard_path)
     assert dashboard["type"] == "file"
-    assert dashboard["path"] == "results/01_scrna_atlas/summary_dashboard.png"
+    assert dashboard["path"] == dashboard_path
     assert dashboard["mime_type"] == "image/png"
     assert dashboard["preview_kind"] == "image"
 
-    tables = _child(results, "tables")
-    markers = _child(tables, "markers.csv")
+    markers = _node_at_path(tree, _archived_path("results/tables/markers.csv", b"gene,score\nA,1\n", run_id))
     assert markers["preview_kind"] == "table"
 
-    notebook = _child(_child({"children": tree}, "notebooks"), "analysis.ipynb")
+    notebook = _node_at_path(tree, _archived_path("notebooks/analysis.ipynb", b'{"cells": []}', run_id))
     assert notebook["preview_kind"] == "notebook"
 
 
 def test_fusion_api_artifact_tree_persists_across_sqlite_app_restarts(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
-    client = _client(db_path)
-    _create_and_run(client)
+    client = _client(tmp_path, db_path)
+    _create_and_run(client, tmp_path)
 
-    restarted = _client(db_path)
+    restarted = _client(tmp_path, db_path)
     tree = restarted.get("/chat/sessions/sess-tree/artifacts/tree").json()["tree"]
 
-    results = _child({"children": tree}, "results")
-    assert _child(_child(results, "tables"), "markers.csv")["path"] == "results/tables/markers.csv"
+    run_id = restarted.get("/chat/sessions/sess-tree/runs").json()["runs"][0]["id"]
+    markers_path = _archived_path("results/tables/markers.csv", b"gene,score\nA,1\n", run_id)
+    assert _node_at_path(tree, markers_path)["path"] == markers_path
 
 
-def test_fusion_api_replay_snapshot_includes_artifact_tree():
-    client = _client()
-    _create_and_run(client)
+def test_fusion_api_replay_snapshot_includes_artifact_tree(tmp_path):
+    client = _client(tmp_path)
+    _create_and_run(client, tmp_path)
     created = client.post("/chat/sessions/sess-tree/replay").json()
 
     replay = client.get(f"/replay/{created['id']}").json()
 
-    results = _child({"children": replay["artifact_tree"]}, "results")
-    assert _child(_child(results, "01_scrna_atlas"), "summary_dashboard.png")["preview_kind"] == "image"
+    run_id = replay["runs"][0]["id"]
+    dashboard_path = _archived_path("results/01_scrna_atlas/summary_dashboard.png", b"dashboard", run_id)
+    assert _node_at_path(replay["artifact_tree"], dashboard_path)["preview_kind"] == "image"
