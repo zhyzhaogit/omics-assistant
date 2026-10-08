@@ -1,6 +1,7 @@
 import hashlib
 import json
 
+import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import _is_registered_input_artifact, create_app
@@ -202,3 +203,60 @@ def test_run_artifact_snapshot_rejects_internal_snapshot_sources(tmp_path):
 
     assert _snapshot_run_artifact(tmp_path, session, artifact, "run-new") is None
     assert not (tmp_path / "workspace/sess-1/.artifacts/run-new").exists()
+
+
+@pytest.mark.parametrize("relative", [".scratch/check.csv", "check-link.csv", ".scratch/result-link.csv"])
+def test_fusion_api_rejects_explicit_scratch_artifacts_and_aliases(tmp_path, relative):
+    _write_output(tmp_path, ".scratch/check.csv", b"temporary")
+    _write_output(tmp_path, "results/result.csv", b"deliverable")
+    workspace = tmp_path / "workspace/sess-1"
+    (workspace / "check-link.csv").symlink_to(workspace / ".scratch/check.csv")
+    (workspace / ".scratch/result-link.csv").symlink_to(workspace / "results/result.csv")
+
+    class ScratchRuntimeClient(FakeRuntimeClient):
+        def stream_message(self, session_id, message, *, files=None):
+            yield AgentEvent(type="artifact_created", session_id=session_id,
+                             metadata={"name": "check.csv", "path": relative, "size_bytes": 9})
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Checked")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: ScratchRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+
+    response = client.post("/chat/sessions/sess-1/messages", json={"message": "check"})
+
+    assert response.status_code == 200
+    assert client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"] == []
+    assert "event: artifact_created" not in response.text
+
+
+def test_fusion_workspace_reconciliation_excludes_scratch_but_preserves_results_and_inputs(tmp_path):
+    from services.fusion_api.app.main import _workspace_file_snapshot
+
+    class ScratchRuntimeClient(FakeRuntimeClient):
+        def stream_message(self, session_id, message, *, files=None):
+            for relative in [".scratch/check.csv", "results/.scratch/legitimate.csv", "results/.notes.txt"]:
+                _write_output(tmp_path, relative, b"data")
+            workspace = tmp_path / "workspace/sess-1"
+            (workspace / "check-link.csv").symlink_to(workspace / ".scratch/check.csv")
+            (workspace / ".scratch/result-link.csv").symlink_to(workspace / "results/.notes.txt")
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Created outputs")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: ScratchRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    _write_output(tmp_path, "uploads/input.csv", b"input")
+    registered = client.post("/chat/sessions/sess-1/files", json={
+        "name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 5,
+    })
+    assert registered.status_code == 200
+
+    response = client.post("/chat/sessions/sess-1/messages", json={"message": "make output"})
+
+    assert response.status_code == 200
+    artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
+    assert sorted(item["name"] for item in artifacts) == [".notes.txt", "legitimate.csv"]
+    session = ChatSession(id="sess-1", workspace_path="workspace/sess-1")
+    assert sorted(_workspace_file_snapshot(tmp_path, session)) == [
+        "results/.notes.txt", "results/.scratch/legitimate.csv", "uploads/input.csv",
+    ]

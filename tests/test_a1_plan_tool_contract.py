@@ -54,6 +54,16 @@ def test_a1_system_prompt_guides_flexible_workspace_result_organization():
     assert "workspace-relative" in prompt
     assert "do not create empty boilerplate" in prompt
 
+
+def test_a1_system_prompt_keeps_verification_files_outside_deliverables():
+    prompt = _make_minimal_agent()._generate_system_prompt(
+        tool_desc={}, data_lake_content=[], library_content_list=[],
+    )
+
+    assert ".scratch/" in prompt
+    assert "tempfile.TemporaryDirectory" in prompt
+    assert "not published" in prompt
+
 def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     from biomni.agent.plan_tools import extract_plan_tool_call, is_plan_tool_call
 

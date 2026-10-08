@@ -1112,6 +1112,7 @@ CRITICAL INSTRUCTION FOR SCIENTIFIC REPORTING AND EMBEDDED TABLES:
 - Highlight key cutoffs and metrics prominently (e.g. `|log2FC| > 1`, `padj < 0.05`, total up-regulated and down-regulated counts).
 - Explicitly cite generated output filenames (e.g. `de_results.csv`, `volcano_plot.png`, `normalized_counts.csv`) in the text so interactive preview links are created for the user.
 - Organize durable outputs with workspace-relative paths under `results/<task-slug>/` when the task produces multiple related files. Use short descriptive filenames and group only files that help the user inspect or reproduce the result; do not create empty boilerplate directories or force a fixed report template when a simpler layout is clearer.
+- Reserve session-root `.scratch/` for temporary verification files and intermediates; it is not published or listed as user data. Prefer `tempfile.TemporaryDirectory(dir='.scratch')` after creating `.scratch` for automatic cleanup. Keep durable results, figures and reproducible scripts outside `.scratch/`; do not put verification copies in the formal results directory.
 - Do NOT just stop with code or tell the user to run scripts themselves; execute the code in the environment, obtain the real findings, and deliver the final scientific conclusions with embedded tables in the report.
 
 CRITICAL DUAL-TRACK FAILURE RECOVERY & SCIENTIFIC GOVERNANCE:

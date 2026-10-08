@@ -1936,11 +1936,13 @@ def _workspace_file_snapshot(root: Path, session: ChatSession) -> dict[str, dict
     snapshot: dict[str, dict[str, int]] = {}
     for path in workspace.rglob("*"):
         try:
+            if path.relative_to(workspace).parts[0] in {".artifacts", ".scratch"}:
+                continue
             if not path.is_file():
                 continue
             resolved = path.resolve()
             relative = resolved.relative_to(workspace).as_posix()
-            if relative.startswith(".artifacts/"):
+            if resolved.relative_to(workspace).parts[0] in {".artifacts", ".scratch"}:
                 continue
             stat = resolved.stat()
         except (OSError, ValueError):
@@ -1999,11 +2001,14 @@ def _reconcile_workspace_artifacts(
 
 def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFile, run_id: str) -> StoredFile | None:
     """Freeze downloadable output bytes without changing the agent's working paths."""
+    source_parts = Path(artifact.path).parts
+    if source_parts and source_parts[0] in {".artifacts", ".scratch"}:
+        return None
     source = _safe_artifact_file(root, session.workspace_path or session.id, artifact.path)
     if not source.is_file():
         return None
     workspace = _safe_artifact_file(root, session.workspace_path or session.id, ".")
-    if source.relative_to(workspace).parts[0] == ".artifacts":
+    if source.relative_to(workspace).parts[0] in {".artifacts", ".scratch"}:
         return None
     snapshot_root = _safe_artifact_file(root, session.workspace_path or session.id, f".artifacts/{run_id}")
     snapshot_root.mkdir(parents=True, exist_ok=True)
@@ -2190,8 +2195,7 @@ def _complete_run_plan_steps(storage: FusionStorage, session_id: str, run_id: st
         return
     active_steps = _active_plan_steps(session)
     scoped_steps = [step for step in active_steps if step.id.startswith(_todo_run_prefix(run_id))]
-    targets = scoped_steps or active_steps
-    for step in targets:
+    for step in scoped_steps:
         if step.status in {"running", "in_progress"}:
             storage.update_plan_step(session_id, step.id, status="completed", error=None)
 

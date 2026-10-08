@@ -963,6 +963,9 @@ class BiomniRuntimeAdapter:
         if not candidate_path.is_absolute():
             candidate_path = workspace / candidate_path
         try:
+            candidate_parts = candidate_path.relative_to(workspace).parts
+            if candidate_parts and candidate_parts[0] in {"uploads", ".artifacts", ".scratch"}:
+                return None
             resolved = candidate_path.resolve()
             resolved.relative_to(workspace)
         except (OSError, ValueError):
@@ -970,7 +973,7 @@ class BiomniRuntimeAdapter:
         if not resolved.is_file():
             return None
         relative_path = resolved.relative_to(workspace)
-        if relative_path.parts and relative_path.parts[0] in {"uploads", ".artifacts"}:
+        if relative_path.parts and relative_path.parts[0] in {"uploads", ".artifacts", ".scratch"}:
             return None
         relative = relative_path.as_posix()
         mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
@@ -1037,10 +1040,12 @@ class BiomniRuntimeAdapter:
     def _iter_workspace_artifact_files(self, workspace: Path) -> Iterator[Path]:
         for path in workspace.rglob("*"):
             try:
+                if path.relative_to(workspace).parts[0] in {"uploads", ".artifacts", ".scratch"}:
+                    continue
                 if not path.is_file():
                     continue
                 relative = path.resolve().relative_to(workspace)
-                if relative.parts and relative.parts[0] in {"uploads", ".artifacts"}:
+                if relative.parts and relative.parts[0] in {"uploads", ".artifacts", ".scratch"}:
                     continue
             except (OSError, ValueError):
                 continue
@@ -1073,9 +1078,15 @@ class BiomniRuntimeAdapter:
                 relative = path.relative_to(workspace)
                 if (
                     len(relative.parts) > max_depth
-                    or (relative.parts and relative.parts[0] == ".artifacts")
+                    or (relative.parts and relative.parts[0] in {".artifacts", ".scratch"})
                     or not path.is_file()
                 ):
+                    continue
+                try:
+                    resolved_relative = path.resolve().relative_to(workspace)
+                except (OSError, ValueError):
+                    continue
+                if resolved_relative.parts[0] in {".artifacts", ".scratch"}:
                     continue
                 names.append(relative.as_posix())
                 if len(names) >= max_entries:
