@@ -27,6 +27,18 @@ describe('summarizeTaskTitle', () => {
     expect(summarizeTaskTitle(prompt)).toBe('代谢组丰度比较分析');
   });
 
+  it('does not match ASCII keywords embedded inside longer identifiers', () => {
+    const prompt = 'Create started_marker.txt, print STARTED, then sleep for 30 seconds.';
+    expect(summarizeTaskTitle(prompt)).not.toBe('高通量测序数据质控与序列比对');
+  });
+
+  it.each([
+    ['Run STAR alignment for the uploaded reads.'],
+    ['Run FastQC on the uploaded FASTQ files.'],
+  ])('still recognizes standalone sequencing tool keywords: %s', (prompt) => {
+    expect(summarizeTaskTitle(prompt)).toBe('高通量测序数据质控与序列比对');
+  });
+
   it('cleans leading prefixes and extracts concise general title when no domain pattern matches', () => {
     const prompt = '请帮我写一个 Python 脚本来解析 FASTA 文件。';
     expect(summarizeTaskTitle(prompt)).toBe('写一个 Python 脚本来解析 FASTA 文件');

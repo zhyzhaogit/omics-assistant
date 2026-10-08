@@ -28,7 +28,7 @@ interface DomainPattern {
 const DOMAIN_PATTERNS: DomainPattern[] = [
   {
     keywords: [
-      ["metabolom", "代谢组"],
+      ["metabolome", "metabolomic", "metabolomics", "代谢组"],
       ["比较", "差异", "treated", "control", "fold change", "log2", "丰度"],
     ],
     title: "代谢组丰度比较分析",
@@ -57,13 +57,13 @@ const DOMAIN_PATTERNS: DomainPattern[] = [
   // 2. Single-cell RNA-seq
   {
     keywords: [
-      ["单细胞", "scrna", "single-cell", "single cell", "scanpy", "seurat", "anndata"],
+      ["单细胞", "scrna", "scrnaseq", "single-cell", "single cell", "scanpy", "seurat", "anndata"],
       ["聚类", "降维", "cluster", "clustering", "umap", "tsne", "marker"],
     ],
     title: "单细胞 RNA-seq 降维聚类分析",
   },
   {
-    keywords: [["单细胞", "scrna", "single-cell", "scanpy", "seurat"]],
+    keywords: [["单细胞", "scrna", "scrnaseq", "single-cell", "scanpy", "seurat"]],
     title: "单细胞转录组数据处理与分析",
   },
 
@@ -101,7 +101,7 @@ const DOMAIN_PATTERNS: DomainPattern[] = [
 
   // 8. Metagenomics & 16S
   {
-    keywords: [["16s", "宏基因组", "metagenom", "微生物多样性", "菌群"]],
+    keywords: [["16s", "宏基因组", "metagenome", "metagenomic", "metagenomics", "微生物多样性", "菌群"]],
     title: "微生物多样性与宏基因组分析",
   },
 
@@ -111,6 +111,18 @@ const DOMAIN_PATTERNS: DomainPattern[] = [
     title: "高通量测序数据质控与序列比对",
   },
 ];
+
+function matchesKeyword(text: string, keyword: string): boolean {
+  const normalizedKeyword = keyword.toLowerCase();
+
+  // Chinese and other non-ASCII phrases are naturally delimited by their script.
+  if (/[^\x00-\x7F]/.test(normalizedKeyword)) {
+    return text.includes(normalizedKeyword);
+  }
+
+  const escapedKeyword = normalizedKeyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^A-Za-z0-9])${escapedKeyword}(?=$|[^A-Za-z0-9])`).test(text);
+}
 
 export function summarizeTaskTitle(rawPrompt: string | null | undefined, fallbackTitle = "未命名分析任务"): string {
   if (!rawPrompt || !rawPrompt.trim()) return fallbackTitle;
@@ -131,7 +143,7 @@ export function summarizeTaskTitle(rawPrompt: string | null | undefined, fallbac
   // Check domain patterns
   for (const pattern of DOMAIN_PATTERNS) {
     const matchesAllGroups = pattern.keywords.every((group) =>
-      group.some((kw) => lower.includes(kw.toLowerCase()))
+      group.some((kw) => matchesKeyword(lower, kw))
     );
     if (matchesAllGroups) {
       return pattern.title;
