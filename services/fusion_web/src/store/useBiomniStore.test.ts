@@ -7,6 +7,9 @@ const client = vi.hoisted(() => ({
   getCapabilities: vi.fn(),
   getProjection: vi.fn(),
   listEvents: vi.fn(),
+  listRuns: vi.fn(),
+  listArtifacts: vi.fn(),
+  listPlan: vi.fn(),
   listProjectTasks: vi.fn(),
   listProjects: vi.fn(),
   listSessions: vi.fn(),
@@ -29,6 +32,9 @@ describe('project context transitions', () => {
     client.listEvents.mockResolvedValue({ events: [] });
     client.listProjectTasks.mockResolvedValue([]);
     client.listSessions.mockResolvedValue([]);
+    client.listRuns.mockResolvedValue([]);
+    client.listArtifacts.mockResolvedValue([]);
+    client.listPlan.mockResolvedValue([]);
     useBiomniStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
@@ -63,6 +69,33 @@ describe('project context transitions', () => {
     expect(state.planSteps).toEqual([]);
     expect(state.runs).toEqual([]);
     expect(state.artifactPreview).toEqual({ kind: 'empty' });
+  });
+
+  it('keeps the stream and run active while cancellation is only accepted', async () => {
+    client.cancelRun.mockResolvedValue({ accepted: true, terminated: false, namespace_reset: false });
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useBiomniStore.getState().stopStreaming();
+    expect(client.abortActiveStream).not.toHaveBeenCalled();
+    expect(useBiomniStore.getState().isStreaming).toBe(true);
+    expect(useBiomniStore.getState().activeRunId).toBe('run-active');
+  });
+
+  it('does not hide a cancellation failure or unlock the composer', async () => {
+    client.cancelRun.mockRejectedValue(new Error('Runtime unavailable'));
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useBiomniStore.getState().stopStreaming();
+    expect(client.abortActiveStream).not.toHaveBeenCalled();
+    expect(useBiomniStore.getState().isStreaming).toBe(true);
+    expect(useBiomniStore.getState().errorMessage).toContain('Runtime unavailable');
+  });
+
+  it('aborts only after termination is confirmed and explains namespace reset', async () => {
+    client.cancelRun.mockResolvedValue({ accepted: true, terminated: true, namespace_reset: true });
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useBiomniStore.getState().stopStreaming();
+    expect(client.abortActiveStream).toHaveBeenCalledOnce();
+    expect(useBiomniStore.getState().isStreaming).toBe(false);
+    expect(useBiomniStore.getState().messages.some((message) => message.content.includes('变量已重置'))).toBe(true);
   });
 
   it('does not let a stale hydration overwrite a newly created project', async () => {

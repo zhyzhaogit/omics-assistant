@@ -71,6 +71,13 @@ export interface ApiRun {
   metadata?: Record<string, unknown>;
 }
 
+export interface ApiCancellation {
+  run: ApiRun;
+  accepted: boolean;
+  terminated: boolean;
+  namespace_reset: boolean;
+}
+
 export interface ApiPlanApproval {
   approval_id?: string;
   session_id?: string;
@@ -473,11 +480,12 @@ export class FusionClient {
     return requireArray<ApiRun>(await readJson(response), 'runs');
   }
 
-  async cancelRun(sessionId: string, runId: string): Promise<void> {
-    await requireOk(
+  async cancelRun(sessionId: string, runId: string): Promise<ApiCancellation> {
+    const response = await requireOk(
       await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/cancel`), { method: 'POST' }),
       'Run cancel',
     );
+    return (await readJson(response)) as unknown as ApiCancellation;
   }
 
 

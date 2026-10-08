@@ -1071,9 +1071,6 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
                   ...state.messages.filter((candidate) => candidate.id !== 'streaming-assistant'),
                   { id: `assistant-${Date.now()}`, role: 'assistant', content, createdAt: event.timestamp ?? new Date().toISOString() },
                 ],
-                isStreaming: false,
-                activeRunId: null,
-                statusText: 'Ready',
               }));
             },
             onArtifactCreated: (agentEvent) => set((state) => ({ artifacts: handleArtifactCreated(state.artifacts, agentEvent) })),
@@ -1092,7 +1089,16 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
                       : candidate
                   ))
                 : state.messages;
-              return { traces: appendTrace(state, agentEvent), messages };
+              const resetId = `namespace-reset-${agentEvent.run_id}`;
+              const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
+              return {
+                traces: appendTrace(state, agentEvent),
+                messages: showReset ? [...messages, {
+                  id: resetId, role: 'assistant' as const,
+                  content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+                }] : messages,
+                ...(agentEvent.type === 'error' ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' } : {}),
+              };
             }),
           });
         },
@@ -1108,15 +1114,18 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       const liveArtifacts = get().artifacts;
       const livePlanSteps = get().planSteps;
       const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
+      const remainingRun = runs.find((run) => run.status === 'running');
+      const failedRun = runs.find((run) => run.id === get().activeRunId && run.status === 'failed');
       set({
         sessions,
         runs: runs.map(mapRun),
         artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
         planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
         governance: projection?.governance ?? get().governance,
-        isStreaming: false,
-        activeRunId: null,
-        statusText: 'Ready',
+        isStreaming: Boolean(remainingRun),
+        activeRunId: remainingRun?.id ?? null,
+        statusText: remainingRun ? '等待运行结束确认' : 'Ready',
+        ...(failedRun?.error_summary ? { errorMessage: failedRun.error_summary } : {}),
       });
     } catch (error) {
       if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
@@ -1163,16 +1172,33 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
   stopStreaming: async () => {
     const state = get();
     if (!state.isStreaming) return;
-    activeStreamGeneration += 1;
     const sessionId = state.activeSessionId;
-    const runId = state.activeRunId;
+    let runId = state.activeRunId;
     const projectId = state.activeProjectId;
-
-    fusionClient.abortActiveStream();
-
-    if (sessionId && runId) {
-      await fusionClient.cancelRun(sessionId, runId).catch(() => {});
+    const streamGeneration = activeStreamGeneration;
+    let namespaceReset = false;
+    try {
+      if (sessionId && !runId) {
+        runId = (await fusionClient.listRuns(sessionId)).find((run) => run.status === 'running')?.id ?? null;
+      }
+      if (!sessionId || !runId) {
+        set({ statusText: '等待运行标识', errorMessage: '尚未获取运行标识，请稍后重试停止。' });
+        return;
+      }
+      const cancellation = await fusionClient.cancelRun(sessionId, runId);
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+      if (!cancellation.terminated) {
+        set({ statusText: '正在停止，等待执行结束确认', errorMessage: null });
+        return;
+      }
+      namespaceReset = cancellation.namespace_reset;
+    } catch (error) {
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+      set({ statusText: '停止未确认', errorMessage: error instanceof Error ? error.message : String(error) });
+      return;
     }
+    activeStreamGeneration += 1;
+    fusionClient.abortActiveStream();
 
     set((curr) => {
       const messages = [...curr.messages];
@@ -1189,7 +1215,10 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         }
       }
       return {
-        messages,
+        messages: namespaceReset ? [...messages, {
+          id: `namespace-reset-${runId}`, role: 'assistant' as const,
+          content: '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+        }] : messages,
         isStreaming: false,
         activeRunId: null,
         statusText: 'Ready',
@@ -1356,14 +1385,16 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     if (!sessionId) return;
     set({ statusText: 'Cancelling run', errorMessage: null });
     try {
-      await fusionClient.cancelRun(sessionId, runId);
+      const cancellation = await fusionClient.cancelRun(sessionId, runId);
       const refreshed = await refreshCancelledSession(sessionId, get().activeProjectId);
       set({
         sessions: refreshed.sessions,
         runs: refreshed.runs.map(mapRun),
         artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
         planSteps: refreshed.planSteps.map(mapPlanStep),
-        statusText: 'Ready',
+        statusText: cancellation.terminated ? 'Ready' : '正在停止，等待执行结束确认',
+        isStreaming: !cancellation.terminated,
+        activeRunId: cancellation.terminated ? null : runId,
       });
     } catch (error) {
       set({ statusText: 'Cancel needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
