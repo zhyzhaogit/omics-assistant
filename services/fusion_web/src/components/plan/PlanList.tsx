@@ -1,12 +1,21 @@
 import React, { useState } from "react";
-import { CheckCircle2, Circle, Loader2, Trash2, ChevronDown, ChevronUp } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Circle, Loader2, Trash2 } from "lucide-react";
 import { Button } from "../ui/button";
 import {
   type PlanStep,
+  type RunSummary,
   type TaskStatus,
   useBiomniStore,
 } from "../../store/useBiomniStore";
+import { planStepRunId } from "../../store/reducers/planReducer";
 import { useI18n } from "../../i18n";
+
+interface PlanGroup {
+  key: string;
+  runId: string | null;
+  run?: RunSummary;
+  steps: PlanStep[];
+}
 
 export function TaskStatusIcon({ status }: { status: TaskStatus }) {
   if (status === "completed")
@@ -17,6 +26,7 @@ export function TaskStatusIcon({ status }: { status: TaskStatus }) {
     return <Circle className="h-3.5 w-3.5 fill-red-700 text-red-700" />;
   return <Circle className="h-3.5 w-3.5 text-slate-400" />;
 }
+
 function PlanRow({ step }: { step: PlanStep }) {
   const { t } = useI18n();
   const completed = step.status === "completed";
@@ -51,54 +61,105 @@ function PlanRow({ step }: { step: PlanStep }) {
     </li>
   );
 }
+
+function buildPlanGroups(planSteps: PlanStep[], runs: RunSummary[], activeRunId: string | null) {
+  const groups = new Map<string, PlanGroup>();
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  for (const step of planSteps) {
+    const runId = planStepRunId(step.id);
+    const key = runId ?? "legacy";
+    const group = groups.get(key) ?? { key, runId, run: runId ? runsById.get(runId) : undefined, steps: [] };
+    group.steps.push(step);
+    groups.set(key, group);
+  }
+
+  const latestRunWithPlan = [...runs].reverse().find((run) => groups.has(run.id));
+  const latestScopedGroup = [...groups.values()].reverse().find((group) => group.runId !== null);
+  const currentKey = activeRunId && groups.has(activeRunId)
+    ? activeRunId
+    : latestRunWithPlan?.id ?? latestScopedGroup?.key ?? (groups.has("legacy") ? "legacy" : null);
+  const current = currentKey ? groups.get(currentKey) : undefined;
+  const runOrder = new Map(runs.map((run, index) => [run.id, index]));
+  const history = [...groups.values()]
+    .filter((group) => group.key !== currentKey)
+    .sort((left, right) => (runOrder.get(right.runId ?? "") ?? -1) - (runOrder.get(left.runId ?? "") ?? -1));
+  return { current, history };
+}
+
+function runStatusLabel(run?: RunSummary): string {
+  const status = run?.rawStatus ?? run?.status;
+  if (status === "cancelled" || status === "canceled") return "已停止";
+  if (status === "completed") return "已完成";
+  if (status === "failed") return "失败";
+  if (status === "running" || status === "in_progress") return "运行中";
+  return "未完成";
+}
+
+function HistoryGroup({ group }: { group: PlanGroup }) {
+  const [expanded, setExpanded] = useState(false);
+  const name = group.runId ?? "未分组";
+  return (
+    <div className="border-t border-slate-100 pt-1.5">
+      <button
+        type="button"
+        aria-label={`${expanded ? "收起" : "展开"}历史运行 ${name}`}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] text-slate-500 hover:bg-slate-50"
+      >
+        {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+        <span className="min-w-0 flex-1 truncate">{group.runId ? `历史运行 · ${group.runId}` : "未分组历史"}</span>
+        <span>{runStatusLabel(group.run)}</span>
+      </button>
+      {expanded && (
+        <ol className="mt-0.5 space-y-0.5">
+          {group.steps.map((step) => <PlanRow key={step.id} step={step} />)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 export function PlanList() {
   const { t } = useI18n();
   const planSteps = useBiomniStore((state) => state.planSteps);
-  const totalCount = planSteps.length;
-  const completedCount = planSteps.filter((s) => s.status === "completed").length;
-  const allCompleted = totalCount > 0 && completedCount === totalCount;
-  const [collapsed, setCollapsed] = useState(allCompleted);
+  const runs = useBiomniStore((state) => state.runs);
+  const activeRunId = useBiomniStore((state) => state.activeRunId);
+  const { current, history } = buildPlanGroups(planSteps, runs, activeRunId);
+  const currentSteps = current?.steps ?? [];
+  const completedCount = currentSteps.filter((step) => step.status === "completed").length;
+  const allCompleted = currentSteps.length > 0 && completedCount === currentSteps.length;
 
   return (
     <section className="shrink-0 border-b border-slate-200 p-3.5">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h2 className="text-[13px] font-semibold text-slate-800">{t("todo")}</h2>
-          {totalCount > 0 && (
-            <span
-              className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
-                allCompleted ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
-              }`}
-            >
-              {completedCount}/{totalCount} {allCompleted ? "完成" : ""}
-            </span>
-          )}
-        </div>
-        {totalCount > 0 && (
-          <button
-            type="button"
-            aria-label="Toggle plan tasks"
-            onClick={() => setCollapsed(!collapsed)}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-          >
-            {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-          </button>
+      <div className="flex items-center gap-2">
+        <h2 className="text-[13px] font-semibold text-slate-800">{t("todo")}</h2>
+        {currentSteps.length > 0 && (
+          <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${allCompleted ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+            {completedCount}/{currentSteps.length}{allCompleted ? " 完成" : ""}
+          </span>
         )}
       </div>
-      {!collapsed && (
+      {current ? (
         <div className="mt-2">
-          {planSteps.length > 0 ? (
-            <ol className="space-y-0.5">
-              {planSteps.map((step) => (
-                <PlanRow key={step.id} step={step} />
-              ))}
-            </ol>
-          ) : (
-            <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12px] leading-relaxed text-slate-500">
-              {t("noPlanTasks")}
-            </p>
+          <p className="px-2 pb-1 text-[11px] font-medium text-slate-500">
+            {current.runId
+              ? `${activeRunId === current.runId ? "当前运行" : "最近一次运行"} · ${runStatusLabel(current.run)}`
+              : "未分组任务"}
+          </p>
+          <ol className="space-y-0.5">
+            {current.steps.map((step) => <PlanRow key={step.id} step={step} />)}
+          </ol>
+          {history.length > 0 && (
+            <div className="mt-2 space-y-1" aria-label="历史待办">
+              {history.map((group) => <HistoryGroup key={group.key} group={group} />)}
+            </div>
           )}
         </div>
+      ) : (
+        <p className="mt-2 rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12px] leading-relaxed text-slate-500">
+          {t("noPlanTasks")}
+        </p>
       )}
     </section>
   );

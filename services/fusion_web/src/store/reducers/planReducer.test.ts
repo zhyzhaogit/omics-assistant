@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-  completeAllNonTerminalSteps,
   completeInProgressSteps,
   ensureSingleInProgress,
   handlePlanStepEvent,
@@ -29,23 +28,6 @@ describe('completeInProgressSteps', () => {
     expect(result[0].status).toBe('completed');
     expect(result[1].status).toBe('completed');
     expect(result[2].status).toBe('pending');
-  });
-});
-
-describe('completeAllNonTerminalSteps', () => {
-  it('completes both pending and in_progress steps', () => {
-    const steps = [step('a', 'completed'), step('b', 'in_progress'), step('c', 'pending')];
-    const result = completeAllNonTerminalSteps(steps);
-    expect(result[0].status).toBe('completed');
-    expect(result[1].status).toBe('completed');
-    expect(result[2].status).toBe('completed');
-  });
-
-  it('preserves failed steps', () => {
-    const steps = [step('a', 'failed'), step('b', 'pending')];
-    const result = completeAllNonTerminalSteps(steps);
-    expect(result[0].status).toBe('failed');
-    expect(result[1].status).toBe('completed');
   });
 });
 
@@ -110,14 +92,54 @@ describe('handleTodoWrite', () => {
     expect(result[1].description).toBe('Current step');
     expect(result[1].status).toBe('completed');
   });
+
+  it('keeps a stopped run in history without demoting the retry active step', () => {
+    const cancelled = handleTodoWrite([], {
+      mode: 'create',
+      steps: [
+        { title: 'Interrupted work', status: 'in_progress' },
+        { title: 'Not reached', status: 'pending' },
+      ],
+    }, 'run-cancelled');
+
+    const retried = handleTodoWrite(cancelled, {
+      mode: 'create',
+      steps: [{ title: 'Retry work', status: 'in_progress' }],
+    }, 'run-retry');
+
+    expect(retried.find((item) => item.id === 'todo-run-cancelled-1')?.status).toBe('in_progress');
+    expect(retried.find((item) => item.id === 'todo-run-retry-1')?.status).toBe('in_progress');
+  });
+
+  it('moves in_progress to the requested step within the same run', () => {
+    const created = handleTodoWrite([], {
+      mode: 'create',
+      steps: [
+        { title: 'First step', status: 'in_progress' },
+        { title: 'Second step', status: 'pending' },
+      ],
+    }, 'run-current');
+
+    const updated = handleTodoWrite(created, {
+      mode: 'update_step',
+      step_num: 2,
+      status: 'in_progress',
+    }, 'run-current');
+
+    expect(updated.map((item) => item.status)).toEqual(['pending', 'in_progress']);
+  });
 });
 
 describe('handlePlanStepEvent with done', () => {
-  it('completes all non-terminal steps on done event', () => {
-    const steps = [step('a', 'completed'), step('b', 'in_progress'), step('c', 'pending')];
-    const doneEvent = { type: 'done' as const, metadata: { ok: true } };
+  it('completes only work that actually started and leaves pending work truthful', () => {
+    const steps = [
+      step('todo-run-current-1', 'completed'),
+      step('todo-run-current-2', 'in_progress'),
+      step('todo-run-current-3', 'pending'),
+    ];
+    const doneEvent = { type: 'done' as const, run_id: 'run-current', metadata: { ok: true } };
     const result = handlePlanStepEvent(steps, doneEvent);
-    expect(result.every((s) => s.status === 'completed')).toBe(true);
+    expect(result.map((item) => item.status)).toEqual(['completed', 'completed', 'pending']);
   });
 
   it('keeps unfinished steps when the run did not succeed', () => {
@@ -126,5 +148,24 @@ describe('handlePlanStepEvent with done', () => {
     const result = handlePlanStepEvent(steps, doneEvent);
     expect(result[0].status).toBe('in_progress');
     expect(result[1].status).toBe('pending');
+  });
+
+  it('does not complete an older scoped plan when a different run finishes without a plan', () => {
+    const steps = [step('todo-run-previous-1', 'in_progress')];
+    const doneEvent = { type: 'done' as const, run_id: 'run-without-plan', metadata: { ok: true } };
+
+    expect(handlePlanStepEvent(steps, doneEvent)[0].status).toBe('in_progress');
+  });
+
+  it('does not infer ownership of legacy work from a new run completion', () => {
+    const steps = [step('legacy-work', 'in_progress')];
+    expect(handlePlanStepEvent(steps, {
+      type: 'done', run_id: 'run-new', metadata: { ok: true },
+    })).toEqual(steps);
+  });
+
+  it('does not complete scoped work when the done event has no run id', () => {
+    const steps = [step('todo-run-previous-1', 'in_progress')];
+    expect(handlePlanStepEvent(steps, { type: 'done', metadata: { ok: true } })).toEqual(steps);
   });
 });

@@ -69,6 +69,7 @@ export interface TraceEvent extends TraceRecord {}
 export interface RunSummary {
   id: string;
   status: TaskStatus;
+  rawStatus?: string;
   startedAt?: string;
   errorSummary?: string | null;
 }
@@ -383,6 +384,7 @@ function mapRun(run: ApiRun): RunSummary {
   return {
     id: run.id,
     status: asTaskStatus(run.status),
+    rawStatus: run.status,
     startedAt: run.started_at,
     errorSummary: run.error_summary,
   };

@@ -167,4 +167,35 @@ describe('project context transitions', () => {
     expect(client.listSessions).not.toHaveBeenCalled();
     expect(useBiomniStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
   });
+
+  it('preserves run-scoped plan ids and cancellation status when refreshing a projection', async () => {
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-history', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [
+        { id: 'run-cancelled', session_id: 'session-history', status: 'cancelled', started_at: '2026-10-08T01:00:00Z' },
+        { id: 'run-retry', session_id: 'session-history', status: 'completed', started_at: '2026-10-08T02:00:00Z' },
+      ],
+      files: [],
+      artifacts: [],
+      plan: {
+        steps: [
+          { id: 'todo-run-cancelled-1', title: 'Interrupted work', status: 'in_progress' },
+          { id: 'todo-run-retry-1', title: 'Retry complete', status: 'completed' },
+        ],
+      },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+    client.listEvents.mockResolvedValue({ events: [] });
+
+    await useBiomniStore.getState().switchSession('session-history');
+
+    const state = useBiomniStore.getState();
+    expect(state.planSteps.map((item) => item.id)).toEqual([
+      'todo-run-cancelled-1',
+      'todo-run-retry-1',
+    ]);
+    expect(state.runs.map((run) => run.rawStatus)).toEqual(['cancelled', 'completed']);
+  });
 });

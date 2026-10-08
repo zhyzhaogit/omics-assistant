@@ -7,16 +7,22 @@ export interface PlanStepState {
   error?: string | null;
 }
 
-function terminal(status: TaskStatus): boolean {
-  return status === 'completed' || status === 'failed';
+export function planStepRunId(stepId: string): string | null {
+  const match = /^todo-(.+)-(\d+)$/.exec(stepId);
+  return match && match[1] !== 'unscoped' ? match[1] : null;
+}
+
+function planStepGroupKey(stepId: string): string {
+  return planStepRunId(stepId) ?? 'legacy';
 }
 
 export function ensureSingleInProgress(steps: PlanStepState[]): PlanStepState[] {
-  let seenInProgress = false;
+  const groupsInProgress = new Set<string>();
   return steps.map((step) => {
     if (step.status === 'in_progress') {
-      if (!seenInProgress) {
-        seenInProgress = true;
+      const groupKey = planStepGroupKey(step.id);
+      if (!groupsInProgress.has(groupKey)) {
+        groupsInProgress.add(groupKey);
         return step;
       }
       return { ...step, status: 'pending' };
@@ -31,20 +37,20 @@ export function completeInProgressSteps(steps: PlanStepState[]): PlanStepState[]
   );
 }
 
-/** Force-complete ALL non-terminal steps (pending + in_progress) when the run finishes. */
-export function completeAllNonTerminalSteps(steps: PlanStepState[], runId?: string): PlanStepState[] {
-  const runPrefix = todoRunPrefix(runId);
-  const hasScopedSteps = runId ? steps.some((step) => step.id.startsWith(runPrefix)) : false;
+function completeRunInProgressSteps(steps: PlanStepState[], runId?: string): PlanStepState[] {
   return steps.map((step) => {
-    if (hasScopedSteps && !step.id.startsWith(runPrefix)) return step;
-    return terminal(step.status) ? step : { ...step, status: 'completed', error: null };
+    if (planStepRunId(step.id) !== (runId ?? null)) return step;
+    return step.status === 'in_progress' ? { ...step, status: 'completed', error: null } : step;
   });
 }
 
 function applySingleInProgress(steps: PlanStepState[], activeId: string): PlanStepState[] {
+  const activeGroupKey = planStepGroupKey(activeId);
   return steps.map((step) => {
     if (step.id === activeId) return step;
-    if (step.status === 'in_progress' && !terminal(step.status)) return { ...step, status: 'pending' };
+    if (step.status === 'in_progress' && planStepGroupKey(step.id) === activeGroupKey) {
+      return { ...step, status: 'pending' };
+    }
     return step;
   });
 }
@@ -83,13 +89,13 @@ export function handleTodoWrite(steps: PlanStepState[], payload: TodoWritePayloa
   };
   if (targetIndex >= 0) next[targetIndex] = updated;
   else next.push(updated);
-  return status === 'in_progress' ? applySingleInProgress(ensureSingleInProgress(next), updated.id) : ensureSingleInProgress(next);
+  return status === 'in_progress' ? applySingleInProgress(next, updated.id) : ensureSingleInProgress(next);
 }
 
 export function handlePlanStepEvent(steps: PlanStepState[], event: AgentEvent): PlanStepState[] {
   const metadata = event.metadata ?? {};
   if (event.type === 'done' && metadata.ok === true) {
-    return completeAllNonTerminalSteps(steps, event.run_id);
+    return completeRunInProgressSteps(steps, event.run_id);
   }
   if (event.type === 'todo_write') {
     const payload = metadata.payload ?? metadata;

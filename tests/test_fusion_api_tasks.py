@@ -232,3 +232,38 @@ def test_fusion_api_todo_writes_append_new_run_steps_without_overwriting_history
     ]
     assert len({step["id"] for step in steps}) == 4
     assert [step["status"] for step in steps] == ["completed", "pending", "completed", "pending"]
+
+
+def test_successful_followup_without_plan_does_not_complete_interrupted_prior_run(tmp_path):
+    class InterruptedThenNoPlanRuntime:
+        def __init__(self):
+            self.turn = 0
+
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None):
+            self.turn += 1
+            if self.turn == 1:
+                yield AgentEvent(type="todo_write", session_id=session_id, metadata={
+                    "mode": "create", "steps": [
+                        {"title": "Interrupted analysis", "status": "in_progress"},
+                        {"title": "Not executed", "status": "pending"},
+                    ],
+                })
+                yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
+            else:
+                yield AgentEvent(type="final_answer", session_id=session_id, content="Answered without a new plan")
+                yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    db_path = tmp_path / "fusion.sqlite3"
+    client = _client_with_runtime(InterruptedThenNoPlanRuntime(), db_path)
+    assert client.post("/chat/sessions", json={"session_id": "sess-history"}).status_code == 200
+    assert client.post("/chat/sessions/sess-history/messages", json={"message": "analysis"}).status_code == 200
+    before = client.get("/chat/sessions/sess-history/projection").json()["plan"]["steps"]
+    assert [step["status"] for step in before] == ["in_progress", "pending"]
+
+    assert client.post("/chat/sessions/sess-history/messages", json={"message": "short follow-up"}).status_code == 200
+
+    restarted = _client_with_runtime(InterruptedThenNoPlanRuntime(), db_path)
+    assert restarted.get("/chat/sessions/sess-history/projection").json()["plan"]["steps"] == before
