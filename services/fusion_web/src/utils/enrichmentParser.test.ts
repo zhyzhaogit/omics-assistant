@@ -69,4 +69,21 @@ describe("enrichmentParser", () => {
     expect(terms[0].geneRatio).toBeCloseTo(15 / 120, 3);
     expect(terms[0].genes).toEqual(["COL1A1", "COL1A2", "FN1"]);
   });
+
+  it("does not invent adjusted significance when FDR is absent or invalid", () => {
+    expect(isEnrichmentTable(["Term", "P-value", "Genes"])).toBe(false);
+    expect(parseEnrichmentTable(["Term", "P-value", "Genes"], [["Pathway A", "0.001", "A;B"]])).toEqual([]);
+
+    const columns = ["Term", "padj", "Genes"];
+    const terms = parseEnrichmentTable(columns, [
+      ["Valid", "0.02", "A;B"],
+      ["Missing", "", "A;B"],
+      ["NaN", "NaN", "A;B"],
+      ["Infinity", "Infinity", "A;B"],
+      ["Negative", "-0.1", "A;B"],
+      ["Too high", "1.1", "A;B"],
+    ]);
+    expect(terms.map((term) => term.term)).toEqual(["Valid"]);
+    expect(terms[0].count).toBe(2);
+  });
 });

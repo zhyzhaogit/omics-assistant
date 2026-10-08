@@ -196,6 +196,14 @@ function TableArtifactPreview({
             {parsedGenes.length} 个基因动态渲染
           </span>
         </div>
+        {truncated ? (
+          <p
+            data-testid="chart-preview-truncated-warning"
+            className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800"
+          >
+            该图仅基于当前预览行生成，文件其余行未载入，不能代表完整结果。
+          </p>
+        ) : null}
         <div className="flex-1 overflow-auto">
           <VolcanoPlotStudio customGenes={parsedGenes} sessionId={activeSessionId} />
         </div>
@@ -229,6 +237,14 @@ function TableArtifactPreview({
             {parsedTerms.length} 条通路动态渲染
           </span>
         </div>
+        {truncated ? (
+          <p
+            data-testid="chart-preview-truncated-warning"
+            className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800"
+          >
+            该图仅基于当前预览行生成，文件其余行未载入，不能代表完整结果。
+          </p>
+        ) : null}
         <div className="flex-1 overflow-auto">
           <EnrichmentDotplotStudio customTerms={parsedTerms} />
         </div>

@@ -49,4 +49,23 @@ describe('degParser', () => {
     expect(parseDegTable([], [])).toEqual([]);
     expect(parseDegTable(['A', 'B'], [['1', '2']])).toEqual([]);
   });
+
+  it('does not promote raw p-values to FDR values', () => {
+    const columns = ['Gene', 'log2FoldChange', 'pvalue'];
+    expect(isDegTable(columns)).toBe(false);
+    expect(parseDegTable(columns, [['BRCA1', '2.1', '0.001']])).toEqual([]);
+  });
+
+  it('rejects non-finite and out-of-range statistics', () => {
+    const columns = ['Gene', 'log2FoldChange', 'padj'];
+    const genes = parseDegTable(columns, [
+      ['VALID', '1.5', '0.01'],
+      ['NAN', 'NaN', '0.01'],
+      ['INF', 'Infinity', '0.01'],
+      ['NEGATIVE', '1.5', '-0.1'],
+      ['TOO_HIGH', '1.5', '1.1'],
+      ['INF_FDR', '1.5', 'Infinity'],
+    ]);
+    expect(genes.map((gene) => gene.gene)).toEqual(['VALID']);
+  });
 });

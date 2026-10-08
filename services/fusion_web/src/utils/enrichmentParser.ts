@@ -24,7 +24,7 @@ export function isEnrichmentTable(columns: string[]): boolean {
       (c === "name" && lowerCols.some((other) => other.includes("gene") || other.includes("count")))
   );
 
-  const hasPvalOrFdr = lowerCols.some(
+  const hasAdjustedPval = lowerCols.some(
     (c) =>
       c === "padj" ||
       c === "p.adjust" ||
@@ -34,10 +34,7 @@ export function isEnrichmentTable(columns: string[]): boolean {
       c === "fdr" ||
       c === "qvalue" ||
       c.includes("padj") ||
-      c.includes("adjusted") ||
-      c === "pvalue" ||
-      c === "p-value" ||
-      c === "p_value"
+      c.includes("adjusted")
   );
 
   // Exclude DEG tables (which have log2fc / logfc)
@@ -45,7 +42,7 @@ export function isEnrichmentTable(columns: string[]): boolean {
     (c) => c.includes("log2foldchange") || c === "log2fc" || c === "logfc" || c === "deseq2_log2fc"
   );
 
-  return hasTerm && hasPvalOrFdr && !isDeg;
+  return hasTerm && hasAdjustedPval && !isDeg;
 }
 
 export function parseEnrichmentTable(columns: string[], rows: string[][]): EnrichedTerm[] {
@@ -82,10 +79,6 @@ export function parseEnrichmentTable(columns: string[], rows: string[][]): Enric
       c === "adj_p_val" ||
       c.includes("adjusted")
   );
-  if (fdrColIdx === -1) {
-    fdrColIdx = lowerCols.findIndex((c) => c === "p-value" || c === "pvalue" || c === "p_val");
-  }
-
   // Find pvalue column (if separate)
   const pvalColIdx = lowerCols.findIndex(
     (c) => c === "p-value" || c === "pvalue" || c === "p_val" || c === "p"
@@ -121,8 +114,9 @@ export function parseEnrichmentTable(columns: string[], rows: string[][]): Enric
     const fdrRaw = parseFloat(row[fdrColIdx] ?? "");
     const pvalRaw = pvalColIdx !== -1 ? parseFloat(row[pvalColIdx] ?? "") : fdrRaw;
 
-    const padj = !isNaN(fdrRaw) ? fdrRaw : 0.05;
-    const pvalue = !isNaN(pvalRaw) ? pvalRaw : padj;
+    if (!Number.isFinite(fdrRaw) || fdrRaw < 0 || fdrRaw > 1) continue;
+    const padj = fdrRaw;
+    const pvalue = Number.isFinite(pvalRaw) && pvalRaw >= 0 && pvalRaw <= 1 ? pvalRaw : padj;
     const clampedPadj = Math.max(padj, 1e-30);
     const neg_log10_padj = parseFloat((-Math.log10(clampedPadj)).toFixed(2));
 
@@ -177,7 +171,7 @@ export function parseEnrichmentTable(columns: string[], rows: string[][]): Enric
       pvalue,
       padj,
       neg_log10_padj,
-      count: count || 1,
+      count,
       geneRatio,
       genes,
     });

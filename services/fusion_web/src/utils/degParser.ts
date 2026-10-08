@@ -11,17 +11,16 @@ export function isDegTable(columns: string[]): boolean {
       c === 'mean_logfc' ||
       c === 'deseq2_log2fc'
   );
-  const hasPval = lowerCols.some(
+  const hasAdjustedPval = lowerCols.some(
     (c) =>
       c === 'padj' ||
       c === 'fdr' ||
       c === 'adj.p.val' ||
-      c.includes('pvalue') ||
       c.includes('padj') ||
       c === 'edger_fdr' ||
       c === 'deseq2_padj'
   );
-  return hasLogFc && hasPval;
+  return hasLogFc && hasAdjustedPval;
 }
 
 export function parseDegTable(columns: string[], rows: string[][]): GenePoint[] {
@@ -59,10 +58,6 @@ export function parseDegTable(columns: string[], rows: string[][]): GenePoint[] 
       c === 'mean_padj' ||
       c.includes('padj')
   );
-  if (fdrColIdx === -1) {
-    fdrColIdx = lowerCols.findIndex((c) => c.includes('pvalue') || c === 'p_val' || c === 'p');
-  }
-
   if (lfcColIdx === -1 || fdrColIdx === -1) {
     return [];
   }
@@ -75,7 +70,7 @@ export function parseDegTable(columns: string[], rows: string[][]): GenePoint[] 
     const lfcVal = parseFloat(row[lfcColIdx] ?? '');
     const fdrVal = parseFloat(row[fdrColIdx] ?? '');
 
-    if (isNaN(lfcVal) || isNaN(fdrVal)) continue;
+    if (!Number.isFinite(lfcVal) || !Number.isFinite(fdrVal) || fdrVal < 0 || fdrVal > 1) continue;
 
     const clampedFdr = Math.max(fdrVal, 1e-50);
     const negLog10 = -Math.log10(clampedFdr);

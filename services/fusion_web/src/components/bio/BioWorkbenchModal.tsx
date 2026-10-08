@@ -21,7 +21,7 @@ import { VolcanoPlotStudio, type GenePoint } from "./VolcanoPlotStudio";
 import { ExpressionHeatmapStudio } from "./ExpressionHeatmapStudio";
 import { PcaQcStudio } from "./PcaQcStudio";
 import { DegExplorerTable } from "./DegExplorerTable";
-import { EnrichmentDotplotStudio } from "./EnrichmentDotplotStudio";
+import { DEMO_ENRICHMENT_TERMS, EnrichmentDotplotStudio } from "./EnrichmentDotplotStudio";
 import { MolecularValidationStudio } from "./MolecularValidationStudio";
 import { AcademicInsightsStudio } from "./AcademicInsightsStudio";
 import { MultiPanelFigureStudio } from "./MultiPanelFigureStudio";
@@ -275,7 +275,7 @@ export function BioWorkbenchModal({
           )}
           {activeTab === "volcano" && (
             <VolcanoPlotStudio
-              customGenes={customGenes}
+              customGenes={customGenes ?? (benchmarkData.genes as GenePoint[])}
               studyQuestion={studyQuestion}
               sessionId={activeSessionId}
               onOpenValidationStudio={handleOpenValidation}
@@ -289,7 +289,10 @@ export function BioWorkbenchModal({
           )}
           {activeTab === "pca" && <PcaQcStudio />}
           {activeTab === "enrichment" && (
-            <EnrichmentDotplotStudio customTerms={customTerms} studyQuestion={studyQuestion} />
+            <EnrichmentDotplotStudio
+              customTerms={customTerms ?? DEMO_ENRICHMENT_TERMS}
+              studyQuestion={studyQuestion}
+            />
           )}
           {activeTab === "table" && (
             <DegExplorerTable

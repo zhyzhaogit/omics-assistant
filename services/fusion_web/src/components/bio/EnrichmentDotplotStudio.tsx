@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { Sparkles, BarChart2, Filter, Search, Dna, Info, Download } from "lucide-react";
 import type { EnrichedTerm } from "../../utils/enrichmentParser";
 import { useBiomniStore } from "../../store/useBiomniStore";
@@ -9,8 +9,8 @@ interface EnrichmentDotplotStudioProps {
   studyQuestion?: string;
 }
 
-// Fallback high-quality benchmark pathways (asthma / glucocorticoid response)
-const FALLBACK_TERMS: EnrichedTerm[] = [
+// Explicit fixture for the dormant showcase; production callers must pass real terms.
+export const DEMO_ENRICHMENT_TERMS: EnrichedTerm[] = [
   {
     term: "Extracellular matrix organization (GO:0030198)",
     database: "GO Biological Process",
@@ -117,7 +117,7 @@ export function EnrichmentDotplotStudio({
   customTerms,
   studyQuestion,
 }: EnrichmentDotplotStudioProps) {
-  const terms = customTerms && customTerms.length > 0 ? customTerms : FALLBACK_TERMS;
+  const terms = customTerms ?? [];
   const [activeTerm, setActiveTerm] = useState<EnrichedTerm | null>(null);
   const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -133,6 +133,13 @@ export function EnrichmentDotplotStudio({
   const [searchFilter, setSearchFilter] = useState<string>("");
   const [selectedTerm, setSelectedTerm] = useState<EnrichedTerm | null>(terms[0] || null);
   const [hoveredTerm, setHoveredTerm] = useState<EnrichedTerm | null>(null);
+  useEffect(() => {
+    setSelectedTerm((current) => {
+      const refreshed = current && terms.find((term) => term.term === current.term && term.database === current.database);
+      if (refreshed) return refreshed;
+      return terms[0] || null;
+    });
+  }, [terms]);
 
   // Available databases
   const databases = useMemo(() => {
@@ -207,7 +214,7 @@ export function EnrichmentDotplotStudio({
     const geneListSnippet =
       term.genes.length > 0 ? `，包含关键基因（${term.genes.slice(0, 8).join("、")}等）` : "";
     const studyCtx = studyQuestion ? `围绕课题“${studyQuestion}”，` : "";
-    const prompt = `请深入解读显著富集通路【${term.term}】（FDR = ${
+    const prompt = `请解读富集分析条目【${term.term}】（校正后 P 值 = ${
       term.padj < 1e-10 ? "< 1e-10" : term.padj.toExponential(2)
     }${geneListSnippet}）：${studyCtx}结合当前的实验设计与转录组数据，该通路如何参与生物学表型调节？有哪些关键下游验证策略？`;
     setComposerDraft(prompt);
@@ -217,6 +224,17 @@ export function EnrichmentDotplotStudio({
       textarea.focus();
       textarea.scrollIntoView({ behavior: "smooth" });
     }
+  }
+
+  if (terms.length === 0) {
+    return (
+      <div
+        data-testid="enrichment-empty-state"
+        className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500"
+      >
+        当前预览中没有包含校正后显著性统计的有效富集结果。
+      </div>
+    );
   }
 
   return (

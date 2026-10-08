@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   Search,
   Sliders,
@@ -7,7 +7,6 @@ import {
   Download,
   FlaskConical,
 } from "lucide-react";
-import benchmarkData from "./benchmarkData.json";
 import { useBiomniStore } from "../../store/useBiomniStore";
 import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
 import { downloadSvgElement } from "../../utils/exportUtils";
@@ -55,15 +54,20 @@ export function VolcanoPlotStudio({
   };
 
   const genes: GenePoint[] = useMemo(() => {
-    return customGenes && customGenes.length > 0
-      ? customGenes
-      : (benchmarkData.genes as GenePoint[]);
+    return customGenes ?? [];
   }, [customGenes]);
 
   const [selectedGene, setSelectedGene] = useState<GenePoint | null>(() => {
-    const list = customGenes && customGenes.length > 0 ? customGenes : (benchmarkData.genes as GenePoint[]);
+    const list = customGenes ?? [];
     return list.find((g) => g.gene === "CRISPLD2") || list.find((g) => g.is_landmark) || list[0] || null;
   });
+  useEffect(() => {
+    setSelectedGene((current) => {
+      const refreshed = current && genes.find((gene) => gene.gene === current.gene);
+      if (refreshed) return refreshed;
+      return genes.find((gene) => gene.is_landmark) || genes[0] || null;
+    });
+  }, [genes]);
   const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
 
   const width = 640;
@@ -136,6 +140,21 @@ export function VolcanoPlotStudio({
     const sigDown = genes.filter((g) => g.is_significant && g.log2fc < 0).sort((a, b) => a.deseq2_fdr - b.deseq2_fdr);
     return [...sigUp.slice(0, 3), ...sigDown.slice(0, 3)];
   }, [genes]);
+
+  const selectedGeneIsSignificant = selectedGene
+    ? selectedGene.deseq2_fdr <= fdrCutoff && Math.abs(selectedGene.log2fc) >= fcCutoff
+    : false;
+
+  if (genes.length === 0) {
+    return (
+      <div
+        data-testid="volcano-empty-state"
+        className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500"
+      >
+        当前预览中没有可用于绘制火山图的有效差异统计结果。
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-3 text-slate-800" data-testid="volcano-studio">
@@ -547,13 +566,17 @@ export function VolcanoPlotStudio({
                 )}
                 <span
                   className={`inline-flex items-center rounded-full px-2 py-0.2 text-[11px] font-semibold ${
-                    selectedGene.log2fc > 0
+                    !selectedGeneIsSignificant
+                      ? "bg-slate-100 text-slate-700 border border-slate-200"
+                      : selectedGene.log2fc > 0
                       ? "bg-red-100 text-red-800 border border-red-200"
                       : "bg-blue-100 text-blue-800 border border-blue-200"
                   }`}
                 >
-                  {selectedGene.log2fc > 0 ? "显著上调" : "显著下调"}{" "}
-                  {selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc}
+                  {selectedGeneIsSignificant
+                    ? selectedGene.log2fc > 0 ? "显著上调" : "显著下调"
+                    : "未达当前阈值"}{" "}
+                  ({selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc})
                 </span>
                 <span className="font-mono text-[11px] text-slate-500">
                   FDR = {selectedGene.deseq2_fdr < 1e-10 ? "< 1e-10" : selectedGene.deseq2_fdr.toExponential(2)}
@@ -561,7 +584,9 @@ export function VolcanoPlotStudio({
               </div>
               <p className="text-xs leading-relaxed text-slate-700">
                 {selectedGene.detail ||
-                  "该基因在当前实验组间表现出统计学显著的表达变化。"}
+                  (selectedGeneIsSignificant
+                    ? "该基因在当前阈值下表现出统计学显著的表达变化。"
+                    : "该基因未达到当前设置的 FDR 与倍数变化阈值。")}
               </p>
             </div>
 

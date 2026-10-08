@@ -18,144 +18,15 @@ interface GeneExpressionSlopeCardProps {
   customSamples?: SampleExpressionPoint[];
 }
 
-const DONOR_COLORS: Record<string, string> = {
-  N61311: "#059669", // emerald
-  N052611: "#d97706", // amber
-  N080611: "#0284c7", // sky
-  N061011: "#8b5cf6", // purple
-};
-
 const DEFAULT_COLOR = "#64748b";
 
-// Built-in verified GSE52778 benchmark counts for top landmark genes
-const KNOWN_BENCHMARK_GENES: Record<string, Record<string, number>> = {
-  CRISPLD2: {
-    SRR1039508: 789,
-    SRR1039509: 5636,
-    SRR1039512: 1296,
-    SRR1039513: 4088,
-    SRR1039516: 864,
-    SRR1039517: 3819,
-    SRR1039520: 773,
-    SRR1039521: 5916,
-  },
-  COL1A1: {
-    SRR1039508: 147396,
-    SRR1039509: 55842,
-    SRR1039512: 156065,
-    SRR1039513: 36138,
-    SRR1039516: 189593,
-    SRR1039517: 100862,
-    SRR1039520: 130895,
-    SRR1039521: 48947,
-  },
-  DUSP1: {
-    SRR1039508: 675,
-    SRR1039509: 5125,
-    SRR1039512: 1203,
-    SRR1039513: 4683,
-    SRR1039516: 798,
-    SRR1039517: 6266,
-    SRR1039520: 698,
-    SRR1039521: 6875,
-  },
-  VCAM1: {
-    SRR1039508: 917,
-    SRR1039509: 68,
-    SRR1039512: 1185,
-    SRR1039513: 60,
-    SRR1039516: 1309,
-    SRR1039517: 168,
-    SRR1039520: 620,
-    SRR1039521: 31,
-  },
-  KLF15: {
-    SRR1039508: 77,
-    SRR1039509: 1340,
-    SRR1039512: 56,
-    SRR1039513: 729,
-    SRR1039516: 36,
-    SRR1039517: 493,
-    SRR1039520: 33,
-    SRR1039521: 1402,
-  },
-  FN1: {
-    SRR1039508: 251407,
-    SRR1039509: 217546,
-    SRR1039512: 510107,
-    SRR1039513: 304818,
-    SRR1039516: 261520,
-    SRR1039517: 394464,
-    SRR1039520: 343896,
-    SRR1039521: 359436,
-  },
-  COL1A2: {
-    SRR1039508: 239088,
-    SRR1039509: 140999,
-    SRR1039512: 266746,
-    SRR1039513: 130699,
-    SRR1039516: 279832,
-    SRR1039517: 224281,
-    SRR1039520: 243506,
-    SRR1039521: 175330,
-  },
-};
+const DONOR_PALETTE = ["#059669", "#d97706", "#0284c7", "#8b5cf6", "#db2777", "#0891b2"];
 
-const BENCHMARK_SAMPLES_META: Record<
-  string,
-  { donor: string; condition: "control" | "treated"; geoId: string; libSize: number }
-> = {
-  SRR1039508: { donor: "N61311", condition: "control", geoId: "GSM1275862", libSize: 21141680 },
-  SRR1039509: { donor: "N61311", condition: "treated", geoId: "GSM1275863", libSize: 19384809 },
-  SRR1039512: { donor: "N052611", condition: "control", geoId: "GSM1275866", libSize: 26060331 },
-  SRR1039513: { donor: "N052611", condition: "treated", geoId: "GSM1275867", libSize: 15680205 },
-  SRR1039516: { donor: "N080611", condition: "control", geoId: "GSM1275870", libSize: 25109183 },
-  SRR1039517: { donor: "N080611", condition: "treated", geoId: "GSM1275871", libSize: 31818895 },
-  SRR1039520: { donor: "N061011", condition: "control", geoId: "GSM1275874", libSize: 19692100 },
-  SRR1039521: { donor: "N061011", condition: "treated", geoId: "GSM1275875", libSize: 21885896 },
-};
-
-function generateFallbackPoints(gene: string, log2fc = 0): SampleExpressionPoint[] {
-  const known = KNOWN_BENCHMARK_GENES[gene.toUpperCase()];
-  const sampleIds = Object.keys(BENCHMARK_SAMPLES_META);
-
-  if (known) {
-    return sampleIds.map((id) => {
-      const meta = BENCHMARK_SAMPLES_META[id];
-      const count = known[id] ?? 100;
-      const cpm = (count / meta.libSize) * 1e6;
-      const log2cpm = Math.log2(cpm + 1);
-      return {
-        sampleId: id,
-        donor: meta.donor,
-        condition: meta.condition,
-        rawCount: count,
-        log2Cpm: Math.round(log2cpm * 100) / 100,
-        geoId: meta.geoId,
-      };
-    });
-  }
-
-  // Base fallback proportional to log2fc
-  const baseLogCpm = 6.0;
-  return sampleIds.map((id, idx) => {
-    const meta = BENCHMARK_SAMPLES_META[id];
-    const donorOffset = (idx % 4) * 0.3 - 0.45;
-    const isTreated = meta.condition === "treated";
-    const log2Val = isTreated
-      ? Math.max(0.5, baseLogCpm + log2fc + donorOffset)
-      : Math.max(0.5, baseLogCpm + donorOffset);
-    const approxCpm = Math.pow(2, log2Val) - 1;
-    const rawCount = Math.round((approxCpm * meta.libSize) / 1e6);
-    return {
-      sampleId: id,
-      donor: meta.donor,
-      condition: meta.condition,
-      rawCount: Math.max(1, rawCount),
-      log2Cpm: Math.round(log2Val * 100) / 100,
-      geoId: meta.geoId,
-    };
-  });
+function classifyCondition(condition: string): "control" | "treated" | null {
+  const normalized = condition.trim().toLowerCase();
+  if (["control", "ctrl", "vehicle", "untreated"].includes(normalized)) return "control";
+  if (["treated", "treatment", "case"].includes(normalized)) return "treated";
+  return null;
 }
 
 export function GeneExpressionSlopeCard({
@@ -168,22 +39,38 @@ export function GeneExpressionSlopeCard({
   const [hoveredPoint, setHoveredPoint] = useState<SampleExpressionPoint | null>(null);
   const [activeDonor, setActiveDonor] = useState<string | null>(null);
   const [fetchedSamples, setFetchedSamples] = useState<SampleExpressionPoint[] | null>(null);
+  const [fetchedFor, setFetchedFor] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const requestKey = sessionId ? `${sessionId}:${gene}` : null;
 
   // Fetch real count from API if sessionId is provided
   useEffect(() => {
-    if (!sessionId || customSamples) return;
+    if (!sessionId || customSamples) {
+      setIsLoading(false);
+      return;
+    }
     let cancelled = false;
+    setFetchedSamples(null);
+    setFetchedFor(null);
+    setIsLoading(true);
     async function fetchExpression() {
       try {
         const res = await fetch(`/chat/sessions/${sessionId}/bio/gene-expression?gene=${encodeURIComponent(gene)}`);
         if (res.ok) {
           const data = await res.json();
-          if (!cancelled && data.samples && data.samples.length > 0) {
-            setFetchedSamples(data.samples);
+          if (!cancelled) {
+            setFetchedSamples(Array.isArray(data.samples) ? data.samples : []);
+            setFetchedFor(`${sessionId}:${gene}`);
           }
         }
       } catch {
-        // Fallback gracefully to benchmark data
+        if (!cancelled) {
+          setFetchedSamples([]);
+          setFetchedFor(`${sessionId}:${gene}`);
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     }
     void fetchExpression();
@@ -193,19 +80,20 @@ export function GeneExpressionSlopeCard({
   }, [sessionId, gene, customSamples]);
 
   const samples: SampleExpressionPoint[] = useMemo(() => {
-    if (customSamples && customSamples.length > 0) return customSamples;
-    if (fetchedSamples && fetchedSamples.length > 0) return fetchedSamples;
-    return generateFallbackPoints(gene, log2fc);
-  }, [customSamples, fetchedSamples, gene, log2fc]);
+    if (customSamples) return customSamples;
+    if (fetchedFor === requestKey && fetchedSamples) return fetchedSamples;
+    return [];
+  }, [customSamples, fetchedFor, fetchedSamples, requestKey]);
 
   // Group pairs by donor
   const donorPairs = useMemo(() => {
     const pairs: Record<string, { control?: SampleExpressionPoint; treated?: SampleExpressionPoint }> = {};
     for (const s of samples) {
       if (!pairs[s.donor]) pairs[s.donor] = {};
-      if (s.condition.toLowerCase().includes("ctrl") || s.condition.toLowerCase().includes("control")) {
+      const condition = classifyCondition(s.condition);
+      if (condition === "control") {
         pairs[s.donor].control = s;
-      } else {
+      } else if (condition === "treated") {
         pairs[s.donor].treated = s;
       }
     }
@@ -213,10 +101,10 @@ export function GeneExpressionSlopeCard({
   }, [samples]);
 
   // Compute paired statistics
-  const { concordanceText, meanDelta, isAllConcordant } = useMemo(() => {
+  const { concordanceText, meanDelta, isAllConcordant, validPairs } = useMemo(() => {
     const donors = Object.keys(donorPairs);
     if (donors.length === 0) {
-      return { concordanceText: "无配对信息", meanDelta: 0, isAllConcordant: false };
+      return { concordanceText: "无配对信息", meanDelta: 0, isAllConcordant: false, validPairs: 0 };
     }
     let concordantCount = 0;
     let totalDelta = 0;
@@ -239,6 +127,7 @@ export function GeneExpressionSlopeCard({
       concordanceText: `${concordantCount}/${validPairs} 供体变化一致 (${Math.round((concordantCount / (validPairs || 1)) * 100)}%)`,
       meanDelta: Math.round(avg * 100) / 100,
       isAllConcordant: allConcordant,
+      validPairs,
     };
   }, [donorPairs, log2fc]);
 
@@ -268,6 +157,29 @@ export function GeneExpressionSlopeCard({
     if (maxVal === minVal) return padding.top + innerH / 2;
     return padding.top + innerH - ((val - minVal) / (maxVal - minVal)) * innerH;
   };
+
+  const donorColors = useMemo(() => {
+    return Object.keys(donorPairs).reduce<Record<string, string>>((colors, donor, index) => {
+      colors[donor] = DONOR_PALETTE[index % DONOR_PALETTE.length];
+      return colors;
+    }, {});
+  }, [donorPairs]);
+
+  if (isLoading && samples.length === 0) {
+    return (
+      <div data-testid="expression-loading-state" className="mt-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
+        正在加载 {gene} 的样本表达数据…
+      </div>
+    );
+  }
+
+  if (validPairs === 0) {
+    return (
+      <div data-testid="expression-unpaired-state" className="mt-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-500">
+        当前没有可确认的 control/treated 配对表达数据，未生成表达趋势图。
+      </div>
+    );
+  }
 
   return (
     <div className="mt-2 rounded-lg border border-slate-200/90 bg-white p-2.5 shadow-2xs">
@@ -338,7 +250,7 @@ export function GeneExpressionSlopeCard({
             fontWeight="bold"
             fill="#475569"
           >
-            地塞米松 (Dex)
+            处理组 (Treated)
           </text>
 
           {/* Vertical Guides */}
@@ -364,7 +276,7 @@ export function GeneExpressionSlopeCard({
             if (!pair.control || !pair.treated) return null;
             const y1 = getY(metricMode === "log2cpm" ? pair.control.log2Cpm : pair.control.rawCount);
             const y2 = getY(metricMode === "log2cpm" ? pair.treated.log2Cpm : pair.treated.rawCount);
-            const color = DONOR_COLORS[donor] || DEFAULT_COLOR;
+            const color = donorColors[donor] || DEFAULT_COLOR;
             const isHighlighted = activeDonor === null || activeDonor === donor;
 
             return (
@@ -389,18 +301,20 @@ export function GeneExpressionSlopeCard({
 
           {/* Sample Dots */}
           {samples.map((s) => {
-            const isControl =
-              s.condition.toLowerCase().includes("ctrl") || s.condition.toLowerCase().includes("control");
+            const condition = classifyCondition(s.condition);
+            if (!condition) return null;
+            const isControl = condition === "control";
             const cx = isControl ? xControl : xTreated;
             const val = metricMode === "log2cpm" ? s.log2Cpm : s.rawCount;
             const cy = getY(val);
-            const color = DONOR_COLORS[s.donor] || DEFAULT_COLOR;
+            const color = donorColors[s.donor] || DEFAULT_COLOR;
             const isHovered = hoveredPoint?.sampleId === s.sampleId;
             const isDonorActive = activeDonor === null || activeDonor === s.donor;
 
             return (
               <g
                 key={`dot-${s.sampleId}`}
+                data-testid={`expression-sample-${s.sampleId}`}
                 className="cursor-pointer"
                 onMouseEnter={() => {
                   setHoveredPoint(s);
@@ -442,8 +356,8 @@ export function GeneExpressionSlopeCard({
       {/* Donor Legend & Delta summary */}
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-1 text-[10px] text-slate-500">
         <div className="flex items-center gap-2">
-          <span className="font-medium text-slate-600">4位供体配对:</span>
-          {Object.entries(DONOR_COLORS).map(([donor, color]) => (
+          <span className="font-medium text-slate-600">{validPairs} 位供体配对:</span>
+          {Object.entries(donorPairs).filter(([, pair]) => pair.control && pair.treated).map(([donor]) => (
             <button
               key={donor}
               type="button"
@@ -453,7 +367,7 @@ export function GeneExpressionSlopeCard({
                 activeDonor === donor ? "font-bold text-slate-900" : "text-slate-600"
               }`}
             >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: donorColors[donor] }} />
               {donor}
             </button>
           ))}
