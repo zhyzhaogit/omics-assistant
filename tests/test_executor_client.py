@@ -1,6 +1,27 @@
 from biomni.agent.executor_client import ExecutorClient
 
 
+def test_executor_client_cancel_run_returns_downstream_confirmation():
+    calls = []
+
+    def transport(method, url, *, json=None):
+        calls.append((method, url, json))
+        return {
+            "accepted": True,
+            "terminated": True,
+            "cancelled": True,
+            "namespace_reset": True,
+        }
+
+    client = ExecutorClient("http://executor:8010", transport=transport)
+    assert client.cancel_run("run-1") == {
+        "accepted": True,
+        "terminated": True,
+        "namespace_reset": True,
+    }
+    assert calls == [("POST", "http://executor:8010/runs/run-1/cancel", {})]
+
+
 def test_executor_client_posts_execute_request_and_returns_result():
     calls = []
 

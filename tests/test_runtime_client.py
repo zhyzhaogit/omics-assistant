@@ -87,6 +87,21 @@ def test_runtime_client_includes_history_only_when_provided():
     assert calls == [{"message": "follow-up", "files": [], "history": history}]
 
 
+def test_runtime_client_forwards_task_context_only_for_current_request():
+    calls = []
+
+    def transport(method, url, json=None, stream=False):
+        calls.append(json)
+        return 'event: done\ndata: {"type":"done","metadata":{"ok":true}}\n\n'
+
+    client = BiomniRuntimeClient("http://runtime:8001", transport=transport)
+    context = {"inputs": [{"name": "counts.csv", "sha256": "abc"}], "modality_hint": "bulk_rna_seq"}
+    list(client.stream_message("sess-1", "analyze", task_context=context))
+    list(client.stream_message("sess-1", "follow-up"))
+    assert calls[0]["task_context"] == context
+    assert "task_context" not in calls[1]
+
+
 def test_runtime_client_network_error_maps_to_runtime_unavailable():
     def transport(method, url, json=None, stream=False):
         raise OSError("connection refused OPENAI_API_KEY=secret")
@@ -186,3 +201,23 @@ def test_runtime_client_cancel_stream_closes_active_transport():
     assert not worker.is_alive()
     assert stream.cancelled.is_set()
     assert client.cancel_stream("sess-cancel") is False
+
+
+def test_runtime_client_propagates_structured_cancel_ack_without_closing_accepted_only_stream():
+    calls = []
+
+    def transport(method, url, json=None, stream=False):
+        calls.append((method, url, json, stream))
+        if url.endswith("/cancel"):
+            return {"accepted": True, "terminated": False, "namespace_reset": False}
+        return 'event: done\ndata: {"type":"done","metadata":{"ok":true}}\n\n'
+
+    client = BiomniRuntimeClient("http://runtime:8001", transport=transport)
+    list(client.stream_message("sess-1", "hello", run_id="run-1"))
+    assert client.cancel_run("sess-1", "run-1") == {
+        "accepted": True,
+        "terminated": False,
+        "namespace_reset": False,
+    }
+    assert calls[0][2]["run_id"] == "run-1"
+    assert calls[1][1].endswith("/sessions/sess-1/runs/run-1/cancel")

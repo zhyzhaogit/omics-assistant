@@ -105,7 +105,7 @@ def test_a1_launch_gradio_demo_uses_code_execution_payload_helpers():
     source = Path("biomni/agent/a1.py").read_text(encoding="utf-8")
 
     assert "build_code_execution_message_payload" in source
-    assert "build_code_execution_done_metadata" in source
+    assert "mark_latest_gradio_code_execution_done" in source
     assert "##### Code:" not in source
     assert "🛠️ Executing code..." not in source
     assert "Code execution completed in" not in source
@@ -553,8 +553,8 @@ def test_prepare_gradio_retrieval_context_updates_prompt_only_when_resources_sel
 def test_gradio_retrieval_history_helpers_append_cleanup_and_fail_open():
     from biomni.agent.gradio_rendering import (
         append_gradio_retrieval_pending_message,
-        finish_gradio_retrieval_pending_message,
         fail_open_gradio_retrieval_message,
+        finish_gradio_retrieval_pending_message,
     )
 
     inner_history = [{"role": "assistant", "content": "existing"}]

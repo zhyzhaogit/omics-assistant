@@ -136,11 +136,17 @@ class BiomniRuntimeClient:
         *,
         files: list[str] | None = None,
         history: list[dict[str, str]] | None = None,
+        run_id: str | None = None,
+        task_context: dict[str, Any] | None = None,
     ) -> Iterator[AgentEvent]:
         try:
             payload: dict[str, Any] = {"message": message, "files": files or []}
             if history is not None:
                 payload["history"] = history
+            if run_id is not None:
+                payload["run_id"] = run_id
+            if task_context is not None:
+                payload["task_context"] = task_context
             raw = self._transport(
                 "POST",
                 f"{self.base_url}/sessions/{session_id}/messages/stream",
@@ -151,13 +157,14 @@ class BiomniRuntimeClient:
                 yield from parse_sse_events(raw)
                 return
             with self._active_streams_lock:
-                self._active_streams[session_id] = raw
+                self._active_streams[run_id or session_id] = raw
             try:
                 yield from iter_sse_events(raw)
             finally:
                 with self._active_streams_lock:
-                    if self._active_streams.get(session_id) is raw:
-                        self._active_streams.pop(session_id, None)
+                    stream_key = run_id or session_id
+                    if self._active_streams.get(stream_key) is raw:
+                        self._active_streams.pop(stream_key, None)
                 if hasattr(raw, "close"):
                     try:
                         raw.close()
@@ -196,6 +203,33 @@ class BiomniRuntimeClient:
         except (OSError, RuntimeError, ValueError):
             return False
         return True
+
+    def cancel_run(self, session_id: str, run_id: str) -> dict[str, bool]:
+        data = self._transport(
+            "POST",
+            f"{self.base_url}/sessions/{session_id}/runs/{run_id}/cancel",
+            json={},
+            stream=False,
+        )
+        ack = {
+            "accepted": bool(data.get("accepted")),
+            "terminated": bool(data.get("terminated")),
+            "namespace_reset": bool(data.get("namespace_reset")),
+        }
+        if ack["terminated"]:
+            with self._active_streams_lock:
+                stream = self._active_streams.get(run_id)
+            if stream is not None:
+                cancel = getattr(stream, "cancel", None)
+                close = getattr(stream, "close", None)
+                try:
+                    if callable(cancel):
+                        cancel()
+                    elif callable(close):
+                        close()
+                except (OSError, RuntimeError, ValueError):
+                    pass
+        return ack
 
     def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None, stream: bool = False) -> Any:
         body = None

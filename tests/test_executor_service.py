@@ -1,5 +1,4 @@
 from fastapi.testclient import TestClient
-
 from services.executor.app.main import create_app
 
 
@@ -199,8 +198,8 @@ def test_executor_service_truncates_large_stdout_and_stderr(tmp_path):
     assert body["exit_code"] == 0
     assert body["stdout_truncated"] is True
     assert body["stderr_truncated"] is True
-    assert len(body["stdout"].encode("utf-8")) <= 32 + len("\n[truncated]\n".encode("utf-8"))
-    assert len(body["stderr"].encode("utf-8")) <= 32 + len("\n[truncated]\n".encode("utf-8"))
+    assert len(body["stdout"].encode("utf-8")) <= 32 + len(b"\n[truncated]\n")
+    assert len(body["stderr"].encode("utf-8")) <= 32 + len(b"\n[truncated]\n")
     assert body["stdout"].endswith("\n[truncated]\n")
     assert body["stderr"].endswith("\n[truncated]\n")
 
@@ -386,3 +385,197 @@ def test_session_execution_stream_reports_persisted_output(tmp_path):
     assert stream.status_code == 200
     assert "7" in stream.text
     assert "execution_completed" in stream.text
+
+
+def test_session_timeout_kills_process_tree_and_resets_namespace(tmp_path):
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    workspace = tmp_path / "ws-timeout"
+    workspace.mkdir()
+    payload = {
+        "language": "python", "workspace_path": str(workspace), "timeout_seconds": 1,
+        "session_key": "timeout-session", "run_id": "run-timeout",
+    }
+    response = client.post("/execute", json={**payload, "code": "x = 42\nimport subprocess\nsubprocess.Popen(['bash', '-lc', 'sleep 1.5; touch late-marker'])\nimport time\ntime.sleep(5)"})
+    assert response.status_code == 200
+    assert response.json()["timed_out"] is True
+    assert response.json()["namespace_reset"] is True
+    import time
+    time.sleep(1)
+    assert not (workspace / "late-marker").exists()
+
+    follow_up = client.post("/execute", json={**payload, "run_id": "run-follow-up", "code": "print(x)"})
+    assert follow_up.json()["exit_code"] == 1
+    assert "NameError" in follow_up.json()["stderr"]
+
+
+def test_session_python_runs_outside_executor_api_process(tmp_path):
+    import os
+
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    workspace = tmp_path / "ws-child"
+    workspace.mkdir()
+    response = client.post("/execute", json={
+        "language": "python", "code": "import os; print(os.getpid())",
+        "workspace_path": str(workspace), "timeout_seconds": 5, "session_key": "child-session",
+    })
+    assert int(response.json()["stdout"].strip()) != os.getpid()
+
+
+def test_cancelled_session_run_kills_descendants_and_reports_namespace_reset(tmp_path):
+    import threading
+    import time
+
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    workspace = tmp_path / "ws-cancel"
+    workspace.mkdir()
+    result = {}
+
+    def execute():
+        result["response"] = client.post("/execute", json={
+            "language": "python",
+            "code": "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 1; touch cancelled-marker'])\ntime.sleep(10)",
+            "workspace_path": str(workspace),
+            "timeout_seconds": 20,
+            "session_key": "cancel-session",
+            "run_id": "run-cancel",
+        })
+
+    worker = threading.Thread(target=execute)
+    worker.start()
+    deadline = time.monotonic() + 2
+    cancel = None
+    while time.monotonic() < deadline:
+        cancel = client.post("/runs/run-cancel/cancel")
+        if cancel.json()["cancelled"]:
+            break
+        time.sleep(0.02)
+    assert cancel is not None
+    assert cancel.json() == {
+        "run_id": "run-cancel",
+        "accepted": True,
+        "terminated": True,
+        "cancelled": True,
+        "namespace_reset": True,
+    }
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    body = result["response"].json()
+    assert body["cancelled"] is True
+    assert body["namespace_reset"] is True
+    time.sleep(1.1)
+    assert not (workspace / "cancelled-marker").exists()
+
+
+def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch):
+    import multiprocessing
+    import threading
+    import time
+
+    from services.executor.app import sessions
+
+    entered = multiprocessing.Event()
+    release = multiprocessing.Event()
+    original_worker = sessions._worker
+
+    def delayed_worker(connection):
+        entered.set()
+        release.wait(timeout=2)
+        original_worker(connection)
+
+    monkeypatch.setattr(sessions, "_worker", delayed_worker)
+    workspace = tmp_path / "ready-barrier"
+    workspace.mkdir()
+    result = {}
+
+    def truncate(text, _limit):
+        return text, False
+
+    thread = threading.Thread(target=lambda: result.setdefault(
+        "execution",
+        sessions.execute_in_session(
+            "ready-barrier-session",
+            "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 0.5; touch escaped-marker'])\ntime.sleep(5)",
+            workspace,
+            10,
+            100_000,
+            truncate,
+            run_id="ready-barrier-run",
+        ),
+    ))
+    thread.start()
+    assert entered.wait(timeout=1)
+    assert sessions.cancel_run("ready-barrier-run") == {
+        "accepted": True,
+        "terminated": False,
+        "namespace_reset": False,
+    }
+    release.set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert result["execution"]["cancelled"] is True
+    time.sleep(0.7)
+    assert not (workspace / "escaped-marker").exists()
+
+
+def test_lru_eviction_reports_namespace_reset_on_next_session_use(tmp_path, monkeypatch):
+    from services.executor.app import sessions
+
+    monkeypatch.setattr(sessions, "MAX_SESSIONS", 2)
+    with sessions._registry_lock:
+        stale_sessions = list(sessions._sessions.values())
+        sessions._sessions.clear()
+        sessions._run_sessions.clear()
+        sessions._session_reset_tombstones.clear()
+    for stale_session in stale_sessions:
+        stale_session.terminate("test_cleanup")
+    workspace = tmp_path / "ws-eviction"
+    workspace.mkdir()
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+
+    base = {
+        "language": "python",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 5,
+    }
+    assert client.post("/execute", json={**base, "session_key": "lru-s0", "code": "x = 42"}).json()["exit_code"] == 0
+    assert client.post("/execute", json={**base, "session_key": "lru-s1", "code": "pass"}).json()["exit_code"] == 0
+    assert client.post("/execute", json={**base, "session_key": "lru-s2", "code": "pass"}).json()["exit_code"] == 0
+
+    revisited = client.post(
+        "/execute",
+        json={**base, "session_key": "lru-s0", "code": "print(x)"},
+    ).json()
+    assert revisited["exit_code"] == 1
+    assert "NameError" in revisited["stderr"]
+    assert revisited["namespace_reset"] is True
+    assert revisited["reset_reason"] == "evicted"
+
+
+def test_idle_worker_death_reports_namespace_reset_on_next_use(tmp_path):
+    import os
+    import signal
+
+    from services.executor.app import sessions
+
+    workspace = tmp_path / "ws-worker-death"
+    workspace.mkdir()
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    session_key = "unexpected-worker-death"
+    base = {
+        "language": "python",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 5,
+        "session_key": session_key,
+    }
+    assert client.post("/execute", json={**base, "code": "x = 42"}).json()["exit_code"] == 0
+    session = sessions._sessions[session_key]
+    process = session.process
+    assert process is not None
+    os.kill(process.pid, signal.SIGKILL)
+    process.join(timeout=1)
+
+    revisited = client.post("/execute", json={**base, "code": "print(x)"}).json()
+    assert revisited["exit_code"] == 1
+    assert "NameError" in revisited["stderr"]
+    assert revisited["namespace_reset"] is True
+    assert revisited["reset_reason"] == "worker_terminated"

@@ -4,11 +4,11 @@ import inspect
 import json
 import os
 import threading
-import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib import request as urllib_request
 from uuid import uuid4
 
 from biomni.agent.events import AgentEvent, error_event
@@ -34,6 +34,8 @@ class StreamMessageRequest(BaseModel):
     message: str = Field(min_length=1)
     files: list[str] = Field(default_factory=list)
     history: list[dict[str, str]] = Field(default_factory=list)
+    run_id: str | None = Field(default=None, min_length=1)
+    task_context: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -41,9 +43,40 @@ class RuntimeSession:
     session_id: str
     workspace_path: str | None = None
     adapter: Any | None = None
+    active_run_id: str | None = None
+    bound_run_id: str | None = None
+    cancel_event: threading.Event | None = None
+    cancel_ack: dict[str, bool] = field(default_factory=dict)
+    last_cancelled_run_id: str | None = None
+    last_cancel_ack: dict[str, bool] = field(default_factory=dict)
+    run_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 AdapterFactory = Callable[..., Any]
+
+
+class _RuntimeRunCancelled(Exception):
+    pass
+
+
+def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
+    data = data or {}
+    return {
+        "accepted": bool(data.get("accepted")),
+        "terminated": bool(data.get("terminated")),
+        "namespace_reset": bool(data.get("namespace_reset")),
+    }
+
+
+def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
+    return {
+        field: any(bool(ack.get(field)) for ack in acks)
+        for field in ("accepted", "terminated", "namespace_reset")
+    }
+
+
+def _cancel_response(session_id: str, run_id: str, ack: dict[str, bool]) -> dict[str, object]:
+    return {"session_id": session_id, "run_id": run_id, **_cancel_ack(ack)}
 
 _available_libraries: dict[str, frozenset[str] | None] = {}
 _environment_thread_started = False
@@ -64,7 +97,7 @@ def _fetch_available_libraries() -> frozenset[str] | None:
             report = json.loads(response.read().decode("utf-8"))
         names = {str(name).lower() for group in ("python", "r") for name in (report.get(group) or [])}
         return frozenset(names)
-    except Exception:  # noqa: BLE001 - unknown inventory must not break the runtime
+    except Exception:
         return None
 
 
@@ -136,6 +169,7 @@ def _build_adapter(
 def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
     app = FastAPI(title="Biomni Runtime", version="0.1.0")
     sessions: dict[str, RuntimeSession] = {}
+    sessions_lock = threading.Lock()
     make_adapter = adapter_factory or _default_adapter_factory
 
     @app.get("/health")
@@ -145,11 +179,17 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
     @app.post("/sessions", response_model=CreateSessionResponse)
     def create_session(request: CreateSessionRequest) -> CreateSessionResponse:
         session_id = request.session_id or f"sess-{uuid4().hex}"
-        sessions[session_id] = RuntimeSession(
-            session_id=session_id,
-            workspace_path=request.workspace_path,
-        )
-        return CreateSessionResponse(session_id=session_id, workspace_path=request.workspace_path)
+        with sessions_lock:
+            runtime_session = sessions.get(session_id)
+            if runtime_session is None:
+                runtime_session = RuntimeSession(
+                    session_id=session_id,
+                    workspace_path=request.workspace_path,
+                )
+                sessions[session_id] = runtime_session
+            elif request.workspace_path is not None and request.workspace_path != runtime_session.workspace_path:
+                raise HTTPException(status_code=409, detail="Session workspace does not match")
+        return CreateSessionResponse(session_id=session_id, workspace_path=runtime_session.workspace_path)
 
     @app.post("/sessions/{session_id}/messages/stream")
     def stream_message(session_id: str, request: StreamMessageRequest) -> StreamingResponse:
@@ -157,7 +197,17 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
         if runtime_session is None:
             raise HTTPException(status_code=404, detail="Session not found")
 
-        run_id = f"run-{uuid4().hex}"
+        run_id = request.run_id or f"run-{uuid4().hex}"
+        with runtime_session.run_lock:
+            if runtime_session.active_run_id is not None:
+                raise HTTPException(status_code=409, detail="Session already has an active run")
+            runtime_session.active_run_id = run_id
+            runtime_session.bound_run_id = None
+            runtime_session.cancel_event = threading.Event()
+            runtime_session.cancel_ack = _cancel_ack()
+            runtime_session.last_cancelled_run_id = None
+            runtime_session.last_cancel_ack = _cancel_ack()
+            run_cancel_event = runtime_session.cancel_event
 
         def generate() -> Iterator[str]:
             ok = True
@@ -172,7 +222,44 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         workspace_path=runtime_session.workspace_path,
                     )
                     runtime_session.adapter = adapter
-                for event in _stream_adapter_message(adapter, request.message, files=request.files, history=request.history):
+                bind_run = getattr(adapter, "bind_run", None)
+                if callable(bind_run):
+                    bind_run(run_id)
+                else:
+                    adapter.run_id = run_id
+                with runtime_session.run_lock:
+                    if runtime_session.active_run_id == run_id:
+                        runtime_session.bound_run_id = run_id
+                if run_cancel_event.is_set():
+                    cancel = getattr(adapter, "cancel_run", None)
+                    downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                    with runtime_session.run_lock:
+                        if runtime_session.active_run_id == run_id:
+                            runtime_session.cancel_ack = _merge_cancel_ack(
+                                runtime_session.cancel_ack,
+                                {"accepted": True, "terminated": False, "namespace_reset": False},
+                                downstream,
+                            )
+                    raise _RuntimeRunCancelled()
+                for event in _stream_adapter_message(
+                    adapter,
+                    request.message,
+                    files=request.files,
+                    history=request.history,
+                    task_context=request.task_context,
+                ):
+                    if run_cancel_event.is_set():
+                        cancellation_outcome = getattr(adapter, "cancellation_outcome", None)
+                        if not callable(cancellation_outcome):
+                            raise _RuntimeRunCancelled()
+                        is_cancel_error = event.type == "error" and event.metadata.get("error_code") == "run_cancelled"
+                        if not is_cancel_error and event.type != "done":
+                            # Drain cancellation-aware adapters through their
+                            # executor completion so reset metadata is not lost,
+                            # while suppressing stale normal output.
+                            continue
+                    event.session_id = session_id
+                    event.run_id = run_id
                     yield _format_sse(event)
                     if event.type == "error":
                         ok = False
@@ -180,6 +267,17 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         done_seen = True
                         if event.metadata.get("ok") is False:
                             ok = False
+            except _RuntimeRunCancelled:
+                ok = False
+                yield _format_sse(
+                    error_event(
+                        "run_cancelled",
+                        "Run cancelled.",
+                        session_id=session_id,
+                        run_id=run_id,
+                        details={"retryable": False},
+                    )
+                )
             except Exception as exc:
                 ok = False
                 yield _format_sse(
@@ -192,16 +290,65 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     )
                 )
             finally:
-                if not ok and not done_seen:
-                    yield _format_sse(
-                        AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
-                    )
+                try:
+                    if not ok and not done_seen:
+                        yield _format_sse(
+                            AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
+                        )
+                finally:
+                    with runtime_session.run_lock:
+                        if runtime_session.active_run_id == run_id:
+                            if run_cancel_event.is_set():
+                                outcome = getattr(adapter, "cancellation_outcome", None)
+                                adapter_ack = _cancel_ack(outcome(run_id)) if callable(outcome) else _cancel_ack()
+                                runtime_session.last_cancelled_run_id = run_id
+                                runtime_session.last_cancel_ack = _merge_cancel_ack(
+                                    runtime_session.cancel_ack,
+                                    adapter_ack,
+                                    {"accepted": True, "terminated": True, "namespace_reset": False},
+                                )
+                            runtime_session.active_run_id = None
+                            runtime_session.bound_run_id = None
+                            runtime_session.cancel_event = None
+                            runtime_session.cancel_ack = _cancel_ack()
 
         return StreamingResponse(
             generate(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/sessions/{session_id}/runs/{run_id}/cancel")
+    def cancel_run(session_id: str, run_id: str) -> dict[str, object]:
+        runtime_session = sessions.get(session_id)
+        if runtime_session is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        with runtime_session.run_lock:
+            if runtime_session.last_cancelled_run_id == run_id:
+                return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)
+            if runtime_session.active_run_id != run_id:
+                return _cancel_response(session_id, run_id, _cancel_ack())
+            if runtime_session.cancel_event is not None:
+                runtime_session.cancel_event.set()
+            runtime_session.cancel_ack = _merge_cancel_ack(
+                runtime_session.cancel_ack,
+                {"accepted": True, "terminated": False, "namespace_reset": False},
+            )
+            adapter = runtime_session.adapter if runtime_session.bound_run_id == run_id else None
+        cancel = getattr(adapter, "cancel_run", None) if adapter is not None else None
+        downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+        with runtime_session.run_lock:
+            if runtime_session.active_run_id == run_id:
+                runtime_session.cancel_ack = _merge_cancel_ack(runtime_session.cancel_ack, downstream)
+                # The reservation stays active until the stream generator's
+                # finally block proves no further model or code can execute.
+                visible_ack = dict(runtime_session.cancel_ack)
+                visible_ack["terminated"] = False
+                return _cancel_response(session_id, run_id, visible_ack)
+            if runtime_session.last_cancelled_run_id == run_id:
+                runtime_session.last_cancel_ack = _merge_cancel_ack(runtime_session.last_cancel_ack, downstream)
+                return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)
+        return _cancel_response(session_id, run_id, _cancel_ack())
 
     return app
 
@@ -221,17 +368,23 @@ def _stream_adapter_message(
     *,
     files: list[str],
     history: list[dict[str, str]],
+    task_context: dict[str, Any] | None = None,
 ) -> Iterator[AgentEvent]:
     """Pass history to current adapters without breaking legacy adapter implementations."""
 
     stream_message = adapter.stream_message
     try:
         parameters = inspect.signature(stream_message).parameters.values()
-        accepts_history = any(
-            parameter.name == "history" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters
-        )
+        parameters = list(parameters)
+        accepts_kwargs = any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
+        accepts_history = accepts_kwargs or any(parameter.name == "history" for parameter in parameters)
+        accepts_task_context = accepts_kwargs or any(parameter.name == "task_context" for parameter in parameters)
     except (TypeError, ValueError):
         accepts_history = True
+        accepts_task_context = True
+    kwargs: dict[str, Any] = {"files": files}
     if accepts_history:
-        return stream_message(message, files=files, history=history)
-    return stream_message(message, files=files)
+        kwargs["history"] = history
+    if accepts_task_context:
+        kwargs["task_context"] = task_context
+    return stream_message(message, **kwargs)

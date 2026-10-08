@@ -1,7 +1,6 @@
 import glob
 import inspect
 import os
-import re
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, TypedDict
@@ -13,44 +12,42 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from biomni.agent.conversation_report import (
+    add_execution_plots_to_markdown,
+    append_ai_message_to_report,
+    append_message_to_report,
+    format_ai_content_for_report,
+    format_human_message_for_report,
+    format_other_message_for_report,
+    generate_conversation_markdown,
+    normalize_conversation_state_messages,
+    normalize_log_messages,
+    save_conversation_report_pdf,
+)
 from biomni.agent.execution_blocks import extract_a1_execution_block
-from biomni.agent.execution_runner import run_a1_execution_block
 from biomni.agent.execution_observation import append_a1_execution_observation
+from biomni.agent.execution_runner import run_a1_execution_block
 from biomni.agent.gradio_rendering import (
-    build_code_execution_done_metadata,
+    append_gradio_retrieval_pending_message,
+    append_uploaded_file_prompts,
     build_code_execution_message_payload,
     build_completion_message_payload,
-    append_uploaded_file_prompts,
     build_gradio_agent_messages,
     build_gradio_agent_run_request,
     build_gradio_final_response_payload,
+    build_gradio_turn_start_payloads,
     build_observation_file_preview_payloads,
     build_observation_message_payload,
     build_reasoning_message_payload,
     build_solution_message_payload,
-    build_gradio_turn_start_payloads,
     extract_first_gradio_xml_tag,
     extract_gradio_reasoning_before_action_tag,
-    append_gradio_retrieval_pending_message,
     fail_open_gradio_retrieval_message,
     finish_gradio_retrieval_pending_message,
     mark_latest_gradio_code_execution_done,
     normalize_gradio_execution_code,
     prepare_gradio_retrieval_context,
     should_skip_gradio_stream_message,
-)
-from biomni.agent.conversation_report import (
-    add_execution_plots_to_markdown,
-    append_ai_message_to_report,
-    append_message_to_report,
-    generate_conversation_markdown,
-    format_ai_content_for_report,
-    format_human_message_for_report,
-    format_observation_for_report,
-    format_other_message_for_report,
-    normalize_conversation_state_messages,
-    normalize_log_messages,
-    save_conversation_report_pdf,
 )
 from biomni.agent.plan_tools import format_plan_tool_contract
 from biomni.agent.prompt_resources import (
@@ -74,16 +71,16 @@ from biomni.agent.response_parser import (
     choose_a1_missing_action_tag_recovery,
     consume_a1_solution_stream_delta,
     determine_a1_next_step,
-    extract_last_a1_xml_tag,
     extract_a1_stream_chunk_text,
+    extract_last_a1_xml_tag,
     flush_a1_solution_stream_delta,
     normalize_a1_model_response_content,
     route_a1_next_step,
     route_a1_self_critic_next_step,
 )
 from biomni.agent.retrieval_resources import (
-    build_retrieval_tool_descriptions,
     build_retrieval_resource_inventory,
+    build_retrieval_tool_descriptions,
     selected_resource_names_from_retrieval,
 )
 from biomni.config import default_config
@@ -94,15 +91,9 @@ from biomni.tool.support_tools import run_python_repl
 from biomni.tool.tool_registry import ToolRegistry
 from biomni.utils import (
     check_and_download_s3_files,
-    clean_message_content,
     convert_markdown_to_pdf,
-    create_parsing_error_html,
     find_matching_execution,
-    format_execute_tags_in_content,
-    format_lists_in_text,
-    format_observation_as_terminal,
     function_to_api_schema,
-    has_execution_results,
     inject_custom_functions_to_repl,
     parse_tool_calls_from_code,
     parse_tool_calls_with_modules,
@@ -111,7 +102,6 @@ from biomni.utils import (
     run_bash_script,
     run_r_code,
     run_with_timeout,
-    should_skip_message,
     textify_api_dict,
 )
 
@@ -1263,6 +1253,7 @@ Each library is listed with its description to help you understand its functiona
                 workspace_path=getattr(self, "session_workspace_path", "") or "",
                 timeout_seconds=self.timeout_seconds,
                 session_key=getattr(self, "session_key", None),
+                run_id=getattr(self, "run_id", None),
             ):
                 payload = raw if isinstance(raw, dict) else {"type": raw.type, "content": raw.content, "metadata": raw.metadata}
                 events.append(payload)
@@ -1464,15 +1455,13 @@ Each library is listed with its description to help you understand its functiona
         )
 
         # Define the nodes
-        generate_call_count = 0
         MAX_GENERATE_CALLS = 10  # Force solution after this many generate calls
 
         def generate(state: AgentState) -> AgentState:
-            nonlocal generate_call_count
-            generate_call_count += 1
+            self._generate_call_count = getattr(self, "_generate_call_count", 0) + 1
 
             # Force solution if agent has been looping too long
-            if generate_call_count > MAX_GENERATE_CALLS:
+            if self._generate_call_count > MAX_GENERATE_CALLS:
                 # A run that never executed code on attached files must not end
                 # with a fabricated "results" answer; surface an explicit error.
                 if (
@@ -1491,7 +1480,7 @@ Each library is listed with its description to help you understand its functiona
                     elif isinstance(msg, AIMessage):
                         last_ai_content = msg.content or ""
                         break
-                
+
                 # If we have useful content, wrap it in solution tags
                 if last_ai_content and len(last_ai_content) > 50 and "<solution>" not in last_ai_content:
                     forced_msg = last_ai_content + "\n\n<solution>" + last_ai_content[:2000] + "</solution>"
@@ -1674,6 +1663,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._generate_call_count = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1716,6 +1706,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._generate_call_count = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1759,6 +1750,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._generate_call_count = 0
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)

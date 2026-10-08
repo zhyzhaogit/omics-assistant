@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
 import mimetypes
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
 from biomni.agent.events import (
     AgentEvent,
     artifact_created,
@@ -20,7 +23,6 @@ from biomni.agent.events import (
 )
 from biomni.agent.failure_tracker import FailureTracker, sanitize_failure_message
 from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
-from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
 from biomni.agent.response_parser import A1_REPEATED_PARSING_ERROR_MESSAGE
 
 if TYPE_CHECKING:
@@ -60,6 +62,10 @@ _DEFAULT_EXECUTOR_PROFILES = {
     "bash": "bash-general",
     "r": "r-base",
 }
+
+
+class _RunCancelled(Exception):
+    pass
 
 
 def is_internal_retry_text(text: str | None) -> bool:
@@ -133,6 +139,7 @@ def reinforce_explicit_execution_request(message: str) -> str:
         "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器，预装 PyDESeq2、Scanpy、SciPy、Pandas、Matplotlib 等依赖。\n"
         "- 【PyDESeq2 维度规范】：DeseqDataSet(counts=..., metadata=...) 严格要求 counts 矩阵必须是 样本(行) × 基因(列)，其行索引必须与 metadata 的样本索引一致。若构建的表达矩阵为 基因(行) × 样本(列)（如 50 genes × 6 samples），必须在传入前进行转置（如 counts=count_df.T）。\n"
         "- 【执行与自愈】：请直接输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
+        "- 【可复现交付】：计算任务完成后保存最终成功版本的可重运行脚本，并简要说明必要参数与环境；不要把失败尝试拼成所谓复现脚本。\n\n"
         f"{message}"
     )
 
@@ -172,6 +179,64 @@ class BiomniRuntimeAdapter:
         self.executor_language = executor_language
         self.executor_profile_id = executor_profile_id or _DEFAULT_EXECUTOR_PROFILES.get(executor_language, executor_language)
         self.executor_timeout_seconds = executor_timeout_seconds
+        self._cancel_event = threading.Event()
+        self._cancel_lock = threading.Lock()
+        self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
+
+    def bind_run(self, run_id: str) -> None:
+        self.run_id = run_id
+        self._cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
+        if self._a1 is not None:
+            self._a1.run_id = run_id
+
+    def cancel_run(self, run_id: str) -> dict[str, bool]:
+        if run_id != self.run_id:
+            return {"accepted": False, "terminated": False, "namespace_reset": False}
+        self._cancel_event.set()
+        cancel = getattr(self.executor_client, "cancel_run", None)
+        if not callable(cancel):
+            return {"accepted": True, "terminated": False, "namespace_reset": False}
+        try:
+            downstream = cancel(run_id)
+        except (OSError, RuntimeError, ValueError):
+            downstream = {}
+        outcome = {
+            "accepted": True,
+            "terminated": bool(downstream.get("terminated")),
+            "namespace_reset": bool(downstream.get("namespace_reset")),
+        }
+        self._merge_cancel_outcome(outcome)
+        return outcome
+
+    def cancellation_outcome(self, run_id: str) -> dict[str, bool]:
+        if run_id != self.run_id:
+            return {"accepted": False, "terminated": False, "namespace_reset": False}
+        with self._cancel_lock:
+            return dict(self._cancel_outcome)
+
+    def _merge_cancel_outcome(self, outcome: dict[str, Any]) -> None:
+        with self._cancel_lock:
+            self._cancel_outcome = {
+                field: bool(self._cancel_outcome.get(field)) or bool(outcome.get(field))
+                for field in ("accepted", "terminated", "namespace_reset")
+            }
+
+    def _record_execution_cancellation(self, metadata: dict[str, Any]) -> None:
+        if not (metadata.get("cancelled") or metadata.get("namespace_reset")):
+            return
+        self._merge_cancel_outcome(
+            {
+                "accepted": bool(metadata.get("cancelled")) or self._cancel_event.is_set(),
+                "terminated": bool(metadata.get("cancelled")),
+                "namespace_reset": bool(metadata.get("namespace_reset")),
+            }
+        )
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel_event.is_set():
+            raise _RunCancelled()
 
     @property
     def a1(self) -> Any:
@@ -185,6 +250,7 @@ class BiomniRuntimeAdapter:
         *,
         files: Sequence[str] | None = None,
         history: list[dict[str, str]] | None = None,
+        task_context: dict[str, Any] | None = None,
     ) -> Iterator[AgentEvent]:
         if not message or not message.strip():
             raise ValueError("message is required")
@@ -216,6 +282,7 @@ class BiomniRuntimeAdapter:
         failure_converged_seen = False
         last_execution_ok: bool | None = None
         try:
+            self._raise_if_cancelled()
             yield AgentEvent(
                 type="trace",
                 session_id=self.session_id,
@@ -230,7 +297,10 @@ class BiomniRuntimeAdapter:
             naming_note = (
                 "When you save an output file, refer to it in your reply by its "
                 "bare file name only (e.g. de_results.csv) — never print absolute "
-                "server paths."
+                "server paths. For a computational task, save the final successful "
+                "analysis code as a directly rerunnable script and briefly state its "
+                "required parameters and environment; do not present failed attempts "
+                "as the reproducible script."
             )
             if files:
                 attached = "\n".join(f"- {name}" for name in files)
@@ -256,6 +326,16 @@ class BiomniRuntimeAdapter:
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
+            if task_context:
+                context_json = json.dumps(task_context, ensure_ascii=False, sort_keys=True)
+                a1_message = (
+                    "[已记录任务上下文]\n"
+                    f"{context_json}\n"
+                    "其中 modality_hint/comparison_hint 只是待核对提示，不是已确认的实验设计。"
+                    "只补问会影响分析正确性的关键缺失项，不要猜测分组、配对或批次，"
+                    "不要套用 RNA 分析流程。\n\n"
+                    f"{a1_message}"
+                )
             requires_exec = (
                 bool(files)
                 or bool(workspace_inventory)
@@ -269,8 +349,15 @@ class BiomniRuntimeAdapter:
                 # the adapter-side execution path.
                 self.a1.executor_client = self.executor_client
                 self.a1.session_key = self.session_id
+                self.a1.run_id = self.run_id
                 self.a1.delegate_execution = True
-            for step in self._stream_a1_steps(a1_message, history=history):
+            a1_steps = iter(self._stream_a1_steps(a1_message, history=history))
+            while True:
+                self._raise_if_cancelled()
+                try:
+                    step = next(a1_steps)
+                except StopIteration:
+                    break
                 pending = getattr(self.a1, "_pending_executor_events", None)
                 if pending:
                     # The execute node delegated this round to the executor
@@ -295,6 +382,7 @@ class BiomniRuntimeAdapter:
                         elif mapped.type == "error":
                             ok = False
                         if mapped.type == "execution_completed":
+                            self._record_execution_cancellation(mapped.metadata)
                             if mapped.metadata.get("ok") is False:
                                 last_execution_ok = False
                                 ok = False
@@ -302,6 +390,7 @@ class BiomniRuntimeAdapter:
                                 last_execution_ok = True
                                 ok = True
                         yield mapped
+                        self._raise_if_cancelled()
                 structured_event = self._map_structured_step(step)
                 if structured_event is not None:
                     if structured_event.type in {
@@ -333,6 +422,8 @@ class BiomniRuntimeAdapter:
                             ok = False
                         elif last_execution_ok is True:
                             ok = True
+                    if structured_event.type == "execution_completed":
+                        self._record_execution_cancellation(structured_event.metadata)
                     if structured_event.type == "final_answer" and not tool_event_seen:
                         yield AgentEvent(
                             type="trace",
@@ -342,6 +433,7 @@ class BiomniRuntimeAdapter:
                             metadata={"phase": "no_tool_needed"},
                         )
                     yield structured_event
+                    self._raise_if_cancelled()
                     if (
                         structured_event.type == "tool_call_started"
                         and self.executor_client is not None
@@ -352,6 +444,7 @@ class BiomniRuntimeAdapter:
                             tool_metadata=structured_event.metadata,
                         ):
                             if executor_event.type == "execution_completed":
+                                self._record_execution_cancellation(executor_event.metadata)
                                 if executor_event.metadata.get("ok") is False:
                                     last_execution_ok = False
                                     ok = False
@@ -386,6 +479,8 @@ class BiomniRuntimeAdapter:
                             ok = False
                         elif last_execution_ok is True:
                             ok = True
+                    if event.type == "execution_completed":
+                        self._record_execution_cancellation(event.metadata)
                     if event.type == "final_answer" and not tool_event_seen:
                         yield AgentEvent(
                             type="trace",
@@ -395,6 +490,7 @@ class BiomniRuntimeAdapter:
                             metadata={"phase": "no_tool_needed"},
                         )
                     yield event
+                    self._raise_if_cancelled()
                     if (
                         event.type == "tool_call_started"
                         and self.executor_client is not None
@@ -402,6 +498,7 @@ class BiomniRuntimeAdapter:
                     ):
                         for executor_event in self._emit_executor_events(event.content or ""):
                             if executor_event.type == "execution_completed":
+                                self._record_execution_cancellation(executor_event.metadata)
                                 if executor_event.metadata.get("ok") is False:
                                     last_execution_ok = False
                                     ok = False
@@ -415,6 +512,15 @@ class BiomniRuntimeAdapter:
                 if artifact_event is not None:
                     emitted_artifact_paths.add(str(artifact_event.metadata.get("path") or ""))
                     yield artifact_event
+        except _RunCancelled:
+            ok = False
+            yield error_event(
+                "run_cancelled",
+                "Run cancelled.",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details={"retryable": False},
+            )
         except Exception as exc:  # pragma: no cover - covered by behavior tests
             ok = False
             safe_message = sanitize_error_message(str(exc)) or "Biomni runtime failed."
@@ -582,7 +688,10 @@ class BiomniRuntimeAdapter:
             "ok": ok,
             "stdout_truncated": getattr(result, "stdout_truncated", False),
             "stderr_truncated": getattr(result, "stderr_truncated", False),
+            "cancelled": getattr(result, "cancelled", False),
+            "namespace_reset": getattr(result, "namespace_reset", False),
         }
+        self._record_execution_cancellation(completed_metadata)
         yield AgentEvent(
             type="execution_completed",
             session_id=self.session_id,
@@ -613,12 +722,25 @@ class BiomniRuntimeAdapter:
         stderr_parts: list[str] = []
         completed_metadata: dict[str, Any] | None = None
         saw_started = False
-        for raw_event in self.executor_client.stream_execute(
-            language=language,
-            profile_id=profile_id,
-            code=code,
-            workspace_path=self.workspace_path,
-            timeout_seconds=self.executor_timeout_seconds,
+        stream_kwargs = {
+            "language": language,
+            "profile_id": profile_id,
+            "code": code,
+            "workspace_path": self.workspace_path,
+            "timeout_seconds": self.executor_timeout_seconds,
+            "session_key": self.session_id,
+            "run_id": self.run_id,
+        }
+        stream_execute = self.executor_client.stream_execute
+        try:
+            parameters = inspect.signature(stream_execute).parameters
+            accepts_kwargs = any(item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+            if not accepts_kwargs:
+                stream_kwargs = {key: value for key, value in stream_kwargs.items() if key in parameters}
+        except (TypeError, ValueError):
+            pass
+        for raw_event in stream_execute(
+            **stream_kwargs,
         ):
             event_type = str(getattr(raw_event, "type", "") if not isinstance(raw_event, dict) else raw_event.get("type", ""))
             if event_type not in {"execution_started", "execution_stdout", "execution_stderr", "execution_completed", "error"}:
@@ -672,6 +794,7 @@ class BiomniRuntimeAdapter:
                 metadata["stream"] = "stderr"
             if event_type == "execution_completed":
                 completed_metadata = metadata
+                self._record_execution_cancellation(metadata)
             yield AgentEvent(
                 type=event_type,
                 session_id=self.session_id,
@@ -779,23 +902,23 @@ class BiomniRuntimeAdapter:
         return events, remove_plan_tool_calls(text)
 
     def _execute_code(self, code: str, *, language: str, profile_id: str) -> Any:
+        kwargs = {
+            "language": language,
+            "profile_id": profile_id,
+            "code": code,
+            "workspace_path": self.workspace_path,
+            "timeout_seconds": self.executor_timeout_seconds,
+            "session_key": self.session_id,
+            "run_id": self.run_id,
+        }
         try:
-            return self.executor_client.execute(
-                language=language,
-                profile_id=profile_id,
-                code=code,
-                workspace_path=self.workspace_path,
-                timeout_seconds=self.executor_timeout_seconds,
-            )
-        except TypeError as exc:
-            if "profile_id" not in str(exc):
-                raise
-            return self.executor_client.execute(
-                language=language,
-                code=code,
-                workspace_path=self.workspace_path,
-                timeout_seconds=self.executor_timeout_seconds,
-            )
+            parameters = inspect.signature(self.executor_client.execute).parameters
+            accepts_kwargs = any(item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+            if not accepts_kwargs:
+                kwargs = {key: value for key, value in kwargs.items() if key in parameters}
+        except (TypeError, ValueError):
+            pass
+        return self.executor_client.execute(**kwargs)
 
     def _extract_output_text(self, step: Any) -> str:
         if isinstance(step, dict):

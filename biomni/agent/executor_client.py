@@ -20,6 +20,9 @@ class ExecutionResult:
     stdout_truncated: bool = False
     stderr_truncated: bool = False
     profile_id: str | None = None
+    cancelled: bool = False
+    namespace_reset: bool = False
+    reset_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +52,8 @@ class ExecutorClient:
         code: str,
         workspace_path: str,
         timeout_seconds: int,
+        session_key: str | None = None,
+        run_id: str | None = None,
     ) -> ExecutionResult:
         payload = {
             "language": language,
@@ -58,6 +63,10 @@ class ExecutorClient:
         }
         if profile_id:
             payload["profile_id"] = profile_id
+        if session_key:
+            payload["session_key"] = session_key
+        if run_id:
+            payload["run_id"] = run_id
         data = self._transport("POST", f"{self.base_url}/execute", json=payload)
         response_profile_id = data.get("profile_id") or profile_id
         return ExecutionResult(
@@ -69,6 +78,9 @@ class ExecutorClient:
             timed_out=bool(data.get("timed_out")),
             stdout_truncated=bool(data.get("stdout_truncated")),
             stderr_truncated=bool(data.get("stderr_truncated")),
+            cancelled=bool(data.get("cancelled")),
+            namespace_reset=bool(data.get("namespace_reset")),
+            reset_reason=str(data["reset_reason"]) if data.get("reset_reason") else None,
         )
 
     def stream_execute(
@@ -80,6 +92,7 @@ class ExecutorClient:
         workspace_path: str,
         timeout_seconds: int,
         session_key: str | None = None,
+        run_id: str | None = None,
     ):
         payload = {
             "language": language,
@@ -91,6 +104,8 @@ class ExecutorClient:
             payload["profile_id"] = profile_id
         if session_key:
             payload["session_key"] = session_key
+        if run_id:
+            payload["run_id"] = run_id
         for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
             if isinstance(event, ExecutionStreamEvent):
                 yield event
@@ -103,6 +118,14 @@ class ExecutorClient:
                 content=str(event["content"]) if event.get("content") is not None else None,
                 metadata=dict(metadata) if isinstance(metadata, dict) else {},
             )
+
+    def cancel_run(self, run_id: str) -> dict[str, bool]:
+        data = self._transport("POST", f"{self.base_url}/runs/{run_id}/cancel", json={})
+        return {
+            "accepted": bool(data.get("accepted")),
+            "terminated": bool(data.get("terminated")),
+            "namespace_reset": bool(data.get("namespace_reset")),
+        }
 
     def list_environments(self) -> dict[str, Any]:
         return self._transport("GET", f"{self.base_url}/environments")

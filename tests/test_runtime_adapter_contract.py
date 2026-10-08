@@ -28,6 +28,41 @@ def test_adapter_reuses_same_a1_instance_for_session():
     assert fake.prompts == ["first", "second"]
 
 
+def test_cancelled_run_does_not_request_another_agent_step():
+    class TwoStepA1:
+        def __init__(self):
+            self.second_step_requested = False
+
+        def go_stream(self, prompt):
+            yield {"output": "<execute>print(1)</execute>"}
+            self.second_step_requested = True
+            yield {"output": "<solution>must not run</solution>"}
+
+    class ConfirmingExecutor:
+        def cancel_run(self, run_id):
+            return {"accepted": True, "terminated": True, "namespace_reset": True}
+
+    a1 = TwoStepA1()
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=lambda: a1,
+        session_id="sess-1",
+        executor_client=ConfirmingExecutor(),
+    )
+    adapter.bind_run("run-1")
+    events = adapter.stream_message("run")
+    while next(events).type != "tool_call_started":
+        pass
+    assert adapter.cancel_run("run-1") == {
+        "accepted": True,
+        "terminated": True,
+        "namespace_reset": True,
+    }
+    remaining = list(events)
+    assert a1.second_step_requested is False
+    assert [event.type for event in remaining] == ["error", "done"]
+    assert remaining[0].metadata["error_code"] == "run_cancelled"
+
+
 def test_adapter_accepts_file_metadata_in_stream_message_trace():
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1RecordsPrompt, session_id="sess-1")
 
@@ -58,6 +93,22 @@ def test_prompt_without_files_is_forwarded_unchanged():
     list(adapter.stream_message("analyze"))
 
     assert fake.prompts == ["analyze"]
+
+
+def test_task_context_is_labeled_as_unconfirmed_hint_in_current_prompt_only():
+    fake = FakeA1RecordsPrompt()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-1")
+    context = {
+        "inputs": [{"name": "matrix.csv", "sha256": "abc"}],
+        "modality_hint": "bulk_rna_seq",
+        "comparison_hint": "treated_vs_control",
+    }
+    list(adapter.stream_message("analyze", task_context=context))
+    list(adapter.stream_message("follow-up"))
+    assert '"sha256": "abc"' in fake.prompts[0]
+    assert "不是已确认的实验设计" in fake.prompts[0]
+    assert "不要套用 RNA" in fake.prompts[0]
+    assert "已记录任务上下文" not in fake.prompts[1]
 
 
 def test_adapter_rejects_empty_prompt():

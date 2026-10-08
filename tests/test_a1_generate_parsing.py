@@ -1,9 +1,9 @@
 import re
 from unittest.mock import MagicMock, patch
 
-from langchain_core.messages import AIMessage, HumanMessage
-
+import pytest
 from biomni.agent.a1 import A1
+from langchain_core.messages import AIMessage, HumanMessage
 
 
 def _make_minimal_agent() -> A1:
@@ -47,7 +47,6 @@ def _extract_generate_function(agent: A1):
 
 
 def _extract_execute_function(agent: A1):
-    import inspect as _inspect
     from unittest.mock import patch as _patch
 
     captured = {}
@@ -262,6 +261,7 @@ def test_execute_accepts_uppercase_execute_tags_and_uses_bash_runner():
 
 
 def test_format_retry_message_does_not_render_as_reasoning_in_gradio():
+    pytest.importorskip("gradio", reason="Optional Gradio UI dependency is not installed")
     agent = _make_minimal_agent()
     agent.use_tool_retriever = False
     agent.main_history_copy = []
@@ -299,6 +299,7 @@ def test_format_retry_message_does_not_render_as_reasoning_in_gradio():
 
 
 def test_gradio_hides_transient_tool_retrieval_placeholder_after_completion():
+    pytest.importorskip("gradio", reason="Optional Gradio UI dependency is not installed")
     agent = _make_minimal_agent()
     agent.use_tool_retriever = True
     agent.main_history_copy = []
