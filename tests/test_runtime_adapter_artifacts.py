@@ -237,3 +237,77 @@ def test_adapter_does_not_discover_symlink_artifact_outside_workspace(tmp_path):
     artifact_events = [event for event in events if event.type == "artifact_created"]
 
     assert artifact_events == []
+
+
+def test_adapter_does_not_emit_explicit_internal_artifact_snapshot(tmp_path):
+    snapshot = tmp_path / ".artifacts" / "run-1" / "digest" / "results" / "result.txt"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text("ok")
+
+    class FakeA1MentionsInternalSnapshot:
+        def go_stream(self, prompt):
+            yield {"output": "Saved an internal snapshot."}
+            yield {"output": "<solution>Done.</solution>"}
+
+    class AdapterExtractsInternalSnapshot(BiomniRuntimeAdapter):
+        def _extract_artifact_candidate(self, text):
+            if text == "Saved an internal snapshot.":
+                return str(snapshot)
+            return super()._extract_artifact_candidate(text)
+
+    adapter = AdapterExtractsInternalSnapshot(
+        a1_factory=FakeA1MentionsInternalSnapshot,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("report result"))
+
+    assert [event for event in events if event.type == "artifact_created"] == []
+
+
+def test_adapter_does_not_rediscover_internal_snapshot_created_while_streaming(tmp_path):
+    class FakeA1WritesResultThenSnapshotAppears:
+        def go_stream(self, prompt):
+            result = tmp_path / "results" / "result.txt"
+            result.parent.mkdir()
+            result.write_text("ok")
+            yield {"output": "Saved result to results/result.txt"}
+            snapshot = tmp_path / ".artifacts" / "run-1" / "digest" / "results" / "result.txt"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text("ok")
+            yield {"output": "<solution>Done.</solution>"}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1WritesResultThenSnapshotAppears,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    events = list(adapter.stream_message("make result"))
+    artifact_paths = [event.metadata["path"] for event in events if event.type == "artifact_created"]
+
+    assert artifact_paths == ["results/result.txt"]
+
+
+def test_adapter_workspace_inventory_hides_internal_artifact_snapshots(tmp_path):
+    upload = tmp_path / "uploads" / "matrix.csv"
+    upload.parent.mkdir()
+    upload.write_text("gene,s1\nA,1\n")
+    result = tmp_path / "results" / "summary.csv"
+    result.parent.mkdir()
+    result.write_text("gene,value\nA,1\n")
+    snapshot = tmp_path / ".artifacts" / "digest.csv"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text("gene,value\nA,1\n")
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1Artifact,
+        session_id="sess-1",
+        run_id="run-1",
+        workspace_path=str(tmp_path),
+    )
+
+    assert adapter._session_workspace_inventory() == ["results/summary.csv", "uploads/matrix.csv"]

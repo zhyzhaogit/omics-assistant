@@ -187,3 +187,18 @@ def test_fusion_api_artifact_sse_includes_persisted_artifact_id_for_ui_preview(t
     assert len(artifact_events) == 1
     assert artifact_events[0]["metadata"]["id"].startswith("artifact-")
     assert artifact_events[0]["metadata"]["source_path"] == "artifacts/plot.png"
+
+
+def test_run_artifact_snapshot_rejects_internal_snapshot_sources(tmp_path):
+    from services.fusion_api.app.main import _snapshot_run_artifact
+
+    relative = ".artifacts/run-old/hash/results/result.txt"
+    _write_output(tmp_path, relative, b"42")
+    session = ChatSession(id="sess-1", workspace_path="workspace/sess-1")
+    artifact = StoredFile(
+        id="artifact-1", name="result.txt", path=relative,
+        mime_type="text/plain", size_bytes=2,
+    )
+
+    assert _snapshot_run_artifact(tmp_path, session, artifact, "run-new") is None
+    assert not (tmp_path / "workspace/sess-1/.artifacts/run-new").exists()

@@ -1966,6 +1966,9 @@ def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFil
     source = _safe_artifact_file(root, session.workspace_path or session.id, artifact.path)
     if not source.is_file():
         return None
+    workspace = _safe_artifact_file(root, session.workspace_path or session.id, ".")
+    if source.relative_to(workspace).parts[0] == ".artifacts":
+        return None
     snapshot_root = _safe_artifact_file(root, session.workspace_path or session.id, f".artifacts/{run_id}")
     snapshot_root.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=snapshot_root) as staged:

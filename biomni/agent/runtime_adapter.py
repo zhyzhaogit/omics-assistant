@@ -969,9 +969,10 @@ class BiomniRuntimeAdapter:
             return None
         if not resolved.is_file():
             return None
-        relative = resolved.relative_to(workspace).as_posix()
-        if relative == "uploads" or relative.startswith("uploads/"):
+        relative_path = resolved.relative_to(workspace)
+        if relative_path.parts and relative_path.parts[0] in {"uploads", ".artifacts"}:
             return None
+        relative = relative_path.as_posix()
         mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
         return artifact_created(
             name=resolved.name,
@@ -1039,7 +1040,7 @@ class BiomniRuntimeAdapter:
                 if not path.is_file():
                     continue
                 relative = path.resolve().relative_to(workspace)
-                if relative.parts and relative.parts[0] == "uploads":
+                if relative.parts and relative.parts[0] in {"uploads", ".artifacts"}:
                     continue
             except (OSError, ValueError):
                 continue
@@ -1070,7 +1071,11 @@ class BiomniRuntimeAdapter:
         try:
             for path in sorted(workspace.rglob("*")):
                 relative = path.relative_to(workspace)
-                if len(relative.parts) > max_depth or not path.is_file():
+                if (
+                    len(relative.parts) > max_depth
+                    or (relative.parts and relative.parts[0] == ".artifacts")
+                    or not path.is_file()
+                ):
                     continue
                 names.append(relative.as_posix())
                 if len(names) >= max_entries:
