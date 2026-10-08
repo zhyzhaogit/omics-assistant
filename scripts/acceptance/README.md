@@ -67,3 +67,45 @@ then writes exact raw/input hashes to private `reference/fixture_integrity.json`
 Hash and independently inspect model outputs; reproduce delivered scripts in a
 fresh directory, leaving the original results frozen. Successful execution is
 not independent proof of scientific correctness.
+
+## Independently check delivered results
+
+The result checkers are argument-driven and contain no account, project,
+session or workspace paths. Run them in the existing executor image; do not
+install host packages. Inputs and delivered results are mounted read-only.
+
+```bash
+RNA_RESULTS=/absolute/path/to/downloaded/rna-results
+docker run --rm --pull never --network none \
+  -v "$BASE/inputs/rna:/inputs:ro" \
+  -v "$RNA_RESULTS:/results:ro" \
+  -v "$PWD/scripts/acceptance/check_rna_results.py:/check.py:ro" \
+  --entrypoint python3 local/biomni-executor:latest \
+  /check.py --inputs /inputs --results /results
+
+METABOLOMICS_RESULTS=/absolute/path/to/downloaded/metabolomics-results
+docker run --rm --pull never --network none \
+  -v "$BASE/inputs/metabolomics:/inputs:ro" \
+  -v "$METABOLOMICS_RESULTS:/results:ro" \
+  -v "$PWD/scripts/acceptance/check_metabolomics_results.py:/check.py:ro" \
+  --entrypoint python3 local/biomni-executor:latest \
+  /check.py --inputs /inputs --results /results
+```
+
+`check_rna_results.py` verifies paired-design rank and direction, Wald
+identities, normal-tail p-values, BH adjustment over the 2,000-gene universe,
+gene-by-sample orientation, summaries and an independent label-free
+median-ratio/within-donor effect estimate. It does not present another
+PyDESeq2 run as independent evidence.
+
+`check_metabolomics_results.py` independently recomputes all 102 WT-only
+means, fold changes and log2 fold changes, rejects fatb-ko leakage and rejects
+inferential columns. `analysis_manifest.json` is checked when present but is
+optional so that the script can also check a fresh reproduction of the three
+core outputs.
+
+To test rerunnability, copy the frozen input CSVs and the delivered analysis
+script into a new ignored temporary directory, run that script there in the
+same executor image, and point the corresponding checker at the new output
+directory. Compare hashes only after the checker passes. Expected warnings or
+differences in invocation-relative paths must be recorded rather than hidden.
