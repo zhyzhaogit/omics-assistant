@@ -33,7 +33,7 @@ export function handleArtifactCreated(artifacts: ArtifactRecord[], event: AgentE
   const mimeType = typeof metadata.mime_type === 'string' ? metadata.mime_type : 'application/octet-stream';
   const previewKind = typeof metadata.preview_kind === 'string' ? metadata.preview_kind : '';
   const sizeBytes = typeof metadata.size_bytes === 'number' ? metadata.size_bytes : 0;
-  return [
+  return dedupeArtifactsByPath([
     ...artifacts,
     {
       id,
@@ -46,7 +46,7 @@ export function handleArtifactCreated(artifacts: ArtifactRecord[], event: AgentE
       sizeBytes,
       previewKind,
     },
-  ];
+  ]);
 }
 
 export function dedupeArtifactsByPath(artifacts: ArtifactRecord[]): ArtifactRecord[] {
@@ -54,11 +54,9 @@ export function dedupeArtifactsByPath(artifacts: ArtifactRecord[]): ArtifactReco
   for (const artifact of artifacts) {
     const path = artifact.path || artifact.filename || artifact.id;
     if (!path) continue;
-    if (byPath.has(path)) {
-      byPath.set(path, artifact);
-      continue;
-    }
-    byPath.set(path, artifact);
+    const snapshot = path.match(/^\.artifacts\/([^/]+)\/[a-f0-9]{64}\/(.+)$/);
+    const displayPath = snapshot ? `snapshot:${snapshot[1]}:${snapshot[2]}` : `path:${path}`;
+    byPath.set(displayPath, artifact);
   }
   return Array.from(byPath.values());
 }

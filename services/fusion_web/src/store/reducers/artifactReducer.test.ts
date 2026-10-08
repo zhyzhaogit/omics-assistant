@@ -14,6 +14,19 @@ function makeArtifactEvent(path: string, filename?: string): AgentEvent {
 }
 
 describe('handleArtifactCreated', () => {
+  it('replaces the visible same-run source version during streaming', () => {
+    const first: ArtifactRecord = {
+      id: 'first', filename: 'analysis.py', path: `.artifacts/run-1/${'a'.repeat(64)}/analysis.py`,
+      type: 'data', size: '100 B', generatedAt: '',
+    };
+    const updated = handleArtifactCreated([first], {
+      type: 'artifact_created', run_id: 'run-1', metadata: {
+        id: 'latest', name: 'analysis.py', path: `.artifacts/run-1/${'b'.repeat(64)}/analysis.py`,
+      },
+    });
+    expect(updated).toHaveLength(1);
+    expect(updated[0].id).toBe('latest');
+  });
   it('creates an artifact from an event', () => {
     const existing: ArtifactRecord[] = [];
     const result = handleArtifactCreated(existing, makeArtifactEvent('results/markers.csv'));
@@ -38,13 +51,46 @@ describe('handleArtifactCreated', () => {
 });
 
 describe('dedupeArtifactsByPath', () => {
-  it('removes duplicates by path', () => {
+  it('shows only the latest snapshot for the same run and source path', () => {
+    const firstDigest = 'a'.repeat(64);
+    const latestDigest = 'b'.repeat(64);
     const artifacts: ArtifactRecord[] = [
-      { id: 'a1', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B', generatedAt: '' },
-      { id: 'a2', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B', generatedAt: '' },
-      { id: 'a3', filename: 'f2.png', path: 'results/f2.png', type: 'image', size: '200 B', generatedAt: '' },
+      { id: 'first', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${firstDigest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'latest', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${latestDigest}/scripts/run_paired_deseq.py`, type: 'data', size: '120 B', generatedAt: '' },
     ];
+
     const result = dedupeArtifactsByPath(artifacts);
-    expect(result).toHaveLength(2);
+
+    expect(result).toEqual([artifacts[1]]);
+  });
+
+  it('preserves snapshots from different runs for the same source path', () => {
+    const digest = 'a'.repeat(64);
+    const artifacts: ArtifactRecord[] = [
+      { id: 'run-1', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'run-2', filename: 'run_paired_deseq.py', path: `.artifacts/run-2/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+    ];
+
+    expect(dedupeArtifactsByPath(artifacts)).toEqual(artifacts);
+  });
+
+  it('preserves the same filename from different source paths', () => {
+    const digest = 'a'.repeat(64);
+    const artifacts: ArtifactRecord[] = [
+      { id: 'scripts', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'archive', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/archive/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+    ];
+
+    expect(dedupeArtifactsByPath(artifacts)).toEqual(artifacts);
+  });
+
+  it('keeps ordinary path deduplication unchanged', () => {
+    const artifacts: ArtifactRecord[] = [
+      { id: 'first', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '100 B', generatedAt: '' },
+      { id: 'latest', filename: 'f1.csv', path: 'results/f1.csv', type: 'data', size: '120 B', generatedAt: '' },
+      { id: 'other', filename: 'f2.png', path: 'results/f2.png', type: 'image', size: '200 B', generatedAt: '' },
+    ];
+
+    expect(dedupeArtifactsByPath(artifacts)).toEqual([artifacts[1], artifacts[2]]);
   });
 });
