@@ -49,7 +49,11 @@ from biomni.agent.gradio_rendering import (
     prepare_gradio_retrieval_context,
     should_skip_gradio_stream_message,
 )
-from biomni.agent.plan_tools import format_plan_tool_contract
+from biomni.agent.plan_tools import (
+    format_plan_tool_contract,
+    format_todo_plan_state_reminder,
+    reduce_todo_plan_state,
+)
 from biomni.agent.prompt_resources import (
     build_configure_custom_data,
     build_configure_custom_software,
@@ -1498,6 +1502,11 @@ Each library is listed with its description to help you understand its functiona
 
             # Add OpenAI-specific formatting reminders if using OpenAI models
             system_prompt = self.system_prompt
+            plan_state_reminder = format_todo_plan_state_reminder(
+                getattr(self, "_todo_plan_state", [])
+            )
+            if plan_state_reminder:
+                system_prompt += f"\n\n{plan_state_reminder}"
             if hasattr(self.llm, "model_name") and (
                 "gpt" in str(self.llm.model_name).lower() or "openai" in str(type(self.llm)).lower()
             ):
@@ -1507,6 +1516,10 @@ Each library is listed with its description to help you understand its functiona
             response = self.llm.invoke(messages)
 
             msg = normalize_a1_model_response_content(response.content)
+            self._todo_plan_state = reduce_todo_plan_state(
+                getattr(self, "_todo_plan_state", []),
+                msg,
+            )
 
             # Add the message to the state before checking for errors
             state["messages"].append(AIMessage(content=msg.strip()))
@@ -1665,6 +1678,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_rounds = 0
         self._execution_mandates = 0
         self._generate_call_count = 0
+        self._todo_plan_state = []
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1708,6 +1722,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_rounds = 0
         self._execution_mandates = 0
         self._generate_call_count = 0
+        self._todo_plan_state = []
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1743,6 +1758,7 @@ Each library is listed with its description to help you understand its functiona
         ``{"output": ...}`` values are preserved so existing adapters can keep their
         stable tool/final-answer mapping.
         """
+        self._todo_plan_state = []
         if os.getenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", "").lower() not in {"1", "true", "yes", "on"}:
             yield from self.go_stream(prompt, history=history)
             return

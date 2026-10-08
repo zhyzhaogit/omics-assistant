@@ -79,6 +79,66 @@ def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     assert extract_plan_tool_call('<tool_call>{"name":"ExecuteCode","arguments":{}}</tool_call>') is None
 
 
+def test_plan_state_reducer_tracks_only_normalized_model_owned_updates():
+    from biomni.agent.plan_tools import format_todo_plan_state_reminder, reduce_todo_plan_state
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+
+    create = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
+        '{"title":"Inspect inputs","status":"in_progress"},'
+        '{"title":"Run analysis","status":"pending"}]}}</tool_call>'
+    )
+    premature = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+    normalized = normalize_a1_model_response_content(
+        f"{create}<execute>print('inspect')</execute>{premature}"
+    )
+
+    state = reduce_todo_plan_state([], normalized)
+
+    assert [(step["title"], step["status"]) for step in state] == [
+        ("Inspect inputs", "in_progress"),
+        ("Run analysis", "pending"),
+    ]
+    assert "step 1: in_progress - Inspect inputs" in format_todo_plan_state_reminder(state)
+    assert "real <observation>" in format_todo_plan_state_reminder(state)
+    assert "round consistently" in format_todo_plan_state_reminder(state)
+    assert "round consistently" in format_todo_plan_state_reminder([])
+    assert "scientific notation" in format_todo_plan_state_reminder([])
+    assert "do not round tiny nonzero values to zero" in format_todo_plan_state_reminder([])
+    assert "unrounded source" in format_todo_plan_state_reminder([])
+    assert "actual zero or numerical underflow" in format_todo_plan_state_reminder([])
+    assert "CURRENT NORMALIZED TODO STATE" not in format_todo_plan_state_reminder([])
+
+    supported = normalize_a1_model_response_content(
+        f"{premature}<execute>print('run')</execute>"
+    )
+    state = reduce_todo_plan_state(state, supported)
+
+    assert [step["status"] for step in state] == ["completed", "pending"]
+
+
+def test_plan_state_reducer_ignores_missing_or_out_of_range_updates():
+    from biomni.agent.plan_tools import reduce_todo_plan_state
+
+    create = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
+        '{"title":"Only step","status":"in_progress"}]}}</tool_call>'
+    )
+    invalid_updates = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":2,"status":"completed"}}</tool_call>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"status":"completed"}}</tool_call>'
+    )
+
+    state = reduce_todo_plan_state([], create + invalid_updates)
+
+    assert state == [{"title": "Only step", "status": "in_progress"}]
+
+
 def test_a1_generate_routes_plan_tool_call_to_end_without_executor_retry():
     from langchain_core.messages import AIMessage
 

@@ -7,9 +7,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-
 _TOOL_CALL_TAG_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.IGNORECASE | re.DOTALL)
 _PLAN_TOOL_NAMES = {"todowrite", "enterplanmode", "planmode", "exitplanmode"}
+_PLAN_STEP_STATUSES = {"pending", "in_progress", "completed", "failed"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +114,84 @@ def remove_plan_tool_calls(text: str) -> str:
         return "" if normalized_name in _PLAN_TOOL_NAMES else match.group(0)
 
     return _TOOL_CALL_TAG_RE.sub(_replace, text).strip()
+
+
+def reduce_todo_plan_state(current_steps: list[dict[str, str]], text: str) -> list[dict[str, str]]:
+    """Apply model-owned TodoWrite calls from normalized text to run-local state.
+
+    Callers must pass the normalized A1 response, not the raw provider response,
+    so actions discarded by the one-execute-per-turn boundary never become
+    phantom plan progress.
+    """
+    steps = [dict(step) for step in current_steps]
+    for plan_call in extract_plan_tool_calls(text):
+        normalized_name = plan_call.name.replace("_", "").replace("-", "").lower()
+        if normalized_name != "todowrite":
+            continue
+        arguments = plan_call.arguments
+        payload = arguments.get("payload") if isinstance(arguments.get("payload"), dict) else arguments
+        mode = payload.get("mode")
+        if mode == "create":
+            raw_steps = payload.get("steps")
+            if not isinstance(raw_steps, list):
+                continue
+            steps = []
+            for index, raw_step in enumerate(raw_steps, start=1):
+                if not isinstance(raw_step, dict):
+                    continue
+                title = str(raw_step.get("title") or raw_step.get("description") or f"Step {index}")
+                steps.append(
+                    {
+                        "title": " ".join(title.split())[:240],
+                        "status": _normalize_plan_step_status(raw_step.get("status")),
+                    }
+                )
+            continue
+        if mode != "update_step":
+            continue
+        try:
+            index = int(payload.get("step_num")) - 1
+        except (TypeError, ValueError):
+            continue
+        if index < 0 or index >= len(steps):
+            continue
+        steps[index]["status"] = _normalize_plan_step_status(payload.get("status"))
+    return steps
+
+
+def format_todo_plan_state_reminder(steps: list[dict[str, str]]) -> str:
+    """Render a short finalization reminder for the current normalized plan."""
+    rendered_steps = "\n".join(
+        f"- step {index}: {_normalize_plan_step_status(step.get('status'))} - {step.get('title') or f'Step {index}'}"
+        for index, step in enumerate(steps, start=1)
+    )
+    plan_reminder = ""
+    if rendered_steps:
+        plan_reminder = (
+            "CURRENT NORMALIZED TODO STATE\n"
+            f"{rendered_steps}\n"
+            "Before <solution>, reconcile this exact current plan by prepending TodoWrite update_step calls only "
+            "for steps whose completion is supported by a real <observation>. Leave unsupported steps unchanged; "
+            "never infer completion from a successful run or from planned work. Prepend any progress updates before "
+            "<execute> or <solution>; content after </execute> is discarded.\n"
+        )
+    return plan_reminder + (
+        "For the final answer, source precise numerical values from real observations or result files, round "
+        "consistently, and do not retype guesses or claim verification that was not performed. This reminder "
+        "does not itself validate narrative numbers. When reviewing or reporting probabilities, p-values, "
+        "adjusted p-values, or other tiny nonzero values, retain scientific notation and do not round tiny "
+        "nonzero values to zero in observations. If an observed display is zero, obtain an unrounded source "
+        "before claiming actual zero or numerical underflow."
+    )
+
+
+def _normalize_plan_step_status(value: Any) -> str:
+    status = str(value or "pending")
+    if status == "running":
+        return "in_progress"
+    if status == "error":
+        return "failed"
+    return status if status in _PLAN_STEP_STATUSES else "pending"
 
 
 def is_plan_tool_call(text: str) -> bool:

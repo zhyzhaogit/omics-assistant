@@ -1,3 +1,4 @@
+import pytest
 from biomni.agent.a1 import A1
 from langchain_core.messages import AIMessage
 
@@ -75,3 +76,24 @@ def test_a1_go_stream_events_uses_langgraph_messages_and_values_streaming(monkey
     assert events[1]["output"]
     assert "<solution>你好</solution>" in events[1]["output"]
     assert agent._conversation_state["messages"][-1].content == "<solution>你好</solution>"
+
+
+@pytest.mark.parametrize("entrypoint", ["go", "go_stream", "go_stream_events"])
+def test_a1_run_entrypoints_reset_run_local_plan_state(monkeypatch, entrypoint):
+    monkeypatch.delenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", raising=False)
+    agent = A1.__new__(A1)
+    agent.use_tool_retriever = False
+    agent._todo_plan_state = [{"title": "Stale prior run", "status": "completed"}]
+
+    class ResetAssertingGraph:
+        def stream(self, inputs, *, stream_mode=None, config=None):
+            assert agent._todo_plan_state == []
+            yield {"messages": [AIMessage(content="<solution>stable</solution>")]}
+
+    agent.app = ResetAssertingGraph()
+
+    result = getattr(agent, entrypoint)("hello")
+    if entrypoint != "go":
+        list(result)
+
+    assert agent._todo_plan_state == []

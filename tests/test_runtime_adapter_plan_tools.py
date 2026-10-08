@@ -40,6 +40,27 @@ class FakeA1TextPlanToolCalls:
         yield {"output": '<tool_call>{"name":"ExitPlanMode","arguments":{"approval_id":"approval-text"}}</tool_call>'}
 
 
+class FakeA1ExplicitFinalPlanUpdates:
+    def go_stream(self, prompt):
+        yield {
+            "output": (
+                '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
+                '{"title":"Inspect","status":"in_progress"},'
+                '{"title":"Report","status":"pending"}]}}</tool_call>'
+                '<execute>print("observed")</execute>'
+            )
+        }
+        yield {
+            "output": (
+                '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+                '"step_num":1,"status":"completed"}}</tool_call>'
+                '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+                '"step_num":2,"status":"completed"}}</tool_call>'
+                '<solution>observed</solution>'
+            )
+        }
+
+
 def test_adapter_passes_structured_plan_tool_events_through_with_session_context():
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1StructuredPlanEvents, session_id="sess-1", run_id="run-1")
 
@@ -67,3 +88,20 @@ def test_adapter_maps_textual_plan_tool_calls_without_leaking_raw_payloads():
     assert events[3].metadata["approval_id"] == "approval-text"
     assert events[4].metadata == {"approval_id": "approval-text"}
     assert all("<tool_call>" not in (event.content or "") for event in events)
+
+
+def test_adapter_maps_multiple_model_owned_final_updates_before_solution():
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ExplicitFinalPlanUpdates,
+        session_id="sess-1",
+        run_id="run-1",
+    )
+
+    events = list(adapter.stream_message("inspect then report"))
+
+    todo_payloads = [event.metadata["payload"] for event in events if event.type == "todo_write"]
+    assert [payload.get("step_num") for payload in todo_payloads] == [None, 1, 2]
+    assert [event.type for event in events].count("todo_write") == 3
+    assert [event.type for event in events].index("final_answer") > max(
+        index for index, event in enumerate(events) if event.type == "todo_write"
+    )

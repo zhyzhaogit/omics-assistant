@@ -270,6 +270,46 @@ def test_generate_discards_actions_after_the_first_execute_block():
     assert new_state["messages"][-1].content == f"{plan}\n<execute>print('first')</execute>"
 
 
+def test_generate_reminds_next_turn_of_actual_normalized_plan_without_synthetic_completion():
+    agent = _make_minimal_agent()
+    generate = _extract_generate_function(agent)
+    agent._todo_plan_state = []
+    create = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
+        '{"title":"Inspect inputs","status":"in_progress"},'
+        '{"title":"Run analysis","status":"pending"}]}}</tool_call>'
+    )
+    premature = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+    explicit_completion = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+    agent.llm.invoke.side_effect = [
+        AIMessage(content=f"{create}<execute>print('inspected')</execute>{premature}"),
+        AIMessage(content=f"{explicit_completion}<solution>Observed value: 1.23</solution>"),
+    ]
+
+    state = generate({"messages": []})
+    state["messages"].append(AIMessage(content="<observation>inspected value: 1.234</observation>"))
+    state = generate(state)
+
+    second_system_prompt = agent.llm.invoke.call_args_list[1].args[0][0].content
+    first_system_prompt = agent.llm.invoke.call_args_list[0].args[0][0].content
+    assert "round consistently" in first_system_prompt
+    assert "CURRENT NORMALIZED TODO STATE" not in first_system_prompt
+    assert "step 1: in_progress - Inspect inputs" in second_system_prompt
+    assert "step 2: pending - Run analysis" in second_system_prompt
+    assert "real <observation>" in second_system_prompt
+    assert "result files" in second_system_prompt
+    assert "round consistently" in second_system_prompt
+    assert agent.llm.invoke.call_count == 2
+    assert [step["status"] for step in agent._todo_plan_state] == ["completed", "pending"]
+    assert state["next_step"] == "end"
+
+
 def test_execute_accepts_uppercase_execute_tags_and_uses_bash_runner():
     agent = _make_minimal_agent()
     execute = _extract_configured_node(agent, "execute")
