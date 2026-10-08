@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from typing import Any
 
 from biomni.llm_config import build_streaming_capabilities, resolve_llm_config
@@ -31,7 +30,8 @@ def build_capabilities(
         },
         "runtime": {
             "service": "biomni-runtime",
-            "a1_available": True,
+            "a1_available": None,
+            "availability_status": "unknown",
             "streaming": _runtime_streaming_capabilities(),
         },
         "executor": {
@@ -86,17 +86,12 @@ def _language_capabilities(executor_environments: dict[str, Any] | None = None) 
                             item.pop("reason", None)
                 order = {"python": 0, "bash": 1, "r": 2}
                 return sorted(normalized, key=lambda item: order.get(str(item.get("id")), 99))
-    python_available = shutil.which("python") is not None or shutil.which("python3") is not None
-    bash_available = shutil.which("bash") is not None
-    rscript = shutil.which("Rscript")
-    languages = [
-        {"id": "python", "available": python_available, "timeout_max_seconds": timeout},
-        {"id": "bash", "available": bash_available, "timeout_max_seconds": timeout},
-        {"id": "r", "available": rscript is not None, "timeout_max_seconds": timeout},
+    available = _available_profile_languages(executor_environments)
+    return [
+        {"id": language, "available": language in available, "timeout_max_seconds": timeout,
+         **({} if language in available else {"reason": "Executor availability was not reported."})}
+        for language in ("python", "bash", "r")
     ]
-    if rscript is None:
-        languages[-1]["reason"] = "Rscript not found"
-    return languages
 
 
 def _available_profile_languages(executor_environments: dict[str, Any] | None) -> set[str]:
@@ -143,44 +138,26 @@ def _profile_capabilities(executor_environments: dict[str, Any] | None = None) -
             if normalized:
                 order = {"python-general": 0, "bash-general": 1, "r-base": 2}
                 return sorted(normalized, key=lambda item: order.get(str(item.get("id")), 99))
-    return _fallback_profiles(timeout)
+    return _unavailable_profiles(timeout)
 
 
-def _fallback_profiles(timeout: int) -> list[dict[str, Any]]:
-    language_available = {item["id"]: item for item in _language_capabilities()}
-    r_language = language_available.get("r", {})
-    r_available = bool(r_language.get("available"))
-    r_profile: dict[str, Any] = {
-        "id": "r-base",
-        "language": "r",
-        "available": r_available,
-        "description": "Standalone base R execution environment",
-        "packages": ["base", "stats", "utils", "graphics", "grDevices"],
-        "default": True,
-        "timeout_max_seconds": timeout,
-    }
-    if not r_available:
-        r_profile["reason"] = str(r_language.get("reason") or "Rscript not found")
+def _unavailable_profiles(timeout: int) -> list[dict[str, Any]]:
     return [
         {
-            "id": "python-general",
-            "language": "python",
-            "available": bool(language_available.get("python", {}).get("available", True)),
-            "description": "General Python execution environment",
+            "id": profile_id,
+            "language": language,
+            "available": False,
+            "description": description,
             "packages": [],
             "default": True,
             "timeout_max_seconds": timeout,
-        },
-        {
-            "id": "bash-general",
-            "language": "bash",
-            "available": bool(language_available.get("bash", {}).get("available", True)),
-            "description": "General Bash execution environment",
-            "packages": [],
-            "default": True,
-            "timeout_max_seconds": timeout,
-        },
-        r_profile,
+            "reason": "Executor profile availability was not reported.",
+        }
+        for profile_id, language, description in (
+            ("python-general", "python", "General Python execution environment"),
+            ("bash-general", "bash", "General Bash execution environment"),
+            ("r-base", "r", "Standalone base R execution environment"),
+        )
     ]
 
 

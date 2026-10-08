@@ -156,6 +156,7 @@ class MemoryFusionStorage(FusionStorage):
         self.sessions: dict[str, ChatSession] = {}
         self.replays: dict[str, StoredReplay] = {}
         self.runs: dict[str, RunRecord] = {}
+        self._run_lock = threading.Lock()
         self.events: list[EventRecord] = []
         self.plan_approvals: dict[str, PlanApprovalRecord] = {}
         self._users: dict[str, dict[str, str]] = {}
@@ -293,12 +294,15 @@ class MemoryFusionStorage(FusionStorage):
         self.add_file(session_id, file, kind=kind)
 
     def create_run(self, run: RunRecord) -> None:
-        if run.id in self.runs:
-            raise ValueError("run already exists")
-        if run.session_id in self.sessions:
-            run.owner_user_id = self.sessions[run.session_id].owner_user_id
-        self.runs[run.id] = run
-        self.update_session_timestamp(run.session_id)
+        with self._run_lock:
+            if run.id in self.runs:
+                raise ValueError("run already exists")
+            if any(existing.session_id == run.session_id and existing.status == "running" for existing in self.runs.values()):
+                raise ValueError("session already has an active run")
+            if run.session_id in self.sessions:
+                run.owner_user_id = self.sessions[run.session_id].owner_user_id
+            self.runs[run.id] = run
+            self.update_session_timestamp(run.session_id)
 
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
         run = self.runs[run_id]
@@ -1452,10 +1456,11 @@ class SQLiteFusionStorage(FusionStorage):
             session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (run.session_id,)).fetchone()
             if session is not None:
                 run.owner_user_id = session["owner_user_id"]
-            conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ? AND status = 'running')
                 """,
                 (
                     run.id,
@@ -1466,8 +1471,11 @@ class SQLiteFusionStorage(FusionStorage):
                     run.ended_at,
                     run.error_summary,
                     json.dumps(run.metadata, ensure_ascii=False),
+                    run.session_id,
                 ),
             )
+            if inserted.rowcount != 1:
+                raise ValueError("session already has an active run")
             self._touch(conn, run.session_id)
 
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:

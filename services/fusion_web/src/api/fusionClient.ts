@@ -166,7 +166,8 @@ export interface ApiCapabilities {
   };
   runtime?: {
     service?: string;
-    a1_available?: boolean;
+    a1_available?: boolean | null;
+    availability_status?: string;
     streaming?: Record<string, unknown>;
   };
   executor?: {

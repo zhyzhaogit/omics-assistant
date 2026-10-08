@@ -12,20 +12,20 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from html import escape
-from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from biomni.report import ResearchDossierExporter, ScientificReportGenerator, ScientistSignoff
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
+from biomni.report import ResearchDossierExporter, ScientificReportGenerator, ScientistSignoff
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +35,7 @@ from services.fusion_api.app.artifact_policy import is_text_preview, preview_kin
 from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
 from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.governance_pipeline import ensure_session_contract, finalize_session_governance
 from services.fusion_api.app.main_models import (
     DEFAULT_PROJECT_ID,
     AuthenticatedUser,
@@ -50,7 +51,6 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
 )
 from services.fusion_api.app.projections import build_session_projection
-from services.fusion_api.app.governance_pipeline import ensure_session_contract, finalize_session_governance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
 
@@ -926,7 +926,7 @@ def create_app(
             signer_role=request.signer_role,
             decision=request.decision,
             review_notes=request.review_notes,
-            signed_at=datetime.now(timezone.utc).isoformat(),
+            signed_at=datetime.now(UTC).isoformat(),
         )
         signoff.signature_hash = signoff.compute_signature_hash(unsigned_report.markdown_content)
         storage.save_signoff(session_id, signoff.to_dict())
@@ -1037,6 +1037,18 @@ def create_app(
     @app.post("/chat/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
     def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
         session = _get_session_or_404(storage, session_id)
+        run_id = f"run-{uuid4().hex}"
+        workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
+        try:
+            storage.create_run(
+                RunRecord(
+                    id=run_id,
+                    session_id=session_id,
+                    metadata={"files": list(request.files), "workspace_snapshot": workspace_before},
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not session.messages and not session.title:
             storage.update_session_title(session_id, _title_from_message(request.message))
         ensure_session_contract(storage, session, request.message)
@@ -1046,18 +1058,6 @@ def create_app(
         def generate() -> Iterator[str]:
             final_content: str | None = None
             assistant_delta_parts: list[str] = []
-            run_id = f"run-{uuid4().hex}"
-            workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
-            storage.create_run(
-                RunRecord(
-                    id=run_id,
-                    session_id=session_id,
-                    metadata={
-                        "files": list(request.files),
-                        "workspace_snapshot": workspace_before,
-                    },
-                )
-            )
             sequence = 0
             ok = True
             error_summary: str | None = None
@@ -1210,6 +1210,8 @@ def create_app(
                     if event.type == "assistant_delta" and event.content:
                         assistant_delta_parts.append(event.content)
                     yield _format_sse(event)
+                if ok and not final_content and not assistant_delta_parts:
+                    raise RuntimeError("Runtime ended without an answer.")
             except GeneratorExit:
                 ok = False
                 error_summary = "Client disconnected or aborted."
@@ -1238,6 +1240,19 @@ def create_app(
                     )
                     storage.add_trace(session_id, StoredTrace(type=cancelled_event.type, payload=cancelled_event.to_dict()))
                 raise
+            except Exception as exc:
+                ok = False
+                error_summary = sanitize_failure_message(str(exc)) or "Runtime execution failed."
+                _logger.exception("Runtime failed for run %s", run_id)
+                failed = error_event("runtime_exception", error_summary, session_id=session_id, run_id=run_id)
+                sequence += 1
+                storage.append_event(EventRecord(
+                    event_id=f"event-{uuid4().hex}", run_id=run_id, session_id=session_id,
+                    sequence=sequence, type=failed.type, payload=failed.to_dict(), error_summary=error_summary,
+                    metadata=dict(failed.metadata or {}), created_at=failed.timestamp,
+                ))
+                storage.add_trace(session_id, StoredTrace(type=failed.type, payload=failed.to_dict()))
+                yield _format_sse(failed)
             finally:
                 if not ok:
                     cancel_active_runtime_stream(session_id)
@@ -2427,7 +2442,7 @@ def _query_gene_expression(workspace_dir: Path, gene: str) -> dict[str, Any]:
             if not header or len(header) < 2:
                 return {"gene": clean_gene, "samples": []}
             samples = [s.strip() for s in header[1:]]
-            lib_sizes = {s: 0 for s in samples}
+            lib_sizes = dict.fromkeys(samples, 0)
 
             for row in reader:
                 if not row or len(row) < len(header):
@@ -2435,7 +2450,7 @@ def _query_gene_expression(workspace_dir: Path, gene: str) -> dict[str, Any]:
                 row_gene = row[0].strip().upper()
                 is_target = (row_gene == target_upper)
                 row_counts: dict[str, int] = {}
-                for s, val_str in zip(samples, row[1:]):
+                for s, val_str in zip(samples, row[1:], strict=False):
                     try:
                         val = int(float(val_str.strip()))
                     except (ValueError, TypeError):
