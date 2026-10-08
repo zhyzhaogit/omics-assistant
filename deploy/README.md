@@ -13,14 +13,16 @@ API keys commented out until the previously exposed credentials have been
 rotated on the provider side. Executors never receive `.env` values.
 
 ```bash
-cd /media/zzy/WinToUSB/biomni-next
+cd /path/to/biomni-next
 mkdir -p .runtime/workspace .runtime/db
-cp .env.example .env   # then edit: local password, model keys after rotation
+cp -n .env.example .env   # first checkout only; preserve existing configuration
 docker compose -f deploy/compose.dev.yml up -d
 ```
 
-The API listens only on `127.0.0.1:18002`, so it can run beside the production
-stack on port 8002. Check it with:
+The development API binds `0.0.0.0:18002` by default (override with
+`BIOMNI_DEV_PORT`). Use `http://<host-LAN-IP>:<port>/app/` from a trusted LAN;
+do not expose it to the public Internet. The portable production stack is
+separate and must remain untouched. Check the development API with:
 
 ```bash
 curl http://127.0.0.1:18002/health
