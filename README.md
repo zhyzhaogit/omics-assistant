@@ -64,6 +64,8 @@ npm run build
 
 进一步的公开真实 RNA-seq / 代谢组数据验收见 [2026-10-09 报告](docs/real-data-acceptance-2026-10-09.md)；获取、预声明子集和独立结果检查命令见 [公开数据验收脚本](scripts/acceptance/README.md)。
 
+用户确认设计绑定、错误填写重试和待办收尾的后续修复见 [确认设计验收](docs/confirmed-design-acceptance-2026-10-09.md)，包含真实模型、独立复现及尚未保证的文字准确性边界。
+
 ## 当前成熟度与限制
 
 这是可运行的开发版本，不是已经证明可安全多租户部署的生产平台。
