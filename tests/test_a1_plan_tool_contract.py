@@ -157,3 +157,19 @@ def test_a1_generate_routes_plan_tool_call_to_end_without_executor_retry():
     assert new_state["next_step"] == "end"
     assert len(new_state["messages"]) == 1
     assert "Each response must include" not in new_state["messages"][-1].content
+
+
+def test_shared_a1_prompt_is_modality_neutral_and_keeps_inference_limits():
+    prompt = _make_minimal_agent()._generate_system_prompt(
+        tool_desc={}, data_lake_content=[], library_content_list=[],
+    )
+    assert "PyDESeq2" not in prompt
+    assert "understand_scRNA" not in prompt
+    assert "library size QC" not in prompt
+    assert "count_df.T" not in prompt
+    assert "Gene | baseMean | log2FoldChange" not in prompt
+    assert "causal" in prompt and "association" in prompt
+    assert "confirmed design" in prompt
+    assert "traceback" in prompt
+    assert "reproducible" in prompt
+    assert "TodoWrite" in prompt and ".scratch/" in prompt

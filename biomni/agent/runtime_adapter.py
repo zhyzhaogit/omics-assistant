@@ -133,8 +133,7 @@ def reinforce_explicit_execution_request(message: str) -> str:
         return message
     return (
         "[可用工具说明与分析规范]\n"
-        "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器，预装 PyDESeq2、Scanpy、SciPy、Pandas、Matplotlib 等依赖。\n"
-        "- 【PyDESeq2 维度规范】：DeseqDataSet(counts=..., metadata=...) 严格要求 counts 矩阵必须是 样本(行) × 基因(列)，其行索引必须与 metadata 的样本索引一致。若构建的表达矩阵为 基因(行) × 样本(列)（如 50 genes × 6 samples），必须在传入前进行转置（如 counts=count_df.T）。\n"
+        "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器，请根据任务选择合适的工具，并通过真实执行核对所需依赖。\n"
         "- 【执行与自愈】：请直接输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
         "- 【可复现交付】：计算任务完成后保存最终成功版本的可重运行脚本，并简要说明必要参数与环境；不要把失败尝试拼成所谓复现脚本。\n\n"
         f"{message}"
@@ -293,7 +292,7 @@ class BiomniRuntimeAdapter:
             # are server details that must not leak into user-facing replies.
             naming_note = (
                 "When you save an output file, refer to it in your reply by its "
-                "bare file name only (e.g. de_results.csv) — never print absolute "
+                "bare file name only (e.g. analysis_results.csv) — never print absolute "
                 "server paths. For a computational task, save the final successful "
                 "analysis code as a directly rerunnable script and briefly state its "
                 "required parameters and environment; do not present failed attempts "
@@ -323,6 +322,16 @@ class BiomniRuntimeAdapter:
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
+            confirmed = (task_context or {}).get("confirmed_design") or {}
+            if confirmed.get("modality") == "bulk_rna_seq":
+                a1_message = (
+                    "For the current confirmed bulk RNA-seq design: If you choose PyDESeq2, "
+                    "DeseqDataSet requires counts with samples as rows and genes as columns, "
+                    "and counts.index must match metadata.index. Inspect orientation before "
+                    "transposing; normalized counts are also samples by genes. This is library "
+                    "usage guidance, not a requirement to choose this method.\n\n"
+                    f"{a1_message}"
+                )
             if task_context:
                 context_json = json.dumps(task_context, ensure_ascii=False, sort_keys=True)
                 a1_message = (

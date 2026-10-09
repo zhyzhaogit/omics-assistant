@@ -1,11 +1,10 @@
 """Unit tests for Scientific Critic Agent and adversarial review rules."""
 
-import pytest
 import pandas as pd
-from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
+import pytest
 from biomni.critic.agent import CriticAgent
+from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
 from biomni.governance.contract import ResearchContract
-from biomni.governance import Claim
 
 
 def test_critic_models_to_dict():
@@ -33,42 +32,58 @@ def test_critic_models_to_dict():
     assert len(rd["findings"]) == 1
 
 
-def test_critic_causal_overclaim_english():
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "The analysis controls for donor effects.",
+        "模型控制供体效应并校正批次差异。",
+        "These observational results do not establish that treatment causes apoptosis.",
+        "Treatment causes downregulation of MYH6 and drives apoptosis.",
+    ],
+)
+def test_critic_does_not_mechanically_adjudicate_causal_vocabulary(statement):
     agent = CriticAgent()
     contract = ResearchContract(
-        session_id="sess-causal",
+        session_id="sess-lexical-claim",
         project_id="proj-1",
         primary_question="Transcriptomic analysis of treatment",
         study_type="observational",
     )
-    claims = [
-        {"claim_id": "CLAIM-1", "statement": "Treatment causes downregulation of MYH6 and drives apoptosis."}
-    ]
+    claims = [{"claim_id": "CLAIM-1", "statement": statement}]
 
     review = agent.review(contract=contract, claims=claims, groups={"control": 3, "treated": 3})
-    assert review.verdict == CriticVerdict.REVISE_REQUIRED
-    assert review.risk_score >= 0.60
-    causal_findings = [f for f in review.findings if f.category == "CAUSAL_OVERCLAIM"]
-    assert len(causal_findings) >= 1
-    assert "causes" in causal_findings[0].target_gene_or_claim or "drives" in causal_findings[0].target_gene_or_claim
+    assert review.verdict == CriticVerdict.APPROVED
+    assert not any(f.category == "CAUSAL_OVERCLAIM" for f in review.findings)
+    assert "performed deterministic checks" in review.summary
+    assert "not independent scientific peer review or validation of causal language" in review.summary
 
 
-def test_critic_causal_overclaim_chinese():
+def test_critic_preserves_quantitative_findings_when_claim_contains_causal_vocabulary():
     agent = CriticAgent()
     contract = ResearchContract(
-        session_id="sess-causal-zh",
+        session_id="sess-quantitative-rules",
         project_id="proj-1",
-        primary_question="药物转录组分析",
+        primary_question="Transcriptomic analysis of treatment",
         study_type="observational",
     )
-    claims = [
-        {"claim_id": "CLAIM-ZH", "statement": "实验表明该药物导致促炎基因显著下调并引起细胞凋亡。"}
-    ]
+    claims = [{"claim_id": "CLAIM-1", "statement": "Treatment causes apoptosis."}]
+    consensus_bad = {
+        "jaccard_index": 0.45,
+        "arbitration_status": "DISCORDANT_ARBITRATION_REQUIRED",
+        "direction_conflicts_count": 2,
+    }
 
-    review = agent.review(contract=contract, claims=claims, groups={"control": 3, "treated": 3})
+    review = agent.review(
+        contract=contract,
+        claims=claims,
+        groups={"control": 2, "treated": 2},
+        consensus_metrics=consensus_bad,
+    )
     assert review.verdict == CriticVerdict.REVISE_REQUIRED
-    causal_findings = [f for f in review.findings if f.category == "CAUSAL_OVERCLAIM"]
-    assert len(causal_findings) >= 1
+    categories = {finding.category for finding in review.findings}
+    assert "UNDERPOWERED_DESIGN" in categories
+    assert "ENGINE_DISCORDANCE" in categories
+    assert "CAUSAL_OVERCLAIM" not in categories
 
 
 def test_critic_underpowered_critical_and_high():
@@ -155,4 +170,6 @@ def test_critic_borderline_calls_and_ideal_approved():
     # Should have a LOW finding for borderline calls, but overall APPROVED
     assert review.verdict == CriticVerdict.APPROVED
     assert any(f.category == "BORDERLINE_CALL" for f in review.findings)
+    assert "1 LOW" in review.summary
+    assert "no flagged findings" not in review.summary
     assert review.risk_score < 0.20

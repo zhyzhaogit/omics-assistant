@@ -3,48 +3,21 @@
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
 
+if TYPE_CHECKING:
+    import pandas as pd
+
 logger = logging.getLogger(__name__)
 
-# Causal trigger patterns
-CAUSAL_VERBS = [
-    r"\bcauses?\b",
-    r"\bcaused\b",
-    r"\bcausing\b",
-    r"\bdrives?\b",
-    r"\bdriven\b",
-    r"\bdriving\b",
-    r"\binduces?\b",
-    r"\binduced\b",
-    r"\binducing\b",
-    r"\brepress(?:es|ed|ing)?\b",
-    r"\btriggers?\b",
-    r"\btriggered\b",
-    r"\btriggering\b",
-    r"\bleads?\s+to\b",
-    r"\bled\s+to\b",
-    r"\binhibits?\b",
-    r"\binhibited\b",
-    r"\bcontrols?\b",
-    r"\bcontrolled\b",
-]
-CAUSAL_ZH_WORDS = ["导致", "引起", "驱动", "诱导", "促使", "决定", "控制", "抑制"]
-
-
 class CriticAgent:
-    """Adversarial Scientific Critic Agent.
+    """Deterministic scientific checks for supported review rules.
 
-    Conducts rigorous peer-review evaluation on study designs, consensus metrics,
-    differential expression calls, and causal claim statements.
+    Checks study designs, consensus metrics, differential expression calls, and
+    verified-memory contradictions without substituting for scientific peer review.
     """
-
-    def __init__(self) -> None:
-        self._compiled_causal = [re.compile(p, re.IGNORECASE) for p in CAUSAL_VERBS]
 
     def review(
         self,
@@ -68,13 +41,11 @@ class CriticAgent:
                 c_dict = contract
 
         sid = session_id or c_dict.get("session_id", "")
-        study_type = c_dict.get("study_type", "observational")
-
         # Extract group sample counts
         group_counts: dict[str, int] = groups or c_dict.get("groups") or {}
         min_reps = c_dict.get("minimum_replicates_per_group")
 
-        # 2. Rule 1: Causal Overclaim Verification
+        # Normalize claims for rules that compare them with verified memories.
         raw_claims: list[dict[str, Any]] = []
         if claims:
             for cl in claims:
@@ -83,28 +54,7 @@ class CriticAgent:
                 elif isinstance(cl, dict):
                     raw_claims.append(cl)
 
-        for cl in raw_claims:
-            stmt = cl.get("statement", "")
-            cid = cl.get("claim_id", "CLAIM")
-            detected_causal = self._detect_causal_language(stmt)
-            if detected_causal and study_type in ("observational", "transcriptomic"):
-                findings.append(
-                    CriticFinding(
-                        severity="HIGH",
-                        category="CAUSAL_OVERCLAIM",
-                        target_gene_or_claim=f"{cid}: '{detected_causal}'",
-                        description=(
-                            f"Claim '{cid}' asserts causal mechanism using verb '{detected_causal}' "
-                            f"based on observational transcriptomic count data without functional perturbation."
-                        ),
-                        recommendation=(
-                            "Replace causal language with associative phrasing "
-                            "(e.g., 'is associated with', 'shows elevated expression in', 'correlates with')."
-                        ),
-                    )
-                )
-
-        # 3. Rule 2: Replicate Power & Sample Size Review
+        # Replicate Power & Sample Size Review
         all_counts = list(group_counts.values()) if group_counts else ([min_reps] if min_reps else [])
         if any(c < 2 for c in all_counts if c is not None):
             findings.append(
@@ -133,7 +83,7 @@ class CriticAgent:
                 )
             )
 
-        # 4. Rule 3: Dual-Engine Discordance Arbitration
+        # Dual-Engine Discordance Arbitration
         if consensus_metrics:
             jaccard = float(consensus_metrics.get("jaccard_index", 1.0))
             status = str(consensus_metrics.get("arbitration_status", "HIGH_CONCORDANCE"))
@@ -176,7 +126,7 @@ class CriticAgent:
                     )
                 )
 
-        # 5. Rule 4: Borderline Statistical Calls
+        # Borderline Statistical Calls
         if de_results is not None and not de_results.empty:
             borderline_genes: list[str] = []
             if "padj" in de_results.columns:
@@ -201,7 +151,7 @@ class CriticAgent:
                     )
                 )
 
-        # 6. Rule 5: Group Balance & Technical Confounding
+        # Group Balance & Technical Confounding
         if len(group_counts) >= 2:
             counts_list = list(group_counts.values())
             max_c = max(counts_list)
@@ -220,7 +170,7 @@ class CriticAgent:
                     )
                 )
 
-        # 6. Rule 6: Memory Concordance & Anti-Generalization Review
+        # Memory Concordance & Anti-Generalization Review
         if memories and raw_claims:
             for mem in memories:
                 m_dict = mem.to_dict() if hasattr(mem, "to_dict") else (mem if isinstance(mem, dict) else {})
@@ -280,7 +230,11 @@ class CriticAgent:
         else:
             verdict = CriticVerdict.APPROVED
             risk_score = max(0.05, 0.05 * sev_counts["LOW"])
-            summary = "Adversarial review completed successfully. Methodology, replication, and claims adhere to rigorous scientific standards."
+            outcome = f"{sev_counts['LOW']} LOW severity finding(s)" if findings else "no flagged findings"
+            summary = (
+                f"Adversarial review performed deterministic checks with {outcome}; "
+                "this is not independent scientific peer review or validation of causal language."
+            )
 
         return CriticReview(
             session_id=sid,
@@ -289,18 +243,3 @@ class CriticAgent:
             findings=findings,
             risk_score=risk_score,
         )
-
-    def _detect_causal_language(self, text: str) -> str | None:
-        """Scan string for causal assertion patterns."""
-        if not text:
-            return None
-        # Check English regex patterns
-        for p in self._compiled_causal:
-            match = p.search(text)
-            if match:
-                return match.group(0)
-        # Check Chinese keywords
-        for w in CAUSAL_ZH_WORDS:
-            if w in text:
-                return w
-        return None

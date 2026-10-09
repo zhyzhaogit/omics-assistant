@@ -1,14 +1,23 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from services.fusion_api.app.main_models import ChatSession, RunRecord, StoredPlanStep
-from services.fusion_api.app.storage import FusionStorage
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 
+from services.fusion_api.app.governance_pipeline import current_session_contract
 
-def build_session_projection(storage: FusionStorage, session: ChatSession) -> dict[str, Any]:
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from services.fusion_api.app.main_models import ChatSession, RunRecord, StoredPlanStep
+    from services.fusion_api.app.storage import FusionStorage
+
+
+def build_session_projection(
+    storage: FusionStorage, session: ChatSession, *, workspace: Path | None = None,
+) -> dict[str, Any]:
     """Build the compact Fusion Web hydration payload for a stored session."""
+    contract = current_session_contract(storage, session, workspace)
     runs = storage.list_runs(session.id)
     events = storage.list_events(session.id)
     latest_sequence_by_run: dict[str, int] = {}
@@ -27,7 +36,7 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
         "artifacts": [artifact.to_dict() for artifact in session.artifacts],
         "replays": [],
         "governance": {
-            "contract": storage.get_research_contract(session.id),
+            "contract": contract,
             "manifest": storage.get_dataset_manifest(session.id),
             "validation_results": storage.get_validation_results(session.id),
             "claims": storage.get_claims(session.id),
@@ -41,9 +50,9 @@ def build_session_projection(storage: FusionStorage, session: ChatSession) -> di
                     MemoryRecallQuery(
                         project_id=session.project_id,
                         session_id=session.id,
-                        target_organism=(storage.get_research_contract(session.id) or {}).get("organism") or "human",
-                        target_assay=(storage.get_research_contract(session.id) or {}).get("modality"),
-                        target_condition=(storage.get_research_contract(session.id) or {}).get("comparison"),
+                        target_organism=(contract or {}).get("organism") or "human",
+                        target_assay=(contract or {}).get("modality"),
+                        target_condition=(contract or {}).get("comparison"),
                     )
                 )
             ],

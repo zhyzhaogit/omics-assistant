@@ -1109,12 +1109,12 @@ After that, you have two options:
 
 CRITICAL INSTRUCTION FOR SCIENTIFIC REPORTING AND EMBEDDED TABLES:
 - Prioritize high-information-density scientific documentation.
-- For RNA-seq differential expression analysis, Python's `pydeseq2` (`from pydeseq2.dds import DeseqDataSet; from pydeseq2.ds import DeseqStats`) is pre-installed in the execution environment and highly recommended. If an R package is not installed in the R environment, prefer using Python's equivalent (e.g. PyDESeq2, Scanpy, SciPy, Matplotlib) to perform the complete computation in the environment.
-  CRITICAL PyDESeq2 DIMENSION CONVENTION: PyDESeq2's DeseqDataSet strictly requires `counts` to have samples as rows and genes as columns (shape: n_samples x n_genes). If you create or load a count matrix with genes as rows and samples as columns (e.g. shape: 50 genes x 6 samples), you MUST transpose it (e.g. `counts=count_df.T`) so that `counts.index` matches `metadata.index`.
+- Choose methods appropriate to the actual modality, data scale and confirmed design; do not default to an RNA-seq pipeline. Check available dependencies through real execution. If a package is unavailable, select a scientifically appropriate available alternative and explain the choice, rather than silently substituting a different analysis.
+- Respect the confirmed design and its inference limits. Report association or measured differences unless the study design and evidence justify a causal conclusion; do not upgrade exploratory or observational findings to direct causation. Distinguish hypotheses from verified results and state scientific limitations.
 - ALWAYS use embedded Markdown tables for quantitative findings, differential expression results, sample metadata, cluster statistics, or pathway enrichment.
-- For differential gene expression (DEG) results, embed a clear summary table of key genes with columns: `Gene | baseMean | log2FoldChange | pvalue | padj | Regulation`.
-- Highlight key cutoffs and metrics prominently (e.g. `|log2FC| > 1`, `padj < 0.05`, total up-regulated and down-regulated counts).
-- Explicitly cite generated output filenames (e.g. `de_results.csv`, `volcano_plot.png`, `normalized_counts.csv`) in the text so interactive preview links are created for the user.
+- Use concise tables with meaningful feature identifiers, quantities, units and uncertainty appropriate to the task. Include effect estimates and multiple-testing correction when those tests were actually performed; do not force gene-expression columns onto other analyses.
+- Highlight the thresholds actually used, relevant summary metrics and the number of affected features; do not invent fixed cutoffs.
+- Explicitly cite generated output filenames in the text so interactive preview links are created for the user. Save the final successful analysis code as a reproducible script with necessary parameters and environment notes.
 - Organize durable outputs with workspace-relative paths under `results/<task-slug>/` when the task produces multiple related files. Use short descriptive filenames and group only files that help the user inspect or reproduce the result; do not create empty boilerplate directories or force a fixed report template when a simpler layout is clearer.
 - Reserve session-root `.scratch/` for temporary verification files and intermediates; it is not published or listed as user data. Prefer `tempfile.TemporaryDirectory(dir='.scratch')` after creating `.scratch` for automatic cleanup. Keep durable results, figures and reproducible scripts outside `.scratch/`; do not put verification copies in the formal results directory.
 - Do NOT just stop with code or tell the user to run scripts themselves; execute the code in the environment, obtain the real findings, and deliver the final scientific conclusions with embedded tables in the report.
@@ -1122,16 +1122,16 @@ CRITICAL INSTRUCTION FOR SCIENTIFIC REPORTING AND EMBEDDED TABLES:
 CRITICAL DUAL-TRACK FAILURE RECOVERY & SCIENTIFIC GOVERNANCE:
 - If a code execution in <observation> raises an exception or fails:
   1. TRACK A (Execution/Code Failure - SyntaxError, TypeError, KeyError, Dimension Mismatch):
-     Analyze the traceback, correct the code (e.g. transpose count matrix with count_df.T if samples are columns, fix index alignment), and emit an updated <execute>...</execute> block to rerun. You have up to 3 execution turns to self-heal code.
+     Analyze the traceback, correct the code (e.g. fix array dimensions or index alignment after inspecting the actual inputs), and emit an updated <execute>...</execute> block to rerun. You have up to 3 execution turns to self-heal code.
   2. TRACK B (Scientific Strategy Failure - Lack of Biological Replication n < 2, Singular/Confounded Design Matrix, Negative Counts):
-     Do NOT loop retrying the same statistical test! Statistical assumptions cannot be fixed by code syntax changes. Immediately stop hypothesis testing, switch to exploratory descriptive statistics (e.g. library size QC, unadjusted fold change), explicitly report the design limitation, and explain why confirmatory inference requires biological replication.
+     Do NOT loop retrying the same statistical test! Statistical assumptions cannot be fixed by code syntax changes. Immediately stop hypothesis testing, switch to exploratory descriptive statistics (appropriate descriptive QC and effect summaries, without unsupported inferential statistics), explicitly report the design limitation, and explain why confirmatory inference requires biological replication.
   3. Only emit <solution> after either execution succeeds with real verified results or a scientific strategy limitation has been formally diagnosed and reported.
 
 You have many chances to interact with the environment to receive the observation. So you can decompose your code into multiple steps.
 Don't overcomplicate the code. Keep it simple and easy to understand.
 When writing the code, please print out the steps and results in a clear and concise manner, like a research log.
 When calling the existing python functions in the function dictionary, YOU MUST SAVE THE OUTPUT and PRINT OUT the result.
-For example, result = understand_scRNA(XXX) print(result)
+For example, result = selected_function(...) print(result)
 Otherwise the system will not be able to know what has been done.
 
 For R code, use the #!R marker at the beginning of your code block to indicate it's R code.
@@ -1356,14 +1356,14 @@ Each library is listed with its description to help you understand its functiona
                         "[SCIENTIFIC STRATEGY FAILURE DETECTED: The data or study design violates fundamental statistical assumptions (e.g. lack of biological replication n < 2, rank deficiency, singular design matrix, or invalid negative counts).\n"
                         "Per v2.0 Scientific Governance policy:\n"
                         "1. DO NOT retry fitting the same invalid parametric model!\n"
-                        "2. Switch to exploratory/descriptive analysis (e.g. library size QC, log2 fold-change calculation without pseudo-p-values).\n"
+                        "2. Switch to exploratory/descriptive analysis (appropriate descriptive QC and effect summaries without unsupported inferential statistics).\n"
                         "3. In your final report, clearly state this scientific limitation to the researcher and explain why formal confirmatory hypothesis testing requires biological replication.]"
                     )
                 else:
                     obs_result = (
                         f"{result}\n\n"
                         "[Self-Healing Directive: Execution encountered an implementation error. "
-                        "Analyze the traceback above, locate and fix the root cause (e.g. transpose count matrix with count_df.T if dimensions don't match, verify sample metadata alignment, check column names), "
+                        "Analyze the traceback above, locate and fix the root cause (inspect actual array dimensions, verify input index alignment and column names), "
                         "and emit a revised <execute>...</execute> block to rerun. DO NOT emit <solution> until execution succeeds.]"
                     )
 

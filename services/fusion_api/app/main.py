@@ -40,6 +40,7 @@ from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import build_events_page
 from services.fusion_api.app.governance_pipeline import (
     compute_file_sha256,
+    current_session_contract,
     ensure_session_contract,
     finalize_session_governance,
     prepare_confirmed_design,
@@ -509,7 +510,8 @@ def create_app(
     def get_projection(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         settle_requested_cancellations(session)
-        return build_session_projection(storage, session)
+        workspace = artifact_workspace_root / (session.workspace_path or session.id)
+        return build_session_projection(storage, session, workspace=workspace)
 
     @app.get("/chat/sessions/{session_id}/events")
     def get_events(
@@ -774,20 +776,21 @@ def create_app(
 
     @app.get("/chat/sessions/{session_id}/contract")
     def get_session_contract(session_id: str) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
-        contract = storage.get_research_contract(session_id)
-        return {"contract": contract}
+        session = _get_session_or_404(storage, session_id)
+        workspace = artifact_workspace_root / (session.workspace_path or session.id)
+        return {"contract": current_session_contract(storage, session, workspace)}
 
     @app.post("/chat/sessions/{session_id}/contract")
     def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
+        session = _get_session_or_404(storage, session_id)
         if any(key in request for key in (
             "matrix_file_id", "metadata_file_id", "design_input_hashes", "design_input_paths",
             "design_confirmed_at", "design_confirmed_by",
         )):
             raise HTTPException(status_code=422, detail="Confirm input bindings through message design_context, not raw contract replacement.")
         storage.save_research_contract(session_id, request)
-        return {"contract": request}
+        workspace = artifact_workspace_root / (session.workspace_path or session.id)
+        return {"contract": current_session_contract(storage, session, workspace)}
 
     @app.post("/chat/sessions/{session_id}/governance/finalize")
     def trigger_finalize_governance(session_id: str) -> dict[str, Any]:
@@ -812,7 +815,7 @@ def create_app(
     def get_scientific_report(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = storage.get_research_contract(session_id)
+        contract = current_session_contract(storage, session, workspace_dir)
         manifest = storage.get_dataset_manifest(session_id)
         validation_results = storage.get_validation_results(session_id)
         claims = storage.get_claims(session_id)
@@ -859,7 +862,7 @@ def create_app(
     def export_research_dossier(session_id: str) -> Response:
         session = _get_session_or_404(storage, session_id)
         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = storage.get_research_contract(session_id)
+        contract = current_session_contract(storage, session, workspace_dir)
         manifest = storage.get_dataset_manifest(session_id)
         validation_results = storage.get_validation_results(session_id)
         claims = storage.get_claims(session_id)
@@ -933,7 +936,7 @@ def create_app(
     def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = storage.get_research_contract(session_id)
+        contract = current_session_contract(storage, session, workspace_dir)
         manifest = storage.get_dataset_manifest(session_id)
         validation_results = storage.get_validation_results(session_id)
         claims = storage.get_claims(session_id)
@@ -1013,7 +1016,8 @@ def create_app(
     @app.get("/chat/sessions/{session_id}/memories")
     def list_session_memories(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
-        contract = storage.get_research_contract(session_id) or {}
+        workspace = artifact_workspace_root / (session.workspace_path or session.id)
+        contract = current_session_contract(storage, session, workspace) or {}
         memory_svc = GovernedMemoryService(storage)
         memories = memory_svc.recall_memories(
             MemoryRecallQuery(
@@ -1149,7 +1153,10 @@ def create_app(
                 )
                 task_context = {
                     "modality_hint": contract.get("modality", "unspecified"),
-                    "comparison_hint": contract.get("comparison", "unspecified"),
+                    "comparison_hint": (
+                        f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
+                        if current_design else "unspecified"
+                    ),
                     "hint_source": "keyword_hint_not_confirmed_design",
                     "confirmed_design": current_design,
                     "inputs": [

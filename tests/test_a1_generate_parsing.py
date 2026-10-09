@@ -430,3 +430,19 @@ def test_a1_self_critic_graph_step_method_adds_feedback_until_round_limit():
     state = agent._execute_self_critic_graph_step(state, test_time_scale_round=1)
 
     assert state["next_step"] == "end"
+
+
+@pytest.mark.parametrize("error", [
+    "Traceback (most recent call last):\nValueError: incompatible array dimensions",
+    "ValueError: design matrix is singular",
+])
+def test_error_recovery_advice_is_modality_neutral(error):
+    agent = _make_minimal_agent()
+    with patch("biomni.agent.a1.run_with_timeout", return_value=error):
+        state = agent._execute_graph_step({"messages": [AIMessage(content="<execute>print(1)</execute>")]})
+    observation = state["messages"][-1].content
+    assert error in observation
+    assert "count_df.T" not in observation
+    assert "sample metadata" not in observation
+    assert "library size QC" not in observation
+    assert "<execute>" in observation or "DO NOT retry" in observation

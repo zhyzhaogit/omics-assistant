@@ -225,3 +225,37 @@ def test_workspace_inventory_absent_without_workspace():
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1RecordsPrompt, session_id="sess-1")
     events = list(adapter.stream_message("hello"))
     assert events[-2].type == "final_answer"
+
+
+@pytest.mark.parametrize("branch", ["empty", "attached", "inventory"])
+@pytest.mark.parametrize("modality", [None, "metabolomics", "bulk_rna_seq"])
+def test_execution_advice_is_rna_specific_only_for_current_confirmed_design(tmp_path, branch, modality):
+    files = ["uploads/abundance.csv"] if branch == "attached" else []
+    if branch == "inventory":
+        (tmp_path / "abundance.csv").write_text("feature,s1\nf1,1\n")
+    fake = FakeA1RecordsPrompt()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-1")
+    if branch == "inventory":
+        adapter.workspace_path = str(tmp_path)
+    context = {"modality_hint": "bulk_rna_seq", "confirmed_design": None}
+    if modality is not None:
+        context["confirmed_design"] = {"modality": modality, "contrast": ["WT", "KO"]}
+    list(adapter.stream_message("请用 Python 计算并保存结果", files=files, task_context=context))
+    prompt = fake.prompts[0]
+    assert ("PyDESeq2" in prompt) == (modality == "bulk_rna_seq")
+    if modality == "bulk_rna_seq":
+        assert "samples" in prompt and "genes" in prompt
+        assert "If you choose" in prompt
+    assert "de_results" not in prompt
+    assert "script" in prompt or "脚本" in prompt
+    assert "<execute>" in prompt or "代码块" in prompt
+    assert len(fake.prompts) == 1
+
+
+def test_generic_explicit_execution_preserves_recovery_without_rna_anchoring():
+    from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+    prompt = reinforce_explicit_execution_request("用 Python 计算 2, 4, 6, 8 的均值")
+    assert "PyDESeq2" not in prompt
+    assert "Traceback" in prompt
+    assert "可复现" in prompt
+    assert "最终成功版本" in prompt

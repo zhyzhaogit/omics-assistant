@@ -84,19 +84,12 @@ def _infer_modality(prompt: str) -> str:
     return "unspecified"
 
 
-def _infer_comparison(prompt: str) -> str:
-    text = prompt.lower()
-    has_treated = "treated" in text or "处理组" in text or "处理" in text
-    has_control = "control" in text or "对照组" in text or "对照" in text
-    return "treated_vs_control" if has_treated and has_control else "unspecified"
-
-
 def _contract_values(prompt: str) -> dict[str, Any]:
     modality = _infer_modality(prompt)
     is_bulk_rna = modality == "bulk_rna_seq"
     return {
         "modality": modality,
-        "comparison": _infer_comparison(prompt),
+        "comparison": "unspecified",
         "study_type": "unspecified",
         "experimental_unit": "sample" if is_bulk_rna else "unspecified",
         "minimum_replicates_per_group": 2 if is_bulk_rna else 0,
@@ -112,20 +105,18 @@ def ensure_session_contract(
     *,
     confirmed_design: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create a minimal contract without inventing modality or comparison.
+    """Record modality routing hints; only confirmed input roles establish contrast.
 
-    A later message may fill fields that were previously unspecified, but it
-    never silently replaces an already established task modality or contrast.
+    Later prose may fill an unspecified modality, never confirm a comparison.
     """
     inferred = _contract_values(user_prompt)
     existing = storage.get_research_contract(session.id)
     if existing is not None:
         updated = dict(existing)
         changed = False
-        for key in ("modality", "comparison"):
-            if updated.get(key) in (None, "", "unspecified") and inferred[key] != "unspecified":
-                updated[key] = inferred[key]
-                changed = True
+        if updated.get("modality") in (None, "", "unspecified") and inferred["modality"] != "unspecified":
+            updated["modality"] = inferred["modality"]
+            changed = True
         if updated.get("modality") == "bulk_rna_seq" and not updated.get("required_validation"):
             updated.update(
                 experimental_unit="sample",
@@ -254,6 +245,24 @@ def current_confirmed_design(
         "design_input_paths": stored_paths,
         "design_confirmed_at": contract["design_confirmed_at"],
     }
+
+
+def current_session_contract(
+    storage: FusionStorage, session: ChatSession, workspace: Path | None,
+) -> dict[str, Any] | None:
+    """Read current design authority without rewriting stored historical bindings."""
+    stored = storage.get_research_contract(session.id)
+    if stored is None:
+        return None
+    contract = dict(stored)
+    design = current_confirmed_design(contract, session, workspace)
+    contract["comparison"] = f"{design['contrast'][0]}_vs_{design['contrast'][1]}" if design else "unspecified"
+    if design is None:
+        for key in (*StudyDesign.model_fields, "design_input_hashes", "design_input_paths",
+                    "design_confirmed_at", "design_confirmed_by"):
+            if key not in ("modality", "organism"):
+                contract.pop(key, None)
+    return contract
 
 
 def compute_file_sha256(filepath: Path) -> str:
