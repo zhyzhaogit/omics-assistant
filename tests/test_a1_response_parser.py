@@ -143,3 +143,64 @@ def test_extract_last_xml_tag_returns_last_complete_or_open_value():
     assert extract_last_a1_xml_tag("prefix <solution>open value", "solution") == "open value"
     assert extract_last_a1_xml_tag("no tags", "solution") is None
     assert extract_last_a1_xml_tag(None, "solution") is None
+
+
+def test_nested_solution_restart_keeps_first_answer_not_duplicate_draft():
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+    from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
+
+    class NestedA1:
+        def go_stream(self, prompt):
+            yield {"output": normalize_a1_model_response_content(
+                "<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>"
+            )}
+
+    adapter = BiomniRuntimeAdapter(a1_factory=NestedA1, session_id="s")
+    final = next(e for e in adapter.stream_message("explain") if e.type == "final_answer")
+    assert final.content == "first clean"
+    assert normalize_a1_model_response_content(
+        "<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>"
+    ) == "<solution>first clean</solution>"
+
+
+def test_nested_solution_stream_restart_never_leaks_raw_tags_across_chunk_boundaries():
+    from biomni.agent.response_parser import consume_a1_solution_stream_delta, flush_a1_solution_stream_delta
+
+    raw = "<solution>first clean<solution>duplicate PROVIDER_TAIL</solution>"
+    for chunk_size in (1, 2, 8, 10, len(raw)):
+        state = {}
+        visible = "".join(consume_a1_solution_stream_delta(raw[i:i + chunk_size], state)
+                          for i in range(0, len(raw), chunk_size))
+        visible += flush_a1_solution_stream_delta(state)
+        assert visible == "first clean", (chunk_size, visible)
+        assert state["closed"] is True
+
+
+def test_separately_closed_solutions_keep_existing_last_complete_final_behavior():
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+    from biomni.agent.runtime_adapter import extract_legacy_solution
+
+    raw = "<solution>old</solution><solution>new</solution>"
+    assert normalize_a1_model_response_content(raw) == raw
+    assert extract_legacy_solution(raw) == "new"
+
+
+def test_nested_solution_repair_does_not_displace_execution_or_escaped_literal_markup():
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+
+    raw = "<execute>print(1)</execute><solution>unexecuted<solution>draft</solution>"
+    assert normalize_a1_model_response_content(raw) == "<execute>print(1)</execute>"
+    literal = "<solution>Example: `&lt;solution&gt;answer&lt;/solution&gt;`</solution>"
+    assert normalize_a1_model_response_content(literal) == literal
+
+
+def test_inline_solution_mention_stream_preserves_existing_behavior_for_every_chunk_size():
+    from biomni.agent.response_parser import consume_a1_solution_stream_delta, flush_a1_solution_stream_delta
+
+    raw = "prefix explanatory prose uses <solution> tag\n<solution>4</solution>"
+    for chunk_size in range(1, len(raw) + 1):
+        state = {}
+        visible = "".join(consume_a1_solution_stream_delta(raw[i:i + chunk_size], state)
+                          for i in range(0, len(raw), chunk_size))
+        visible += flush_a1_solution_stream_delta(state)
+        assert visible == " tag\n<solution>4", (chunk_size, visible)

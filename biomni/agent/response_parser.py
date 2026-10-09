@@ -99,6 +99,18 @@ def normalize_a1_model_response_content(content: Any) -> str:
         # later blocks in graph state makes the model believe unexecuted code
         # ran after A1 executes only the first block.
         normalized = normalized[: first_execute.end()].strip()
+    else:
+        for solution in _SOLUTION_RE.finditer(normalized):
+            # An inline tag mention in explanatory prose is not an action
+            # opener; preserve existing recovery of a later standalone tag.
+            if normalized[:solution.start()].rsplit("\n", 1)[-1].strip():
+                continue
+            restart = solution.group(1).lower().find("<solution>")
+            if restart >= 0:
+                # A nested opening is a restarted draft, not a second completed
+                # answer. Match the streaming boundary and discard that draft.
+                normalized = normalized[:solution.start()] + f"<solution>{solution.group(1)[:restart]}</solution>"
+                break
     return normalized
 
 
@@ -180,9 +192,20 @@ def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
     if not state.get("inside"):
         open_index = state["buffer"].lower().find(open_tag)
         if open_index < 0:
-            state["buffer"] = state["buffer"][-(len(open_tag) - 1) :]
+            keep = len(open_tag) - 1
+            discarded = state["buffer"][:-keep]
+            if "\n" in discarded:
+                state["line_has_text"] = bool(discarded.rsplit("\n", 1)[-1].strip())
+            elif discarded.strip():
+                state["line_has_text"] = True
+            state["buffer"] = state["buffer"][-keep:]
             return ""
         state["inside"] = True
+        prefix = state["buffer"][:open_index]
+        state["standalone_open"] = not (
+            prefix.rsplit("\n", 1)[-1].strip()
+            or ("\n" not in prefix and state.get("line_has_text"))
+        )
         state["buffer"] = state["buffer"][open_index + len(open_tag) :]
 
     lower_buf = state["buffer"].lower()
@@ -193,7 +216,9 @@ def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
         state["buffer"] = ""
         return ""
 
-    close_index = state["buffer"].lower().find(close_tag)
+    end_tags = (close_tag, open_tag) if state.get("standalone_open") else (close_tag,)
+    boundaries = [index for tag in end_tags if (index := lower_buf.find(tag)) >= 0]
+    close_index = min(boundaries) if boundaries else -1
     if close_index >= 0:
         visible = state["buffer"][:close_index]
         state["closed"] = True
