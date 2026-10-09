@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { VolcanoPlotStudio } from "./VolcanoPlotStudio";
 import { EnrichmentDotplotStudio } from "./EnrichmentDotplotStudio";
-import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
+import { DegExplorerTable } from "./DegExplorerTable";
 
 afterEach(() => {
   cleanup();
@@ -56,37 +56,60 @@ describe("scientific result components", () => {
     expect(screen.getByText("NEW")).toBeInTheDocument();
   });
 
-  it("does not synthesize expression points or classify unknown conditions as treated", () => {
+  it("keeps volcano statistics without requesting a hidden raw-expression endpoint", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const legacySessionProps = { sessionId: "session-1" } as unknown as React.ComponentProps<
+      typeof VolcanoPlotStudio
+    >;
+
     render(
-      <GeneExpressionSlopeCard
-        gene="UNKNOWN"
-        customSamples={[
-          { sampleId: "sample-a", donor: "donor-a", condition: "baseline", rawCount: 5, log2Cpm: 1 },
-          { sampleId: "sample-b", donor: "donor-a", condition: "mystery", rawCount: 9, log2Cpm: 2 },
-        ]}
+      <VolcanoPlotStudio
+        {...legacySessionProps}
+        customGenes={[{
+          gene: "GENE1",
+          log2fc: 1.75,
+          deseq2_fdr: 0.004,
+          edger_fdr: 0.006,
+          neg_log10_fdr: 2.4,
+          is_significant: true,
+          category: "显著上调",
+          detail: "来自当前差异分析结果。",
+        }]}
       />,
     );
-    expect(screen.getByTestId("expression-unpaired-state")).toBeInTheDocument();
-    expect(screen.queryByText("地塞米松 (Dex)")).not.toBeInTheDocument();
-    expect(screen.queryByText("4位供体配对:")).not.toBeInTheDocument();
+
+    expect(screen.getByText(/FDR = 4\.00e-3/)).toBeInTheDocument();
+    expect(screen.getByText("来自当前差异分析结果。")).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("clears fetched expression when gene changes instead of showing stale samples", async () => {
-    const secondResponse = new Promise<Response>(() => undefined);
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ samples: [
-        { sampleId: "old-control", donor: "d1", condition: "control", rawCount: 5, log2Cpm: 1 },
-        { sampleId: "old-treated", donor: "d1", condition: "treated", rawCount: 10, log2Cpm: 2 },
-      ] }) } as Response)
-      .mockReturnValueOnce(secondResponse);
+  it("keeps DEG result statistics without requesting a hidden raw-expression endpoint", () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
+    const legacySessionProps = { sessionId: "session-1" } as unknown as React.ComponentProps<
+      typeof DegExplorerTable
+    >;
 
-    const { rerender } = render(<GeneExpressionSlopeCard gene="OLD" sessionId="session-1" />);
-    await waitFor(() => expect(screen.getByTestId("expression-sample-old-control")).toBeInTheDocument());
+    render(
+      <DegExplorerTable
+        {...legacySessionProps}
+        initialSelectedGene="GENE2"
+        customGenes={[{
+          gene: "GENE2",
+          log2fc: -2.25,
+          deseq2_fdr: 0.003,
+          edger_fdr: 0.007,
+          is_significant: true,
+          category: "显著下调",
+          detail: "双方法结果方向一致。",
+        }]}
+      />,
+    );
 
-    rerender(<GeneExpressionSlopeCard gene="NEW" sessionId="session-1" />);
-    expect(screen.queryByTestId("expression-sample-old-control")).not.toBeInTheDocument();
-    expect(screen.getByTestId("expression-loading-state")).toBeInTheDocument();
+    expect(screen.getByText(/PyDESeq2 FDR = 3\.00e-3/)).toBeInTheDocument();
+    expect(screen.getByText(/edgeR FDR = 7\.00e-3/)).toBeInTheDocument();
+    expect(screen.getAllByText("双方法结果方向一致。")).toHaveLength(2);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

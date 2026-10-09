@@ -73,7 +73,7 @@ describe('ExpressionHeatmapStudio', () => {
     fireEvent.click(vcamRow);
 
     expect(onSelectGene).toHaveBeenCalledWith('VCAM1');
-    expect(screen.getByText(/当前聚焦靶点表达谱：/i)).toBeInTheDocument();
+    expect(screen.getByText(/当前聚焦靶点结果统计：VCAM1/i)).toBeInTheDocument();
   });
 
   it('exports CSV on button click', () => {

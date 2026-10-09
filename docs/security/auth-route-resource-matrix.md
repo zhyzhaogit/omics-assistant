@@ -49,7 +49,6 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/chat/sessions/{session_id}/contract` | public/global | protected | owner-scoped contract read | not required | Reads research contract. |
 | POST | `/chat/sessions/{session_id}/contract` | public/global mutation | protected | owner-scoped contract write | CSRF required | Updates research contract. |
 | POST | `/chat/sessions/{session_id}/governance/finalize` | public/global mutation | protected | owner-scoped governance finalize | CSRF required | Triggers critic and evidence pipelines. |
-| GET | `/chat/sessions/{session_id}/bio/gene-expression` | public/global | protected | owner-scoped bio gene expression query | not required | Reads gene expression profiles in session workspace. |
 | GET | `/chat/sessions/{session_id}/bio/validation-primers` | public/global | protected | owner-scoped bio validation primers query | not required | Reads or designs qPCR primers for target genes in workspace. |
 | GET | `/chat/sessions/{session_id}/scientific-report` | public/global | protected | owner-scoped scientific report read | not required | Synthesizes governance, consensus, and critic findings. |
 | GET | `/chat/sessions/{session_id}/export-dossier` | public/global | protected | owner-scoped scientific research dossier ZIP export | not required | Bundles offline REPORT.html, data CSVs, and SHA-256 checksums. |

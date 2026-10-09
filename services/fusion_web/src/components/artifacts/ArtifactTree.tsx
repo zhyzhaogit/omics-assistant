@@ -109,18 +109,19 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
   );
 }
 function TableArtifactPreview({
+  name,
   columns = [],
   rows = [],
   truncated,
   expanded,
 }: {
+  name?: string;
   columns?: string[];
   rows?: string[][];
   truncated?: boolean;
   expanded?: boolean;
 }) {
   const { t } = useI18n();
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
   const [filterQuery, setFilterQuery] = useState("");
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -196,6 +197,9 @@ function TableArtifactPreview({
             {parsedGenes.length} 个基因动态渲染
           </span>
         </div>
+        <p data-testid="chart-preview-source" className="px-1 text-xs text-slate-600 break-all">
+          来源：{name ?? "当前文件"} · 仅基于当前文件预览行绘制，非重新分析或智能体原始图。
+        </p>
         {truncated ? (
           <p
             data-testid="chart-preview-truncated-warning"
@@ -205,7 +209,7 @@ function TableArtifactPreview({
           </p>
         ) : null}
         <div className="flex-1 overflow-auto">
-          <VolcanoPlotStudio customGenes={parsedGenes} sessionId={activeSessionId} />
+          <VolcanoPlotStudio customGenes={parsedGenes} />
         </div>
       </div>
     );
@@ -237,6 +241,9 @@ function TableArtifactPreview({
             {parsedTerms.length} 条通路动态渲染
           </span>
         </div>
+        <p data-testid="chart-preview-source" className="px-1 text-xs text-slate-600 break-all">
+          来源：{name ?? "当前文件"} · 仅基于当前文件预览行绘制，非重新分析或智能体原始图。
+        </p>
         {truncated ? (
           <p
             data-testid="chart-preview-truncated-warning"
@@ -254,6 +261,7 @@ function TableArtifactPreview({
 
   return (
     <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
+      {name ? <p className="px-1 text-xs text-slate-600 break-all">当前文件：{name}</p> : null}
       <div className="flex items-center justify-between gap-2 px-1">
         {isDeg && (
           <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
@@ -463,6 +471,8 @@ export function ArtifactPreviewPanel({
   if (preview.kind === "table") {
     return (
       <TableArtifactPreview
+        key={preview.name}
+        name={preview.name}
         columns={preview.columns}
         rows={preview.rows}
         truncated={preview.truncated}
@@ -473,6 +483,7 @@ export function ArtifactPreviewPanel({
   if (preview.kind === "image" && preview.contentUrl) {
     return (
       <ImageArtifactPreview
+        key={preview.contentUrl}
         contentUrl={preview.contentUrl}
         name={preview.name}
         expanded={expanded}

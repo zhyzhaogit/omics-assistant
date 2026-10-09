@@ -8,7 +8,6 @@ import {
   FlaskConical,
 } from "lucide-react";
 import { useBiomniStore } from "../../store/useBiomniStore";
-import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
 import { downloadSvgElement } from "../../utils/exportUtils";
 
 export interface GenePoint {
@@ -27,7 +26,6 @@ export interface GenePoint {
 interface VolcanoPlotStudioProps {
   customGenes?: GenePoint[];
   studyQuestion?: string;
-  sessionId?: string;
   onSelectGene?: (gene: GenePoint) => void;
   onAskAi?: (geneName: string) => void;
   onOpenValidationStudio?: (geneName: string) => void;
@@ -36,7 +34,6 @@ interface VolcanoPlotStudioProps {
 export function VolcanoPlotStudio({
   customGenes,
   studyQuestion,
-  sessionId,
   onSelectGene,
   onAskAi,
   onOpenValidationStudio,
@@ -264,7 +261,7 @@ export function VolcanoPlotStudio({
           <div className="font-mono font-bold text-blue-700">{downGenes.length}</div>
         </div>
         <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2">
-          <div className="text-[11px] text-emerald-600 font-medium">双引擎共识高置信</div>
+          <div className="text-[11px] text-emerald-600 font-medium">当前阈值内总数</div>
           <div className="font-mono font-bold text-emerald-700">
             {upGenes.length + downGenes.length}
           </div>
@@ -381,7 +378,7 @@ export function VolcanoPlotStudio({
             fontWeight="bold"
             fill="#1e293b"
           >
-            log₂ (Fold Change) [Dexamethasone vs Control]
+            log₂ (Fold Change)
           </text>
 
           {/* Y-Axis Ticks */}
@@ -613,13 +610,6 @@ export function VolcanoPlotStudio({
               </button>
             </div>
           </div>
-
-          <GeneExpressionSlopeCard
-            gene={selectedGene.gene}
-            log2fc={selectedGene.log2fc}
-            fdr={selectedGene.deseq2_fdr}
-            sessionId={sessionId}
-          />
         </div>
       )}
     </div>

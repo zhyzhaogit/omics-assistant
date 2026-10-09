@@ -274,38 +274,25 @@ def test_fusion_api_title_ignores_negated_rna_tools_for_metabolomics():
     ) == "代谢组丰度比较分析"
 
 
-def test_fusion_api_query_gene_expression(tmp_path):
+def test_fusion_api_retires_guessed_gene_expression_lookup(tmp_path):
     class FakeRuntimeClient:
         def create_session(self, *, workspace_path=None, session_id=None):
-            return {"session_id": "sess-gene", "workspace_path": workspace_path}
+            return {"session_id": session_id, "workspace_path": workspace_path}
 
-    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
+    app = create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path))
+    client = TestClient(app)
     client.post("/chat/sessions", json={"session_id": "sess-gene"})
-
-    # Write test counts and metadata in the workspace
     workspace = tmp_path / "sess-gene"
-    counts_file = workspace / "airway_raw_counts.csv"
-    counts_file.write_text(
-        "gene,SRR1,SRR2\n"
-        "COL1A1,1000,500\n"
-        "ACTB,5000,5000\n"
-    )
-    meta_file = workspace / "airway_metadata.csv"
-    meta_file.write_text(
-        "id,condition,donor\n"
-        "SRR1,control,D1\n"
-        "SRR2,treated,D1\n"
-    )
+    # Neither tutorial filenames nor arbitrary matrices grant an API permission to
+    # infer experimental roles; shared batches are not paired donor identities.
+    for name in ("airway_raw_counts.csv", "study_counts.csv", "measurements.csv"):
+        (workspace / name).write_text("gene,S1,S2\nGENE1,1.5,3.2\n")
+    for name in ("airway_metadata.csv", "study_metadata.csv", "samples.csv"):
+        (workspace / name).write_text("id,condition,batch\nS1,WT,B1\nS2,KO,B1\n")
 
-    res = client.get("/chat/sessions/sess-gene/bio/gene-expression?gene=COL1A1").json()
-    assert res["gene"] == "COL1A1"
-    assert len(res["samples"]) == 2
-    assert res["samples"][0]["sampleId"] == "SRR1"
-    assert res["samples"][0]["rawCount"] == 1000
-    assert res["samples"][0]["condition"] == "control"
-    assert res["samples"][0]["donor"] == "D1"
-    assert res["samples"][1]["sampleId"] == "SRR2"
-    assert res["samples"][1]["rawCount"] == 500
+    response = client.get("/chat/sessions/sess-gene/bio/gene-expression?gene=GENE1")
+    assert response.status_code == 404
+    assert "/chat/sessions/{session_id}/bio/gene-expression" not in app.openapi()["paths"]
 
 
 def test_validation_primers_endpoint(tmp_path):

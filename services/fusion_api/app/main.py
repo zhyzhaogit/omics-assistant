@@ -799,12 +799,6 @@ def create_app(
         finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
         return {"status": "ok", "session_id": session_id}
 
-    @app.get("/chat/sessions/{session_id}/bio/gene-expression")
-    def get_gene_expression(session_id: str, gene: str = "") -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        return _query_gene_expression(workspace_dir, gene)
-
     @app.get("/chat/sessions/{session_id}/bio/validation-primers")
     def get_validation_primers(session_id: str, gene: str = "") -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
@@ -2597,115 +2591,6 @@ def _is_safe_relative_path(path: str) -> bool:
 
 def _is_safe_identifier(value: str) -> bool:
     return bool(_SAFE_ID_RE.fullmatch(value))
-
-
-def _query_gene_expression(workspace_dir: Path, gene: str) -> dict[str, Any]:
-    clean_gene = (gene or "").strip()
-    if not clean_gene or not workspace_dir.is_dir():
-        return {"gene": clean_gene, "samples": []}
-
-    # 1. Look for count matrix
-    count_file: Path | None = None
-    for cand in ["airway_raw_counts.csv", "raw_counts.csv", "counts.csv"]:
-        if (workspace_dir / cand).is_file():
-            count_file = workspace_dir / cand
-            break
-    if not count_file:
-        for f in workspace_dir.glob("*count*.csv"):
-            if f.is_file():
-                count_file = f
-                break
-
-    # 2. Look for metadata
-    meta_file: Path | None = None
-    for cand in ["airway_metadata.csv", "metadata.csv", "sample_metadata.csv", "samples.csv"]:
-        if (workspace_dir / cand).is_file():
-            meta_file = workspace_dir / cand
-            break
-    if not meta_file:
-        for f in workspace_dir.glob("*meta*.csv"):
-            if f.is_file():
-                meta_file = f
-                break
-
-    if not count_file:
-        return {"gene": clean_gene, "samples": []}
-
-    try:
-        import csv
-        import math
-
-        meta_dict: dict[str, dict[str, str]] = {}
-        if meta_file and meta_file.is_file():
-            with meta_file.open("r", encoding="utf-8", errors="replace") as mf:
-                reader = csv.DictReader(mf)
-                fieldnames = [c.strip() for c in (reader.fieldnames or [])]
-                id_col = next((c for c in fieldnames if c.lower() in {"id", "sample", "sample_id", "gsm"}), None)
-                cond_col = next((c for c in fieldnames if c.lower() in {"dex", "condition", "group", "treatment"}), None)
-                donor_col = next((c for c in fieldnames if c.lower() in {"celltype", "donor", "patient", "batch", "pair"}), None)
-                geo_col = next((c for c in fieldnames if c.lower() in {"geo_id", "gsm", "gsm_id"}), None)
-
-                for row in reader:
-                    s_id = row.get(id_col or "") or row.get("id") or ""
-                    if s_id:
-                        meta_dict[s_id] = {
-                            "condition": row.get(cond_col or "") or "unknown",
-                            "donor": row.get(donor_col or "") or s_id,
-                            "geoId": row.get(geo_col or "") or "",
-                        }
-
-        target_counts: dict[str, int] | None = None
-        target_upper = clean_gene.upper()
-        lib_sizes: dict[str, int] = {}
-        samples: list[str] = []
-
-        with count_file.open("r", encoding="utf-8", errors="replace") as cf:
-            reader = csv.reader(cf)
-            header = next(reader, None)
-            if not header or len(header) < 2:
-                return {"gene": clean_gene, "samples": []}
-            samples = [s.strip() for s in header[1:]]
-            lib_sizes = dict.fromkeys(samples, 0)
-
-            for row in reader:
-                if not row or len(row) < len(header):
-                    continue
-                row_gene = row[0].strip().upper()
-                is_target = (row_gene == target_upper)
-                row_counts: dict[str, int] = {}
-                for s, val_str in zip(samples, row[1:], strict=False):
-                    try:
-                        val = int(float(val_str.strip()))
-                    except (ValueError, TypeError):
-                        val = 0
-                    lib_sizes[s] += val
-                    if is_target:
-                        row_counts[s] = val
-                if is_target:
-                    target_counts = row_counts
-
-        if not target_counts:
-            return {"gene": clean_gene, "samples": []}
-
-        sample_points = []
-        for s in samples:
-            meta = meta_dict.get(s, {})
-            cnt = target_counts.get(s, 0)
-            tot = lib_sizes.get(s, 1) or 1
-            cpm = (cnt / tot) * 1e6
-            log2cpm = round(math.log2(cpm + 1), 2)
-            sample_points.append({
-                "sampleId": s,
-                "donor": meta.get("donor") or s,
-                "condition": meta.get("condition") or "unknown",
-                "rawCount": cnt,
-                "log2Cpm": log2cpm,
-                "geoId": meta.get("geoId") or "",
-            })
-
-        return {"gene": clean_gene, "samples": sample_points}
-    except Exception as err:
-        return {"gene": clean_gene, "samples": [], "error": str(err)}
 
 
 def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, Any]:

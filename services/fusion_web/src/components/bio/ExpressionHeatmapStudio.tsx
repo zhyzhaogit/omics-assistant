@@ -9,10 +9,8 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   FileSpreadsheet,
-  Activity,
 } from "lucide-react";
 import benchmarkData from "./benchmarkData.json";
-import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
 import { downloadSvgElement } from "../../utils/exportUtils";
 
 export interface HeatmapSample {
@@ -568,37 +566,14 @@ export function ExpressionHeatmapStudio({
                 </strong>
               </span>
             ) : (
-              <span className="text-slate-400">鼠标悬停单元格查看样本具体表达数值；点击基因行在右侧检视配对表达谱。</span>
+              <span className="text-slate-400">鼠标悬停单元格查看样本具体表达数值；点击基因行在右侧检视结果统计。</span>
             )}
           </div>
         </div>
 
-        {/* Right: Selected Gene Inspector (Slope Profile) */}
+        {/* Right: Selected Gene Result Statistics */}
         <div className="lg:col-span-5 flex flex-col gap-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-indigo-600" />
-                <h3 className="text-xs font-bold text-slate-900">
-                  当前聚焦靶点表达谱：<span className="font-mono text-indigo-600">{activeGene}</span>
-                </h3>
-              </div>
-              <span className="text-[10px] bg-indigo-50 text-indigo-700 font-semibold px-2 py-0.5 rounded border border-indigo-100">
-                4 对配对轨迹
-              </span>
-            </div>
-
-            {/* Embedded Gene Expression Slope Card */}
-            <div className="border-t border-slate-100 pt-2">
-              <GeneExpressionSlopeCard
-                gene={activeGene}
-                log2fc={filteredGenes.find((g) => g.gene === activeGene)?.log2fc}
-                fdr={filteredGenes.find((g) => g.gene === activeGene)?.fdr}
-              />
-            </div>
-          </div>
-
-          {/* Quick Annotation / Gene Summary Card */}
+          {/* Selected feature statistics and annotation */}
           {(() => {
             const geneObj = allGenes.find((g) => g.gene === activeGene);
             if (!geneObj) return null;
@@ -606,7 +581,7 @@ export function ExpressionHeatmapStudio({
               <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 text-xs text-slate-700 leading-relaxed shadow-2xs">
                 <div className="font-semibold text-slate-900 mb-1 flex items-center gap-1.5">
                   <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-400" />
-                  <span>{geneObj.gene} 功能与生物学定位</span>
+                  <span>当前聚焦靶点结果统计：{geneObj.gene}</span>
                 </div>
                 <p className="text-slate-600">
                   {geneObj.title || "经典转录组应答基因，在气道平滑肌组织或免疫应答中具备关键调控功能。"}

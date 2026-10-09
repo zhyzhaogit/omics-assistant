@@ -277,7 +277,6 @@ export function BioWorkbenchModal({
             <VolcanoPlotStudio
               customGenes={customGenes ?? (benchmarkData.genes as GenePoint[])}
               studyQuestion={studyQuestion}
-              sessionId={activeSessionId}
               onOpenValidationStudio={handleOpenValidation}
             />
           )}
@@ -298,7 +297,6 @@ export function BioWorkbenchModal({
             <DegExplorerTable
               customGenes={customGenes}
               studyQuestion={studyQuestion}
-              sessionId={activeSessionId}
               onOpenValidationStudio={handleOpenValidation}
             />
           )}

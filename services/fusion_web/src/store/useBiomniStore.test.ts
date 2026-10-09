@@ -15,6 +15,8 @@ const client = vi.hoisted(() => ({
   listSessions: vi.fn(),
   streamMessage: vi.fn(),
   uploadFile: vi.fn(),
+  previewFile: vi.fn(),
+  previewArtifact: vi.fn(),
 }));
 
 vi.mock('../api/fusionClient', async (importOriginal) => {
@@ -275,4 +277,120 @@ describe('project context transitions', () => {
     expect(onAccepted).toHaveBeenCalledOnce();
   });
 
+});
+
+
+describe('artifact preview selection ownership', () => {
+  function deferred() {
+    let resolve!: (value: { kind: string; name: string; content: string }) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<{ kind: string; name: string; content: string }>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useBiomniStore.setState({
+      activeSessionId: 'session-preview',
+      cloudFiles: [{ id: 'file-a', filename: 'input.csv', size: '1 B', type: 'data', generatedAt: 'now' }],
+      artifacts: [
+        { id: 'artifact-a', filename: 'results.csv', size: '1 B', type: 'data', generatedAt: 'now' },
+        { id: 'artifact-b', filename: 'results.csv', size: '2 B', type: 'data', generatedAt: 'later' },
+      ],
+      artifactPreview: { kind: 'image', name: 'old.png', contentUrl: '/old-version/content' },
+      statusText: 'Ready',
+      errorMessage: null,
+    });
+  });
+
+  it.each([
+    ['artifact', 'artifact'], ['file', 'artifact'], ['artifact', 'file'],
+  ] as const)('ignores a slow %s after selecting another %s', async (first, second) => {
+    const pending = deferred();
+    const latest = { kind: 'text', name: 'latest.txt', content: 'latest result' };
+    (first === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
+    (second === 'file' ? client.previewFile : client.previewArtifact).mockResolvedValueOnce(latest);
+    const state = useBiomniStore.getState();
+    const oldRequest = first === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
+    await (second === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-b'));
+    pending.resolve({ kind: 'text', name: 'old.txt', content: 'stale result' });
+    await oldRequest;
+    expect(useBiomniStore.getState().artifactPreview).toMatchObject(latest);
+  });
+
+  it.each(['file', 'artifact'] as const)('clears prior preview while %s is loading', async (kind) => {
+    const pending = deferred();
+    (kind === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
+    const state = useBiomniStore.getState();
+    const request = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
+    expect(useBiomniStore.getState().artifactPreview).toMatchObject({
+      kind: 'text', name: kind === 'file' ? 'input.csv' : 'results.csv', content: 'Loading preview…',
+    });
+    expect(useBiomniStore.getState().artifactPreview.contentUrl).toBeUndefined();
+    pending.resolve({ kind: 'text', name: 'new.txt', content: 'new' });
+    await request;
+  });
+
+  it.each(['file', 'artifact'] as const)('uses distinct loading objects for same-name %s selections', async (kind) => {
+    const first = deferred();
+    const second = deferred();
+    (kind === 'file' ? client.previewFile : client.previewArtifact)
+      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const state = useBiomniStore.getState();
+    const a = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
+    const firstLoading = useBiomniStore.getState().artifactPreview;
+    const b = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-b');
+    const secondLoading = useBiomniStore.getState().artifactPreview;
+    expect(secondLoading).not.toBe(firstLoading);
+    first.reject(new Error('old preview failed'));
+    await a;
+    expect(useBiomniStore.getState().artifactPreview).toBe(secondLoading);
+    expect(useBiomniStore.getState().errorMessage).toBeNull();
+    second.resolve({ kind: 'text', name: 'results.csv', content: 'new version' });
+    await b;
+    expect(useBiomniStore.getState().artifactPreview.content).toBe('new version');
+  });
+
+  it.each(['file', 'artifact'] as const)('reports current %s preview failures honestly', async (kind) => {
+    (kind === 'file' ? client.previewFile : client.previewArtifact).mockRejectedValueOnce(new Error('current preview failed'));
+    const state = useBiomniStore.getState();
+    await (kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a'));
+    expect(useBiomniStore.getState().errorMessage).toBe('current preview failed');
+    expect(useBiomniStore.getState().artifactPreview.kind).toBe('text');
+    expect(useBiomniStore.getState().statusText).toBe('Preview needs attention');
+  });
+
+  it.each([
+    ['file', 'close', 'success'], ['file', 'close', 'error'],
+    ['artifact', 'close', 'success'], ['artifact', 'close', 'error'],
+    ['file', 'session', 'success'], ['file', 'session', 'error'],
+    ['artifact', 'session', 'success'], ['artifact', 'session', 'error'],
+  ] as const)('ignores late %s %s preview %s', async (kind, action, outcome) => {
+    const pending = deferred();
+    (kind === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
+    const state = useBiomniStore.getState();
+    const request = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
+    if (action === 'close') state.clearArtifactPreview();
+    else useBiomniStore.setState({ activeSessionId: 'another-session', artifactPreview: { kind: 'empty' } });
+    useBiomniStore.setState({ statusText: 'Other action', errorMessage: null });
+    if (outcome === 'success') pending.resolve({ kind: 'text', name: 'stale.txt', content: 'stale' });
+    else pending.reject(new Error('stale failure'));
+    await request;
+    expect(useBiomniStore.getState().artifactPreview).toEqual({ kind: 'empty' });
+    expect(useBiomniStore.getState().statusText).toBe('Other action');
+    expect(useBiomniStore.getState().errorMessage).toBeNull();
+  });
+
+  it('keeps metadata-only previews available without a session', async () => {
+    useBiomniStore.setState({ activeSessionId: '' });
+    await useBiomniStore.getState().previewCloudFile('file-a');
+    expect(useBiomniStore.getState().artifactPreview.content).toContain('input.csv');
+    await useBiomniStore.getState().previewArtifact('artifact-a');
+    expect(useBiomniStore.getState().artifactPreview.content).toContain('results.csv');
+    expect(client.previewFile).not.toHaveBeenCalled();
+    expect(client.previewArtifact).not.toHaveBeenCalled();
+  });
 });

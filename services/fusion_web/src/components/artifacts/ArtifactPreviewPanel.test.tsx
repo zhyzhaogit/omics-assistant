@@ -1,8 +1,84 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ArtifactPreviewPanel } from './ArtifactTree';
+import { useBiomniStore } from '../../store/useBiomniStore';
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('ArtifactPreviewPanel', () => {
+  it('does not describe ordinary table previews as generated charts', () => {
+    render(<ArtifactPreviewPanel preview={{ kind: 'table', name: 'summary.csv', columns: ['metric', 'value'], rows: [['mean', '5']] }} />);
+    expect(screen.getByText('当前文件：summary.csv')).toBeInTheDocument();
+    expect(screen.queryByTestId('chart-preview-source')).not.toBeInTheDocument();
+  });
+
+  const degPreview = {
+    kind: 'table' as const, name: 'actual-results.csv',
+    columns: ['gene', 'log2FoldChange', 'padj'],
+    rows: [['CURRENT_GENE', '2.0', '0.01']],
+  };
+
+  it('derives charts only from current rows and labels the current source, without fetching raw expression', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ samples: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    useBiomniStore.setState({ activeSessionId: 'has-real-session' });
+    render(<ArtifactPreviewPanel preview={degPreview} expanded />);
+    fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
+    await screen.findAllByText('CURRENT_GENE');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Dexamethasone vs Control/)).not.toBeInTheDocument();
+    expect(screen.queryByText('双引擎共识高置信')).not.toBeInTheDocument();
+    expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('actual-results.csv');
+    expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('当前文件预览行');
+    expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('非重新分析或智能体原始图');
+    expect(screen.queryByText(/配对轨迹/)).not.toBeInTheDocument();
+  });
+
+  it('labels enrichment preview charts with the same source boundary', () => {
+    render(<ArtifactPreviewPanel preview={{ kind: 'table', name: 'terms.csv',
+      columns: ['term', 'padj', 'count', 'genes'], rows: [['Pathway X', '0.01', '2', 'A;B']] }} />);
+    fireEvent.click(screen.getByRole('button', { name: '富集气泡图' }));
+    expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('terms.csv');
+    expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('当前文件预览行');
+  });
+
+  it('resets chart mode when directly switching files', () => {
+    const { rerender } = render(<ArtifactPreviewPanel preview={degPreview} expanded />);
+    fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
+    rerender(<ArtifactPreviewPanel preview={{ ...degPreview, name: 'next-results.csv' }} expanded />);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('搜索基因名或关键词…')).toHaveValue('');
+  });
+
+  it('resets filters and sorting when switching files', () => {
+    const { rerender } = render(<ArtifactPreviewPanel preview={degPreview} expanded />);
+    fireEvent.change(screen.getByPlaceholderText('搜索基因名或关键词…'), { target: { value: 'CURRENT' } });
+    fireEvent.click(screen.getByText('gene'));
+    rerender(<ArtifactPreviewPanel preview={{ ...degPreview, name: 'next-results.csv',
+      rows: [['Z_NEW', '1', '0.01'], ['A_NEW', '2', '0.02']] }} expanded />);
+    expect(screen.getByPlaceholderText('搜索基因名或关键词…')).toHaveValue('');
+    expect(screen.getAllByRole('cell')[0]).toHaveTextContent('Z_NEW');
+  });
+
+  it('unmounts charts during loading and resets same-name new versions', () => {
+    const { rerender } = render(<ArtifactPreviewPanel preview={degPreview} expanded />);
+    fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
+    rerender(<ArtifactPreviewPanel preview={{ kind: 'text', name: degPreview.name, content: 'Loading preview…' }} expanded />);
+    expect(screen.queryByText('CURRENT_GENE')).not.toBeInTheDocument();
+    rerender(<ArtifactPreviewPanel preview={{ ...degPreview, rows: [['NEW_VERSION', '3', '0.02']] }} expanded />);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('NEW_VERSION')).toBeInTheDocument();
+  });
+
+  it('does not carry a lightbox into a different image version', () => {
+    const { rerender } = render(<ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v1/content' }} expanded />);
+    fireEvent.click(screen.getByText('放大原图'));
+    expect(screen.getAllByRole('img')).toHaveLength(2);
+    rerender(<ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v2/content' }} expanded />);
+    expect(screen.getAllByRole('img')).toHaveLength(1);
+    expect(screen.getByRole('img')).toHaveAttribute('src', '/v2/content');
+  });
+
   it('renders table preview with columns and rows, and supports filtering', () => {
     render(
       <ArtifactPreviewPanel
@@ -65,14 +141,14 @@ describe('ArtifactPreviewPanel', () => {
         preview={{
           kind: 'image',
           name: 'volcano.png',
-          contentUrl: 'http://example.com/volcano.png',
+          contentUrl: '/chat/sessions/s1/artifacts/immutable-v2/content',
         }}
         expanded
       />
     );
 
     const img = screen.getByRole('img');
-    expect(img).toHaveAttribute('src', 'http://example.com/volcano.png');
+    expect(img).toHaveAttribute('src', '/chat/sessions/s1/artifacts/immutable-v2/content');
 
     const zoomButton = screen.getByText('放大原图');
     fireEvent.click(zoomButton);
@@ -80,5 +156,6 @@ describe('ArtifactPreviewPanel', () => {
     // Lightbox modal contains second img
     const imgs = screen.getAllByRole('img');
     expect(imgs.length).toBe(2);
+    for (const image of imgs) expect(image).toHaveAttribute('src', '/chat/sessions/s1/artifacts/immutable-v2/content');
   });
 });

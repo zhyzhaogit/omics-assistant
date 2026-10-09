@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import benchmarkData from "./benchmarkData.json";
 import { useBiomniStore } from "../../store/useBiomniStore";
-import { GeneExpressionSlopeCard } from "./GeneExpressionSlopeCard";
 import { downloadCsvString } from "../../utils/exportUtils";
 
 export interface GeneRow {
@@ -32,7 +31,6 @@ export interface GeneRow {
 interface DegExplorerTableProps {
   customGenes?: GeneRow[];
   studyQuestion?: string;
-  sessionId?: string;
   initialSelectedGene?: string;
   onOpenValidationStudio?: (geneName: string) => void;
 }
@@ -40,7 +38,6 @@ interface DegExplorerTableProps {
 export function DegExplorerTable({
   customGenes,
   studyQuestion,
-  sessionId,
   initialSelectedGene,
   onOpenValidationStudio,
 }: DegExplorerTableProps = {}) {
@@ -315,7 +312,7 @@ export function DegExplorerTable({
                           e.stopPropagation();
                           setSelectedGene((prev) => (prev?.gene === g.gene ? null : g));
                         }}
-                        title="查看供体配对表达谱散点斜率图"
+                        title="查看该基因的差异分析结果统计"
                         className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
                           isSelected
                             ? "bg-blue-600 text-white shadow-2xs"
@@ -323,7 +320,7 @@ export function DegExplorerTable({
                         }`}
                       >
                         <TrendingUp className="h-3 w-3" />
-                        <span>表达谱</span>
+                        <span>结果详情</span>
                       </button>
                       <button
                         type="button"
@@ -376,7 +373,7 @@ export function DegExplorerTable({
         </div>
       )}
 
-      {/* Selected Gene Inspector & Expression Slope Card */}
+      {/* Selected Gene Result Inspector */}
       {selectedGene && (
         <div
           data-testid="selected-gene-inspector"
@@ -436,20 +433,11 @@ export function DegExplorerTable({
                 type="button"
                 onClick={() => setSelectedGene(null)}
                 className="rounded p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
-                aria-label="关闭表达谱检视"
+                aria-label="关闭结果详情"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-          </div>
-
-          <div className="mt-2.5">
-            <GeneExpressionSlopeCard
-              gene={selectedGene.gene}
-              log2fc={selectedGene.log2fc}
-              fdr={selectedGene.deseq2_fdr}
-              sessionId={sessionId}
-            />
           </div>
         </div>
       )}
