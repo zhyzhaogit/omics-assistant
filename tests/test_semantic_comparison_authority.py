@@ -4,7 +4,9 @@ import json
 import zipfile
 
 import pytest
+from biomni.report import ScientificReportGenerator
 from services.fusion_api.app.governance_pipeline import ensure_session_contract
+from services.fusion_api.app.main_models import RunRecord
 
 from tests.test_confirmed_study_design import _client, _send
 from tests.test_governance_pipeline import _storage_with_session
@@ -42,9 +44,40 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     assert current["comparison"] == expected
     assert bool(current.get("design_confirmed_at")) == (state == "current")
     assert (current.get("contrast") is not None) == (state == "current")
-    report = client.get("/chat/sessions/study/scientific-report").json()["report"]
+    run_id = f"report-{state}"
+    frozen_claim = {"claim_id": "claim-frozen", "statement": "Frozen measured difference", "status": "SUPPORTED"}
+    report_snapshot = (
+        ScientificReportGenerator()
+        .generate(
+            session_id="study",
+            contract=current,
+            claims=[frozen_claim],
+        )
+        .to_dict()
+    )
+    report_snapshot["run_id"] = run_id
+    storage.create_run(RunRecord(id=run_id, session_id="study"))
+    storage.save_run_snapshot(
+        "study",
+        run_id,
+        key="governance",
+        snapshot={
+            "contract": current,
+            "manifest": None,
+            "validation_results": [],
+            "claims": [frozen_claim],
+            "evidences": [],
+            "research_brief": None,
+            "critic_review": None,
+            "consensus_metrics": {},
+            "artifacts": [],
+            "report": report_snapshot,
+        },
+    )
+    storage.complete_run("study", run_id, status="completed")
+    report = client.get(f"/chat/sessions/study/scientific-report?run_id={run_id}").json()["report"]
     assert f"| 分析对比 | `{expected}` |" in report["markdown_content"]
-    response = client.get("/chat/sessions/study/export-dossier")
+    response = client.get(f"/chat/sessions/study/export-dossier?run_id={run_id}")
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         metadata = json.loads(archive.read("METADATA.json"))
@@ -60,10 +93,14 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     assert projection["governance"]["contract"]["comparison"] == expected
     assert queries[-1].target_condition == expected
     monkeypatch.setattr(GovernedMemoryService, "distill_from_session", lambda self, **kwargs: distilled.append(kwargs))
-    storage.save_claim("study", {"claim_id": "claim-test", "statement": "Measured difference", "status": "SUPPORTED"})
-    response = client.post("/chat/sessions/study/signoff", json={"signer_name": "Test Scientist"})
+    later_session_claim = {"claim_id": "claim-later", "statement": "Mutable session claim", "status": "SUPPORTED"}
+    storage.save_claim("study", later_session_claim)
+    response = client.post("/chat/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Test Scientist"})
     assert response.status_code == 200
+    assert len(distilled) == 1
     assert distilled[0]["contract"]["comparison"] == expected
+    assert distilled[0]["claim"] == frozen_claim
+    assert distilled[0]["claim"] != later_session_claim
     assert f"| 分析对比 | `{expected}` |" in response.json()["report"]["markdown_content"]
     assert _send(client, message="继续说明，不改变原先确认的设计").status_code == 200
     assert contexts[-1]["comparison_hint"] == expected

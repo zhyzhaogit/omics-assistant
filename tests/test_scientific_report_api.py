@@ -1,8 +1,9 @@
 """Integration tests for Scientific Report API and Scientist Sign-off."""
 
+from biomni.report import ScientificReportGenerator
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
-from services.fusion_api.app.storage import MemoryFusionStorage
+from services.fusion_api.app.main_models import RunRecord
 
 
 class DummyRuntimeClient:
@@ -15,6 +16,40 @@ def _create_test_client():
     return TestClient(app), app.state.storage
 
 
+def _publish_report_snapshot(storage, session_id, run_id, *, contract, manifest, validation_results):
+    report = (
+        ScientificReportGenerator()
+        .generate(
+            session_id=session_id,
+            contract=contract,
+            manifest=manifest,
+            validation_results=validation_results,
+        )
+        .to_dict()
+    )
+    report["run_id"] = run_id
+    storage.create_run(RunRecord(id=run_id, session_id=session_id))
+    storage.save_run_snapshot(
+        session_id,
+        run_id,
+        key="governance",
+        snapshot={
+            "contract": contract,
+            "manifest": manifest,
+            "validation_results": validation_results,
+            "claims": [],
+            "evidences": [],
+            "research_brief": None,
+            "critic_review": None,
+            "consensus_metrics": {},
+            "artifacts": [],
+            "report": report,
+        },
+    )
+    storage.complete_run(session_id, run_id, status="completed")
+    return report
+
+
 def test_scientific_report_api_unsigned_and_signoff():
     client, storage = _create_test_client()
 
@@ -23,22 +58,22 @@ def test_scientific_report_api_unsigned_and_signoff():
     assert resp.status_code == 200
 
     # Save mock research contract and manifest
-    storage.save_research_contract("sess-report-test", {
+    contract = {
         "session_id": "sess-report-test",
         "primary_question": "Differential expression in macrophage activation",
         "modality": "bulk_rna_seq",
         "comparison": "lps_treated_vs_control",
         "inference_level": "observational_association",
-    })
-    storage.save_dataset_manifest("sess-report-test", {
+    }
+    manifest = {
         "dataset_id": "ds-test-01",
         "session_id": "sess-report-test",
         "sample_count": 6,
         "feature_count": 100,
         "validation_status": "PASSED",
         "groups": {"control": 3, "treated": 3},
-    })
-    storage.save_validation_results("sess-report-test", [
+    }
+    validation_results = [
         {
             "gate_type": "statistical",
             "check_name": "biological_replication",
@@ -46,12 +81,23 @@ def test_scientific_report_api_unsigned_and_signoff():
             "severity": "INFO",
             "message": "Replication verified.",
         }
-    ])
+    ]
+    run_id = "run-report-test"
+    unsigned_report = _publish_report_snapshot(
+        storage,
+        "sess-report-test",
+        run_id,
+        contract=contract,
+        manifest=manifest,
+        validation_results=validation_results,
+    )
 
     # 2. GET scientific-report before signoff
-    report_resp = client.get("/chat/sessions/sess-report-test/scientific-report")
+    report_resp = client.get(f"/chat/sessions/sess-report-test/scientific-report?run_id={run_id}")
     assert report_resp.status_code == 200
     report_data = report_resp.json()["report"]
+    assert report_data == unsigned_report
+    assert report_data["run_id"] == run_id
     assert "macrophage activation" in report_data["title"]
     assert "未签署" in report_data["markdown_content"]
     assert report_data["signoff"] is None
@@ -59,10 +105,12 @@ def test_scientific_report_api_unsigned_and_signoff():
     # Check projection has signoff: None
     proj_resp = client.get("/chat/sessions/sess-report-test/projection")
     assert proj_resp.status_code == 200
+    assert proj_resp.json()["governance"]["analysis_run_id"] == run_id
     assert proj_resp.json()["governance"]["signoff"] is None
 
     # 3. POST signoff
     signoff_payload = {
+        "run_id": run_id,
         "signer_name": "Dr. Sarah Connor",
         "signer_role": "Lead Bioinformatician",
         "decision": "APPROVED_FOR_PUBLICATION",
@@ -71,32 +119,44 @@ def test_scientific_report_api_unsigned_and_signoff():
     signoff_resp = client.post("/chat/sessions/sess-report-test/signoff", json=signoff_payload)
     assert signoff_resp.status_code == 200
     signoff_data = signoff_resp.json()["signoff"]
+    assert signoff_data["run_id"] == run_id
     assert signoff_data["signer_name"] == "Dr. Sarah Connor"
     assert signoff_data["decision"] == "APPROVED_FOR_PUBLICATION"
     assert len(signoff_data["signature_hash"]) == 64
+    assert signoff_resp.json()["report"]["run_id"] == run_id
 
     # 4. GET scientific-report after signoff
-    report_resp2 = client.get("/chat/sessions/sess-report-test/scientific-report")
+    report_resp2 = client.get(f"/chat/sessions/sess-report-test/scientific-report?run_id={run_id}")
     assert report_resp2.status_code == 200
     report_data2 = report_resp2.json()["report"]
     assert report_data2["signoff"] is not None
     assert report_data2["signoff"]["signer_name"] == "Dr. Sarah Connor"
+    assert report_data2["markdown_content"].startswith(unsigned_report["markdown_content"])
     assert "已记录人工签署" in report_data2["markdown_content"]
     assert signoff_data["signature_hash"] in report_data2["markdown_content"]
 
     # 5. GET projection after signoff
     proj_resp2 = client.get("/chat/sessions/sess-report-test/projection")
     assert proj_resp2.status_code == 200
+    assert proj_resp2.json()["governance"]["analysis_run_id"] == run_id
+    assert proj_resp2.json()["governance"]["signoff"]["run_id"] == run_id
     assert proj_resp2.json()["governance"]["signoff"]["signer_name"] == "Dr. Sarah Connor"
     assert proj_resp2.json()["governance"]["signoff"]["signature_hash"] == signoff_data["signature_hash"]
 
 
 def test_scientific_report_api_404():
     client, _ = _create_test_client()
+    assert client.post("/chat/sessions", json={"session_id": "no-published-report"}).status_code == 200
+    assert client.get("/chat/sessions/no-published-report/scientific-report").status_code == 404
+
     resp = client.get("/chat/sessions/non-existent-session/scientific-report")
     assert resp.status_code == 404
 
-    resp2 = client.post("/chat/sessions/non-existent-session/signoff", json={
-        "signer_name": "Dr. Smith",
-    })
+    resp2 = client.post(
+        "/chat/sessions/non-existent-session/signoff",
+        json={
+            "run_id": "run-missing",
+            "signer_name": "Dr. Smith",
+        },
+    )
     assert resp2.status_code == 404

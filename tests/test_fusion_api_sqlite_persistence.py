@@ -89,9 +89,13 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
     plot = tmp_path / "workspace/sess-persist/artifacts/plot.png"
     plot.parent.mkdir(parents=True, exist_ok=True)
     plot.write_bytes(b"plotdata")
+    source = tmp_path / "workspace/sess-persist/uploads/input.csv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"a,b\n3,4\n")
     stream_response = client.post("/chat/sessions/sess-persist/messages", json={"message": "hello"})
     assert stream_response.status_code == 200
     assert "event: final_answer" in stream_response.text
+    assert '"ok": true' in stream_response.text
 
     restarted = _client(db_path, tmp_path)
 

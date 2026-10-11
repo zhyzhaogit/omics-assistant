@@ -538,9 +538,10 @@ export class FusionClient {
     return `/replay/${encodePathPart(shareId)}/view`;
   }
 
-  async getScientificReport(sessionId: string): Promise<ScientificReportState> {
+  async getScientificReport(sessionId: string, runId?: string): Promise<ScientificReportState> {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/scientific-report`)),
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/scientific-report${query}`)),
       'Scientific report load',
     );
     return ((await readJson(response)).report) as ScientificReportState;
@@ -549,12 +550,13 @@ export class FusionClient {
   async submitScientistSignoff(
     sessionId: string,
     payload: {
+      run_id: string;
       signer_name: string;
       signer_role?: string;
       decision?: string;
       review_notes?: string;
     },
-  ): Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState }> {
+  ): Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState; warnings?: string[] }> {
     const response = await requireOk(
       await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/signoff`), {
         method: 'POST',
@@ -563,19 +565,25 @@ export class FusionClient {
       }),
       'Scientist sign-off submission',
     );
-    return (await readJson(response)) as { status: string; signoff: ScientistSignoffState; report: ScientificReportState };
+    return (await readJson(response)) as {
+      status: string;
+      signoff: ScientistSignoffState;
+      report: ScientificReportState;
+      warnings?: string[];
+    };
   }
 
-  async exportResearchDossier(sessionId: string): Promise<Blob> {
+  async exportResearchDossier(sessionId: string, runId?: string): Promise<Blob> {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/export-dossier`)),
+      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/export-dossier${query}`)),
       'Scientific dossier export',
     );
     return await response.blob();
   }
 
-  async downloadResearchDossier(sessionId: string): Promise<void> {
-    const blob = await this.exportResearchDossier(sessionId);
+  async downloadResearchDossier(sessionId: string, runId?: string): Promise<void> {
+    const blob = await this.exportResearchDossier(sessionId, runId);
     const downloadUrl = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = downloadUrl;

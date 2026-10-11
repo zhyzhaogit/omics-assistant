@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 from contextlib import AbstractContextManager, nullcontext
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -31,6 +32,7 @@ from services.fusion_api.app.main_models import (
 )
 
 FUSION_SCHEMA_VERSION = 1
+RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "signoff"})
 
 
 def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
@@ -39,6 +41,38 @@ def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
     if isinstance(user_scope, UserScope):
         return user_scope.user_id
     return user_scope.id
+
+
+def _canonical_run_snapshot(
+    key: str,
+    snapshot: dict[str, Any],
+    *,
+    session_id: str,
+    run_id: str,
+) -> dict[str, Any]:
+    if key not in RUN_SNAPSHOT_KEYS:
+        raise ValueError(f"unknown run snapshot key: {key}")
+    canonical = json.loads(json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
+    if key == "signoff":
+        if canonical.get("run_id") != run_id:
+            raise ValueError("signoff snapshot run_id does not match target run")
+        if canonical.get("session_id") != session_id:
+            raise ValueError("signoff snapshot session_id does not match target session")
+    return canonical
+
+
+def _validate_run_snapshot_write(status: str, metadata: dict[str, Any], key: str) -> None:
+    if key in metadata:
+        raise ValueError(f"run snapshot already exists: {key}")
+    if key in {"input_context", "governance"}:
+        if status != "running":
+            raise ValueError(f"{key} snapshot requires a running run")
+        return
+    if status != "completed":
+        raise ValueError("signoff snapshot requires a completed run")
+    governance = metadata.get("governance")
+    if not isinstance(governance, dict) or not isinstance(governance.get("report"), dict):
+        raise ValueError("signoff snapshot requires a canonical governance report")
 
 
 class FusionStorage:
@@ -85,6 +119,7 @@ class FusionStorage:
     def get_run_for_user(
         self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> RunRecord | None: ...
+    def save_run_snapshot(self, session_id: str, run_id: str, *, key: str, snapshot: dict[str, Any]) -> None: ...
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]: ...
     def list_events_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
@@ -303,36 +338,38 @@ class MemoryFusionStorage(FusionStorage):
                 raise ValueError("session already has an active run")
             if run.session_id in self.sessions:
                 run.owner_user_id = self.sessions[run.session_id].owner_user_id
-            self.runs[run.id] = run
+            self.runs[run.id] = deepcopy(run)
             self.update_session_timestamp(run.session_id)
 
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
-        run = self.runs[run_id]
-        if run.session_id != session_id:
-            raise ValueError("run does not belong to session")
-        if run.status == "cancelled":
-            return
-        run.status = status
-        run.error_summary = error_summary
-        run.ended_at = _now()
-        self.update_session_timestamp(session_id)
+        with self._run_lock:
+            run = self.runs[run_id]
+            if run.session_id != session_id:
+                raise ValueError("run does not belong to session")
+            if run.status == "cancelled":
+                return
+            run.status = status
+            run.error_summary = error_summary
+            run.ended_at = _now()
+            self.update_session_timestamp(session_id)
 
     def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
-        run = self.runs.get(run_id)
-        if run is None or run.session_id != session_id or run.status != "running":
-            return None
-        run.status = "cancelled"
-        run.error_summary = error_summary
-        run.ended_at = _now()
-        approval = self.plan_approvals.get(session_id)
-        if approval is not None and approval.run_id == run_id and approval.status == "pending":
-            decided_at = run.ended_at
-            approval.status = "cancelled"
-            approval.reason = error_summary
-            approval.updated_at = decided_at
-            approval.decided_at = decided_at
-        self.update_session_timestamp(session_id)
-        return run
+        with self._run_lock:
+            run = self.runs.get(run_id)
+            if run is None or run.session_id != session_id or run.status != "running":
+                return None
+            run.status = "cancelled"
+            run.error_summary = error_summary
+            run.ended_at = _now()
+            approval = self.plan_approvals.get(session_id)
+            if approval is not None and approval.run_id == run_id and approval.status == "pending":
+                decided_at = run.ended_at
+                approval.status = "cancelled"
+                approval.reason = error_summary
+                approval.updated_at = decided_at
+                approval.decided_at = decided_at
+            self.update_session_timestamp(session_id)
+            return deepcopy(run)
 
     def append_event(self, event: EventRecord) -> None:
         with self._run_lock:
@@ -361,16 +398,20 @@ class MemoryFusionStorage(FusionStorage):
         self.update_session_timestamp(event.session_id)
 
     def list_runs(self, session_id: str) -> list[RunRecord]:
-        return sorted(
-            [run for run in self.runs.values() if run.session_id == session_id],
-            key=lambda run: (run.started_at, run.id),
-        )
+        with self._run_lock:
+            return deepcopy(
+                sorted(
+                    [run for run in self.runs.values() if run.session_id == session_id],
+                    key=lambda run: (run.started_at, run.id),
+                )
+            )
 
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
-        run = self.runs.get(run_id)
-        if run is None or run.session_id != session_id:
-            return None
-        return run
+        with self._run_lock:
+            run = self.runs.get(run_id)
+            if run is None or run.session_id != session_id:
+                return None
+            return deepcopy(run)
 
     def get_run_for_user(
         self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
@@ -379,6 +420,17 @@ class MemoryFusionStorage(FusionStorage):
         if run is None or run.owner_user_id != _user_id_from_scope(user_scope):
             return None
         return run
+
+    def save_run_snapshot(self, session_id: str, run_id: str, *, key: str, snapshot: dict[str, Any]) -> None:
+        canonical_snapshot = _canonical_run_snapshot(key, snapshot, session_id=session_id, run_id=run_id)
+        with self._run_lock:
+            run = self.runs.get(run_id)
+            if run is None:
+                raise ValueError("run does not exist")
+            if run.session_id != session_id:
+                raise ValueError("run does not belong to session")
+            _validate_run_snapshot_write(run.status, run.metadata, key)
+            run.metadata[key] = canonical_snapshot
 
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
         events = [
@@ -1701,6 +1753,31 @@ class SQLiteFusionStorage(FusionStorage):
                 (session_id, run_id, owner_user_id),
             ).fetchone()
             return _run_record_from_row(row) if row is not None else None
+
+    def save_run_snapshot(self, session_id: str, run_id: str, *, key: str, snapshot: dict[str, Any]) -> None:
+        canonical_snapshot = _canonical_run_snapshot(key, snapshot, session_id=session_id, run_id=run_id)
+        with self._connection_context() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT session_id, status, metadata FROM runs WHERE id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("run does not exist")
+                if row["session_id"] != session_id:
+                    raise ValueError("run does not belong to session")
+                metadata = json.loads(row["metadata"])
+                _validate_run_snapshot_write(row["status"], metadata, key)
+                metadata[key] = canonical_snapshot
+                conn.execute(
+                    "UPDATE runs SET metadata = ? WHERE id = ? AND session_id = ?",
+                    (json.dumps(metadata, ensure_ascii=False, allow_nan=False), run_id, session_id),
+                )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
         query = """

@@ -4,6 +4,7 @@ const client = vi.hoisted(() => ({
   abortActiveStream: vi.fn(),
   cancelRun: vi.fn(),
   createProject: vi.fn(),
+  downloadResearchDossier: vi.fn(),
   getCapabilities: vi.fn(),
   getProjection: vi.fn(),
   listEvents: vi.fn(),
@@ -14,6 +15,7 @@ const client = vi.hoisted(() => ({
   listProjects: vi.fn(),
   listSessions: vi.fn(),
   streamMessage: vi.fn(),
+  submitScientistSignoff: vi.fn(),
   uploadFile: vi.fn(),
   previewFile: vi.fn(),
   previewArtifact: vi.fn(),
@@ -54,6 +56,7 @@ describe('project context transitions', () => {
     client.listArtifacts.mockResolvedValue([]);
     client.listPlan.mockResolvedValue([]);
     client.streamMessage.mockResolvedValue(undefined);
+    client.downloadResearchDossier.mockResolvedValue(undefined);
     useBiomniStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
@@ -507,6 +510,290 @@ describe('project context transitions', () => {
       undefined,
       designContext,
     );
+  });
+
+  it('exports the dossier for the analysis run projected by governance', async () => {
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    await useBiomniStore.getState().exportDossier();
+
+    expect(client.downloadResearchDossier).toHaveBeenCalledWith('session-old', 'run-analysis-1');
+  });
+
+  it('forwards and preserves the signed analysis run identity', async () => {
+    const signoff = {
+      signoff_id: 'signoff-1',
+      run_id: 'run-analysis-1',
+      session_id: 'session-old',
+      signer_name: 'Scientist',
+      signer_role: 'PI',
+      decision: 'approved',
+      signature_hash: 'hash',
+      signed_at: '2026-10-11T00:00:00Z',
+    };
+    client.submitScientistSignoff.mockResolvedValue({
+      status: 'signed',
+      signoff,
+      report: {
+        report_id: 'report-1',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        title: 'Report',
+        abstract: 'Summary',
+        markdown_content: '# Report',
+      },
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    await useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+
+    expect(client.submitScientistSignoff).toHaveBeenCalledWith('session-old', {
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+    expect(useBiomniStore.getState().governance).toMatchObject({
+      analysis_run_id: 'run-analysis-1',
+      signoff,
+    });
+  });
+
+  it('does not attach an older run sign-off to the current analysis', async () => {
+    const currentSignoff = {
+      signoff_id: 'signoff-current',
+      run_id: 'run-analysis-2',
+      session_id: 'session-old',
+      signer_name: 'Current scientist',
+      signer_role: 'PI',
+      decision: 'approved',
+      signature_hash: 'current-hash',
+      signed_at: '2026-10-11T00:00:00Z',
+    };
+    const olderSignoff = { ...currentSignoff, signoff_id: 'signoff-old', run_id: 'run-analysis-1' };
+    client.submitScientistSignoff.mockResolvedValue({
+      status: 'signed',
+      signoff: olderSignoff,
+      report: {
+        report_id: 'report-old',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        title: 'Old report',
+        abstract: 'Summary',
+        markdown_content: '# Old report',
+      },
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      governance: {
+        analysis_run_id: 'run-analysis-2',
+        contract: null,
+        manifest: null,
+        claims: [],
+        signoff: currentSignoff,
+      },
+    });
+
+    const result = await useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+
+    expect(result?.signoff).toEqual(olderSignoff);
+    expect(useBiomniStore.getState().governance?.signoff).toEqual(currentSignoff);
+  });
+
+  it('does not attach a completed sign-off after the user switches sessions', async () => {
+    let resolveSignoff!: (value: Record<string, unknown>) => void;
+    client.submitScientistSignoff.mockReturnValue(new Promise((resolve) => { resolveSignoff = resolve; }));
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    const pending = useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-new',
+      governance: {
+        analysis_run_id: 'run-analysis-new',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+    resolveSignoff({
+      status: 'signed',
+      signoff: {
+        signoff_id: 'signoff-old',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        signer_name: 'Scientist',
+        signer_role: 'PI',
+        decision: 'approved',
+        signature_hash: 'hash',
+        signed_at: '2026-10-11T00:00:00Z',
+      },
+      report: {
+        report_id: 'report-old',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        title: 'Old report',
+        abstract: 'Summary',
+        markdown_content: '# Old report',
+      },
+    });
+    await pending;
+
+    expect(useBiomniStore.getState().activeSessionId).toBe('session-new');
+    expect(useBiomniStore.getState().governance).toMatchObject({
+      analysis_run_id: 'run-analysis-new',
+    });
+    expect(useBiomniStore.getState().governance?.signoff).toBeUndefined();
+  });
+
+  it('surfaces sign-off warnings without rejecting a valid same-session response', async () => {
+    client.submitScientistSignoff.mockResolvedValue({
+      status: 'signed',
+      warnings: ['Memory distillation failed; the signed report is still valid.'],
+      signoff: {
+        signoff_id: 'signoff-1',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        signer_name: 'Scientist',
+        signer_role: 'PI',
+        decision: 'approved',
+        signature_hash: 'hash',
+        signed_at: '2026-10-11T00:00:00Z',
+      },
+      report: {
+        report_id: 'report-1',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        title: 'Report',
+        abstract: 'Summary',
+        markdown_content: '# Report',
+      },
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      errorMessage: null,
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    const result = await useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+
+    expect(result?.status).toBe('signed');
+    expect(useBiomniStore.getState().errorMessage).toContain('Memory distillation failed');
+  });
+
+  it('rejects a sign-off response whose report identity does not match the request', async () => {
+    client.submitScientistSignoff.mockResolvedValue({
+      status: 'signed',
+      signoff: {
+        signoff_id: 'signoff-1',
+        run_id: 'run-analysis-1',
+        session_id: 'session-old',
+        signer_name: 'Scientist',
+        signer_role: 'PI',
+        decision: 'approved',
+        signature_hash: 'hash',
+        signed_at: '2026-10-11T00:00:00Z',
+      },
+      report: {
+        report_id: 'report-wrong',
+        run_id: 'run-analysis-2',
+        session_id: 'session-old',
+        title: 'Wrong report',
+        abstract: 'Summary',
+        markdown_content: '# Wrong report',
+      },
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      errorMessage: null,
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    await expect(useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    })).rejects.toThrow('identity mismatch');
+
+    expect(useBiomniStore.getState().governance?.signoff).toBeUndefined();
+    expect(useBiomniStore.getState().errorMessage).toContain('identity mismatch');
+  });
+
+  it('does not expose an old sign-off request failure after switching sessions', async () => {
+    let rejectSignoff!: (reason: Error) => void;
+    client.submitScientistSignoff.mockReturnValue(new Promise((_resolve, reject) => { rejectSignoff = reject; }));
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      errorMessage: null,
+      governance: {
+        analysis_run_id: 'run-analysis-1',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+
+    const pending = useBiomniStore.getState().submitScientistSignoff({
+      run_id: 'run-analysis-1',
+      signer_name: 'Scientist',
+    });
+    useBiomniStore.setState({
+      activeSessionId: 'session-new',
+      errorMessage: null,
+      governance: {
+        analysis_run_id: 'run-analysis-new',
+        contract: null,
+        manifest: null,
+        claims: [],
+      },
+    });
+    rejectSignoff(new Error('Old session request failed'));
+
+    await expect(pending).rejects.toThrow('Old session request failed');
+    expect(useBiomniStore.getState().activeSessionId).toBe('session-new');
+    expect(useBiomniStore.getState().errorMessage).toBeNull();
   });
 
   it('rolls back only the rejected optimistic design message and restores user input on 422', async () => {

@@ -215,7 +215,12 @@ def test_cancellation_request_is_persisted_before_runtime_is_signalled(tmp_path)
 
 @pytest.mark.parametrize("stage", ["governance", "snapshot"])
 def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, monkeypatch, stage):
-    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path))
+    class ExecutingRuntime(Runtime):
+        def stream_message(self, session_id, message, **kwargs):
+            yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"ok": True, "exit_code": 0})
+            yield from super().stream_message(session_id, message, **kwargs)
+
+    app = create_app(runtime_client_factory=ExecutingRuntime, workspace_root=str(tmp_path))
     client = TestClient(app)
     client.post("/chat/sessions", json={"session_id": "sess-finalization"})
     if stage == "snapshot":

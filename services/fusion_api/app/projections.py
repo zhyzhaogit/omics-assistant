@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 
 from services.fusion_api.app.governance_pipeline import current_session_contract
+from services.fusion_api.app.run_evidence import latest_analysis_run, report_for_run
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -24,6 +25,15 @@ def build_session_projection(
     for event in events:
         latest_sequence_by_run[event.run_id] = max(latest_sequence_by_run.get(event.run_id, 0), event.sequence)
     plan_approval = storage.get_plan_approval(session.id)
+    analysis_run = latest_analysis_run(storage, session.id)
+    analysis = analysis_run.metadata["governance"] if analysis_run else None
+    signoff = None
+    warnings = []
+    if analysis_run:
+        try:
+            signoff = report_for_run(analysis_run).get("signoff")
+        except ValueError as exc:
+            warnings.append(str(exc))
     return {
         "session": session.to_dict(),
         "messages": [message.to_dict() for message in session.messages],
@@ -37,13 +47,18 @@ def build_session_projection(
         "replays": [],
         "governance": {
             "contract": contract,
-            "manifest": storage.get_dataset_manifest(session.id),
-            "validation_results": storage.get_validation_results(session.id),
-            "claims": storage.get_claims(session.id),
-            "evidences": storage.get_evidences(session.id),
-            "research_brief": storage.get_research_brief(session.id),
-            "critic_review": storage.get_critic_review(session.id),
-            "signoff": storage.get_signoff(session.id),
+            "analysis_run_id": analysis_run.id if analysis_run else None,
+            "analysis_contract": analysis["contract"] if analysis else None,
+            "manifest": analysis["manifest"] if analysis else storage.get_dataset_manifest(session.id),
+            "validation_results": analysis["validation_results"]
+            if analysis
+            else storage.get_validation_results(session.id),
+            "claims": analysis["claims"] if analysis else [],
+            "evidences": analysis["evidences"] if analysis else [],
+            "research_brief": analysis["research_brief"] if analysis else None,
+            "critic_review": analysis["critic_review"] if analysis else None,
+            "signoff": signoff,
+            "warnings": warnings,
             "memories": [
                 m.to_dict()
                 for m in GovernedMemoryService(storage).recall_memories(

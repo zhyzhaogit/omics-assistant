@@ -7,7 +7,7 @@ from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import StoredFile
 
 
-def _client(tmp_path):
+def _client(tmp_path, *, executes=False):
     contexts = []
 
     class Runtime:
@@ -16,6 +16,10 @@ def _client(tmp_path):
 
         def stream_message(self, session_id, message, *, task_context=None, **kwargs):
             contexts.append(task_context)
+            if executes:
+                yield AgentEvent(
+                    type="execution_completed", session_id=session_id, metadata={"ok": True, "exit_code": 0}
+                )
             yield AgentEvent(type="final_answer", session_id=session_id, content="Inspected.")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
@@ -214,7 +218,7 @@ def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, 
 
     from services.fusion_api.app import governance_pipeline, main
 
-    client, storage, contexts, design, _ = _client(tmp_path)
+    client, storage, contexts, design, _ = _client(tmp_path, executes=True)
     calls = Counter()
     original = governance_pipeline.compute_file_sha256
 

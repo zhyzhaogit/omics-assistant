@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -197,7 +198,7 @@ class RunRecord:
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "error_summary": self.error_summary,
-            "metadata": self.metadata,
+            "metadata": deepcopy(self.metadata),
         }
 
 

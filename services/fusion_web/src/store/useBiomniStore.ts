@@ -144,11 +144,17 @@ interface BiomniState {
   rejectPlan: (reason?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   submitScientistSignoff: (payload: {
+    run_id: string;
     signer_name: string;
     signer_role?: string;
     decision?: string;
     review_notes?: string;
-  }) => Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState } | undefined>;
+  }) => Promise<{
+    status: string;
+    signoff: ScientistSignoffState;
+    report: ScientificReportState;
+    warnings?: string[];
+  } | undefined>;
   hasSeenOnboarding: boolean;
   dismissOnboarding: () => void;
 }
@@ -1366,7 +1372,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     if (!sessionId) return;
     set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
     try {
-      await fusionClient.downloadResearchDossier(sessionId);
+      await fusionClient.downloadResearchDossier(sessionId, get().governance?.analysis_run_id ?? undefined);
       set({ isExportingDossier: false, statusText: 'Dossier exported' });
     } catch (error) {
       set({
@@ -1526,17 +1532,30 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     if (!sessionId) return;
     try {
       const res = await fusionClient.submitScientistSignoff(sessionId, payload);
-      if (get().governance) {
-        set({
-          governance: {
-            ...get().governance!,
-            signoff: res.signoff,
-          },
-        });
+      const responseMatchesRequest = (
+        res.signoff.run_id === payload.run_id
+        && res.report.run_id === payload.run_id
+        && res.signoff.session_id === sessionId
+        && res.report.session_id === sessionId
+      );
+      if (!responseMatchesRequest) {
+        throw new Error('Scientist sign-off response identity mismatch.');
       }
+      const warnings = res.warnings?.filter((warning) => warning.trim());
+      set((state) => {
+        if (state.activeSessionId !== sessionId) return {};
+        const update: Partial<BiomniState> = {};
+        if (warnings?.length) update.errorMessage = warnings.join('\n');
+        if (state.governance?.analysis_run_id === res.signoff.run_id) {
+          update.governance = { ...state.governance, signoff: res.signoff };
+        }
+        return update;
+      });
       return res;
     } catch (error) {
-      set({ errorMessage: error instanceof Error ? error.message : String(error) });
+      set((state) => state.activeSessionId === sessionId
+        ? { errorMessage: error instanceof Error ? error.message : String(error) }
+        : {});
       throw error;
     }
   },

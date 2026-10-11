@@ -5,7 +5,6 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from fastapi.testclient import TestClient
 
 from biomni.report import (
     ResearchDossierExporter,
@@ -13,7 +12,9 @@ from biomni.report import (
     ScientistSignoff,
     markdown_to_academic_html,
 )
+from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
+from services.fusion_api.app.main_models import RunRecord
 
 
 def test_markdown_to_academic_html():
@@ -134,7 +135,10 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": session_id or "sess-rep", "workspace_path": workspace_path}
 
-    app = create_app(runtime_client_factory=lambda: DummyRuntimeClient())
+    app = create_app(
+        runtime_client_factory=lambda: DummyRuntimeClient(),
+        workspace_root=str(tmp_path),
+    )
     client = TestClient(app)
     storage = app.state.storage
 
@@ -142,21 +146,45 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
     resp = client.post("/chat/sessions", json={"session_id": session_id, "title": "Export Test"})
     assert resp.status_code == 200
 
-    storage.save_research_contract(session_id, {
+    run_id = "run-api-export-test"
+    contract = {
         "session_id": session_id,
         "primary_question": "Dexamethasone anti-inflammatory pathway verification",
-    })
+    }
+    report = ScientificReportGenerator().generate(session_id=session_id, contract=contract).to_dict()
+    report["run_id"] = run_id
+    storage.create_run(RunRecord(id=run_id, session_id=session_id))
+    storage.save_run_snapshot(
+        session_id,
+        run_id,
+        key="governance",
+        snapshot={
+            "contract": contract,
+            "manifest": None,
+            "validation_results": [],
+            "claims": [],
+            "evidences": [],
+            "research_brief": None,
+            "critic_review": None,
+            "consensus_metrics": {},
+            "artifacts": [],
+            "report": report,
+        },
+    )
+    storage.complete_run(session_id, run_id, status="completed")
 
     # Call /chat/sessions/{session_id}/export-dossier
-    export_resp = client.get(f"/chat/sessions/{session_id}/export-dossier")
+    export_resp = client.get(f"/chat/sessions/{session_id}/export-dossier?run_id={run_id}")
     assert export_resp.status_code == 200
     assert export_resp.headers["content-type"] == "application/zip"
-    assert f"biomni_research_dossier_{session_id}.zip" in export_resp.headers.get("content-disposition", "")
+    assert f"biomni_research_dossier_{session_id}_{run_id}.zip" in export_resp.headers.get("content-disposition", "")
 
     # Check zip validity
     with zipfile.ZipFile(io.BytesIO(export_resp.content), "r") as zf:
         assert "REPORT.html" in zf.namelist()
-        assert "CHECKSUMS_SHA256.txt" in zf.namelist()
+        assert "CHECKSUMS.sha256" in zf.namelist()
+        metadata = json.loads(zf.read("METADATA.json"))
+        assert metadata["run_id"] == run_id
 
     # 404 for unknown session
     resp_404 = client.get("/chat/sessions/unknown-session-12345/export-dossier")

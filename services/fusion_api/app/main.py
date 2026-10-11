@@ -28,7 +28,7 @@ from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
 from biomni.governance.contract import StudyDesign  # noqa: TC002 - Pydantic resolves this request field at runtime.
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
-from biomni.report import ResearchDossierExporter, ScientificReportGenerator, ScientistSignoff
+from biomni.report import ScientistSignoff
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +43,7 @@ from services.fusion_api.app.governance_pipeline import (
     current_session_contract,
     ensure_session_contract,
     finalize_session_governance,
+    persist_session_evidence,
     prepare_confirmed_design,
 )
 from services.fusion_api.app.main_models import (
@@ -60,6 +61,12 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
 )
 from services.fusion_api.app.projections import build_session_projection
+from services.fusion_api.app.run_evidence import (
+    build_run_dossier,
+    latest_analysis_run,
+    report_for_run,
+    select_analysis_run,
+)
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
 
@@ -164,6 +171,7 @@ class PlanApprovalDecisionRequest(BaseModel):
 
 
 class ScientistSignoffRequest(BaseModel):
+    run_id: str = Field(min_length=1)
     signer_name: str = Field(min_length=1)
     signer_role: str = Field(default="Principal Investigator")
     decision: str = Field(default="APPROVED_FOR_PUBLICATION")
@@ -816,118 +824,31 @@ def create_app(
         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
         return _query_validation_primers(workspace_dir, gene)
 
+    def analysis_run_or_404(session_id: str, run_id: str | None):
+        try:
+            return select_analysis_run(storage, session_id, run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.get("/chat/sessions/{session_id}/scientific-report")
-    def get_scientific_report(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = current_session_contract(storage, session, workspace_dir)
-        manifest = storage.get_dataset_manifest(session_id)
-        validation_results = storage.get_validation_results(session_id)
-        claims = storage.get_claims(session_id)
-        research_brief = storage.get_research_brief(session_id)
-        critic_review = storage.get_critic_review(session_id)
-        signoff = storage.get_signoff(session_id)
-
-        consensus_metrics = None
-        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
-            if cand_m.is_file():
-                try:
-                    consensus_metrics = json.loads(cand_m.read_text())
-                    break
-                except Exception:
-                    pass
-
-        de_df = None
-        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
-            cand_path = workspace_dir / cand_name
-            if cand_path.is_file():
-                try:
-                    import pandas as pd
-                    de_df = pd.read_csv(cand_path)
-                    break
-                except Exception:
-                    pass
-
-        generator = ScientificReportGenerator()
-        report = generator.generate(
-            session_id=session_id,
-            contract=contract,
-            manifest=manifest,
-            validation_results=validation_results,
-            claims=claims,
-            consensus_metrics=consensus_metrics,
-            research_brief=research_brief,
-            critic_review=critic_review,
-            signoff=signoff,
-            de_results=de_df,
-        )
-        return {"report": report.to_dict()}
+    def get_scientific_report(session_id: str, run_id: str | None = None) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        run = analysis_run_or_404(session_id, run_id)
+        try:
+            return {"report": report_for_run(run)}
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/chat/sessions/{session_id}/export-dossier")
-    def export_research_dossier(session_id: str) -> Response:
+    def export_research_dossier(session_id: str, run_id: str | None = None) -> Response:
         session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = current_session_contract(storage, session, workspace_dir)
-        manifest = storage.get_dataset_manifest(session_id)
-        validation_results = storage.get_validation_results(session_id)
-        claims = storage.get_claims(session_id)
-        research_brief = storage.get_research_brief(session_id)
-        critic_review = storage.get_critic_review(session_id)
-        signoff = storage.get_signoff(session_id)
-
-        consensus_metrics = None
-        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
-            if cand_m.is_file():
-                try:
-                    consensus_metrics = json.loads(cand_m.read_text())
-                    break
-                except Exception:
-                    pass
-
-        de_df = None
-        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
-            cand_path = workspace_dir / cand_name
-            if cand_path.is_file():
-                try:
-                    import pandas as pd
-                    de_df = pd.read_csv(cand_path)
-                    break
-                except Exception:
-                    pass
-
-        validation_primers_data = _query_validation_primers(workspace_dir)
-
-        generator = ScientificReportGenerator()
-        report = generator.generate(
-            session_id=session_id,
-            contract=contract,
-            manifest=manifest,
-            validation_results=validation_results,
-            claims=claims,
-            consensus_metrics=consensus_metrics,
-            research_brief=research_brief,
-            critic_review=critic_review,
-            signoff=signoff,
-            de_results=de_df,
-            validation_primers=validation_primers_data,
-        )
-
-        exporter = ResearchDossierExporter()
-        zip_bytes = exporter.build_dossier_zip(
-            session_id=session_id,
-            workspace_dir=workspace_dir,
-            report=report,
-            storage_metadata={
-                "signoff": signoff,
-                "contract": contract.to_dict() if hasattr(contract, "to_dict") else contract,
-                "manifest": manifest,
-                "validation_results": validation_results,
-                "consensus_metrics": consensus_metrics,
-                "validation_primers": validation_primers_data,
-            },
-        )
-
-        filename = f"biomni_research_dossier_{session_id}.zip"
+        run = analysis_run_or_404(session_id, run_id)
+        workspace_dir = _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, ".")
+        try:
+            zip_bytes = build_run_dossier(run, workspace_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        filename = f"biomni_research_dossier_{session_id}_{run.id}.zip"
         return Response(
             content=zip_bytes,
             media_type="application/zip",
@@ -940,47 +861,8 @@ def create_app(
     @app.post("/chat/sessions/{session_id}/signoff")
     def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        contract = current_session_contract(storage, session, workspace_dir)
-        manifest = storage.get_dataset_manifest(session_id)
-        validation_results = storage.get_validation_results(session_id)
-        claims = storage.get_claims(session_id)
-        research_brief = storage.get_research_brief(session_id)
-        critic_review = storage.get_critic_review(session_id)
-
-        consensus_metrics = None
-        for cand_m in [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]:
-            if cand_m.is_file():
-                try:
-                    consensus_metrics = json.loads(cand_m.read_text())
-                    break
-                except Exception:
-                    pass
-
-        de_df = None
-        for cand_name in ["consensus_de_results.csv", "de_results.csv", "results/consensus_de_results.csv", "results/de_results.csv"]:
-            cand_path = workspace_dir / cand_name
-            if cand_path.is_file():
-                try:
-                    import pandas as pd
-                    de_df = pd.read_csv(cand_path)
-                    break
-                except Exception:
-                    pass
-
-        generator = ScientificReportGenerator()
-        unsigned_report = generator.generate(
-            session_id=session_id,
-            contract=contract,
-            manifest=manifest,
-            validation_results=validation_results,
-            claims=claims,
-            consensus_metrics=consensus_metrics,
-            research_brief=research_brief,
-            critic_review=critic_review,
-            de_results=de_df,
-        )
-
+        run = analysis_run_or_404(session_id, request.run_id)
+        unsigned_report = run.metadata["governance"]["report"]
         signoff = ScientistSignoff(
             session_id=session_id,
             signer_name=request.signer_name,
@@ -989,34 +871,30 @@ def create_app(
             review_notes=request.review_notes,
             signed_at=datetime.now(UTC).isoformat(),
         )
-        signoff.signature_hash = signoff.compute_signature_hash(unsigned_report.markdown_content)
-        storage.save_signoff(session_id, signoff.to_dict())
+        signoff.signature_hash = signoff.compute_signature_hash(unsigned_report["markdown_content"])
+        signoff_record = {**signoff.to_dict(), "run_id": run.id}
+        try:
+            storage.save_run_snapshot(session_id, run.id, key="signoff", snapshot=signoff_record)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-        # Distill verified findings into Governed Scientific Memory
         memory_svc = GovernedMemoryService(storage)
-        for cl in (claims or []):
-            memory_svc.distill_from_session(
-                session_id=session_id,
-                contract=contract or {},
-                claim=cl,
-                signoff=signoff.to_dict(),
-                project_id=session.project_id,
-            )
-
-        signed_report = generator.generate(
-            session_id=session_id,
-            contract=contract,
-            manifest=manifest,
-            validation_results=validation_results,
-            claims=claims,
-            consensus_metrics=consensus_metrics,
-            research_brief=research_brief,
-            critic_review=critic_review,
-            signoff=signoff,
-            de_results=de_df,
-        )
-
-        return {"status": "ok", "signoff": signoff.to_dict(), "report": signed_report.to_dict()}
+        evidence = run.metadata["governance"]
+        warnings = []
+        for claim in evidence.get("claims", []):
+            try:
+                memory_svc.distill_from_session(
+                    session_id=session_id,
+                    contract=evidence["contract"],
+                    claim=claim,
+                    signoff=signoff_record,
+                    project_id=session.project_id,
+                )
+            except Exception:
+                _logger.exception("Secondary memory distillation failed for signed run %s", run.id)
+                warnings.append("Signoff saved; a finding could not be added to scientific memory.")
+        signed_run = analysis_run_or_404(session_id, run.id)
+        return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
 
     @app.get("/chat/sessions/{session_id}/memories")
     def list_session_memories(session_id: str) -> dict[str, Any]:
@@ -1142,6 +1020,7 @@ def create_app(
             pending_done: AgentEvent | None = None
             finalization_error: AgentEvent | None = None
             cancellation_event: AgentEvent | None = None
+            cache_warning: AgentEvent | None = None
             interrupted = False
             suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
             try:
@@ -1154,22 +1033,41 @@ def create_app(
                     )
                     for item in session.files
                 }
-                current_design = finalize_session_governance(
-                    storage, session_id, workspace_dir=workspace, run_id=run_id, input_hashes=input_hashes,
+                admission = finalize_session_governance(
+                    storage,
+                    session_id,
+                    workspace_dir=workspace,
+                    run_id=run_id,
+                    input_hashes=input_hashes,
+                    persist=latest_analysis_run(storage, session_id) is None,
                 )
+                current_design = admission["confirmed_design"]
+                input_context = {
+                    "contract": {
+                        **contract,
+                        "comparison": (
+                            f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
+                            if current_design
+                            else "unspecified"
+                        ),
+                    },
+                    "confirmed_design": current_design,
+                    "inputs": [{**item.to_dict(), "sha256": input_hashes[item.id]} for item in session.files],
+                    "manifest": admission["manifest"],
+                    "validation_results": admission["validation_results"],
+                }
+                storage.save_run_snapshot(session_id, run_id, key="input_context", snapshot=input_context)
                 task_context = {
                     "modality_hint": contract.get("modality", "unspecified"),
                     "comparison_hint": (
                         f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
-                        if current_design else "unspecified"
+                        if current_design
+                        else "unspecified"
                     ),
                     "hint_source": "keyword_hint_not_confirmed_design",
                     "confirmed_design": current_design,
-                    "inputs": [
-                        {**item.to_dict(), "sha256": input_hashes[item.id]}
-                        for item in session.files
-                    ],
-                    "input_validation": storage.get_validation_results(session_id),
+                    "inputs": input_context["inputs"],
+                    "input_validation": input_context["validation_results"],
                 }
                 if not suppress_lifecycle_noise:
                     started = AgentEvent(
@@ -1421,13 +1319,27 @@ def create_app(
                     )
                     if ok and (not cancellation_requested or cancellation_rejected):
                         workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-                        if storage.get_run(session_id, run_id).status != "cancelled":
-                            finalize_session_governance(storage, session_id, workspace_dir=workspace_dir, run_id=run_id)
+                        if storage.get_run(session_id, run_id).status != "cancelled" and _has_analysis_evidence(
+                            storage,
+                            session_id,
+                            run_id,
+                        ):
+                            evidence = finalize_session_governance(
+                                storage,
+                                session_id,
+                                workspace_dir=workspace_dir,
+                                run_id=run_id,
+                                input_context=storage.get_run(session_id, run_id).metadata["input_context"],
+                                persist=False,
+                            )
+                            storage.save_run_snapshot(session_id, run_id, key="governance", snapshot=evidence)
                 except Exception as exc:
                     ok = False
                     error_summary = sanitize_failure_message(str(exc)) or "Result finalization failed."
                     _logger.exception("Failed to finalize run %s", run_id)
-                    finalization_error = error_event("finalization_failed", error_summary, session_id=session_id, run_id=run_id)
+                    finalization_error = error_event(
+                        "finalization_failed", error_summary, session_id=session_id, run_id=run_id
+                    )
                 finally:
                     current_run = storage.get_run(session_id, run_id)
                     if current_run and current_run.status == "running":
@@ -1449,12 +1361,27 @@ def create_app(
                                 )
                         else:
                             storage.complete_run(session_id, run_id, status="completed" if ok else "failed", error_summary=error_summary)
+                    completed_run = storage.get_run(session_id, run_id)
+                    if completed_run and completed_run.status == "completed" and "governance" in completed_run.metadata:
+                        try:
+                            persist_session_evidence(storage, session_id, completed_run.metadata["governance"])
+                        except Exception:
+                            _logger.exception("Secondary session summary sync failed for run %s", run_id)
+                            cache_warning = AgentEvent(
+                                type="trace",
+                                session_id=session_id,
+                                run_id=run_id,
+                                content="Analysis completed; session summary sync failed. Frozen run evidence remains available.",
+                                metadata={"phase": "session_cache_sync_failed", "non_authoritative": True},
+                            )
 
             terminal_events: list[AgentEvent] = []
             if finalization_error is not None:
                 terminal_events.append(finalization_error)
             if cancellation_event is not None:
                 terminal_events.append(cancellation_event)
+            if cache_warning is not None:
+                terminal_events.append(cache_warning)
             if (pending_done is not None or not ok) and storage.get_run(session_id, run_id).status != "running":
                 current_run = storage.get_run(session_id, run_id)
                 terminal_events.append(AgentEvent(
@@ -2069,6 +1996,26 @@ def _reconcile_workspace_artifacts(
                 sequence=0, type=event.type,
                 payload=event.to_dict(), metadata=event.metadata, created_at=event.timestamp,
             ))
+
+
+def _has_analysis_evidence(storage: FusionStorage, session_id: str, run_id: str) -> bool:
+    """Conversation prose is not proof of analysis; observed execution/outputs are."""
+    events = storage.list_events(session_id, run_id)
+    artifact_ids = {event.payload.get("metadata", {}).get("id") for event in events if event.type == "artifact_created"}
+    session = storage.get_session(session_id)
+    if any(
+        artifact.id in artifact_ids and artifact.sha256 and artifact.path.startswith(f".artifacts/{run_id}/")
+        for artifact in session.artifacts
+    ):
+        return True  # Exact archive bytes are verified in the final publication gate.
+    return any(
+        event.type == "execution_completed"
+        and event.metadata.get("ok") is True
+        and not event.metadata.get("timed_out")
+        and not event.metadata.get("cancelled")
+        and event.metadata.get("exit_code", 0) == 0
+        for event in events
+    )
 
 
 def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFile, run_id: str) -> StoredFile | None:

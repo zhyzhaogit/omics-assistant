@@ -11,6 +11,8 @@ import hashlib
 import json
 import math
 import re
+from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -27,9 +29,12 @@ from biomni.governance import (
     ValidationResult,
 )
 from biomni.governance.contract import StudyDesign
+from biomni.report import ScientificReportGenerator
+
+from services.fusion_api.app.main_models import StoredFile
 
 if TYPE_CHECKING:
-    from services.fusion_api.app.main_models import ChatSession, StoredFile
+    from services.fusion_api.app.main_models import ChatSession
     from services.fusion_api.app.storage import FusionStorage
 
 _BULK_RNA_REQUIRED_VALIDATION = [
@@ -415,11 +420,29 @@ def finalize_session_governance(
     *,
     run_id: str | None = None,
     input_hashes: dict[str, str] | None = None,
+    input_context: dict[str, Any] | None = None,
+    persist: bool = True,
 ) -> dict[str, Any] | None:
-    """Persist evidence-backed manifests, validations, provenance, and claims."""
+    """Collect current-run evidence, optionally updating the session's input view.
+
+    A final run uses its frozen input context, never a later session contract.
+    Report publication and run lifecycle are owned by the caller.
+    """
     session = storage.get_session(session_id)
     if session is None:
         return
+    if input_context is not None:
+        session = replace(session, files=[StoredFile(**item) for item in input_context["inputs"]])
+        # Recheck actual bytes at completion, reusing these digests only within
+        # this final gate. Later session registrations do not change run inputs.
+        input_hashes = {}
+        for item in session.files:
+            digest = compute_file_sha256(_registered_input_path(workspace_dir, item))
+            input_hashes[item.id] = digest
+            if not item.sha256 or not digest or digest != item.sha256:
+                raise ValueError(
+                    "Run inputs changed or could not be verified. Reconfirm the design before another analysis."
+                )
 
     artifacts = list(session.artifacts)
     run = storage.get_run(session_id, run_id) if run_id else None
@@ -429,6 +452,16 @@ def finalize_session_governance(
         for event in run_events if event.type == "artifact_created"
     }
     artifacts = [artifact for artifact in artifacts if artifact.id in current_ids]
+    if input_context is not None and workspace_dir is not None:
+        for artifact in artifacts:
+            path = (workspace_dir / artifact.path).resolve()
+            if (
+                not path.is_relative_to(workspace_dir.resolve() / ".artifacts" / run_id)
+                or not artifact.sha256
+                or compute_file_sha256(path) != artifact.sha256
+                or path.stat().st_size != artifact.size_bytes
+            ):
+                raise ValueError("Registered run output is missing, changed or outside its archive.")
     for artifact in artifacts:
         if artifact.sha256 or workspace_dir is None:
             continue
@@ -440,16 +473,24 @@ def finalize_session_governance(
 
     def find_registered(filename: str) -> StoredFile | None:
         return next(
-            (artifact for artifact in artifacts if artifact.name == filename or Path(artifact.path).name == filename),
+            (
+                artifact
+                for artifact in reversed(artifacts)
+                if artifact.name == filename or Path(artifact.path).name == filename
+            ),
             None,
         )
 
     consensus_file = find_registered("consensus_de_results.csv")
     de_file = find_registered("de_results.csv")
 
-    contract = storage.get_research_contract(session_id) or {}
+    contract = deepcopy(
+        input_context["contract"] if input_context is not None else storage.get_research_contract(session_id) or {}
+    )
     has_confirmation = bool(contract.get("design_confirmed_at"))
     confirmed = current_confirmed_design(contract, session, workspace_dir, input_hashes=input_hashes)
+    if input_context is not None and confirmed != input_context["confirmed_design"]:
+        raise ValueError("Confirmed study design changed during execution. No analysis report was published.")
     if has_confirmation:
         # A stale binding must never be rescued by guessing other files from their names.
         by_id = {item.id: item for item in session.files}
@@ -580,7 +621,6 @@ def finalize_session_governance(
         validation_status=input_status,
         file_hashes=file_hashes,
     )
-    storage.save_dataset_manifest(session_id, manifest.to_dict())
 
     metrics_artifact = find_registered("consensus_metrics.json")
     consensus_metrics, consensus_error = (
@@ -638,6 +678,7 @@ def finalize_session_governance(
             )
 
     claim: Claim | None = None
+    critic_review = None
     if run is not None and input_status == "PASSED" and effect_summary is not None and target_result is not None:
         if consensus_metrics is not None:
             effect_summary.update(
@@ -724,9 +765,6 @@ def finalize_session_governance(
             allowed_inference="association",
             forbidden_upgrade="causal",
         )
-        storage.save_claim(session_id, claim.to_dict())
-        storage.save_evidences(session_id, [])
-
         critic_review = CriticAgent().review(
             session_id=session_id,
             contract=contract,
@@ -736,6 +774,48 @@ def finalize_session_governance(
             groups=groups,
             memories=[],
         )
-        storage.save_critic_review(session_id, critic_review.to_dict())
-    storage.save_validation_results(session_id, validation_results)
-    return confirmed
+    evidence = {
+        "contract": contract,
+        "confirmed_design": confirmed,
+        "manifest": manifest.to_dict(),
+        "validation_results": validation_results,
+        "claims": [claim.to_dict()] if claim else [],
+        "evidences": [],
+        "research_brief": None,
+        "critic_review": critic_review.to_dict() if critic_review else None,
+        "consensus_metrics": consensus_metrics,
+        "artifacts": [artifact.to_dict() for artifact in artifacts],
+    }
+    if input_context is not None:
+        # Render once from these exact registered outputs, not live filename searches.
+        report = (
+            ScientificReportGenerator()
+            .generate(
+                session_id=session_id,
+                contract=contract,
+                manifest=evidence["manifest"],
+                validation_results=validation_results,
+                claims=evidence["claims"],
+                consensus_metrics=consensus_metrics,
+                critic_review=evidence["critic_review"],
+                de_results=de_results,
+            )
+            .to_dict()
+        )
+        report["run_id"] = run_id
+        report["markdown_content"] += f"\n\n> **Analysis Run ID**: `{run_id}`\n"
+        evidence["report"] = report
+    if persist:
+        persist_session_evidence(storage, session_id, evidence)
+    return evidence
+
+
+def persist_session_evidence(storage: FusionStorage, session_id: str, evidence: dict[str, Any]) -> None:
+    """Keep the session summary useful without making it report authority."""
+    storage.save_dataset_manifest(session_id, evidence["manifest"])
+    storage.save_validation_results(session_id, evidence["validation_results"])
+    for claim in evidence["claims"]:
+        storage.save_claim(session_id, claim)
+    storage.save_evidences(session_id, evidence["evidences"])
+    if evidence["critic_review"] is not None:
+        storage.save_critic_review(session_id, evidence["critic_review"])

@@ -37,8 +37,12 @@ def _populate_session(client: TestClient, workspace_root) -> None:
     result = workspace_root / "workspace/sess-replay/artifacts/result.csv"
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_bytes(b"a,b\n1,2\n")
+    source = workspace_root / "workspace/sess-replay/uploads/input.csv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"a,b\n3,4\n")
     response = client.post("/chat/sessions/sess-replay/messages", json={"message": "summarize"})
     assert response.status_code == 200
+    assert '"ok": true' in response.text
 
 
 def _result_snapshot_path(run_id):

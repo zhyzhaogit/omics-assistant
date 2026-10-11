@@ -242,6 +242,7 @@ export interface CriticReviewState {
 
 export interface ScientistSignoffState {
   signoff_id: string;
+  run_id: string;
   session_id: string;
   signer_name: string;
   signer_role: string;
@@ -253,6 +254,7 @@ export interface ScientistSignoffState {
 
 export interface ScientificReportState {
   report_id: string;
+  run_id: string;
   session_id: string;
   title: string;
   abstract: string;
@@ -262,6 +264,8 @@ export interface ScientificReportState {
 }
 
 export interface GovernanceState {
+  analysis_run_id?: string | null;
+  analysis_contract?: ResearchContractState | null;
   contract: ResearchContractState | null;
   manifest: Record<string, unknown> | null;
   validation_results?: ValidationResultState[];
