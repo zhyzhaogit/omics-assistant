@@ -292,7 +292,7 @@ def test_storage_cancel_run_is_idempotent_for_running_only(tmp_path, storage_kin
     assert storage.cancel_run("sess-cancel", "run-cancel", error_summary="Cancelled by user.") is None
 
 
-def test_fusion_api_marks_stale_running_runs_failed_after_sqlite_restart(tmp_path):
+def test_fusion_api_cancels_interrupted_runs_only_after_runtime_confirmation(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     first = TestClient(create_app(runtime_client_factory=lambda: EmptyRuntimeClient(), storage_path=str(db_path)))
     first.post("/chat/sessions", json={"session_id": "sess-stale"})
@@ -302,9 +302,11 @@ def test_fusion_api_marks_stale_running_runs_failed_after_sqlite_restart(tmp_pat
     restarted = TestClient(create_app(runtime_client_factory=lambda: EmptyRuntimeClient(), storage_path=str(db_path)))
 
     runs = restarted.get("/chat/sessions/sess-stale/runs").json()["runs"]
-    assert runs[0]["status"] == "failed"
+    assert runs[0]["status"] == "cancelled"
     assert runs[0]["ended_at"] is not None
-    assert "restarted" in runs[0]["error_summary"].lower()
+    detail = restarted.get("/chat/sessions/sess-stale/runs/run-stale").json()
+    assert detail["events"][0]["metadata"]["cancelled_by"] == "api_restart"
+    assert detail["events"][-1]["metadata"]["terminated"] is True
 
 
 @pytest.mark.anyio

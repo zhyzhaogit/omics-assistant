@@ -219,7 +219,6 @@ def create_app(
     app = FastAPI(title="Biomni Fusion API", version="0.1.0")
     configured_storage_path = storage_path or os.environ.get("BIOMNI_FUSION_DB_PATH")
     storage = SQLiteFusionStorage(configured_storage_path) if configured_storage_path else MemoryFusionStorage()
-    storage.fail_stale_running_runs(error_summary="Fusion API restarted before this run completed.")
     app.state.fusion_storage = storage
     app.state.storage = storage
     artifact_workspace_root = Path(
@@ -315,6 +314,18 @@ def create_app(
             )
             _append_control_event(storage, session.id, run.id, event)
             storage.add_trace(session.id, StoredTrace(type=event.type, payload=event.to_dict()))
+
+    def request_interrupted_run_cancellation(session_id: str, run_id: str, reason: str, source: str) -> None:
+        # Persist intent before contacting services: another restart must not
+        # release the session while downstream code may still be executing.
+        if _has_cancellation_request(storage, session_id, run_id):
+            return
+        event = AgentEvent(
+            type="trace", session_id=session_id, run_id=run_id, content=reason,
+            metadata={"phase": "cancellation_requested", "cancelled_by": source},
+        )
+        _append_control_event(storage, session_id, run_id, event)
+        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
 
     def make_orchestrator_tools(session: ChatSession) -> dict[str, Any]:
         tools = dict(orchestrator_tools_factory() if orchestrator_tools_factory is not None else {})
@@ -1131,6 +1142,7 @@ def create_app(
             pending_done: AgentEvent | None = None
             finalization_error: AgentEvent | None = None
             cancellation_event: AgentEvent | None = None
+            interrupted = False
             suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
             try:
                 workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
@@ -1301,6 +1313,13 @@ def create_app(
                             if isinstance(event.metadata, dict)
                             else event.content
                         )
+                        if event.metadata.get("error_code") in {
+                            "runtime_unavailable", "protocol_error", "runtime_stream_timeout",
+                        }:
+                            interrupted = True
+                            request_interrupted_run_cancellation(
+                                session_id, run_id, error_summary or "Runtime stream interrupted.", "runtime_interruption",
+                            )
                     if event.type == "done" and event.metadata.get("ok") is False:
                         ok = False
                     storage.append_next_event(
@@ -1327,6 +1346,8 @@ def create_app(
             except GeneratorExit:
                 ok = False
                 error_summary = "Client disconnected or aborted."
+                interrupted = True
+                request_interrupted_run_cancellation(session_id, run_id, error_summary, "client_disconnect")
                 acknowledgement = cancel_active_runtime_stream(session_id, run_id)
                 cancelled = (
                     storage.cancel_run(session_id, run_id, error_summary=error_summary)
@@ -1338,7 +1359,7 @@ def create_app(
                         session_id=session_id,
                         run_id=run_id,
                         content=error_summary,
-                        metadata={"cancelled_by": "client_disconnect", "phase": "cancellation_requested", **acknowledgement},
+                        metadata={"cancelled_by": "client_disconnect", **acknowledgement},
                     )
                     storage.append_next_event(
                         EventRecord(
@@ -1357,6 +1378,8 @@ def create_app(
             except Exception as exc:
                 ok = False
                 error_summary = sanitize_failure_message(str(exc)) or "Runtime execution failed."
+                interrupted = True
+                request_interrupted_run_cancellation(session_id, run_id, error_summary, "runtime_interruption")
                 _logger.exception("Runtime failed for run %s", run_id)
                 failed = error_event("runtime_exception", error_summary, session_id=session_id, run_id=run_id)
                 storage.append_next_event(EventRecord(
@@ -1367,14 +1390,20 @@ def create_app(
                 storage.add_trace(session_id, StoredTrace(type=failed.type, payload=failed.to_dict()))
                 yield _format_sse(failed)
             finally:
-                if not ok:
-                    cancel_active_runtime_stream(session_id, run_id)
+                preliminary_ack = cancel_active_runtime_stream(session_id, run_id) if not ok else None
                 cancellation_requested = _has_cancellation_request(storage, session_id, run_id)
                 final_cancellation_ack = (
                     cancel_active_runtime_stream(session_id, run_id)
                     if cancellation_requested
                     else None
                 )
+                if final_cancellation_ack is not None and preliminary_ack is not None:
+                    # A later registry miss cannot erase an earlier exact-run
+                    # termination proof (e.g. the Executor removed its entry).
+                    final_cancellation_ack = {
+                        key: final_cancellation_ack[key] or preliminary_ack[key]
+                        for key in final_cancellation_ack
+                    }
                 try:
                     assistant_content = final_content or "".join(assistant_delta_parts)
                     if assistant_content:
@@ -1399,13 +1428,14 @@ def create_app(
                     if current_run and current_run.status == "running":
                         if cancellation_requested and final_cancellation_ack is not None:
                             if final_cancellation_ack["terminated"]:
-                                storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+                                cancellation_summary = error_summary if interrupted else "Cancelled by user."
+                                storage.cancel_run(session_id, run_id, error_summary=cancellation_summary)
                                 cancellation_event = AgentEvent(
                                     type="run_cancelled", session_id=session_id, run_id=run_id,
-                                    content="Run cancelled by user.",
-                                    metadata={"cancelled_by": "user", **final_cancellation_ack},
+                                    content=cancellation_summary,
+                                    metadata={"cancelled_by": "runtime_interruption" if interrupted else "user", **final_cancellation_ack},
                                 )
-                            elif not final_cancellation_ack["accepted"]:
+                            elif not final_cancellation_ack["accepted"] and not interrupted:
                                 storage.complete_run(
                                     session_id,
                                     run_id,
@@ -1420,7 +1450,7 @@ def create_app(
                 terminal_events.append(finalization_error)
             if cancellation_event is not None:
                 terminal_events.append(cancellation_event)
-            if pending_done is not None or not ok:
+            if (pending_done is not None or not ok) and storage.get_run(session_id, run_id).status != "running":
                 current_run = storage.get_run(session_id, run_id)
                 terminal_events.append(AgentEvent(
                     type="done", session_id=session_id, run_id=run_id,
@@ -1439,6 +1469,15 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    # Only interrupted requests are stopped; never resubmit their messages.
+    # Existing reads/submissions recheck a pending acknowledgement without a scheduler.
+    for session in storage.list_sessions():
+        for run in storage.list_runs(session.id):
+            if run.status == "running":
+                request_interrupted_run_cancellation(
+                    session.id, run.id, "Fusion API restarted; waiting for runtime termination.", "api_restart",
+                )
+        settle_requested_cancellations(session)
     return app
 
 
@@ -1877,7 +1916,6 @@ def _runtime_stream_timeout_events(
             "max_seconds": max_seconds,
         },
     )
-    yield AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
 
 
 def _get_artifact_or_404(session: ChatSession, artifact_id: str) -> StoredFile:

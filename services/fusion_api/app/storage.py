@@ -76,7 +76,6 @@ class FusionStorage:
     def create_run(self, run: RunRecord) -> None: ...
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None: ...
     def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None: ...
-    def fail_stale_running_runs(self, *, error_summary: str) -> int: ...
     def append_event(self, event: EventRecord) -> None: ...
     def append_next_event(self, event: EventRecord) -> EventRecord: ...
     def list_runs(self, session_id: str) -> list[RunRecord]: ...
@@ -332,19 +331,6 @@ class MemoryFusionStorage(FusionStorage):
             approval.decided_at = decided_at
         self.update_session_timestamp(session_id)
         return run
-
-    def fail_stale_running_runs(self, *, error_summary: str) -> int:
-        ended_at = _now()
-        count = 0
-        for run in self.runs.values():
-            if run.status == "running":
-                run.status = "failed"
-                run.error_summary = error_summary
-                run.ended_at = ended_at
-                if run.session_id in self.sessions:
-                    self.update_session_timestamp(run.session_id)
-                count += 1
-        return count
 
     def append_event(self, event: EventRecord) -> None:
         with self._run_lock:
@@ -1541,23 +1527,6 @@ class SQLiteFusionStorage(FusionStorage):
                     (session_id, run_id),
                 ).fetchone()
                 return _run_record_from_row(row) if row is not None else None
-
-    def fail_stale_running_runs(self, *, error_summary: str) -> int:
-        ended_at = _now()
-        with self._connection_context() as conn:
-            with conn:
-                rows = conn.execute("SELECT DISTINCT session_id FROM runs WHERE status = 'running'").fetchall()
-                result = conn.execute(
-                    """
-                    UPDATE runs
-                    SET status = 'failed', ended_at = ?, error_summary = ?
-                    WHERE status = 'running'
-                    """,
-                    (ended_at, error_summary),
-                )
-                for row in rows:
-                    self._touch(conn, row["session_id"])
-                return int(result.rowcount or 0)
 
     def append_event(self, event: EventRecord) -> None:
         self._write_event(event, assign_sequence=False)

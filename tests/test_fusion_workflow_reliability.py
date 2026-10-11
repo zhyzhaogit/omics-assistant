@@ -19,7 +19,7 @@ class Runtime:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
-def test_unexpected_runtime_exception_is_failed_and_reported(tmp_path):
+def test_unexpected_runtime_exception_is_reported_without_unproven_termination(tmp_path):
     class BrokenRuntime(Runtime):
         def stream_message(self, session_id, message, **kwargs):
             yield AgentEvent(type="trace", session_id=session_id, content="Working")
@@ -37,8 +37,15 @@ def test_unexpected_runtime_exception_is_failed_and_reported(tmp_path):
     assert response.status_code == 200
     assert "event: error" in response.text
     run = app.state.storage.list_runs("sess-failure")[0]
-    assert run.status == "failed"
-    assert "unexpected execution failure" in run.error_summary
+    assert run.status == "running"
+    assert run.ended_at is None
+    assert "unexpected execution failure" in response.text
+    assert any(
+        event.metadata.get("phase") == "cancellation_requested"
+        for event in app.state.storage.list_events("sess-failure", run.id)
+    )
+    assert "event: done" not in response.text
+    assert client.post("/chat/sessions/sess-failure/messages", json={"message": "try again"}).status_code == 409
 
 
 def test_message_rejected_while_session_has_active_run(tmp_path):
@@ -90,7 +97,8 @@ def test_empty_runtime_stream_cannot_be_success(tmp_path):
     client.post("/chat/sessions", json={"session_id": "sess-empty"})
     response = client.post("/chat/sessions/sess-empty/messages", json={"message": "inspect"})
     assert "event: error" in response.text
-    assert app.state.storage.list_runs("sess-empty")[0].status == "failed"
+    assert app.state.storage.list_runs("sess-empty")[0].status == "running"
+    assert "event: done" not in response.text
 
 
 def test_fusion_passes_run_identity_and_cancel_control_to_runtime(tmp_path):

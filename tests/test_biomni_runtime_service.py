@@ -461,3 +461,41 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
         "terminated": True,
         "namespace_reset": True,
     }
+
+
+def test_missing_runtime_session_cancellation_still_reaches_exact_executor_run(monkeypatch):
+    calls = []
+    monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor-test")
+
+    class Executor:
+        def __init__(self, url):
+            assert url == "http://executor-test"
+
+        def cancel_run(self, run_id):
+            calls.append(run_id)
+            return {"accepted": True, "terminated": True, "namespace_reset": True}
+
+    monkeypatch.setattr("services.biomni_runtime.app.main.ExecutorClient", Executor)
+    client = TestClient(create_app(adapter_factory=lambda **kwargs: (_ for _ in ()).throw(AssertionError("No replay"))))
+    response = client.post("/sessions/lost-session/runs/persisted-run/cancel")
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "lost-session", "run_id": "persisted-run", "accepted": True, "terminated": True, "namespace_reset": True}
+    assert calls == ["persisted-run"]
+    assert client.post("/sessions/lost-session/messages/stream", json={"message": "not recreated"}).status_code == 404
+
+
+def test_missing_runtime_session_never_invents_executor_termination(monkeypatch):
+    monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor-test")
+
+    class Executor:
+        def __init__(self, url):
+            pass
+
+        def cancel_run(self, run_id):
+            raise OSError("Executor unavailable")
+
+    monkeypatch.setattr("services.biomni_runtime.app.main.ExecutorClient", Executor)
+    response = TestClient(create_app()).post("/sessions/lost-session/runs/persisted-run/cancel")
+    assert response.status_code == 200
+    assert response.json()["terminated"] is False
+    assert response.json()["accepted"] is False

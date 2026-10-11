@@ -61,6 +61,11 @@ def test_fusion_api_emits_runtime_heartbeat_during_slow_runtime_gap():
 
 
 class HangingRuntimeClient:
+    terminated = False
+
+    def cancel_run(self, session_id, run_id):
+        return {"accepted": True, "terminated": self.terminated, "namespace_reset": self.terminated}
+
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id or "sess-timeout", "workspace_path": workspace_path}
 
@@ -71,9 +76,10 @@ class HangingRuntimeClient:
 
 
 def test_fusion_api_terminates_runtime_stream_after_configured_wall_clock_budget():
+    runtime = HangingRuntimeClient()
     client = TestClient(
         create_app(
-            runtime_client_factory=lambda: HangingRuntimeClient(),
+            runtime_client_factory=lambda: runtime,
             runtime_heartbeat_seconds=0.01,
             runtime_max_seconds=0.02,
         )
@@ -84,15 +90,20 @@ def test_fusion_api_terminates_runtime_stream_after_configured_wall_clock_budget
 
     assert response.status_code == 200
     payloads = _sse_payloads(response.text)
-    assert [payload["type"] for payload in payloads][-2:] == ["error", "done"]
-    timeout = payloads[-2]
+    assert not any(payload["type"] == "done" for payload in payloads)
+    timeout = next(payload for payload in payloads if payload["type"] == "error")
     assert timeout["metadata"]["error_code"] == "runtime_stream_timeout"
     assert timeout["metadata"]["retryable"] is False
     assert "realistic long analysis" not in response.text
-    assert payloads[-1]["metadata"]["ok"] is False
     assert "late answer" not in response.text
 
     run = client.get("/chat/sessions/sess-timeout/runs").json()["runs"][0]
-    assert run["status"] == "failed"
+    assert run["status"] == "running"
+    assert run["ended_at"] is None
     detail = client.get(f"/chat/sessions/sess-timeout/runs/{run['id']}").json()
-    assert [event["type"] for event in detail["events"]][-2:] == ["error", "done"]
+    assert any(event["metadata"].get("phase") == "cancellation_requested" for event in detail["events"])
+    assert client.post("/chat/sessions/sess-timeout/messages", json={"message": "try again"}).status_code == 409
+    runtime.terminated = True
+    settled = client.get(f"/chat/sessions/sess-timeout/runs/{run['id']}").json()
+    assert settled["run"]["status"] == "cancelled"
+    assert settled["events"][-1]["type"] == "run_cancelled"

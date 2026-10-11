@@ -322,7 +322,14 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
     def cancel_run(session_id: str, run_id: str) -> dict[str, object]:
         runtime_session = sessions.get(session_id)
         if runtime_session is None:
-            raise HTTPException(status_code=404, detail="Session not found")
+            # A Runtime restart loses its registry, not the Executor process.
+            # Cancel the exact persisted identity without recreating/replaying it.
+            executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+            try:
+                downstream = ExecutorClient(executor_url).cancel_run(run_id) if executor_url else None
+            except (OSError, RuntimeError, ValueError):
+                downstream = None
+            return _cancel_response(session_id, run_id, _cancel_ack(downstream))
         with runtime_session.run_lock:
             if runtime_session.last_cancelled_run_id == run_id:
                 return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)

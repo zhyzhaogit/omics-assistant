@@ -210,8 +210,11 @@ def test_fusion_api_runtime_error_event_is_persisted_as_trace():
     assert response.status_code == 200
     assert "event: error" in response.text
     traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
-    assert traces[0]["type"] == "error"
-    assert traces[0]["payload"]["metadata"]["error_code"] == "runtime_unavailable"
+    failure = next(trace for trace in traces if trace["type"] == "error")
+    assert failure["payload"]["metadata"]["error_code"] == "runtime_unavailable"
+    assert any(trace["payload"]["metadata"].get("phase") == "cancellation_requested" for trace in traces)
+    assert client.app.state.storage.list_runs("sess-1")[0].status == "running"
+    assert "event: done" not in response.text
 
 
 def test_fusion_api_create_session_creates_workspace_directory_for_executor(tmp_path):
