@@ -28,6 +28,19 @@ React / Vite Web
 
 开发栈不会自动重启（Compose 服务均为 `restart: "no"`）。Compose 设置了 `pull_policy: never`，因此启动前必须已有 `local/biomni-*` 开发镜像。首次使用还需创建运行目录，并按 `.env.example` 配置模型凭据；不要提交 `.env`。
 
+已有 `:latest` 预构建镜像后，先构建三个开发专用 stdlib 修复层（首次下载已锁定的
+Python 包，之后可复用构建缓存）。不升级 Python/科学依赖，也不覆盖旧标签：
+
+```bash
+for image in executor executor-r-base runtime; do
+  docker build --pull=false --build-arg BASE_IMAGE="local/biomni-$image:latest" \
+    -t "local/biomni-$image:stdlib-py31113-v1" -f docker/Dockerfile.python-stdlib . || exit 1
+done
+```
+
+这些开发镜像自带 Python 3.11.13 标准库，不需要宿主机的 Python 3.12 `unittest`。
+此步骤只构建镜像，不启动服务。外部完整基础镜像的从零构建仍不在本仓库内。
+
 ```bash
 mkdir -p .runtime/workspace .runtime/db
 cp -n .env.example .env  # 仅首次创建；保留已有配置，编辑本地密码和模型凭据
@@ -75,6 +88,8 @@ npm run build
 停止证明跨重启持久化与回执严格校验见 [持久停止证明验收](docs/executor-durable-proof-acceptance-2026-10-11.md)，包含 14 个隔离 Python/R 服务场景、私有日志权限及 SIGKILL 后仍未确认的边界。
 
 SQLite 原子版本升级、错误数据库拒绝和并发/崩溃回滚见 [schema 版本验收](docs/sqlite-schema-acceptance-2026-10-11.md)；仅使用临时数据库测试，未升级真实用户库。
+
+开发镜像 stdlib 修复、断网合成任务与依赖版本核对见 [镜像验收](docs/dev-image-stdlib-acceptance-2026-10-11.md)；旧镜像与生产配置未替换。
 
 ## 当前成熟度与限制
 
