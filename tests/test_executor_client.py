@@ -7,6 +7,7 @@ def test_executor_client_cancel_run_returns_downstream_confirmation():
     def transport(method, url, *, json=None):
         calls.append((method, url, json))
         return {
+            "run_id": "run-1",
             "accepted": True,
             "terminated": True,
             "cancelled": True,

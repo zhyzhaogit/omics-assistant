@@ -203,10 +203,11 @@ class BiomniRuntimeAdapter:
             downstream = cancel(run_id)
         except (OSError, RuntimeError, ValueError):
             downstream = {}
+        validated = self._validated_cancel_outcome(downstream)
         outcome = {
             "accepted": True,
-            "terminated": bool(downstream.get("terminated")),
-            "namespace_reset": bool(downstream.get("namespace_reset")),
+            "terminated": validated["terminated"],
+            "namespace_reset": validated["namespace_reset"],
         }
         self._merge_cancel_outcome(outcome)
         return outcome
@@ -219,19 +220,35 @@ class BiomniRuntimeAdapter:
 
     def _merge_cancel_outcome(self, outcome: dict[str, Any]) -> None:
         with self._cancel_lock:
+            current = self._validated_cancel_outcome(self._cancel_outcome)
+            incoming = self._validated_cancel_outcome(outcome)
             self._cancel_outcome = {
-                field: bool(self._cancel_outcome.get(field)) or bool(outcome.get(field))
+                field: current[field] or incoming[field]
                 for field in ("accepted", "terminated", "namespace_reset")
             }
 
+    @staticmethod
+    def _validated_cancel_outcome(outcome: Any) -> dict[str, bool]:
+        empty = {"accepted": False, "terminated": False, "namespace_reset": False}
+        if not isinstance(outcome, dict):
+            return empty
+        values = {field: outcome.get(field, False) for field in empty}
+        if any(type(value) is not bool for value in values.values()):
+            return empty
+        if values["terminated"] and not values["accepted"]:
+            return empty
+        return values
+
     def _record_execution_cancellation(self, metadata: dict[str, Any]) -> None:
-        if not (metadata.get("cancelled") or metadata.get("namespace_reset")):
+        cancelled = metadata.get("cancelled") is True
+        namespace_reset = metadata.get("namespace_reset") is True
+        if not (cancelled or namespace_reset):
             return
         self._merge_cancel_outcome(
             {
-                "accepted": bool(metadata.get("cancelled")) or self._cancel_event.is_set(),
-                "terminated": bool(metadata.get("cancelled")),
-                "namespace_reset": bool(metadata.get("namespace_reset")),
+                "accepted": cancelled or self._cancel_event.is_set(),
+                "terminated": cancelled,
+                "namespace_reset": namespace_reset,
             }
         )
 

@@ -12,6 +12,23 @@ from biomni.agent.runtime_adapter import sanitize_error_message
 Transport = Callable[..., Any]
 
 
+def _cancel_receipt(data: Any, session_id: str, run_id: str) -> dict[str, bool]:
+    if not isinstance(data, dict) or data.get("session_id") != session_id or data.get("run_id") != run_id:
+        raise ValueError("Runtime cancellation receipt identity does not match")
+    values: dict[str, bool] = {}
+    for field in ("accepted", "terminated"):
+        value = data.get(field)
+        if type(value) is not bool:
+            raise ValueError(f"Invalid {field} in runtime cancellation receipt")
+        values[field] = value
+    namespace_reset = data.get("namespace_reset", False)
+    if type(namespace_reset) is not bool:
+        raise ValueError("Invalid namespace_reset in runtime cancellation receipt")
+    if values["terminated"] and not values["accepted"]:
+        raise ValueError("Runtime cancellation receipt is contradictory")
+    return {**values, "namespace_reset": namespace_reset}
+
+
 class _CancellableResponseChunks:
     """Incremental HTTP response reader that can be closed from another thread."""
 
@@ -211,11 +228,7 @@ class BiomniRuntimeClient:
             json={},
             stream=False,
         )
-        ack = {
-            "accepted": bool(data.get("accepted")),
-            "terminated": bool(data.get("terminated")),
-            "namespace_reset": bool(data.get("namespace_reset")),
-        }
+        ack = _cancel_receipt(data, session_id, run_id)
         if ack["terminated"]:
             with self._active_streams_lock:
                 stream = self._active_streams.get(run_id)

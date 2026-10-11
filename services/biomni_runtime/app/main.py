@@ -60,17 +60,21 @@ class _RuntimeRunCancelled(Exception):
 
 
 def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
-    data = data or {}
-    return {
-        "accepted": bool(data.get("accepted")),
-        "terminated": bool(data.get("terminated")),
-        "namespace_reset": bool(data.get("namespace_reset")),
-    }
+    empty = {"accepted": False, "terminated": False, "namespace_reset": False}
+    if not isinstance(data, dict):
+        return empty
+    values = {field: data.get(field, False) for field in empty}
+    if any(type(value) is not bool for value in values.values()):
+        return empty
+    if values["terminated"] and not values["accepted"]:
+        return empty
+    return values
 
 
 def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
+    validated = tuple(_cancel_ack(ack) for ack in acks)
     return {
-        field: any(bool(ack.get(field)) for ack in acks)
+        field: any(ack[field] for ack in validated)
         for field in ("accepted", "terminated", "namespace_reset")
     }
 

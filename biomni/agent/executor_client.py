@@ -10,6 +10,36 @@ Transport = Callable[..., Any]
 StreamTransport = Callable[..., Any]
 
 
+def _optional_bool(data: dict[str, Any], field: str) -> bool:
+    if field not in data:
+        return False
+    value = data[field]
+    if type(value) is not bool:
+        raise ValueError(f"Invalid {field} in executor response")
+    return value
+
+
+def _cancel_receipt(data: Any, run_id: str) -> dict[str, bool]:
+    if not isinstance(data, dict) or data.get("run_id") != run_id:
+        raise ValueError("Executor cancellation receipt identity does not match")
+    accepted = _optional_bool(data, "accepted")
+    terminated = _optional_bool(data, "terminated")
+    namespace_reset = _optional_bool(data, "namespace_reset")
+    if "accepted" not in data or "terminated" not in data:
+        raise ValueError("Executor cancellation receipt is incomplete")
+    if terminated and not accepted:
+        raise ValueError("Executor cancellation receipt is contradictory")
+    if "cancelled" in data:
+        cancelled = _optional_bool(data, "cancelled")
+        if cancelled != terminated:
+            raise ValueError("Executor cancellation receipt has inconsistent status")
+    return {
+        "accepted": accepted,
+        "terminated": terminated,
+        "namespace_reset": namespace_reset,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionResult:
     language: str
@@ -78,8 +108,8 @@ class ExecutorClient:
             timed_out=bool(data.get("timed_out")),
             stdout_truncated=bool(data.get("stdout_truncated")),
             stderr_truncated=bool(data.get("stderr_truncated")),
-            cancelled=bool(data.get("cancelled")),
-            namespace_reset=bool(data.get("namespace_reset")),
+            cancelled=data.get("cancelled") is True,
+            namespace_reset=data.get("namespace_reset") is True,
             reset_reason=str(data["reset_reason"]) if data.get("reset_reason") else None,
         )
 
@@ -121,11 +151,7 @@ class ExecutorClient:
 
     def cancel_run(self, run_id: str) -> dict[str, bool]:
         data = self._transport("POST", f"{self.base_url}/runs/{run_id}/cancel", json={})
-        return {
-            "accepted": bool(data.get("accepted")),
-            "terminated": bool(data.get("terminated")),
-            "namespace_reset": bool(data.get("namespace_reset")),
-        }
+        return _cancel_receipt(data, run_id)
 
     def list_environments(self) -> dict[str, Any]:
         return self._transport("GET", f"{self.base_url}/environments")

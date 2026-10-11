@@ -209,7 +209,13 @@ def test_runtime_client_propagates_structured_cancel_ack_without_closing_accepte
     def transport(method, url, json=None, stream=False):
         calls.append((method, url, json, stream))
         if url.endswith("/cancel"):
-            return {"accepted": True, "terminated": False, "namespace_reset": False}
+            return {
+                "session_id": "sess-1",
+                "run_id": "run-1",
+                "accepted": True,
+                "terminated": False,
+                "namespace_reset": False,
+            }
         return 'event: done\ndata: {"type":"done","metadata":{"ok":true}}\n\n'
 
     client = BiomniRuntimeClient("http://runtime:8001", transport=transport)

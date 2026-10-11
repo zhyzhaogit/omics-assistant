@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
 from services.executor.app.sessions import SessionRegistry
+from services.executor.app.stop_proofs import StopProofStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -73,17 +74,22 @@ MAX_CANCEL_OUTCOMES = 256
 class _LocalExecutions:
     """Own process creation and exact cancellation proof for one app."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, proofs: StopProofStore | None = None, identity: tuple[int, int] | None = None) -> None:
         self.processes: dict[subprocess.Popen, str | None] = {}
         self.cancel_requested: set[str] = set()
         self.cancel_outcomes: OrderedDict[str, dict[str, bool]] = OrderedDict()
         self.lock = threading.RLock()
         self.closed = False
+        self.proofs = proofs
+        self.identity = identity
+        self.verified_stopped: set[subprocess.Popen] = set()
 
     def check_admission(self, run_id: str | None) -> None:
         with self.lock:
             if self.closed:
                 raise HTTPException(status_code=503, detail="Executor is shut down")
+            if self.proofs:
+                self.proofs.check_admission(run_id)
             if run_id and (run_id in self.cancel_requested or run_id in self.cancel_outcomes):
                 raise HTTPException(status_code=409, detail="Run was cancelled")
 
@@ -93,10 +99,22 @@ class _LocalExecutions:
             self.check_admission(request.run_id)
             if request.run_id and request.run_id in self.processes.values():
                 raise HTTPException(status_code=409, detail="Run is already executing")
-            process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
-                command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, bufsize=1, env=_execution_environment(workspace), start_new_session=True,
-            )
+            if self.proofs:
+                self.proofs.admit(request.run_id, "local")
+            credentials = {}
+            if self.identity:
+                credentials = {"user": self.identity[0], "group": self.identity[1], "extra_groups": [], "umask": 0o077}
+            try:
+                process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
+                    command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, bufsize=1, env=_execution_environment(workspace), start_new_session=True, **credentials,
+                )
+            except (OSError, ValueError):
+                # Popen validates arguments/reaps a failed exec before raising.
+                # No submitted process was admitted; retain that fact for stop.
+                if self.proofs:
+                    self.proofs.finish_local(request.run_id)
+                raise
             self.processes[process] = request.run_id
             return process
 
@@ -118,9 +136,14 @@ class _LocalExecutions:
             if process not in self.processes:
                 return True
             # The leader exiting does not prove its descendants are gone.
-            if not _terminate_process(process):
-                return False
+            if process not in self.verified_stopped:
+                if not _terminate_process(process):
+                    return False
+                self.verified_stopped.add(process)
+            if self.proofs:
+                self.proofs.finish_local(self.processes[process])
             run_id = self.processes.pop(process)
+            self.verified_stopped.discard(process)
             if run_id and run_id in self.cancel_requested:
                 self._remember_cancel(run_id)
             return True
@@ -143,15 +166,49 @@ class _LocalExecutions:
     def shutdown(self) -> None:
         with self.lock:
             self.closed = True
+            failures = []
             for process in list(self.processes):
-                self.finish(process)
+                try:
+                    self.finish(process)
+                except Exception as exc:
+                    failures.append(exc)
+            if failures:
+                raise ExceptionGroup("Executor shutdown proof failed", failures)
             if self.processes:
                 raise RuntimeError("Executor shutdown could not confirm process-group termination")
 
 
-def create_app(*, workspace_root: str | None = None, max_output_bytes: int | None = None) -> FastAPI:
-    local = _LocalExecutions()
-    sessions = SessionRegistry()
+def _durable_execution_identity(state_root: Path, workspace_root: Path) -> tuple[int, int]:
+    """A private path is not a trust boundary if submitted code is also root."""
+    if os.geteuid() != 0:
+        raise ValueError("Durable executor proof requires a root control plane")
+    if state_root != state_root.resolve():
+        raise ValueError("Executor state path must not contain symlinks")
+    if state_root.is_relative_to(workspace_root) or workspace_root.is_relative_to(state_root):
+        raise ValueError("Executor state must be outside the workspace")
+    for parent in (state_root, *state_root.parents):
+        if parent.exists():
+            info = parent.stat()
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError("Executor state ancestry must be root-owned and not writable by analysis code")
+    if "NoNewPrivs:\t1" not in Path("/proc/self/status").read_text():
+        raise ValueError("Durable executor proof requires no-new-privileges")
+    return (1000, 1000)
+
+
+def create_app(
+    *, workspace_root: str | None = None, max_output_bytes: int | None = None, state_root: str | None = None,
+) -> FastAPI:
+    root = Path(workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/tmp/biomni-workspaces")).resolve()
+    configured_state = state_root or os.environ.get("BIOMNI_EXECUTOR_STATE_ROOT")
+    proofs = None
+    identity = None
+    if configured_state:
+        private = Path(configured_state).expanduser().absolute()
+        identity = _durable_execution_identity(private, root)
+        proofs = StopProofStore(private)
+    local = _LocalExecutions(proofs=proofs, identity=identity)
+    sessions = SessionRegistry(proofs=proofs, identity=identity)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -160,19 +217,53 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
         finally:
             # Blocking process joins must not hold up the ASGI event loop.
             try:
-                await asyncio.to_thread(local.shutdown)
+                try:
+                    await asyncio.to_thread(local.shutdown)
+                finally:
+                    await asyncio.to_thread(sessions.shutdown)
+                # No receipt for a partial/failed cleanup, nor for remote work.
+                if proofs:
+                    proofs.confirm_shutdown()
             finally:
-                await asyncio.to_thread(sessions.shutdown)
+                if proofs:
+                    proofs.close()
 
     app = FastAPI(title="Biomni Executor", version="0.1.0", lifespan=lifespan)
     app.state.executor_local = local
     app.state.executor_sessions = sessions
+    app.state.executor_proofs = proofs
+    remote_targets: dict[str, set[str]] = {}
+    remote_lock = threading.Lock()
 
     def check_admission(run_id: str | None) -> None:
         local.check_admission(run_id)
         sessions.check_admission(run_id)
-    root = Path(workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/tmp/biomni-workspaces")).resolve()
     output_limit = _max_output_bytes(max_output_bytes)
+
+    def prepare_workspace(workspace_path: str) -> Path:
+        workspace = _safe_workspace_path(root, workspace_path)
+        if identity:
+            # Session-root output remains supported. This grants unlink/rename
+            # access to root inputs too: NOT input isolation or a raw-data sandbox.
+            # Never recursively rewrite input or archived-file ownership.
+            os.chown(workspace, *identity)
+            for name in ("results", ".scratch"):
+                directory = workspace / name
+                if directory.is_symlink():
+                    raise HTTPException(status_code=400, detail="Reserved output directory must not be a symlink")
+                if directory.is_dir():
+                    os.chown(directory, *identity, follow_symlinks=False)
+        return workspace
+
+    def admit_remote(request: ExecuteRequest, runner_url: str) -> Callable[[], None]:
+        def admit() -> None:
+            if proofs:
+                destination = runner_url.rstrip("/")
+                proofs.admit(request.run_id, "remote:" + destination)
+                if request.run_id:
+                    with remote_lock:
+                        remote_targets.setdefault(request.run_id, set()).add(destination)
+        return admit
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -239,8 +330,10 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
         if profile.runner_url:
-            return _forward_execute(profile.runner_url, request, profile.id, check_admission)
-        workspace = _safe_workspace_path(root, request.workspace_path)
+            return _forward_execute(
+                profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
+            )
+        workspace = prepare_workspace(request.workspace_path)
         if request.language == "python" and request.session_key:
             result = sessions.execute(
                 request.session_key,
@@ -272,7 +365,7 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
                 cancelled=local.was_cancelled(request.run_id),
             )
         except subprocess.TimeoutExpired:
-            if not _terminate_process(process):
+            if not local.finish(process):
                 raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
             stdout_text, stderr_text = process.communicate()
             stdout = stdout_text or ""
@@ -302,10 +395,12 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
         profile = _validate_profile(request.language, request.profile_id)
         if profile.runner_url:
             return StreamingResponse(
-                _forward_execute_stream(profile.runner_url, request, profile.id, check_admission),
+                _forward_execute_stream(
+                    profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
+                ),
                 media_type="text/event-stream",
             )
-        workspace = _safe_workspace_path(root, request.workspace_path)
+        workspace = prepare_workspace(request.workspace_path)
         if request.language == "python" and request.session_key:
             return StreamingResponse(
                 _stream_session_execute(
@@ -333,6 +428,52 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
 
     @app.post("/runs/{run_id}/cancel")
     def cancel_run(run_id: str) -> dict[str, object]:
+        if proofs:
+            failures = []
+            try:
+                proofs.request_cancel(run_id)
+            except Exception as exc:
+                failures.append(exc)
+            try:
+                targets = proofs.targets(run_id)
+            except Exception as exc:
+                failures.append(exc)
+                # Store unreadable: attempt current exact handles, but do not
+                # pretend that these cover old persisted ownership.
+                with remote_lock:
+                    destinations = set(remote_targets.get(run_id, ()))
+                targets = {"local": {}, **{"remote:" + url: {} for url in destinations}}
+                try:
+                    sessions.cancel_run(run_id)
+                except Exception as session_exc:
+                    failures.append(session_exc)
+            for target, receipt in targets.items():
+                if receipt.get("terminated"):
+                    continue
+                try:
+                    if target == "local":
+                        local.cancel(run_id)
+                    elif target.startswith("session:"):
+                        sessions.cancel_worker(run_id, target.removeprefix("session:"))
+                    elif target.startswith("remote:"):
+                        ack = _forward_cancel(target.removeprefix("remote:"), run_id)
+                        if ack["terminated"]:
+                            proofs.confirm(run_id, target, namespace_reset=ack["namespace_reset"])
+                except Exception as exc:
+                    failures.append(exc)
+            try:
+                proofs.confirm_quiescent(run_id)
+            except Exception as exc:
+                failures.append(exc)
+            if failures:
+                raise ExceptionGroup("Executor cancellation proof failed", failures)
+            receipts = list(proofs.targets(run_id).values())
+            ack = {
+                "accepted": bool(receipts),
+                "terminated": bool(receipts) and all(row["terminated"] for row in receipts),
+                "namespace_reset": any(row["terminated"] and row["namespace_reset"] for row in receipts),
+            }
+            return {"run_id": run_id, **ack, "cancelled": ack["terminated"]}
         ack = _merge_cancel_ack(sessions.cancel_run(run_id), local.cancel(run_id))
         for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
             ack = _merge_cancel_ack(ack, _forward_cancel(str(runner_url), run_id))
@@ -398,6 +539,7 @@ def _validate_profile(language: str, profile_id: str | None):
 
 def _forward_execute(
     runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
+    admit: Callable[[], None] | None = None,
 ) -> ExecuteResponse:
     payload = request.model_dump()
     payload["profile_id"] = profile_id
@@ -409,6 +551,8 @@ def _forward_execute(
         method="POST",
     )
     check_admission(request.run_id)
+    if admit:
+        admit()
     try:
         with urllib_request.urlopen(http_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             body = json_module.loads(response.read().decode("utf-8"))
@@ -439,29 +583,40 @@ def _forward_cancel(runner_url: str, run_id: str) -> dict[str, bool]:
     try:
         with urllib_request.urlopen(request, timeout=5) as response:  # nosec: internal runner URL
             body = json_module.loads(response.read().decode("utf-8"))
+        if not isinstance(body, dict) or body.get("run_id") != run_id:
+            return _cancel_ack()
+        if any(type(body.get(field)) is not bool for field in ("accepted", "terminated")):
+            return _cancel_ack()
         return _cancel_ack(body)
     except Exception:
         return _cancel_ack()
 
 
 def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
-    data = data or {}
-    return {
-        "accepted": bool(data.get("accepted")),
-        "terminated": bool(data.get("terminated")),
-        "namespace_reset": bool(data.get("namespace_reset")),
-    }
+    empty = {"accepted": False, "terminated": False, "namespace_reset": False}
+    if not isinstance(data, dict):
+        return empty
+    if any(type(data.get(field, False)) is not bool for field in (*empty, "cancelled")):
+        return empty
+    ack = {field: data.get(field, False) for field in empty}
+    if ack["terminated"] and not ack["accepted"]:
+        return empty
+    if "cancelled" in data and data["cancelled"] != ack["terminated"]:
+        return empty
+    return ack
 
 
 def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
+    normalized = [_cancel_ack(ack) for ack in acks]
     return {
-        field: any(bool(ack.get(field)) for ack in acks)
+        field: any(ack[field] for ack in normalized)
         for field in ("accepted", "terminated", "namespace_reset")
     }
 
 
 def _forward_execute_stream(
     runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
+    admit: Callable[[], None] | None = None,
 ) -> Iterator[str]:
     try:
         check_admission(request.run_id)
@@ -477,6 +632,12 @@ def _forward_execute_stream(
         headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         method="POST",
     )
+    try:
+        if admit:
+            admit()
+    except HTTPException as exc:
+        yield _stream_rejection(request, profile_id, exc)
+        return
     try:
         with urllib_request.urlopen(stream_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             yield from (chunk.decode("utf-8") for chunk in response)
@@ -551,7 +712,7 @@ def _stream_local_execute(
                 local.finish(process)
             if remaining <= 0 and not timed_out:
                 timed_out = True
-                if not _terminate_process(process):
+                if not local.finish(process):
                     raise RuntimeError("Execution termination is unconfirmed")
                 if not timeout_message_emitted:
                     timeout_message_emitted = True

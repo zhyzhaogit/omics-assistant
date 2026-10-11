@@ -606,10 +606,10 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
     release_worker = multiprocessing.Event()
     original_worker = executor_sessions._worker
 
-    def delayed_worker(connection):
+    def delayed_worker(connection, identity=None):
         worker_entered.set()
         release_worker.wait(timeout=3)
-        original_worker(connection)
+        original_worker(connection, identity)
 
     monkeypatch.setattr(executor_sessions, "_worker", delayed_worker)
     def pending_readiness_cancel(session):

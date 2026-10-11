@@ -9,6 +9,7 @@ import os
 import signal
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
@@ -18,14 +19,26 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
+    from services.executor.app.stop_proofs import StopProofStore
+
 os.environ.setdefault("MPLBACKEND", "Agg")
 MAX_SESSIONS = 32
 MAX_CANCEL_OUTCOMES = 256
 WORKER_READY_TIMEOUT_SECONDS = 5
 
 
-def _worker(connection) -> None:
+def _worker(connection, identity: tuple[int, int] | None = None) -> None:
     os.setsid()
+    if identity:
+        # Spawned, with no control-plane descriptors or journal objects. Drop
+        # all privileges before readiness and before receiving submitted code.
+        os.setgroups([])
+        os.setgid(identity[1])
+        os.setuid(identity[0])
+        os.umask(0o077)
+        environment = {key: value for key, value in os.environ.items() if key in {"PATH", "PYTHONPATH", "LANG", "LC_ALL"}}
+        os.environ.clear()
+        os.environ.update(environment)
     connection.send({"type": "ready", "pid": os.getpid(), "pgid": os.getpgrp()})
     namespace: dict[str, Any] = {"__name__": "__biomni_session__"}
     while True:
@@ -41,6 +54,8 @@ def _worker(connection) -> None:
         previous_cwd = os.getcwd()
         try:
             os.chdir(command["workspace"])
+            if identity:
+                os.environ.update(HOME=command["workspace"], TMPDIR=command["workspace"])
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 try:
                     exec(command["code"], namespace)
@@ -56,9 +71,12 @@ def _worker(connection) -> None:
 
 
 class _Session:
-    def __init__(self, *, pending_reset_reason: str | None = None) -> None:
+    def __init__(
+        self, *, pending_reset_reason: str | None = None, proofs: StopProofStore | None = None,
+        identity: tuple[int, int] | None = None,
+    ) -> None:
         self.execution_lock = threading.Lock()
-        self.state_lock = threading.Lock()
+        self.state_lock = threading.RLock()
         self.process: multiprocessing.Process | None = None
         self.connection: Any | None = None
         self.process_group_id: int | None = None
@@ -66,6 +84,10 @@ class _Session:
         self.reset_reason: str | None = None
         self.pending_reset_reason = pending_reset_reason
         self.cancel_event = threading.Event()
+        self.proofs = proofs
+        self.identity = identity
+        self.worker_token: str | None = None
+        self.verified_stopped: multiprocessing.Process | None = None
 
     def reserve_run(self, run_id: str | None) -> None:
         with self.state_lock:
@@ -96,6 +118,8 @@ class _Session:
             orphan_connection = self.connection if self.process is None else None
         if reusable:
             assert existing_process is not None
+            if self.proofs:
+                self.proofs.admit(self.run_id, "session:" + self.worker_token, namespace_reset=True)
             return existing_process, self.connection, False
         if existing_process is not None:
             if not self.terminate("worker_terminated"):
@@ -111,15 +135,34 @@ class _Session:
         with self.state_lock:
             if self.cancel_event.is_set():
                 raise _WorkerStartCancelled
-            parent, child = multiprocessing.Pipe()
-            process = multiprocessing.Process(target=_worker, args=(child,), daemon=True)
-            process.start()
-            child.close()
+            context = multiprocessing.get_context("spawn") if self.proofs else multiprocessing
+            self.worker_token = uuid.uuid4().hex
+            self.verified_stopped = None
+            if self.proofs:
+                self.proofs.admit(self.run_id, "session:" + self.worker_token, namespace_reset=True)
+            try:
+                parent, child = context.Pipe()
+                process = context.Process(target=_worker, args=(child, self.identity), daemon=True)
+            except Exception:
+                # Pipe/Process construction cannot start a worker.
+                if self.proofs:
+                    self.proofs.quiesce_target("session:" + self.worker_token)
+                raise
             # Publish the exact handles before waiting for readiness. Cancellation
             # and shutdown can now stop the worker without waiting on execution.
             self.process = process
             self.connection = parent
             self.reset_reason = None
+            try:
+                process.start()
+            except Exception:
+                # The published handle covers even a partially started child.
+                # Code cannot run before readiness and a command; retire only
+                # after exact termination (or the native never-started handle).
+                self.terminate("worker_terminated")
+                raise
+            finally:
+                child.close()
             return process, parent, True
 
     def await_worker_ready(self, process: multiprocessing.Process, connection: Any) -> None:
@@ -154,18 +197,25 @@ class _Session:
             process_group_id = self.process_group_id
             if process is None:
                 return False
-            _kill_process_group(process_group_id)
-            if process.is_alive():
-                process.join(timeout=0.5)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
-            # A descendant can survive the leader briefly. Re-kill the exact,
-            # worker-confirmed process group after the fallback leader kill.
-            _kill_process_group(process_group_id)
-            process_group_gone = _wait_process_group_gone(process_group_id)
-            terminated = not process.is_alive() and process_group_gone
+            terminated = self.verified_stopped is process
+            if not terminated:
+                _kill_process_group(process_group_id)
+                if process.is_alive():
+                    process.join(timeout=0.5)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1)
+                # A descendant can survive the leader briefly. Re-kill the
+                # exact group after the fallback leader kill.
+                _kill_process_group(process_group_id)
+                process_group_gone = _wait_process_group_gone(process_group_id)
+                terminated = not process.is_alive() and process_group_gone
             if terminated:
+                # Retry a failed receipt write without re-signalling a PID/PGID
+                # that could since have been recycled. Lost on crash: unproven.
+                self.verified_stopped = process
+                if self.proofs and self.worker_token:
+                    self.proofs.quiesce_target("session:" + self.worker_token)
                 self.reset_reason = reason
                 if connection is not None:
                     connection.close()
@@ -217,6 +267,8 @@ class SessionRegistry:
         *,
         max_sessions: int | None = None,
         max_cancel_outcomes: int = MAX_CANCEL_OUTCOMES,
+        proofs: StopProofStore | None = None,
+        identity: tuple[int, int] | None = None,
     ) -> None:
         self.sessions: OrderedDict[str, _Session] = OrderedDict()
         self.run_sessions: dict[str, _Session] = {}
@@ -226,6 +278,8 @@ class SessionRegistry:
         self._shutdown = False
         self._max_sessions = MAX_SESSIONS if max_sessions is None else max_sessions
         self._max_cancel_outcomes = max(1, max_cancel_outcomes)
+        self.proofs = proofs
+        self.identity = identity
 
     def _ensure_accepting(self) -> None:
         if self._shutdown:
@@ -243,7 +297,7 @@ class SessionRegistry:
                 raise HTTPException(status_code=503, detail="Unable to confirm session worker eviction")
             self.sessions.pop(evicted_key)
             self.session_reset_tombstones[evicted_key] = "evicted"
-        session = _Session(pending_reset_reason=pending_reset_reason)
+        session = _Session(pending_reset_reason=pending_reset_reason, proofs=self.proofs, identity=self.identity)
         self.sessions[session_key] = session
         return session
 
@@ -283,6 +337,8 @@ class SessionRegistry:
         """Reject work after shutdown or an explicit cancellation, without mutation."""
         with self._lock:
             self._ensure_accepting()
+            if self.proofs:
+                self.proofs.check_admission(run_id)
             if run_id and (
                 run_id in self._cancel_outcomes
                 or (
@@ -330,8 +386,11 @@ class SessionRegistry:
         session = self._acquire(session_key)
         with session.execution_lock:
             retain_run = False
+            worker_prepared = False
             with self._lock:
                 self._ensure_accepting()
+                if self.proofs:
+                    self.proofs.check_admission(run_id)
                 if run_id and (
                     run_id in self._cancel_outcomes
                     or (
@@ -353,6 +412,7 @@ class SessionRegistry:
                     # handles are published before this lock is released.
                     self._ensure_accepting()
                     process, connection, needs_ready = session.prepare_worker()
+                    worker_prepared = True
                 yield
                 if needs_ready:
                     session.await_worker_ready(process, connection)
@@ -436,7 +496,7 @@ class SessionRegistry:
                 return result
             except Exception:
                 with session.state_lock:
-                    retain_run = retain_run or session.process is not None
+                    retain_run = retain_run or (worker_prepared and session.process is not None)
                 raise
             finally:
                 if run_id:
@@ -475,6 +535,23 @@ class SessionRegistry:
             reset_reason="cancelled" if proof else None,
         )
 
+    def cancel_worker(self, run_id: str, worker_token: str) -> None:
+        """Stop only the journal-bound worker, never a recycled session key."""
+        with self._lock:
+            session = next((item for item in self.sessions.values() if item.worker_token == worker_token), None)
+            if session is None:
+                return
+            active_run = session.run_id
+            if active_run is not None and active_run != run_id:
+                return  # A different current task must not be interrupted.
+            if active_run is None:
+                # Exclude new admission while resetting this idle worker.
+                ack = session.request_cancel()
+                if ack["terminated"]:
+                    session.pending_reset_reason = "cancelled"
+                return
+        self.cancel_run(run_id)
+
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
@@ -483,12 +560,17 @@ class SessionRegistry:
                 session.cancel_event.set()
         terminated_keys = []
         unconfirmed_keys = []
+        failures = []
         for key, session in snapshot:
             with session.state_lock:
                 has_worker = session.process is not None
-            if not has_worker or session.terminate("cancelled"):
-                terminated_keys.append((key, session))
-            else:
+            try:
+                if not has_worker or session.terminate("cancelled"):
+                    terminated_keys.append((key, session))
+                else:
+                    unconfirmed_keys.append(key)
+            except Exception as exc:
+                failures.append(exc)
                 unconfirmed_keys.append(key)
         with self._lock:
             for key, session in terminated_keys:
@@ -502,6 +584,8 @@ class SessionRegistry:
                             {"accepted": True, "terminated": True, "namespace_reset": True},
                         )
                     self.run_sessions.pop(run_id, None)
+        if failures:
+            raise ExceptionGroup("Session shutdown proof failed", failures)
         if unconfirmed_keys:
             joined = ", ".join(sorted(unconfirmed_keys))
             raise RuntimeError(f"Session worker termination is unconfirmed: {joined}")

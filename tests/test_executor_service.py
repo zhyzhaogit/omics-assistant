@@ -505,10 +505,10 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
     original_terminate = sessions._Session.terminate
     terminate_attempts = 0
 
-    def delayed_worker(connection):
+    def delayed_worker(connection, identity=None):
         entered.set()
         release.wait(timeout=2)
-        original_worker(connection)
+        original_worker(connection, identity)
 
     monkeypatch.setattr(sessions, "_worker", delayed_worker)
     registry = sessions.SessionRegistry()
