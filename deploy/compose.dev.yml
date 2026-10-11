@@ -53,19 +53,16 @@ x-execution-volumes: &execution-volumes
     source: ../.runtime/know_how
     target: /opt/biomni-knowhow
     read_only: true
-  # The local/biomni-* images ship a conda env missing the stdlib unittest
-  # package; statsmodels and pydeseq2 import it. Borrow the host's stdlib
-  # (pure Python, compatible across 3.11/3.12) until images are rebuilt.
-  - &execution-unittest
-    type: bind
-    source: /usr/lib/python3.12/unittest
-    target: /opt/conda/envs/biomni/lib/python3.11/site-packages/unittest
-    read_only: true
 
 services:
   executor-r-base:
     <<: *python-service
-    image: local/biomni-executor-r-base:latest
+    image: local/biomni-executor-r-base:stdlib-py31113-v1
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.python-stdlib
+      args:
+        BASE_IMAGE: local/biomni-executor-r-base:latest
     environment:
       <<: *python-environment
       BIOMNI_WORKSPACE_ROOT: /app/workspace
@@ -77,7 +74,6 @@ services:
       - *execution-workspace
       - *execution-data
       - *execution-knowhow
-      - *execution-unittest
       - executor-r-state:/var/lib/biomni-executor
     command:
       - /opt/conda/envs/biomni/bin/python
@@ -103,7 +99,12 @@ services:
 
   executor:
     <<: *python-service
-    image: local/biomni-executor:latest
+    image: local/biomni-executor:stdlib-py31113-v1
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.python-stdlib
+      args:
+        BASE_IMAGE: local/biomni-executor:latest
     environment:
       <<: *python-environment
       BIOMNI_WORKSPACE_ROOT: /app/workspace
@@ -115,7 +116,6 @@ services:
       - *execution-workspace
       - *execution-data
       - *execution-knowhow
-      - *execution-unittest
       - executor-state:/var/lib/biomni-executor
     command:
       - /opt/conda/envs/biomni/bin/python
@@ -144,7 +144,12 @@ services:
 
   biomni-runtime:
     <<: *python-service
-    image: local/biomni-runtime:latest
+    image: local/biomni-runtime:stdlib-py31113-v1
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.python-stdlib
+      args:
+        BASE_IMAGE: local/biomni-runtime:latest
     env_file:
       - path: ../.env
         required: true

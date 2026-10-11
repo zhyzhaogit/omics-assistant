@@ -1,0 +1,18 @@
+# Repair the existing prebuilt development images without changing their
+# scientific dependencies, R installation, entrypoints or original tags.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+# This is the exact package recorded by these images, not a Python upgrade.
+# Fail on another base interpreter instead of applying a cross-version patch.
+RUN /opt/conda/envs/biomni/bin/python -c "import json; p=json.load(open('/opt/conda/envs/biomni/conda-meta/python-3.11.13-h9e4cc4f_0_cpython.json')); assert (p['name'], p['version'], p['build']) == ('python', '3.11.13', 'h9e4cc4f_0_cpython')" \
+    && curl --fail --location --retry 2 --max-time 180 \
+        https://conda.anaconda.org/conda-forge/linux-64/python-3.11.13-h9e4cc4f_0_cpython.conda \
+        --output /tmp/python-3.11.13-h9e4cc4f_0_cpython.conda \
+    && echo '9979a7d4621049388892489267139f1aa629b10c26601ba5dce96afc2b1551d4  /tmp/python-3.11.13-h9e4cc4f_0_cpython.conda' | sha256sum -c - \
+    && /opt/conda/bin/conda install --yes --prefix /opt/conda/envs/biomni \
+        --offline --no-deps --force-reinstall /tmp/python-3.11.13-h9e4cc4f_0_cpython.conda \
+    && rm -rf /tmp/python-3.11.13-h9e4cc4f_0_cpython.conda \
+        /opt/conda/pkgs/python-3.11.13-h9e4cc4f_0_cpython \
+        /opt/conda/pkgs/python-3.11.13-h9e4cc4f_0_cpython.conda \
+    && PYTHONDONTWRITEBYTECODE=1 /opt/conda/envs/biomni/bin/python -c "import pathlib, sysconfig, unittest, unittest.mock, numpy.testing, statsmodels.api; from pydeseq2.dds import DeseqDataSet; assert pathlib.Path(unittest.__file__).parent == pathlib.Path(sysconfig.get_path('stdlib')) / 'unittest'"
