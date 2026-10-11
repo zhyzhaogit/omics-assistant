@@ -391,6 +391,25 @@ function mapRun(run: ApiRun): RunSummary {
   };
 }
 
+function restoredRunActivity(runs: ApiRun[], events: ApiEventRecord[] = []) {
+  const activeRun = runs.find((run) => run.status === 'running');
+  if (!activeRun) {
+    return { isStreaming: false, activeRunId: null, statusText: 'Ready' };
+  }
+  let cancellationPending = false;
+  for (const event of events) {
+    if (event.run_id !== activeRun.id) continue;
+    const phase = event.payload?.metadata?.phase ?? event.metadata?.phase;
+    if (phase === 'cancellation_requested') cancellationPending = true;
+    if (phase === 'cancellation_rejected') cancellationPending = false;
+  }
+  return {
+    isStreaming: true,
+    activeRunId: activeRun.id,
+    statusText: cancellationPending ? '正在停止，等待执行结束确认' : '等待运行结束确认',
+  };
+}
+
 function eventTitle(type: string): string {
   return type
     .split('_')
@@ -534,7 +553,8 @@ async function refreshSessionProjection(sessionId: string) {
   const artifacts = projection.artifacts ?? [];
   const planSteps = projection.plan?.steps ?? [];
   const governance = projection.governance ?? null;
-  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance };
+  const runActivity = restoredRunActivity(runs, events);
+  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity };
 }
 
 async function refreshCancelledSession(sessionId: string, projectId: string) {
@@ -617,9 +637,6 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     const current = get();
     if (current.isStreaming) {
       fusionClient.abortActiveStream();
-      if (current.activeSessionId && current.activeRunId) {
-        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
-      }
     }
     set({ isLoading: true, statusText: 'Loading project tasks', errorMessage: null });
     try {
@@ -660,9 +677,6 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     const current = get();
     if (current.isStreaming) {
       fusionClient.abortActiveStream();
-      if (current.activeSessionId && current.activeRunId) {
-        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
-      }
     }
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
     try {
@@ -800,7 +814,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
             const prefetched = await prefetchSessionPromise;
             if (hydrationGeneration !== activeHydrationGeneration) return;
             if (prefetched) {
-              const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = prefetched;
+              const { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
@@ -819,7 +833,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
                 planSteps: planSteps.map(mapPlanStep),
                 runs: runs.map(mapRun),
                 isLoading: false,
-                statusText: 'Ready',
+                ...runActivity,
                 replayUrl: null,
                 artifactPreview: { kind: 'empty' },
                 focusedStepId: null,
@@ -847,6 +861,8 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
             planSteps: [],
             runs: [],
             isLoading: false,
+            isStreaming: false,
+            activeRunId: null,
             statusText: 'Ready',
             replayUrl: null,
             artifactPreview: { kind: 'empty' },
@@ -870,9 +886,6 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     const current = get();
     if (current.isStreaming) {
       fusionClient.abortActiveStream();
-      if (current.activeSessionId && current.activeRunId) {
-        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
-      }
     }
     clearActiveSessionId();
     set({
@@ -905,13 +918,10 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
     if (current.isStreaming) {
       fusionClient.abortActiveStream();
-      if (current.activeSessionId && current.activeRunId) {
-        void fusionClient.cancelRun(current.activeSessionId, current.activeRunId).catch(() => {});
-      }
     }
-    set({ isLoading: true, isStreaming: false, activeRunId: null, statusText: 'Loading session', errorMessage: null });
+    set({ isLoading: true, statusText: 'Loading session', errorMessage: null });
     try {
-      const { session, traces, files, artifacts, planSteps, runs, planApproval, governance } = await refreshSessionProjection(sessionId);
+      const { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity } = await refreshSessionProjection(sessionId);
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
@@ -926,9 +936,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         planSteps: planSteps.map(mapPlanStep),
         runs: runs.map(mapRun),
         isLoading: false,
-        isStreaming: false,
-        activeRunId: null,
-        statusText: 'Ready',
+        ...runActivity,
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
         focusedStepId: null,
@@ -938,7 +946,13 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       persistActiveSessionId(session.id);
     } catch (error) {
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
-      set({ isLoading: false, statusText: 'Session needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+      set({
+        isLoading: false,
+        isStreaming: current.isStreaming,
+        activeRunId: current.activeRunId,
+        statusText: 'Session needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
     }
   },
   deleteSession: async (sessionId) => {
@@ -1119,17 +1133,46 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         designContext,
       );
       if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-      const [sessions, runs, artifacts, planSteps, projection] = await Promise.all([
+      const [sessions, runRefresh, artifacts, planSteps, projection] = await Promise.all([
         fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
-        fusionClient.listRuns(sessionId).catch(() => []),
+        fusionClient.listRuns(sessionId)
+          .then((runs) => ({ confirmed: true, runs }))
+          .catch(() => ({ confirmed: false, runs: [] as ApiRun[] })),
         fusionClient.listArtifacts(sessionId).catch(() => []),
         fusionClient.listPlan(sessionId).catch(() => []),
         fusionClient.getProjection(sessionId).catch(() => null),
       ]);
+      const projectedRuns = projection
+        ? (projection.active_run && !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
+            ? [projection.active_run, ...(projection.runs ?? [])]
+            : (projection.runs ?? []))
+        : [];
+      const projectionHasRunState = projection !== null
+        && (projection.runs !== undefined || projection.active_run !== undefined);
+      const runStateConfirmed = runRefresh.confirmed || projectionHasRunState;
+      const runs = runRefresh.confirmed ? runRefresh.runs : projectedRuns;
       const liveArtifacts = get().artifacts;
       const livePlanSteps = get().planSteps;
       const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
-      const remainingRun = runs.find((run) => run.status === 'running');
+      const refreshedActivity = restoredRunActivity(runs);
+      const currentRunState = get();
+      const cancellationStillPending = refreshedActivity.isStreaming
+        && refreshedActivity.activeRunId === currentRunState.activeRunId
+        && currentRunState.statusText === '正在停止，等待执行结束确认';
+      const runActivity = runStateConfirmed
+        ? {
+            ...refreshedActivity,
+            ...(cancellationStillPending ? { statusText: '正在停止，等待执行结束确认' } : {}),
+          }
+        : {
+            isStreaming: currentRunState.isStreaming,
+            activeRunId: currentRunState.activeRunId,
+            statusText: currentRunState.isStreaming
+              ? (currentRunState.statusText === '正在停止，等待执行结束确认'
+                  ? currentRunState.statusText
+                  : '等待运行结束确认')
+              : currentRunState.statusText,
+          };
       const failedRun = runs.find((run) => run.id === get().activeRunId && run.status === 'failed');
       set({
         sessions,
@@ -1137,9 +1180,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
         artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
         planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
         governance: projection?.governance ?? get().governance,
-        isStreaming: Boolean(remainingRun),
-        activeRunId: remainingRun?.id ?? null,
-        statusText: remainingRun ? '等待运行结束确认' : 'Ready',
+        ...runActivity,
         ...(failedRun?.error_summary ? { errorMessage: failedRun.error_summary } : {}),
       });
     } catch (error) {
@@ -1163,6 +1204,45 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       const isAbort =
         (error instanceof Error && error.name === 'AbortError') ||
         (error instanceof DOMException && error.name === 'AbortError');
+      const unconfirmedRunId = get().activeRunId;
+      if (unconfirmedRunId) {
+        const unconfirmedStatus = get().statusText === '正在停止，等待执行结束确认'
+          ? '正在停止，等待执行结束确认'
+          : '等待运行结束确认';
+        if (isAbort) {
+          set((state) => {
+            const messages = [...state.messages];
+            const last = messages[messages.length - 1];
+            if (last?.id === 'streaming-assistant') {
+              if (last.content.trim()) {
+                messages[messages.length - 1] = {
+                  ...last,
+                  isPending: false,
+                  pendingLabel: undefined,
+                };
+              } else {
+                messages.pop();
+              }
+            }
+            return {
+              messages,
+              isStreaming: true,
+              activeRunId: unconfirmedRunId,
+              statusText: unconfirmedStatus,
+              errorMessage: null,
+            };
+          });
+        } else {
+          set((state) => ({
+            traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
+            isStreaming: true,
+            activeRunId: unconfirmedRunId,
+            statusText: unconfirmedStatus,
+            errorMessage: error instanceof Error ? error.message : String(error),
+          }));
+        }
+        return;
+      }
       if (isAbort) {
         set((state) => {
           const messages = [...state.messages];

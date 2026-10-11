@@ -27,9 +27,23 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
 import { useBiomniStore } from './useBiomniStore';
 import { ApiStatusError } from '../api/fusionClient';
 
+const storageValues = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: {
+    get length() { return storageValues.size; },
+    clear: () => storageValues.clear(),
+    getItem: (key: string) => storageValues.get(key) ?? null,
+    key: (index: number) => [...storageValues.keys()][index] ?? null,
+    removeItem: (key: string) => storageValues.delete(key),
+    setItem: (key: string, value: string) => storageValues.set(key, String(value)),
+  } satisfies Storage,
+});
+
 describe('project context transitions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     client.abortActiveStream.mockReturnValue(undefined);
     client.cancelRun.mockResolvedValue(undefined);
     client.getCapabilities.mockResolvedValue(null);
@@ -202,6 +216,270 @@ describe('project context transitions', () => {
       'todo-run-retry-1',
     ]);
     expect(state.runs.map((run) => run.rawStatus)).toEqual(['cancelled', 'completed']);
+  });
+
+  it('restores composer activity from a persisted running run when switching sessions', async () => {
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-running', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-running', session_id: 'session-running', status: 'running' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().switchSession('session-running');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-running',
+      statusText: '等待运行结束确认',
+    });
+  });
+
+  it('restores composer activity from the prefetched persisted session during hydration', async () => {
+    localStorage.setItem('biomni.fusion.user-local-dev.activeSessionId', 'session-running');
+    localStorage.setItem('biomni.fusion.user-local-dev.activeProjectId', 'project-old');
+    client.listProjects.mockResolvedValue([{ id: 'project-old', title: 'Old project' }]);
+    client.listProjectTasks.mockResolvedValue([{ id: 'session-running', project_id: 'project-old' }]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-running', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-running', session_id: 'session-running', status: 'running' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().hydrateFromApi();
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      activeSessionId: 'session-running',
+      isStreaming: true,
+      activeRunId: 'run-running',
+      statusText: '等待运行结束确认',
+    });
+  });
+
+  it('restores the durable cancellation wait state until termination is confirmed', async () => {
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-running', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-running', session_id: 'session-running', status: 'running' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+    client.listEvents.mockResolvedValue({
+      events: [{
+        event_id: 'event-cancel-requested',
+        run_id: 'run-running',
+        session_id: 'session-running',
+        sequence: 1,
+        type: 'trace',
+        payload: { type: 'trace', run_id: 'run-running', metadata: { phase: 'cancellation_requested' } },
+        metadata: { phase: 'cancellation_requested' },
+      }],
+    });
+
+    await useBiomniStore.getState().switchSession('session-running');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-running',
+      statusText: '正在停止，等待执行结束确认',
+    });
+  });
+
+  it('releases restored composer activity after cancellation is confirmed', async () => {
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-running' });
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-running', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-running', session_id: 'session-running', status: 'cancelled' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().switchSession('session-running');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: false,
+      activeRunId: null,
+      statusText: 'Ready',
+    });
+  });
+
+  it('keeps the composer locked when the stream ends before run status can be refreshed', async () => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-unconfirmed', content: 'accepted' });
+    });
+    client.listRuns.mockRejectedValue(new Error('projection temporarily unavailable'));
+    client.getProjection.mockResolvedValue({ governance: null });
+
+    await useBiomniStore.getState().submitMessage('continue analysis');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-unconfirmed',
+      statusText: '等待运行结束确认',
+    });
+  });
+
+  it.each([
+    ['network error', new TypeError('network connection lost')],
+    ['transport abort', new DOMException('stream interrupted', 'AbortError')],
+  ])('keeps an accepted run active after a same-session %s', async (_label, streamError) => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-accepted', content: 'accepted' });
+      throw streamError;
+    });
+
+    await useBiomniStore.getState().submitMessage('continue analysis');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-accepted',
+      statusText: '等待运行结束确认',
+    });
+  });
+
+  it.each([
+    ['same', 'session-old'],
+    ['other', 'session-other'],
+  ])('does not implicitly cancel a restored run when switching to the %s session', async (_label, sessionId) => {
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
+    client.getProjection.mockResolvedValue({
+      session: { id: sessionId, project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().switchSession(sessionId);
+
+    expect(client.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['same', 'session-old'],
+    ['other', 'session-other'],
+  ])('keeps the restored run locked when the %s session projection fails', async (_label, sessionId) => {
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      isStreaming: true,
+      activeRunId: 'run-restored',
+    });
+    client.getProjection.mockRejectedValue(new Error('projection unavailable'));
+
+    await useBiomniStore.getState().switchSession(sessionId);
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      activeSessionId: 'session-old',
+      isStreaming: true,
+      activeRunId: 'run-restored',
+      statusText: 'Session needs attention',
+    });
+    expect(client.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('keeps the restored run locked when event restoration fails after projection', async () => {
+    useBiomniStore.setState({
+      activeSessionId: 'session-old',
+      isStreaming: true,
+      activeRunId: 'run-restored',
+    });
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-other', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-other', session_id: 'session-other', status: 'running' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+    client.listEvents.mockRejectedValue(new Error('events unavailable'));
+
+    await useBiomniStore.getState().switchSession('session-other');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      activeSessionId: 'session-old',
+      isStreaming: true,
+      activeRunId: 'run-restored',
+      statusText: 'Session needs attention',
+    });
+    expect(client.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('does not implicitly cancel a restored run when starting a new session', () => {
+    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
+
+    useBiomniStore.getState().startNewSession();
+
+    expect(client.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('does not implicitly cancel a restored run while auth hydration selects a session', async () => {
+    useBiomniStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      isStreaming: true,
+      activeRunId: 'run-restored',
+    });
+    client.listProjects.mockResolvedValue([{ id: 'project-old', title: 'Old project' }]);
+    client.listProjectTasks.mockResolvedValue([{ id: 'session-old', project_id: 'project-old' }]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-old', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().hydrateFromApi();
+
+    expect(client.cancelRun).not.toHaveBeenCalled();
+  });
+
+  it('keeps the pending-cancellation label after refreshing the same running run', async () => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-stopping', content: 'accepted' });
+      useBiomniStore.setState({ statusText: '正在停止，等待执行结束确认' });
+    });
+    client.listRuns.mockResolvedValue([
+      { id: 'run-stopping', session_id: 'session-old', status: 'running' },
+    ]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-old', project_id: 'project-old', messages: [] },
+      runs: [{ id: 'run-stopping', session_id: 'session-old', status: 'running' }],
+      active_run: { id: 'run-stopping', session_id: 'session-old', status: 'running' },
+      governance: null,
+    });
+
+    await useBiomniStore.getState().submitMessage('stop after this step');
+
+    expect(useBiomniStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-stopping',
+      statusText: '正在停止，等待执行结束确认',
+    });
   });
 
   it('forwards a confirmed design only with the message that submitted it', async () => {
