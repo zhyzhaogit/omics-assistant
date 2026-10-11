@@ -7,9 +7,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.IGNORECASE | re.DOTALL)
+_TOOL_CALL_OPEN_RE = re.compile(r"<tool_call>", re.IGNORECASE)
+_TOOL_CALL_CLOSE_RE = re.compile(r"</tool_call>", re.IGNORECASE)
+_ACTION_OPEN_RE = re.compile(r"<(?:execute|solution)>", re.IGNORECASE)
 _PLAN_TOOL_NAMES = {"todowrite", "enterplanmode", "planmode", "exitplanmode"}
 _PLAN_STEP_STATUSES = {"pending", "in_progress", "completed", "failed"}
+_JSON_DECODER = json.JSONDecoder()
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +22,13 @@ class PlanToolCall:
     name: str
     arguments: dict[str, Any]
     payload: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanToolSpan:
+    call: PlanToolCall
+    start: int
+    end: int
 
 
 PLAN_TOOL_CONTRACT = """
@@ -72,48 +82,83 @@ def extract_plan_tool_calls(text: str) -> list[PlanToolCall]:
     """Parse all recognized structured plan-tool envelopes from model text."""
     if not text:
         return []
-    candidates = [match.strip() for match in _TOOL_CALL_TAG_RE.findall(text)]
-    stripped = text.strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        candidates.append(stripped)
-
-    calls: list[PlanToolCall] = []
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(parsed, dict):
-            continue
-        name = str(parsed.get("name") or parsed.get("tool_name") or parsed.get("tool") or parsed.get("type") or "")
-        normalized_name = name.replace("_", "").replace("-", "").lower()
-        if normalized_name not in _PLAN_TOOL_NAMES:
-            continue
-        arguments = parsed.get("arguments") if isinstance(parsed.get("arguments"), dict) else parsed.get("args")
-        if not isinstance(arguments, dict):
-            arguments = parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else parsed
-        calls.append(PlanToolCall(name=name, arguments=dict(arguments), payload=parsed))
-    return calls
+    return [span.call for span in _scan_plan_tool_spans(text)]
 
 
 def remove_plan_tool_calls(text: str) -> str:
     """Remove plan-tool envelopes while preserving executable/final answer text."""
     if not text:
         return text
+    spans = _scan_plan_tool_spans(text)
+    if not spans:
+        return text.strip()
+    chunks: list[str] = []
+    cursor = 0
+    for span in spans:
+        chunks.append(text[cursor : span.start])
+        cursor = span.end
+    chunks.append(text[cursor:])
+    return "".join(chunks).strip()
 
-    def _replace(match: re.Match[str]) -> str:
-        candidate = match.group(1).strip()
+
+def _scan_plan_tool_spans(text: str) -> list[_PlanToolSpan]:
+    """Decode exact raw JSON or marked plan JSON before the first action."""
+    stripped = text.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(stripped)
         except json.JSONDecodeError:
-            return match.group(0)
-        if not isinstance(parsed, dict):
-            return match.group(0)
-        name = str(parsed.get("name") or parsed.get("tool_name") or parsed.get("tool") or parsed.get("type") or "")
-        normalized_name = name.replace("_", "").replace("-", "").lower()
-        return "" if normalized_name in _PLAN_TOOL_NAMES else match.group(0)
+            return []
+        call = _plan_tool_call_from_payload(parsed)
+        if call is None:
+            return []
+        start = len(text) - len(text.lstrip())
+        return [_PlanToolSpan(call=call, start=start, end=start + len(stripped))]
 
-    return _TOOL_CALL_TAG_RE.sub(_replace, text).strip()
+    spans: list[_PlanToolSpan] = []
+    cursor = 0
+    while True:
+        marker = _TOOL_CALL_OPEN_RE.search(text, cursor)
+        action = _ACTION_OPEN_RE.search(text, cursor)
+        if action is not None and (marker is None or action.start() < marker.start()):
+            break
+        if marker is None:
+            break
+
+        json_start = marker.end()
+        while json_start < len(text) and text[json_start].isspace():
+            json_start += 1
+        try:
+            parsed, json_end = _JSON_DECODER.raw_decode(text, json_start)
+        except json.JSONDecodeError:
+            break
+
+        span_end = json_end
+        close_start = json_end
+        while close_start < len(text) and text[close_start].isspace():
+            close_start += 1
+        close = _TOOL_CALL_CLOSE_RE.match(text, close_start)
+        if close is not None:
+            span_end = close.end()
+
+        call = _plan_tool_call_from_payload(parsed)
+        if call is not None:
+            spans.append(_PlanToolSpan(call=call, start=marker.start(), end=span_end))
+        cursor = span_end
+    return spans
+
+
+def _plan_tool_call_from_payload(parsed: Any) -> PlanToolCall | None:
+    if not isinstance(parsed, dict):
+        return None
+    name = str(parsed.get("name") or parsed.get("tool_name") or parsed.get("tool") or parsed.get("type") or "")
+    normalized_name = name.replace("_", "").replace("-", "").lower()
+    if normalized_name not in _PLAN_TOOL_NAMES:
+        return None
+    arguments = parsed.get("arguments") if isinstance(parsed.get("arguments"), dict) else parsed.get("args")
+    if not isinstance(arguments, dict):
+        arguments = parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else parsed
+    return PlanToolCall(name=name, arguments=dict(arguments), payload=parsed)
 
 
 def reduce_todo_plan_state(current_steps: list[dict[str, str]], text: str) -> list[dict[str, str]]:

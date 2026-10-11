@@ -1,5 +1,16 @@
 from biomni.agent.a1 import A1
 
+_MALFORMED_REPEATED_OPENERS = (
+    '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":1,"status":"completed"},"result":"read inputs"}<tool_call>\n'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":2,"status":"completed"},"result":"calculated means"}<tool_call>\n'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":3,"status":"completed"},"result":"wrote outputs"}<tool_call>\n'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":4,"status":"completed"},"result":"verified outputs"}'
+)
+
 
 def _make_minimal_agent() -> A1:
     agent = A1.__new__(A1)
@@ -64,6 +75,7 @@ def test_a1_system_prompt_keeps_verification_files_outside_deliverables():
     assert "tempfile.TemporaryDirectory" in prompt
     assert "not published" in prompt
 
+
 def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     from biomni.agent.plan_tools import extract_plan_tool_call, is_plan_tool_call
 
@@ -77,6 +89,91 @@ def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     assert is_plan_tool_call(text)
     assert not is_plan_tool_call('<execute>{"name":"TodoWrite"}</execute>')
     assert extract_plan_tool_call('<tool_call>{"name":"ExecuteCode","arguments":{}}</tool_call>') is None
+
+
+def test_plan_tool_parser_accepts_canonical_and_repeated_opener_sequences():
+    from biomni.agent.plan_tools import extract_plan_tool_calls
+
+    canonical = "".join(
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        f'"step_num":{step_num},"status":"completed"}}' + "}</tool_call>"
+        for step_num in range(1, 5)
+    )
+
+    assert [call.arguments["step_num"] for call in extract_plan_tool_calls(canonical)] == [1, 2, 3, 4]
+    assert [
+        call.arguments["step_num"] for call in extract_plan_tool_calls(_MALFORMED_REPEATED_OPENERS)
+    ] == [1, 2, 3, 4]
+
+
+def test_plan_tool_parser_keeps_exact_whole_string_json_support_without_scanning_prose():
+    from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
+
+    raw = '{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":2,"status":"completed"}}'
+    unknown = '{"name":"UnknownTool","arguments":{"value":1}}'
+    invalid = '{"name":"TodoWrite","arguments":'
+    prose = f"prose before {raw}"
+
+    assert [call.arguments["step_num"] for call in extract_plan_tool_calls(raw)] == [2]
+    assert remove_plan_tool_calls(raw) == ""
+    assert extract_plan_tool_calls(prose) == []
+    assert remove_plan_tool_calls(unknown) == unknown
+    assert remove_plan_tool_calls(invalid) == invalid
+    assert remove_plan_tool_calls(prose) == prose
+
+
+def test_plan_tool_parser_rejects_unknown_incomplete_and_action_body_payloads():
+    from biomni.agent.plan_tools import extract_plan_tool_calls
+
+    unknown = '<tool_call>{"name":"ExecuteCode","arguments":{"code":"print(1)"}}</tool_call>'
+    incomplete = '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step"'
+    execute_body = (
+        '<execute>print(1)</execute>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+    solution_body = (
+        '<solution>done</solution>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+
+    assert extract_plan_tool_calls(unknown) == []
+    assert extract_plan_tool_calls(incomplete) == []
+    assert extract_plan_tool_calls(execute_body) == []
+    assert extract_plan_tool_calls(solution_body) == []
+
+
+def test_plan_tool_parser_uses_decoded_json_end_not_markers_inside_fields():
+    from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
+
+    text = (
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
+        '{"title":"Explain <solution> and <tool_call> literally","status":"pending"}]}}</tool_call>'
+        '<solution>final answer</solution>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+
+    calls = extract_plan_tool_calls(text)
+
+    assert len(calls) == 1
+    assert calls[0].arguments["steps"][0]["title"] == "Explain <solution> and <tool_call> literally"
+    assert remove_plan_tool_calls(text) == (
+        '<solution>final answer</solution>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+
+
+def test_plan_tool_removal_strips_only_decoded_known_malformed_spans():
+    from biomni.agent.plan_tools import remove_plan_tool_calls
+
+    unknown = '<tool_call>{"name":"UnknownTool","arguments":{"value":1}}</tool_call>'
+    incomplete = '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step"'
+    text = _MALFORMED_REPEATED_OPENERS + '<solution>done</solution>' + unknown + incomplete
+
+    assert remove_plan_tool_calls(text) == '<solution>done</solution>' + unknown + incomplete
 
 
 def test_plan_state_reducer_tracks_only_normalized_model_owned_updates():
@@ -137,6 +234,35 @@ def test_plan_state_reducer_ignores_missing_or_out_of_range_updates():
     state = reduce_todo_plan_state([], create + invalid_updates)
 
     assert state == [{"title": "Only step", "status": "in_progress"}]
+
+
+def test_plan_state_reducer_applies_all_recovered_repeated_opener_updates():
+    from biomni.agent.plan_tools import reduce_todo_plan_state
+
+    initial = [
+        {"title": f"Step {step_num}", "status": "pending"}
+        for step_num in range(1, 5)
+    ]
+
+    state = reduce_todo_plan_state(initial, _MALFORMED_REPEATED_OPENERS + "<solution>done</solution>")
+
+    assert [step["status"] for step in state] == ["completed"] * 4
+
+
+def test_normalized_post_execute_plan_updates_do_not_create_phantom_progress():
+    from biomni.agent.plan_tools import reduce_todo_plan_state
+    from biomni.agent.response_parser import normalize_a1_model_response_content
+
+    initial = [{"title": "Run analysis", "status": "pending"}]
+    raw = (
+        '<execute>print("run")</execute>'
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+        '"step_num":1,"status":"completed"}}</tool_call>'
+    )
+
+    normalized = normalize_a1_model_response_content(raw)
+
+    assert reduce_todo_plan_state(initial, normalized) == initial
 
 
 def test_a1_generate_routes_plan_tool_call_to_end_without_executor_retry():

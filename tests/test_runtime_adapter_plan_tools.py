@@ -1,5 +1,16 @@
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 
+_MALFORMED_FINAL_UPDATES = (
+    '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":1,"status":"completed"}}<tool_call>'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":2,"status":"completed"}}<tool_call>'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":3,"status":"completed"}}<tool_call>'
+    '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+    '"step_num":4,"status":"completed"}}'
+)
+
 
 class FakeA1StructuredPlanEvents:
     def go_stream(self, prompt):  # pragma: no cover - structured stream should be preferred
@@ -61,6 +72,24 @@ class FakeA1ExplicitFinalPlanUpdates:
         }
 
 
+class FakeA1MalformedFinalPlanUpdates:
+    def go_stream(self, prompt):
+        yield {"output": _MALFORMED_FINAL_UPDATES + "<solution>verified</solution>"}
+
+
+class FakeA1MalformedPlanOnlyUpdates:
+    def go_stream(self, prompt):
+        yield {"output": _MALFORMED_FINAL_UPDATES}
+
+
+class FakeA1RawPlanOnlyUpdate:
+    def go_stream(self, prompt):
+        yield {
+            "output": '{"name":"TodoWrite","arguments":{"mode":"update_step",'
+            '"step_num":2,"status":"completed"}}'
+        }
+
+
 def test_adapter_passes_structured_plan_tool_events_through_with_session_context():
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1StructuredPlanEvents, session_id="sess-1", run_id="run-1")
 
@@ -105,3 +134,53 @@ def test_adapter_maps_multiple_model_owned_final_updates_before_solution():
     assert [event.type for event in events].index("final_answer") > max(
         index for index, event in enumerate(events) if event.type == "todo_write"
     )
+
+
+def test_adapter_recovers_repeated_opener_updates_before_final_without_raw_leakage():
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1MalformedFinalPlanUpdates,
+        session_id="sess-1",
+        run_id="run-1",
+    )
+
+    events = list(adapter.stream_message("verify outputs"))
+
+    assert [event.type for event in events].count("todo_write") == 4
+    assert [event.metadata["payload"]["step_num"] for event in events if event.type == "todo_write"] == [
+        1,
+        2,
+        3,
+        4,
+    ]
+    assert max(index for index, event in enumerate(events) if event.type == "todo_write") < next(
+        index for index, event in enumerate(events) if event.type == "final_answer"
+    )
+    assert all("<tool_call>" not in (event.content or "") for event in events)
+
+
+def test_adapter_recovers_repeated_opener_plan_only_updates_without_raw_leakage():
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1MalformedPlanOnlyUpdates,
+        session_id="sess-1",
+        run_id="run-1",
+    )
+
+    events = list(adapter.stream_message("update progress"))
+
+    assert [event.type for event in events].count("todo_write") == 4
+    assert not any(event.type == "assistant_delta" and event.content for event in events)
+
+
+def test_adapter_maps_whole_string_raw_plan_update_without_raw_leakage():
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1RawPlanOnlyUpdate,
+        session_id="sess-1",
+        run_id="run-1",
+    )
+
+    events = list(adapter.stream_message("update progress"))
+
+    assert [event.type for event in events].count("todo_write") == 1
+    todo = next(event for event in events if event.type == "todo_write")
+    assert todo.metadata["payload"]["step_num"] == 2
+    assert not any(event.type == "assistant_delta" and event.content for event in events)
