@@ -46,6 +46,7 @@ def test_sqlite_storage_migrates_duplicate_artifact_paths_to_single_row(tmp_path
         kind="artifact",
     )
     with storage._connection_context() as conn:  # seed legacy duplicate rows that predate the unique index migration
+        conn.execute("PRAGMA user_version = 0")
         conn.execute("DROP INDEX IF EXISTS idx_files_session_kind_path")
         conn.execute(
             """
