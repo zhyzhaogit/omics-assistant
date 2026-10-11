@@ -77,6 +77,9 @@ services:
       - --reload
       - --reload-dir
       - /opt/biomni-next
+      # Bound HTTP drain before lifespan stops the exact execution groups.
+      - --timeout-graceful-shutdown
+      - "2"
     healthcheck:
       test: ["CMD", "/opt/conda/envs/biomni/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=5).read()"]
       interval: 10s
@@ -104,6 +107,9 @@ services:
       - --reload
       - --reload-dir
       - /opt/biomni-next
+      # Bound HTTP drain before lifespan stops the exact execution groups.
+      - --timeout-graceful-shutdown
+      - "2"
     depends_on:
       executor-r-base:
         condition: service_healthy

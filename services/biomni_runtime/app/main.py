@@ -212,6 +212,9 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
         def generate() -> Iterator[str]:
             ok = True
             done_seen = False
+            executor_activity_seen = False
+            executor_terminal_seen = False
+            cancelled_before_stream = False
             try:
                 adapter = runtime_session.adapter
                 if adapter is None:
@@ -231,6 +234,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     if runtime_session.active_run_id == run_id:
                         runtime_session.bound_run_id = run_id
                 if run_cancel_event.is_set():
+                    cancelled_before_stream = True
                     cancel = getattr(adapter, "cancel_run", None)
                     downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
                     with runtime_session.run_lock:
@@ -248,9 +252,34 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     history=request.history,
                     task_context=request.task_context,
                 ):
+                    error_code = str(event.metadata.get("error_code") or "")
+                    if event.type in {
+                        "execution_started",
+                        "execution_stdout",
+                        "execution_stderr",
+                        "execution_completed",
+                    } or (event.type == "error" and error_code.startswith("executor_")):
+                        executor_activity_seen = True
+                    if event.type == "tool_call_started" and event.metadata.get("tool_name") == "executor":
+                        executor_activity_seen = True
+                    if event.type == "execution_completed" or error_code == "executor_execution_rejected":
+                        executor_terminal_seen = True
+                    if event.type == "error" and error_code == "run_cancelled" and not run_cancel_event.is_set():
+                        run_cancel_event.set()
+                        cancellation_outcome = getattr(adapter, "cancellation_outcome", None)
+                        adapter_ack = _cancel_ack(
+                            cancellation_outcome(run_id) if callable(cancellation_outcome) else None
+                        )
+                        with runtime_session.run_lock:
+                            if runtime_session.active_run_id == run_id:
+                                runtime_session.cancel_ack = _merge_cancel_ack(
+                                    runtime_session.cancel_ack,
+                                    {"accepted": True, "terminated": False, "namespace_reset": False},
+                                    adapter_ack,
+                                )
                     if run_cancel_event.is_set():
                         cancellation_outcome = getattr(adapter, "cancellation_outcome", None)
-                        if not callable(cancellation_outcome):
+                        if not callable(cancellation_outcome) and event.type != "done":
                             raise _RuntimeRunCancelled()
                         is_cancel_error = event.type == "error" and event.metadata.get("error_code") == "run_cancelled"
                         if not is_cancel_error and event.type != "done":
@@ -291,6 +320,8 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 )
             finally:
                 try:
+                    if run_cancel_event.is_set():
+                        ok = False
                     if not ok and not done_seen:
                         yield _format_sse(
                             AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
@@ -301,16 +332,37 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                             if run_cancel_event.is_set():
                                 outcome = getattr(adapter, "cancellation_outcome", None)
                                 adapter_ack = _cancel_ack(outcome(run_id)) if callable(outcome) else _cancel_ack()
-                                runtime_session.last_cancelled_run_id = run_id
-                                runtime_session.last_cancel_ack = _merge_cancel_ack(
+                                final_ack = _merge_cancel_ack(
                                     runtime_session.cancel_ack,
                                     adapter_ack,
-                                    {"accepted": True, "terminated": True, "namespace_reset": False},
                                 )
-                            runtime_session.active_run_id = None
-                            runtime_session.bound_run_id = None
-                            runtime_session.cancel_event = None
-                            runtime_session.cancel_ack = _cancel_ack()
+                                runtime_proved = (
+                                    cancelled_before_stream
+                                    or executor_terminal_seen
+                                    or (done_seen and not executor_activity_seen)
+                                )
+                                if runtime_proved:
+                                    final_ack = _merge_cancel_ack(
+                                        final_ack,
+                                        {"accepted": True, "terminated": True, "namespace_reset": False},
+                                    )
+                                if final_ack["terminated"]:
+                                    runtime_session.last_cancelled_run_id = run_id
+                                    runtime_session.last_cancel_ack = final_ack
+                                    runtime_session.active_run_id = None
+                                    runtime_session.bound_run_id = None
+                                    runtime_session.cancel_event = None
+                                    runtime_session.cancel_ack = _cancel_ack()
+                                else:
+                                    # The model loop is over, but the exact
+                                    # executor target remains reserved for retry.
+                                    runtime_session.cancel_ack = final_ack
+                                    runtime_session.cancel_event = None
+                            else:
+                                runtime_session.active_run_id = None
+                                runtime_session.bound_run_id = None
+                                runtime_session.cancel_event = None
+                                runtime_session.cancel_ack = _cancel_ack()
 
         return StreamingResponse(
             generate(),
@@ -335,6 +387,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)
             if runtime_session.active_run_id != run_id:
                 return _cancel_response(session_id, run_id, _cancel_ack())
+            loop_active = runtime_session.cancel_event is not None
             if runtime_session.cancel_event is not None:
                 runtime_session.cancel_event.set()
             runtime_session.cancel_ack = _merge_cancel_ack(
@@ -347,11 +400,20 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
         with runtime_session.run_lock:
             if runtime_session.active_run_id == run_id:
                 runtime_session.cancel_ack = _merge_cancel_ack(runtime_session.cancel_ack, downstream)
-                # The reservation stays active until the stream generator's
-                # finally block proves no further model or code can execute.
-                visible_ack = dict(runtime_session.cancel_ack)
-                visible_ack["terminated"] = False
-                return _cancel_response(session_id, run_id, visible_ack)
+                if loop_active:
+                    # The reservation stays active until the stream generator
+                    # proves no further model work can execute.
+                    visible_ack = dict(runtime_session.cancel_ack)
+                    visible_ack["terminated"] = False
+                    return _cancel_response(session_id, run_id, visible_ack)
+                if runtime_session.cancel_ack["terminated"]:
+                    runtime_session.last_cancelled_run_id = run_id
+                    runtime_session.last_cancel_ack = dict(runtime_session.cancel_ack)
+                    runtime_session.active_run_id = None
+                    runtime_session.bound_run_id = None
+                    runtime_session.cancel_ack = _cancel_ack()
+                    return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)
+                return _cancel_response(session_id, run_id, runtime_session.cancel_ack)
             if runtime_session.last_cancelled_run_id == run_id:
                 runtime_session.last_cancel_ack = _merge_cancel_ack(runtime_session.last_cancel_ack, downstream)
                 return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)

@@ -101,3 +101,44 @@ def test_interruption_retains_one_shot_termination_proof(tmp_path):
     assert cancellation["metadata"]["cancelled_by"] == "runtime_interruption"
     assert "Lost Runtime stream" in cancellation["payload"]["content"]
     assert "event: done" in response.text
+
+
+@pytest.mark.parametrize("error_code", [
+    "executor_stream_incomplete", "executor_execution_failed",
+    "executor_profile_runner_unavailable", "run_cancelled",
+])
+def test_executor_interruption_does_not_release_fusion_before_exact_termination(tmp_path, error_code):
+    terminated = False
+    calls = []
+
+    class Runtime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, **kwargs):
+            yield AgentEvent(type="execution_started", session_id=session_id)
+            yield AgentEvent(type="error", session_id=session_id, content="Executor termination unknown", metadata={"error_code": error_code})
+            # A model loop ending is not evidence of an executor process ending.
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
+
+        def cancel_run(self, session_id, run_id):
+            calls.append((session_id, run_id))
+            return {"accepted": True, "terminated": terminated, "namespace_reset": terminated}
+
+    db = tmp_path / "executor-interruption.sqlite3"
+    client = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-executor-interruption"})
+    response = client.post("/chat/sessions/sess-executor-interruption/messages", json={"message": "compute"})
+    run = client.app.state.storage.list_runs("sess-executor-interruption")[0]
+    assert run.status == "running"
+    assert calls and all(call == ("sess-executor-interruption", run.id) for call in calls)
+    assert "event: done" not in response.text
+    assert client.post("/chat/sessions/sess-executor-interruption/messages", json={"message": "new work"}).status_code == 409
+    restarted = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
+    detail = restarted.get(f"/chat/sessions/sess-executor-interruption/runs/{run.id}").json()
+    assert detail["run"]["status"] == "running"
+    assert sum(event["metadata"].get("phase") == "cancellation_requested" for event in detail["events"]) == 1
+    terminated = True
+    detail = restarted.get(f"/chat/sessions/sess-executor-interruption/runs/{run.id}").json()
+    assert detail["run"]["status"] == "cancelled"
+    assert detail["events"][-1]["metadata"]["terminated"] is True

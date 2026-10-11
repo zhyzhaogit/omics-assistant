@@ -1,3 +1,4 @@
+import pytest
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 
 
@@ -138,3 +139,105 @@ def test_runtime_adapter_forwards_streaming_executor_error_events(tmp_path):
     assert error.content == "Executor profile runner unavailable."
     assert events[-1].type == "done"
     assert events[-1].metadata["ok"] is False
+
+
+def test_runtime_adapter_does_not_invent_completion_for_error_only_executor_stream(tmp_path):
+    class ErrorOnlyExecutorClient:
+        def stream_execute(self, *, language, profile_id=None, code, workspace_path, timeout_seconds):
+            yield {
+                "type": "error",
+                "content": "Executor rejected the request.",
+                "metadata": {"error_code": "executor_execution_rejected", "retryable": False},
+            }
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ExecuteOnly,
+        session_id="sess-error-only",
+        run_id="run-error-only",
+        workspace_path=str(tmp_path),
+        executor_client=ErrorOnlyExecutorClient(),
+    )
+
+    events = list(adapter.stream_message("calculate"))
+    event_types = [event.type for event in events]
+
+    assert "execution_completed" not in event_types
+    assert "tool_result" not in event_types
+    assert (
+        next(event for event in events if event.type == "error").metadata["error_code"]
+        == "executor_execution_rejected"
+    )
+    assert events[-1].type == "done"
+    assert events[-1].metadata["ok"] is False
+
+
+def test_runtime_adapter_reports_missing_executor_terminal_without_fake_result(tmp_path):
+    class InterruptedExecutorClient:
+        def stream_execute(self, *, language, profile_id=None, code, workspace_path, timeout_seconds):
+            yield {"type": "execution_started", "content": code, "metadata": {"profile_id": profile_id}}
+            yield {"type": "execution_stdout", "content": "partial\n", "metadata": {"stream": "stdout"}}
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ExecuteOnly,
+        session_id="sess-interrupted",
+        run_id="run-interrupted",
+        workspace_path=str(tmp_path),
+        executor_client=InterruptedExecutorClient(),
+    )
+
+    events = list(adapter.stream_message("calculate"))
+    event_types = [event.type for event in events]
+
+    assert "execution_completed" not in event_types
+    assert "tool_result" not in event_types
+    interruption = next(event for event in events if event.type == "error")
+    assert interruption.metadata["error_code"] == "executor_stream_incomplete"
+    assert interruption.metadata["retryable"] is True
+    assert any(
+        event.type == "error" and event.metadata["error_code"] == "run_cancelled"
+        for event in events
+    )
+    assert adapter.cancellation_outcome("run-interrupted")["accepted"] is True
+    assert adapter.cancellation_outcome("run-interrupted")["terminated"] is False
+    assert events[-1].metadata["ok"] is False
+
+
+@pytest.mark.parametrize("fails_after_start", [False, True])
+def test_runtime_adapter_cancels_exact_run_when_executor_transport_breaks(tmp_path, fails_after_start):
+    class BrokenTransportExecutorClient:
+        def __init__(self):
+            self.cancelled = []
+
+        def stream_execute(self, *, language, profile_id=None, code, workspace_path, timeout_seconds):
+            if fails_after_start:
+                yield {"type": "execution_started", "content": code, "metadata": {"profile_id": profile_id}}
+            raise OSError("executor stream connection lost")
+
+        def cancel_run(self, run_id):
+            self.cancelled.append(run_id)
+            return {"accepted": True, "terminated": False, "namespace_reset": False}
+
+    executor = BrokenTransportExecutorClient()
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ExecuteOnly,
+        session_id="sess-transport",
+        run_id="run-transport",
+        workspace_path=str(tmp_path),
+        executor_client=executor,
+    )
+
+    events = list(adapter.stream_message("calculate"))
+    event_types = [event.type for event in events]
+    error_codes = [event.metadata.get("error_code") for event in events if event.type == "error"]
+
+    assert "execution_completed" not in event_types
+    assert "tool_result" not in event_types
+    assert "executor_stream_incomplete" in error_codes
+    assert "run_cancelled" in error_codes
+    assert "runtime_error" not in error_codes
+    assert executor.cancelled == ["run-transport"]
+    assert adapter.cancellation_outcome("run-transport") == {
+        "accepted": True,
+        "terminated": False,
+        "namespace_reset": False,
+    }

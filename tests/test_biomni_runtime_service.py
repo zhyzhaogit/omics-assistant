@@ -299,6 +299,245 @@ def test_cancel_during_adapter_factory_is_latched_and_prevents_stream_execution(
     }
 
 
+def test_unconfirmed_executor_cancel_survives_runtime_loop_and_retries_exact_target():
+    entered = threading.Event()
+    release = threading.Event()
+
+    class InterruptedExecutorAdapter:
+        def __init__(self):
+            self.cancel_calls = []
+            self.last_ack = {"accepted": False, "terminated": False, "namespace_reset": False}
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def cancel_run(self, run_id):
+            self.cancel_calls.append(run_id)
+            terminated = len(self.cancel_calls) >= 3
+            self.last_ack = {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+            return self.last_ack
+
+        def cancellation_outcome(self, run_id):
+            assert run_id == self.run_id
+            return self.last_ack
+
+        def stream_message(self, message, *, files=None):
+            entered.set()
+            yield AgentEvent(type="execution_started", metadata={"profile_id": "python-general"})
+            release.wait(timeout=2)
+
+    adapter = InterruptedExecutorAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-unconfirmed"})
+    result = {}
+    worker = threading.Thread(target=lambda: result.setdefault(
+        "response",
+        client.post(
+            "/sessions/sess-unconfirmed/messages/stream",
+            json={"message": "run", "run_id": "run-unconfirmed"},
+        ),
+    ))
+    worker.start()
+    assert entered.wait(timeout=1)
+
+    first = client.post("/sessions/sess-unconfirmed/runs/run-unconfirmed/cancel").json()
+    assert first["accepted"] is True
+    assert first["terminated"] is False
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+
+    retry = client.post("/sessions/sess-unconfirmed/runs/run-unconfirmed/cancel").json()
+    assert retry["accepted"] is True
+    assert retry["terminated"] is False
+    blocked = client.post(
+        "/sessions/sess-unconfirmed/messages/stream",
+        json={"message": "must stay blocked", "run_id": "run-next"},
+    )
+    assert blocked.status_code == 409
+
+    proved = client.post("/sessions/sess-unconfirmed/runs/run-unconfirmed/cancel").json()
+    assert proved == {
+        "session_id": "sess-unconfirmed",
+        "run_id": "run-unconfirmed",
+        "accepted": True,
+        "terminated": True,
+        "namespace_reset": True,
+    }
+    assert adapter.cancel_calls == ["run-unconfirmed", "run-unconfirmed", "run-unconfirmed"]
+    assert client.post("/sessions/sess-unconfirmed/runs/run-unconfirmed/cancel").json() == proved
+
+
+def test_cancelled_adapter_exception_before_first_event_keeps_exact_target_reserved():
+    entered = threading.Event()
+    release = threading.Event()
+
+    class HiddenExecutionAdapter:
+        def __init__(self):
+            self.cancel_calls = 0
+            self.last_ack = {"accepted": False, "terminated": False, "namespace_reset": False}
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def cancel_run(self, run_id):
+            assert run_id == self.run_id
+            self.cancel_calls += 1
+            terminated = self.cancel_calls >= 3
+            self.last_ack = {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+            return self.last_ack
+
+        def cancellation_outcome(self, run_id):
+            assert run_id == self.run_id
+            return self.last_ack
+
+        def stream_message(self, message, *, files=None):
+            entered.set()
+            release.wait(timeout=2)
+            raise RuntimeError("stream disappeared before reporting executor activity")
+            yield  # pragma: no cover
+
+    adapter = HiddenExecutionAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-hidden"})
+    result = {}
+    worker = threading.Thread(target=lambda: result.setdefault(
+        "response",
+        client.post(
+            "/sessions/sess-hidden/messages/stream",
+            json={"message": "run", "run_id": "run-hidden"},
+        ),
+    ))
+    worker.start()
+    assert entered.wait(timeout=1)
+    assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is False
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+
+    assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is False
+    assert client.post(
+        "/sessions/sess-hidden/messages/stream",
+        json={"message": "blocked", "run_id": "run-next"},
+    ).status_code == 409
+    assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is True
+
+
+def test_adapter_stream_interruption_blocks_new_run_until_executor_cancel_is_proved():
+    class InterruptedAdapter:
+        def __init__(self):
+            self.cancel_calls = 0
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(
+                type="error",
+                metadata={"error_code": "executor_stream_incomplete", "retryable": True},
+            )
+            yield AgentEvent(
+                type="error",
+                metadata={"error_code": "run_cancelled", "retryable": False},
+            )
+            yield AgentEvent(type="done", metadata={"ok": False})
+
+        def cancellation_outcome(self, run_id):
+            return {"accepted": True, "terminated": False, "namespace_reset": False}
+
+        def cancel_run(self, run_id):
+            self.cancel_calls += 1
+            return {"accepted": True, "terminated": True, "namespace_reset": True}
+
+    adapter = InterruptedAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-interrupted"})
+
+    response = client.post(
+        "/sessions/sess-interrupted/messages/stream",
+        json={"message": "run", "run_id": "run-interrupted"},
+    )
+    assert response.status_code == 200
+    assert "executor_stream_incomplete" in response.text
+    assert client.post(
+        "/sessions/sess-interrupted/messages/stream",
+        json={"message": "blocked", "run_id": "run-next"},
+    ).status_code == 409
+
+    proved = client.post("/sessions/sess-interrupted/runs/run-interrupted/cancel").json()
+    assert proved["terminated"] is True
+    assert proved["namespace_reset"] is True
+    assert adapter.cancel_calls == 1
+
+
+def test_executor_transport_exception_keeps_runtime_run_reserved_until_cancel_proof(tmp_path):
+    from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
+
+    class ExecuteA1:
+        def go_stream(self, prompt):
+            yield {"output": "<execute>print('started')</execute>"}
+            yield {"output": "<solution>must not be accepted</solution>"}
+
+    class BrokenExecutor:
+        def __init__(self):
+            self.cancel_calls = []
+
+        def stream_execute(self, *, language, profile_id=None, code, workspace_path, timeout_seconds, **_kwargs):
+            yield {"type": "execution_started", "content": code, "metadata": {"profile_id": profile_id}}
+            raise OSError("executor stream connection lost")
+
+        def cancel_run(self, run_id):
+            self.cancel_calls.append(run_id)
+            terminated = len(self.cancel_calls) >= 2
+            return {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+
+    executor = BrokenExecutor()
+
+    def adapter_factory(*, session_id, run_id=None, workspace_path=None):
+        return BiomniRuntimeAdapter(
+            a1_factory=ExecuteA1,
+            session_id=session_id,
+            run_id=run_id,
+            workspace_path=workspace_path,
+            executor_client=executor,
+        )
+
+    client = TestClient(create_app(adapter_factory=adapter_factory))
+    client.post(
+        "/sessions",
+        json={"session_id": "sess-transport", "workspace_path": str(tmp_path)},
+    )
+    response = client.post(
+        "/sessions/sess-transport/messages/stream",
+        json={"message": "run", "run_id": "run-transport"},
+    )
+
+    assert "executor_stream_incomplete" in response.text
+    assert "run_cancelled" in response.text
+    assert "must not be accepted" not in response.text
+    assert client.post(
+        "/sessions/sess-transport/messages/stream",
+        json={"message": "blocked", "run_id": "run-next"},
+    ).status_code == 409
+
+    proved = client.post("/sessions/sess-transport/runs/run-transport/cancel").json()
+    assert proved["terminated"] is True
+    assert proved["namespace_reset"] is True
+    assert executor.cancel_calls == ["run-transport", "run-transport"]
+
+
 def test_recreating_session_does_not_replace_active_run_reservation():
     entered = threading.Event()
     release = threading.Event()
@@ -373,6 +612,13 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
         original_worker(connection)
 
     monkeypatch.setattr(executor_sessions, "_worker", delayed_worker)
+    def pending_readiness_cancel(session):
+        # Inject an unconfirmed initial acknowledgement. The executor now owns
+        # the pre-ready handle and may otherwise terminate it immediately.
+        session.cancel_event.set()
+        return {"accepted": True, "terminated": False, "namespace_reset": False}
+
+    monkeypatch.setattr(executor_sessions._Session, "request_cancel", pending_readiness_cancel)
     workspace = tmp_path / "full-chain-cancel"
     workspace.mkdir()
     executor_http = TestClient(create_executor_app(workspace_root=str(tmp_path)))

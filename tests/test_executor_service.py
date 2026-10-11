@@ -372,6 +372,33 @@ def test_session_execution_persists_state_per_session(tmp_path):
     assert "NameError" in body["stderr"]
 
 
+def test_session_workers_are_owned_by_their_executor_app(tmp_path):
+    workspace = tmp_path / "isolated-apps"
+    workspace.mkdir()
+    app_a = create_app(workspace_root=str(tmp_path))
+    app_b = create_app(workspace_root=str(tmp_path))
+    client_a = TestClient(app_a)
+    client_b = TestClient(app_b)
+    payload = {
+        "language": "python",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 5,
+        "session_key": "same-session-key",
+    }
+
+    assert client_a.post("/execute", json={**payload, "code": "app_local_value = 42"}).json()["exit_code"] == 0
+    isolated = client_b.post("/execute", json={**payload, "code": "print(app_local_value)"}).json()
+
+    assert app_a.state.executor_sessions is not app_b.state.executor_sessions
+    assert isolated["exit_code"] == 1
+    assert "NameError" in isolated["stderr"]
+    app_a.state.executor_sessions.shutdown()
+    unaffected = client_b.post("/execute", json={**payload, "code": "print('still-running')"}).json()
+    assert unaffected["exit_code"] == 0
+    assert unaffected["stdout"].strip() == "still-running"
+    app_b.state.executor_sessions.shutdown()
+
+
 def test_session_execution_stream_reports_persisted_output(tmp_path):
     client = TestClient(create_app(workspace_root=str(tmp_path)))
     workspace = tmp_path / "ws"
@@ -475,6 +502,8 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
     entered = multiprocessing.Event()
     release = multiprocessing.Event()
     original_worker = sessions._worker
+    original_terminate = sessions._Session.terminate
+    terminate_attempts = 0
 
     def delayed_worker(connection):
         entered.set()
@@ -482,6 +511,16 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
         original_worker(connection)
 
     monkeypatch.setattr(sessions, "_worker", delayed_worker)
+    registry = sessions.SessionRegistry()
+
+    def initially_unconfirmed_terminate(self, reason):
+        nonlocal terminate_attempts
+        terminate_attempts += 1
+        if terminate_attempts == 1:
+            return False
+        return original_terminate(self, reason)
+
+    monkeypatch.setattr(sessions._Session, "terminate", initially_unconfirmed_terminate)
     workspace = tmp_path / "ready-barrier"
     workspace.mkdir()
     result = {}
@@ -491,7 +530,7 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
 
     thread = threading.Thread(target=lambda: result.setdefault(
         "execution",
-        sessions.execute_in_session(
+        registry.execute(
             "ready-barrier-session",
             "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 0.5; touch escaped-marker'])\ntime.sleep(5)",
             workspace,
@@ -503,7 +542,7 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
     ))
     thread.start()
     assert entered.wait(timeout=1)
-    assert sessions.cancel_run("ready-barrier-run") == {
+    assert registry.cancel_run("ready-barrier-run") == {
         "accepted": True,
         "terminated": False,
         "namespace_reset": False,
@@ -512,6 +551,11 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
     thread.join(timeout=2)
     assert not thread.is_alive()
     assert result["execution"]["cancelled"] is True
+    assert registry.cancel_run("ready-barrier-run") == {
+        "accepted": True,
+        "terminated": True,
+        "namespace_reset": True,
+    }
     time.sleep(0.7)
     assert not (workspace / "escaped-marker").exists()
 
@@ -520,16 +564,10 @@ def test_lru_eviction_reports_namespace_reset_on_next_session_use(tmp_path, monk
     from services.executor.app import sessions
 
     monkeypatch.setattr(sessions, "MAX_SESSIONS", 2)
-    with sessions._registry_lock:
-        stale_sessions = list(sessions._sessions.values())
-        sessions._sessions.clear()
-        sessions._run_sessions.clear()
-        sessions._session_reset_tombstones.clear()
-    for stale_session in stale_sessions:
-        stale_session.terminate("test_cleanup")
     workspace = tmp_path / "ws-eviction"
     workspace.mkdir()
-    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    app = create_app(workspace_root=str(tmp_path))
+    client = TestClient(app)
 
     base = {
         "language": "python",
@@ -554,11 +592,10 @@ def test_idle_worker_death_reports_namespace_reset_on_next_use(tmp_path):
     import os
     import signal
 
-    from services.executor.app import sessions
-
     workspace = tmp_path / "ws-worker-death"
     workspace.mkdir()
-    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    app = create_app(workspace_root=str(tmp_path))
+    client = TestClient(app)
     session_key = "unexpected-worker-death"
     base = {
         "language": "python",
@@ -567,7 +604,7 @@ def test_idle_worker_death_reports_namespace_reset_on_next_use(tmp_path):
         "session_key": session_key,
     }
     assert client.post("/execute", json={**base, "code": "x = 42"}).json()["exit_code"] == 0
-    session = sessions._sessions[session_key]
+    session = app.state.executor_sessions.sessions[session_key]
     process = session.process
     assert process is not None
     os.kill(process.pid, signal.SIGKILL)
@@ -578,3 +615,153 @@ def test_idle_worker_death_reports_namespace_reset_on_next_use(tmp_path):
     assert "NameError" in revisited["stderr"]
     assert revisited["namespace_reset"] is True
     assert revisited["reset_reason"] == "worker_terminated"
+
+
+def test_session_registry_shutdown_terminates_active_worker(tmp_path):
+    import threading
+    import time
+
+    from services.executor.app import sessions
+
+    registry = sessions.SessionRegistry()
+    workspace = tmp_path / "registry-shutdown"
+    workspace.mkdir()
+    result = {}
+
+    def truncate(text, _limit):
+        return text, False
+
+    thread = threading.Thread(
+        target=lambda: result.setdefault(
+            "execution",
+            registry.execute(
+                "registry-shutdown-session",
+                "from pathlib import Path\nimport time\nPath('started').touch()\ntime.sleep(5)",
+                workspace,
+                10,
+                100_000,
+                truncate,
+                run_id="registry-shutdown-run",
+            ),
+        )
+    )
+    thread.start()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and not (workspace / "started").exists():
+        time.sleep(0.01)
+    assert (workspace / "started").exists()
+    registry.shutdown()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert not registry.sessions
+    assert result["execution"]["cancelled"] is True
+    assert result["execution"]["namespace_reset"] is True
+
+
+def test_session_registry_shutdown_rejects_queued_admission_without_starting_worker(tmp_path):
+    import threading
+
+    from fastapi import HTTPException
+    from services.executor.app import sessions
+
+    registry = sessions.SessionRegistry()
+    session = registry._acquire("queued-session")
+    session.execution_lock.acquire()
+    workspace = tmp_path / "registry-queued"
+    workspace.mkdir()
+    outcome = {}
+
+    def truncate(text, _limit):
+        return text, False
+
+    def execute():
+        try:
+            registry.execute(
+                "queued-session",
+                "from pathlib import Path; Path('must-not-run').touch()",
+                workspace,
+                10,
+                100_000,
+                truncate,
+                run_id="queued-run",
+            )
+        except Exception as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=execute)
+    thread.start()
+    registry.shutdown()
+    session.execution_lock.release()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+    assert isinstance(outcome.get("error"), HTTPException)
+    assert outcome["error"].status_code == 503
+    assert not (workspace / "must-not-run").exists()
+
+
+def test_session_registry_shutdown_reports_unconfirmed_worker_cleanup(monkeypatch):
+    import pytest
+    from services.executor.app import sessions
+
+    class FakeProcess:
+        def is_alive(self):
+            return True
+
+    registry = sessions.SessionRegistry()
+    session = registry._acquire("unconfirmed-shutdown")
+    session.process = FakeProcess()
+    monkeypatch.setattr(session, "terminate", lambda _reason: False)
+
+    with pytest.raises(RuntimeError, match="unconfirmed-shutdown"):
+        registry.shutdown()
+    assert registry.sessions["unconfirmed-shutdown"] is session
+
+
+def test_session_terminate_preserves_exact_handles_until_proof_succeeds(monkeypatch):
+    import pytest
+    from services.executor.app import sessions
+
+    class FakeProcess:
+        def __init__(self):
+            self.pid = 12345
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            return None
+
+    class FakeConnection:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    session = sessions._Session()
+    process = FakeProcess()
+    connection = FakeConnection()
+    session.process = process
+    session.connection = connection
+    session.process_group_id = process.pid
+    proofs = iter([False, False, True])
+    monkeypatch.setattr(sessions, "_kill_process_group", lambda _pgid: None)
+    monkeypatch.setattr(sessions, "_wait_process_group_gone", lambda _pgid: next(proofs))
+
+    assert session.terminate("cancelled") is False
+    assert session.process is process
+    assert session.connection is connection
+    assert session.process_group_id == process.pid
+    assert connection.closed is False
+
+    with pytest.raises(RuntimeError, match="termination is unconfirmed"):
+        session.prepare_worker()
+    assert session.process is process
+    assert session.connection is connection
+    assert session.process_group_id == process.pid
+
+    assert session.terminate("cancelled") is True
+    assert session.process is None
+    assert session.connection is None
+    assert session.process_group_id is None
+    assert connection.closed is True

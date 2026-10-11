@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.metadata
 import json as json_module
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib import request as urllib_request
@@ -20,11 +23,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
-from services.executor.app.sessions import cancel_run as cancel_session_run
-from services.executor.app.sessions import execute_in_session
+from services.executor.app.sessions import SessionRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 class ExecuteRequest(BaseModel):
@@ -65,13 +67,110 @@ class EnvironmentsResponse(BaseModel):
 DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
 TRUNCATION_MARKER = "\n[truncated]\n"
 _r_packages_cache: dict[str, list[str]] = {}
-_active_processes: dict[str, subprocess.Popen] = {}
-_active_processes_lock = threading.Lock()
-_cancelled_runs: set[str] = set()
+MAX_CANCEL_OUTCOMES = 256
+
+
+class _LocalExecutions:
+    """Own process creation and exact cancellation proof for one app."""
+
+    def __init__(self) -> None:
+        self.processes: dict[subprocess.Popen, str | None] = {}
+        self.cancel_requested: set[str] = set()
+        self.cancel_outcomes: OrderedDict[str, dict[str, bool]] = OrderedDict()
+        self.lock = threading.RLock()
+        self.closed = False
+
+    def check_admission(self, run_id: str | None) -> None:
+        with self.lock:
+            if self.closed:
+                raise HTTPException(status_code=503, detail="Executor is shut down")
+            if run_id and (run_id in self.cancel_requested or run_id in self.cancel_outcomes):
+                raise HTTPException(status_code=409, detail="Run was cancelled")
+
+    def spawn(self, request: ExecuteRequest, command: list[str], workspace: Path) -> subprocess.Popen:
+        # Admission, spawn, and publication share the shutdown snapshot lock.
+        with self.lock:
+            self.check_admission(request.run_id)
+            if request.run_id and request.run_id in self.processes.values():
+                raise HTTPException(status_code=409, detail="Run is already executing")
+            process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
+                command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, env=_execution_environment(workspace), start_new_session=True,
+            )
+            self.processes[process] = request.run_id
+            return process
+
+    def remember_cancel(self, run_id: str, ack: dict[str, bool]) -> None:
+        if not ack["terminated"]:
+            return
+        with self.lock:
+            self._remember_cancel(run_id, ack)
+
+    def _remember_cancel(self, run_id: str, ack: dict[str, bool] | None = None) -> None:
+        self.cancel_outcomes[run_id] = ack or _cancel_ack({"accepted": True, "terminated": True})
+        self.cancel_outcomes.move_to_end(run_id)
+        self.cancel_requested.discard(run_id)
+        while len(self.cancel_outcomes) > MAX_CANCEL_OUTCOMES:
+            self.cancel_outcomes.popitem(last=False)
+
+    def finish(self, process: subprocess.Popen) -> bool:
+        with self.lock:
+            if process not in self.processes:
+                return True
+            # The leader exiting does not prove its descendants are gone.
+            if not _terminate_process(process):
+                return False
+            run_id = self.processes.pop(process)
+            if run_id and run_id in self.cancel_requested:
+                self._remember_cancel(run_id)
+            return True
+
+    def cancel(self, run_id: str) -> dict[str, bool]:
+        with self.lock:
+            if run_id in self.cancel_outcomes:
+                return dict(self.cancel_outcomes[run_id])
+            process = next((p for p, key in self.processes.items() if key == run_id), None)
+            if process is None:
+                return _cancel_ack()
+            self.cancel_requested.add(run_id)
+            terminated = self.finish(process)
+            return _cancel_ack({"accepted": True, "terminated": terminated})
+
+    def was_cancelled(self, run_id: str | None) -> bool:
+        with self.lock:
+            return bool(run_id and run_id in self.cancel_outcomes)
+
+    def shutdown(self) -> None:
+        with self.lock:
+            self.closed = True
+            for process in list(self.processes):
+                self.finish(process)
+            if self.processes:
+                raise RuntimeError("Executor shutdown could not confirm process-group termination")
 
 
 def create_app(*, workspace_root: str | None = None, max_output_bytes: int | None = None) -> FastAPI:
-    app = FastAPI(title="Biomni Executor", version="0.1.0")
+    local = _LocalExecutions()
+    sessions = SessionRegistry()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            # Blocking process joins must not hold up the ASGI event loop.
+            try:
+                await asyncio.to_thread(local.shutdown)
+            finally:
+                await asyncio.to_thread(sessions.shutdown)
+
+    app = FastAPI(title="Biomni Executor", version="0.1.0", lifespan=lifespan)
+    app.state.executor_local = local
+    app.state.executor_sessions = sessions
+
+    def check_admission(run_id: str | None) -> None:
+        local.check_admission(run_id)
+        sessions.check_admission(run_id)
     root = Path(workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/tmp/biomni-workspaces")).resolve()
     output_limit = _max_output_bytes(max_output_bytes)
 
@@ -126,7 +225,7 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
             timeout_seconds=300,
         )
         try:
-            result = _forward_execute(runner_url, probe_request, "r-base")
+            result = _forward_execute(runner_url, probe_request, "r-base", check_admission)
         except Exception:
             return None
         if result.exit_code != 0:
@@ -137,12 +236,13 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
 
     @app.post("/execute", response_model=ExecuteResponse)
     def execute(request: ExecuteRequest) -> ExecuteResponse:
+        check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
         if profile.runner_url:
-            return _forward_execute(profile.runner_url, request, profile.id)
+            return _forward_execute(profile.runner_url, request, profile.id, check_admission)
         workspace = _safe_workspace_path(root, request.workspace_path)
         if request.language == "python" and request.session_key:
-            result = execute_in_session(
+            result = sessions.execute(
                 request.session_key,
                 request.code,
                 workspace,
@@ -153,18 +253,11 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
             )
             return ExecuteResponse(**result)
         command = _command_for(request.language, request.code)
-        process = subprocess.Popen(  # nosec: code execution is this internal service's purpose and is workspace-scoped
-                command,
-                cwd=workspace,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=_execution_environment(workspace),
-                start_new_session=True,
-            )
-        _register_process(request.run_id, process)
+        process = local.spawn(request, command, workspace)
         try:
             stdout_text, stderr_text = process.communicate(timeout=request.timeout_seconds)
+            if not local.finish(process):
+                raise HTTPException(status_code=503, detail="Execution termination is unconfirmed")
             stdout, stdout_truncated = _truncate_output(stdout_text, output_limit)
             stderr, stderr_truncated = _truncate_output(stderr_text, output_limit)
             return ExecuteResponse(
@@ -176,10 +269,11 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
                 timed_out=False,
                 stdout_truncated=stdout_truncated,
                 stderr_truncated=stderr_truncated,
-                cancelled=_consume_cancelled(request.run_id),
+                cancelled=local.was_cancelled(request.run_id),
             )
         except subprocess.TimeoutExpired:
-            _terminate_process(process)
+            if not _terminate_process(process):
+                raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
             stdout_text, stderr_text = process.communicate()
             stdout = stdout_text or ""
             stderr = stderr_text or ""
@@ -199,20 +293,24 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
                 stderr_truncated=stderr_truncated,
             )
         finally:
-            _unregister_process(request.run_id, process)
+            if not local.finish(process):
+                raise HTTPException(status_code=503, detail="Execution termination is unconfirmed")
 
     @app.post("/execute/stream", responses={200: {"content": {"text/event-stream": {}}}})
     def execute_stream(request: ExecuteRequest) -> StreamingResponse:
+        check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
         if profile.runner_url:
             return StreamingResponse(
-                _forward_execute_stream(profile.runner_url, request, profile.id),
+                _forward_execute_stream(profile.runner_url, request, profile.id, check_admission),
                 media_type="text/event-stream",
             )
         workspace = _safe_workspace_path(root, request.workspace_path)
         if request.language == "python" and request.session_key:
             return StreamingResponse(
                 _stream_session_execute(
+                    sessions=sessions,
+                    check_admission=check_admission,
                     request=request,
                     profile_id=profile.id,
                     workspace=workspace,
@@ -223,6 +321,7 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
         command = _command_for(request.language, request.code)
         return StreamingResponse(
             _stream_local_execute(
+                local=local,
                 request=request,
                 profile_id=profile.id,
                 workspace=workspace,
@@ -234,18 +333,10 @@ def create_app(*, workspace_root: str | None = None, max_output_bytes: int | Non
 
     @app.post("/runs/{run_id}/cancel")
     def cancel_run(run_id: str) -> dict[str, object]:
-        ack = cancel_session_run(run_id)
-        local_terminated = _cancel_local_run(run_id)
-        ack = _merge_cancel_ack(
-            ack,
-            {
-                "accepted": local_terminated,
-                "terminated": local_terminated,
-                "namespace_reset": False,
-            },
-        )
+        ack = _merge_cancel_ack(sessions.cancel_run(run_id), local.cancel(run_id))
         for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
             ack = _merge_cancel_ack(ack, _forward_cancel(str(runner_url), run_id))
+        local.remember_cancel(run_id, ack)
         return {"run_id": run_id, **ack, "cancelled": ack["terminated"]}
 
     return app
@@ -305,7 +396,9 @@ def _validate_profile(language: str, profile_id: str | None):
     return profile
 
 
-def _forward_execute(runner_url: str, request: ExecuteRequest, profile_id: str) -> ExecuteResponse:
+def _forward_execute(
+    runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
+) -> ExecuteResponse:
     payload = request.model_dump()
     payload["profile_id"] = profile_id
     data = json_module.dumps(payload).encode("utf-8")
@@ -315,6 +408,7 @@ def _forward_execute(runner_url: str, request: ExecuteRequest, profile_id: str) 
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    check_admission(request.run_id)
     try:
         with urllib_request.urlopen(http_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             body = json_module.loads(response.read().decode("utf-8"))
@@ -366,7 +460,14 @@ def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
     }
 
 
-def _forward_execute_stream(runner_url: str, request: ExecuteRequest, profile_id: str) -> Iterator[str]:
+def _forward_execute_stream(
+    runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
+) -> Iterator[str]:
+    try:
+        check_admission(request.run_id)
+    except HTTPException as exc:
+        yield _stream_rejection(request, profile_id, exc)
+        return
     payload = request.model_dump()
     payload["profile_id"] = profile_id
     data = json_module.dumps(payload).encode("utf-8")
@@ -381,16 +482,8 @@ def _forward_execute_stream(runner_url: str, request: ExecuteRequest, profile_id
             yield from (chunk.decode("utf-8") for chunk in response)
             return
     except Exception:
-        # Never retry execution after a stream failure: the remote runner may
-        # already have run part or all of the code, especially during cancel.
-        yield _format_sse(
-            "execution_started",
-            {
-                "type": "execution_started",
-                "content": request.code,
-                "metadata": _base_execution_metadata(request, profile_id),
-            },
-        )
+        # A remote stream failure cannot prove whether code started or stopped.
+        # Never retry it or manufacture execution_started/completed evidence.
         yield _format_sse(
             "error",
             {
@@ -403,23 +496,11 @@ def _forward_execute_stream(runner_url: str, request: ExecuteRequest, profile_id
                 },
             },
         )
-        yield _format_sse(
-            "execution_completed",
-            {
-                "type": "execution_completed",
-                "metadata": {
-                    **_base_execution_metadata(request, profile_id),
-                    "exit_code": -1,
-                    "timed_out": False,
-                    "ok": False,
-                    "runner_unavailable": True,
-                },
-            },
-        )
 
 
 def _stream_local_execute(
     *,
+    local: _LocalExecutions,
     request: ExecuteRequest,
     profile_id: str,
     workspace: Path,
@@ -427,52 +508,51 @@ def _stream_local_execute(
     output_limit: int,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
-    yield _format_sse(
-        "execution_started",
-        {"type": "execution_started", "content": request.code, "metadata": metadata},
-    )
-    process = subprocess.Popen(  # nosec: code execution is this internal service's purpose and is workspace-scoped
-        command,
-        cwd=workspace,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        env=_execution_environment(workspace),
-        start_new_session=True,
-    )
-    _register_process(request.run_id, process)
-    events: queue.Queue[tuple[float, str, str | None]] = queue.Queue()
-    stdout_bytes = 0
-    stderr_bytes = 0
-    stdout_truncated = False
-    stderr_truncated = False
-
-    def pump(stream, stream_name: str) -> None:
-        try:
-            for line in iter(stream.readline, ""):
-                events.put((time.monotonic(), stream_name, line))
-        finally:
-            events.put((time.monotonic(), f"{stream_name}_done", None))
-            stream.close()
-
-    threads = [
-        threading.Thread(target=pump, args=(process.stdout, "stdout"), daemon=True),
-        threading.Thread(target=pump, args=(process.stderr, "stderr"), daemon=True),
-    ]
-    for thread in threads:
-        thread.start()
-
-    done_streams: set[str] = set()
-    timed_out = False
-    timeout_message_emitted = False
-    deadline = time.monotonic() + request.timeout_seconds
     try:
+        process = local.spawn(request, command, workspace)
+    except HTTPException as exc:
+        yield _stream_rejection(request, profile_id, exc)
+        return
+    try:
+        yield _format_sse(
+            "execution_started",
+            {"type": "execution_started", "content": request.code, "metadata": metadata},
+        )
+        events: queue.Queue[tuple[float, str, str | None]] = queue.Queue()
+        stdout_bytes = 0
+        stderr_bytes = 0
+        stdout_truncated = False
+        stderr_truncated = False
+
+        def pump(stream, stream_name: str) -> None:
+            try:
+                for line in iter(stream.readline, ""):
+                    events.put((time.monotonic(), stream_name, line))
+            finally:
+                events.put((time.monotonic(), f"{stream_name}_done", None))
+                stream.close()
+
+        threads = [
+            threading.Thread(target=pump, args=(process.stdout, "stdout"), daemon=True),
+            threading.Thread(target=pump, args=(process.stderr, "stderr"), daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+
+        done_streams: set[str] = set()
+        timed_out = False
+        timeout_message_emitted = False
+        deadline = time.monotonic() + request.timeout_seconds
         while len(done_streams) < 2:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 and process.poll() is None:
+            # A dead leader can leave pipe-holding descendants; clean the
+            # exact group rather than wait forever for their inherited stdio.
+            if process.poll() is not None:
+                local.finish(process)
+            if remaining <= 0 and not timed_out:
                 timed_out = True
-                _terminate_process(process)
+                if not _terminate_process(process):
+                    raise RuntimeError("Execution termination is unconfirmed")
                 if not timeout_message_emitted:
                     timeout_message_emitted = True
                     timeout_content = f"Execution timed out after {request.timeout_seconds} second(s).\n"
@@ -507,54 +587,75 @@ def _stream_local_execute(
                 f"execution_{stream_name}",
                 {"type": f"execution_{stream_name}", "content": content, "metadata": {"stream": stream_name}},
             )
-    finally:
-        if process.poll() is None:
-            _terminate_process(process)
-        _unregister_process(request.run_id, process)
+        if not local.finish(process):
+            raise RuntimeError("Execution termination is unconfirmed")
 
-    for thread in threads:
-        thread.join(timeout=0.2)
-    exit_code = -1 if timed_out else int(process.wait(timeout=0.1))
-    cancelled = _consume_cancelled(request.run_id)
-    yield _format_sse(
-        "execution_completed",
-        {
-            "type": "execution_completed",
-            "metadata": {
-                **metadata,
-                "exit_code": exit_code,
-                "timed_out": timed_out,
-                "ok": exit_code == 0 and not timed_out,
-                "stdout_truncated": stdout_truncated,
-                "stderr_truncated": stderr_truncated,
-                "cancelled": cancelled,
-                "namespace_reset": False,
+        for thread in threads:
+            thread.join(timeout=0.2)
+        exit_code = -1 if timed_out else int(process.wait(timeout=0.1))
+        cancelled = local.was_cancelled(request.run_id)
+        yield _format_sse(
+            "execution_completed",
+            {
+                "type": "execution_completed",
+                "metadata": {
+                    **metadata,
+                    "exit_code": exit_code,
+                    "timed_out": timed_out,
+                    "ok": exit_code == 0 and not timed_out,
+                    "stdout_truncated": stdout_truncated,
+                    "stderr_truncated": stderr_truncated,
+                    "cancelled": cancelled,
+                    "namespace_reset": False,
+                },
             },
-        },
-    )
+        )
+    finally:
+        # Also covers GeneratorExit immediately after the first stream chunk.
+        if not local.finish(process):
+            raise RuntimeError("Execution termination is unconfirmed")
 
 
 def _stream_session_execute(
     *,
+    sessions: SessionRegistry,
+    check_admission: Callable[[str | None], None],
     request: ExecuteRequest,
     profile_id: str,
     workspace: Path,
     output_limit: int,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
-    yield _format_sse(
-        "execution_started",
-        {"type": "execution_started", "content": request.code, "metadata": metadata},
+    try:
+        check_admission(request.run_id)
+    except HTTPException as exc:
+        yield _stream_rejection(request, profile_id, exc)
+        return
+    started = False
+    steps = sessions.execute_steps(
+        request.session_key or "", request.code, workspace, request.timeout_seconds,
+        output_limit, _truncate_output, run_id=request.run_id,
     )
-    result = execute_in_session(
-        request.session_key or "",
-        request.code,
-        workspace,
-        request.timeout_seconds,
-        output_limit,
-        _truncate_output,
-        run_id=request.run_id,
-    )
+    try:
+        try:
+            next(steps)
+        except StopIteration as stopped:
+            result = stopped.value
+        else:
+            started = True
+            yield _format_sse(
+                "execution_started",
+                {"type": "execution_started", "content": request.code, "metadata": metadata},
+            )
+            try:
+                next(steps)
+            except StopIteration as stopped:
+                result = stopped.value
+    except HTTPException as exc:
+        yield _stream_rejection(request, profile_id, exc, started=started)
+        return
+    finally:
+        steps.close()
     for stream_name in ("stdout", "stderr"):
         content = result.get(stream_name) or ""
         if content:
@@ -583,6 +684,21 @@ def _stream_session_execute(
             },
         },
     )
+
+
+def _stream_rejection(
+    request: ExecuteRequest, profile_id: str, error: HTTPException, *, started: bool = False,
+) -> str:
+    # Headers may already be committed. Report rejection as an error, never
+    # pretend code started or manufacture a terminal execution acknowledgement.
+    return _format_sse("error", {
+        "type": "error", "content": str(error.detail),
+        "metadata": {
+            **_base_execution_metadata(request, profile_id),
+            "error_code": "executor_execution_failed" if started else "executor_execution_rejected",
+            "status_code": error.status_code, "retryable": False,
+        },
+    })
 
 
 def _base_execution_metadata(request: ExecuteRequest, profile_id: str) -> dict[str, object]:
@@ -628,21 +744,6 @@ def _truncate_output(output: str, max_bytes: int) -> tuple[str, bool]:
     return truncated + TRUNCATION_MARKER, True
 
 
-def _register_process(run_id: str | None, process: subprocess.Popen) -> None:
-    if not run_id:
-        return
-    with _active_processes_lock:
-        _active_processes[run_id] = process
-
-
-def _unregister_process(run_id: str | None, process: subprocess.Popen) -> None:
-    if not run_id:
-        return
-    with _active_processes_lock:
-        if _active_processes.get(run_id) is process:
-            _active_processes.pop(run_id, None)
-
-
 def _terminate_process(process: subprocess.Popen) -> bool:
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -667,26 +768,6 @@ def _terminate_process(process: subprocess.Popen) -> bool:
         except ProcessLookupError:
             return True
         time.sleep(0.01)
-
-
-def _cancel_local_run(run_id: str) -> bool:
-    with _active_processes_lock:
-        process = _active_processes.get(run_id)
-    if process is None:
-        return False
-    with _active_processes_lock:
-        _cancelled_runs.add(run_id)
-    return _terminate_process(process)
-
-
-def _consume_cancelled(run_id: str | None) -> bool:
-    if not run_id:
-        return False
-    with _active_processes_lock:
-        if run_id not in _cancelled_runs:
-            return False
-        _cancelled_runs.remove(run_id)
-        return True
 
 
 def _safe_workspace_path(root: Path, workspace_path: str) -> Path:

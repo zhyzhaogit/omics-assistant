@@ -1315,7 +1315,12 @@ def create_app(
                         )
                         if event.metadata.get("error_code") in {
                             "runtime_unavailable", "protocol_error", "runtime_stream_timeout",
-                        }:
+                            "executor_stream_incomplete", "executor_execution_failed",
+                            "executor_profile_runner_unavailable",
+                        } or (
+                            event.metadata.get("error_code") == "run_cancelled"
+                            and not _has_cancellation_request(storage, session_id, run_id)
+                        ):
                             interrupted = True
                             request_interrupted_run_cancellation(
                                 session_id, run_id, error_summary or "Runtime stream interrupted.", "runtime_interruption",

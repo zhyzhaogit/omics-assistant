@@ -196,7 +196,9 @@ class BiomniRuntimeAdapter:
         self._cancel_event.set()
         cancel = getattr(self.executor_client, "cancel_run", None)
         if not callable(cancel):
-            return {"accepted": True, "terminated": False, "namespace_reset": False}
+            outcome = {"accepted": True, "terminated": False, "namespace_reset": False}
+            self._merge_cancel_outcome(outcome)
+            return outcome
         try:
             downstream = cancel(run_id)
         except (OSError, RuntimeError, ValueError):
@@ -734,6 +736,8 @@ class BiomniRuntimeAdapter:
         stderr_parts: list[str] = []
         completed_metadata: dict[str, Any] | None = None
         saw_started = False
+        saw_error = False
+        terminal_rejection = False
         stream_kwargs = {
             "language": language,
             "profile_id": profile_id,
@@ -751,9 +755,35 @@ class BiomniRuntimeAdapter:
                 stream_kwargs = {key: value for key, value in stream_kwargs.items() if key in parameters}
         except (TypeError, ValueError):
             pass
-        for raw_event in stream_execute(
-            **stream_kwargs,
-        ):
+        try:
+            executor_events = iter(stream_execute(**stream_kwargs))
+        except (OSError, RuntimeError, ValueError):
+            yield error_event(
+                "executor_stream_incomplete",
+                "Executor stream was interrupted before a terminal execution result.",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                details={"action_id": action_id, "retryable": True},
+            )
+            self.cancel_run(self.run_id)
+            self._raise_if_cancelled()
+            return
+        while True:
+            try:
+                raw_event = next(executor_events)
+            except StopIteration:
+                break
+            except (OSError, RuntimeError, ValueError):
+                yield error_event(
+                    "executor_stream_incomplete",
+                    "Executor stream was interrupted before a terminal execution result.",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    details={"action_id": action_id, "retryable": True},
+                )
+                self.cancel_run(self.run_id)
+                self._raise_if_cancelled()
+                return
             event_type = str(getattr(raw_event, "type", "") if not isinstance(raw_event, dict) else raw_event.get("type", ""))
             if event_type not in {"execution_started", "execution_stdout", "execution_stderr", "execution_completed", "error"}:
                 continue
@@ -786,6 +816,8 @@ class BiomniRuntimeAdapter:
                 )
                 continue
             if event_type == "error":
+                saw_error = True
+                terminal_rejection = metadata.get("error_code") == "executor_execution_rejected"
                 yield error_event(
                     str(metadata.get("error_code") or "executor_error"),
                     sanitize_error_message(str(content or "Executor stream failed.")),
@@ -815,21 +847,26 @@ class BiomniRuntimeAdapter:
                 metadata=metadata,
             )
         if completed_metadata is None:
-            completed_metadata = {
-                "action_id": action_id,
-                "run_id": self.run_id,
-                "language": language,
-                "profile_id": profile_id,
-                "exit_code": -1,
-                "timed_out": False,
-                "ok": False,
-            }
-            yield AgentEvent(
-                type="execution_completed",
-                session_id=self.session_id,
-                run_id=self.run_id,
-                metadata=completed_metadata,
-            )
+            if not saw_error:
+                yield error_event(
+                    "executor_stream_incomplete",
+                    "Executor stream ended without a terminal execution result.",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    details={
+                        "action_id": action_id,
+                        "language": language,
+                        "profile_id": profile_id,
+                        "retryable": True,
+                    },
+                )
+            if saw_started or not terminal_rejection:
+                # Once execution may have started, an unterminated stream is
+                # cancellation, not completion. Retry the exact downstream run
+                # and let the runtime retain it until termination is proved.
+                self.cancel_run(self.run_id)
+                self._raise_if_cancelled()
+            return
         ok = bool(completed_metadata.get("ok", completed_metadata.get("exit_code") == 0 and not completed_metadata.get("timed_out")))
         yield AgentEvent(
             type="tool_result",

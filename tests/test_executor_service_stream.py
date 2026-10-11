@@ -150,11 +150,10 @@ def test_executor_service_stream_profile_runner_unavailable_emits_sanitized_erro
 
     assert response.status_code == 200
     events = _sse_events(response.text)
-    assert [event["type"] for event in events] == ["execution_started", "error", "execution_completed"]
-    assert events[1]["metadata"]["error_code"] == "executor_profile_runner_unavailable"
-    assert events[1]["metadata"]["retryable"] is False
-    assert events[1]["content"] == "Executor profile runner unavailable."
+    assert [event["type"] for event in events] == ["error"]
+    assert events[0]["metadata"]["error_code"] == "executor_profile_runner_unavailable"
+    assert events[0]["metadata"]["retryable"] is False
+    assert events[0]["content"] == "Executor profile runner unavailable."
     assert "executor-r-base" not in response.text
     assert "secret_token" not in response.text
-    assert events[-1]["metadata"]["ok"] is False
-    assert events[-1]["metadata"]["runner_unavailable"] is True
+    assert not any(event["type"] == "execution_completed" for event in events)
