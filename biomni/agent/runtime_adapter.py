@@ -133,8 +133,11 @@ def reinforce_explicit_execution_request(message: str) -> str:
         return message
     return (
         "[可用工具说明与分析规范]\n"
-        "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器，请根据任务选择合适的工具，并通过真实执行核对所需依赖。\n"
-        "- 【执行与自愈】：请直接输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
+        "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器；工具可用不代表本轮必须执行。\n"
+        "- 本次用户要求计算或检查新数据时，选择合适工具并通过真实执行核对所需依赖、获取结果；"
+        "如果用户只讨论、规划、澄清或明确禁止执行，应直接回答，不要重复已有分析。"
+        "未验证且不能执行的事实应说明未知，不得编造。\n"
+        "- 【执行与自愈】：需要执行时输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
         "- 【可复现交付】：计算任务完成后保存最终成功版本的可重运行脚本，并简要说明必要参数与环境；不要把失败尝试拼成所谓复现脚本。\n\n"
         f"{message}"
     )
@@ -298,15 +301,21 @@ class BiomniRuntimeAdapter:
                 "required parameters and environment; do not present failed attempts "
                 "as the reproducible script."
             )
+            resource_note = (
+                "The current request determines whether new computation or file inspection "
+                "is needed; file presence does not authorize execution. For discussion, "
+                "planning, clarification, or an explicit no-execution request, answer directly "
+                "using previously verified results without repeating analysis. If new file "
+                "facts are needed and execution is permitted, inspect them through <execute> "
+                "before drawing conclusions. Otherwise explain what remains unknown; "
+                "never invent file contents or statistics. "
+            )
             if files:
                 attached = "\n".join(f"- {name}" for name in files)
                 a1_message = (
                     "Execution context: the user attached session files (paths relative to "
-                    "the executor workspace root). Their contents are ONLY visible by "
-                    "executing code with <execute>; you cannot read them otherwise. You MUST "
-                    "start by emitting <execute> code that reads and analyzes the attached "
-                    "files. Do NOT emit <solution> until code has actually run on these "
-                    "files, and never invent data, file paths, or statistics. "
+                    "the executor workspace root). "
+                    f"{resource_note}"
                     f"{naming_note} Attached "
                     f"files:\n{attached}\n\n{message}"
                 )
@@ -314,10 +323,8 @@ class BiomniRuntimeAdapter:
                 listing = "\n".join(f"- {name}" for name in workspace_inventory)
                 a1_message = (
                     "Execution context: the session workspace contains these files (paths "
-                    "relative to the executor workspace root). If the task mentions or needs "
-                    "any of them, read them with executed code via <execute> before drawing "
-                    "conclusions; their contents are not otherwise visible to you and must "
-                    f"never be invented. {naming_note} Session "
+                    "relative to the executor workspace root). "
+                    f"{resource_note}{naming_note} Session "
                     f"files:\n{listing}\n\n{message}"
                 )
             else:
@@ -344,12 +351,9 @@ class BiomniRuntimeAdapter:
                     "不要套用 RNA 分析流程。\n\n"
                     f"{a1_message}"
                 )
-            requires_exec = (
-                bool(files)
-                or bool(workspace_inventory)
-                or bool(_EXPLICIT_EXECUTION_REQUEST_RE.search(message))
-            )
-            self.a1.require_execution = requires_exec
+            # File presence and lexical hints are not trusted current intent.
+            # Reset reused A1 instances; the model decides from the current request.
+            self.a1.require_execution = False
             if self.workspace_path:
                 self.a1.session_workspace_path = self.workspace_path
             if self.executor_client is not None and hasattr(self.a1, "_delegating_runner"):

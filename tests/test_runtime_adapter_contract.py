@@ -259,3 +259,37 @@ def test_generic_explicit_execution_preserves_recovery_without_rna_anchoring():
     assert "Traceback" in prompt
     assert "可复现" in prompt
     assert "最终成功版本" in prompt
+
+
+@pytest.mark.parametrize("branch", ["attached", "inventory", "explicit_code_discussion"])
+def test_fusion_does_not_force_execution_from_files_or_natural_language_hints(tmp_path, branch):
+    (tmp_path / "results").mkdir()
+    output = tmp_path / "results" / "existing.csv"
+    output.write_text("metric,value\nmean,5\n")
+    before = output.stat().st_mtime_ns
+    fake = FakeA1RecordsPrompt()
+    fake.require_execution = True  # A reused instance must not retain a prior mandate.
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-discussion")
+    files = ["results/existing.csv"] if branch == "attached" else []
+    if branch != "explicit_code_discussion":
+        adapter.workspace_path = str(tmp_path)
+    message = "仅讨论已有结果，不执行新的分析。"
+    if branch == "explicit_code_discussion":
+        message = "请解释如何用 Python 计算均值，但不要执行代码。"
+    events = list(adapter.stream_message(message, files=files))
+    assert fake.require_execution is False
+    assert message in fake.prompts[0]
+    assert "MUST start by emitting" not in fake.prompts[0]
+    assert not any(event.type.startswith("execution_") or event.type == "artifact_created" for event in events)
+    assert output.stat().st_mtime_ns == before
+    if branch in {"attached", "inventory"}:
+        assert "current request" in fake.prompts[0]
+        assert "discussion" in fake.prompts[0]
+
+
+def test_soft_execution_hint_does_not_override_a_no_execution_request():
+    from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+    prompt = reinforce_explicit_execution_request("Do not run Python; only explain the method.")
+    assert "本次用户要求计算" in prompt
+    assert "只讨论" in prompt
+    assert "Traceback" in prompt

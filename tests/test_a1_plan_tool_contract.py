@@ -173,3 +173,16 @@ def test_shared_a1_prompt_is_modality_neutral_and_keeps_inference_limits():
     assert "traceback" in prompt
     assert "reproducible" in prompt
     assert "TodoWrite" in prompt and ".scratch/" in prompt
+
+
+def test_a1_system_prompt_distinguishes_current_computation_from_discussion():
+    prompt = _make_minimal_agent()._generate_system_prompt(
+        tool_desc={}, data_lake_content=[], library_content_list=[],
+    )
+    assert "current request" in prompt
+    assert "discussion, planning, clarification" in prompt
+    assert "Do not repeat a previous analysis" in prompt
+    assert "In your first turn, output your initial checklist" not in prompt
+    assert "For a current computational task" in prompt
+    assert "real <observe>" in prompt
+    assert "traceback" in prompt.lower()
