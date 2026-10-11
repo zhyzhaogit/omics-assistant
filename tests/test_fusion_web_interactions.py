@@ -241,7 +241,7 @@ def test_react_client_streams_file_body_without_base64_copy():
     assert "file.arrayBuffer()" not in upload_body
 
 
-def test_react_store_resets_stale_stream_when_starting_or_switching_tasks():
+def test_react_store_resets_new_task_but_preserves_activity_until_session_projection():
     store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
     new_session_body = store.split("startNewSession: () => {", 1)[1].split("switchSession:", 1)[0]
     switch_body = store.split("switchSession: async (sessionId) => {", 1)[1].split("deleteSession:", 1)[0]
@@ -250,8 +250,11 @@ def test_react_store_resets_stale_stream_when_starting_or_switching_tasks():
     assert "isStreaming: false" in new_session_body
     assert "activeRunId: null" in new_session_body
     assert "fusionClient.abortActiveStream()" in switch_body
-    assert "isStreaming: false" in switch_body
-    assert "activeRunId: null" in switch_body
+    assert "...runActivity" in switch_body
+    assert "isStreaming: current.isStreaming" in switch_body
+    assert "activeRunId: current.activeRunId" in switch_body
+    assert "isStreaming: false" not in switch_body
+    assert "activeRunId: null" not in switch_body
     assert "preservedPendingFiles" in switch_body
 
 
