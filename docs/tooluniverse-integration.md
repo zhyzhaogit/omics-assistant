@@ -36,7 +36,8 @@ python -m scripts.tooluniverse_mcp_probe \
   --server-command /opt/tooluniverse/bin/tooluniverse-smcp-stdio --categories uniprot
 ```
 
-该命令会访问公共 API；本次没有安装或执行真实 ToolUniverse。
+该命令会访问公共 API；真实公开查询的结果和限制记录在
+[独立真实验收](tooluniverse-live-acceptance-2026-10-15.md)。
 不用 compact mode：它只暴露通用执行入口，不能充当工具授权白名单。
 `--server-command` 必须最后给出，且必须是可信管理员配置。
 
@@ -88,6 +89,8 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
 2026-10-15 通过 fake stdio server 执行真实协议测试，**54 项通过**，包括分页、多块返回、结构化 JSON、
 错误、输出上限、环境隔离，以及超时/取消后 provider **及一个直接子进程均不再运行**。
 这是离线协议证据，不是 ToolUniverse 1.5.7 或真实 API 兼容性证明。
+
+真实公开查询验收见 [2026-10-15 记录](tooluniverse-live-acceptance-2026-10-15.md)。
 
 同日完整 Python 离线回归：**1163 passed / 21 skipped / 1 live deselected**。
 其中 18 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
