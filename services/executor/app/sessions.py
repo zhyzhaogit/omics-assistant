@@ -36,7 +36,18 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
         os.setgid(identity[1])
         os.setuid(identity[0])
         os.umask(0o077)
-        environment = {key: value for key, value in os.environ.items() if key in {"PATH", "PYTHONPATH", "LANG", "LC_ALL"}}
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key in {
+                "PATH",
+                "PYTHONPATH",
+                "LANG",
+                "LC_ALL",
+                "BIOMNI_TOOLUNIVERSE_COMMAND",
+                "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
+            }
+        }
         os.environ.clear()
         os.environ.update(environment)
     connection.send({"type": "ready", "pid": os.getpid(), "pgid": os.getpgrp()})
@@ -48,6 +59,9 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
             break
         if command.get("type") == "close":
             break
+        previous_run_id = os.environ.get("BIOMNI_RUN_ID")
+        if command.get("run_id"):
+            os.environ["BIOMNI_RUN_ID"] = str(command["run_id"])
         stdout = io.StringIO()
         stderr = io.StringIO()
         exit_code = 0
@@ -63,6 +77,10 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
                     exit_code = 1
                     print(f"{type(exc).__name__}: {exc}", file=stderr)
         finally:
+            if previous_run_id is None:
+                os.environ.pop("BIOMNI_RUN_ID", None)
+            else:
+                os.environ["BIOMNI_RUN_ID"] = previous_run_id
             os.chdir(previous_cwd)
         try:
             connection.send({"stdout": stdout.getvalue(), "stderr": stderr.getvalue(), "exit_code": exit_code})
@@ -422,7 +440,12 @@ class SessionRegistry:
                     result = self._cancelled_result(session, output_limit, truncate)
                     retain_run = not result["cancelled"]
                     return result
-                connection.send({"type": "execute", "code": code, "workspace": str(workspace)})
+                connection.send({
+                    "type": "execute",
+                    "code": code,
+                    "workspace": str(workspace),
+                    "run_id": run_id,
+                })
                 if not connection.poll(timeout_seconds):
                     if session.cancel_event.is_set():
                         retain_run = True

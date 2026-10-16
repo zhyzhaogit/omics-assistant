@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from scripts import tooluniverse_mcp_probe as probe
+from services import tooluniverse_mcp as probe
 from services.executor.app.main import create_app
+from services.executor.app.tooluniverse import query_uniprot_function
 
 FAKE_SERVER = Path(__file__).parent / "fixtures" / "tooluniverse_stdio_server.py"
 HAS_MCP = importlib.util.find_spec("mcp") is not None
@@ -287,6 +288,72 @@ def test_runtime_dynamic_mcp_module_is_not_available_in_executor(tmp_path, monke
     assert response.status_code == 200
     assert response.json()["exit_code"] != 0
     assert "ModuleNotFoundError" in response.json()["stderr"]
+
+
+def _executor_provider_call_code() -> str:
+    return (
+        "import json\n"
+        "from services.executor.app.tooluniverse import query_uniprot_function\n"
+        "print(json.dumps(query_uniprot_function('P05067'), sort_keys=True))\n"
+    )
+
+
+def test_executor_worker_exposes_helper_but_provider_is_disabled_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_COMMAND", raising=False)
+    monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS", raising=False)
+    workspace = tmp_path / "session"
+    workspace.mkdir()
+    with TestClient(create_app(workspace_root=str(tmp_path))) as executor:
+        response = executor.post(
+            "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "session_key": "tooluniverse-disabled",
+                "run_id": "tooluniverse-disabled-run",
+                "code": _executor_provider_call_code(),
+            },
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["exit_code"] == 0, body
+    result = json.loads(body["stdout"])
+    assert result["status"] == "disabled"
+    assert result["run_id"] == "tooluniverse-disabled-run"
+
+
+def test_executor_helper_does_not_accept_provider_command_override():
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        query_uniprot_function("P05067", command=("/tmp/provider",))  # type: ignore[call-arg]
+
+
+@needs_mcp
+def test_executor_worker_passes_run_id_to_real_fake_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "BIOMNI_TOOLUNIVERSE_COMMAND",
+        json.dumps([sys.executable, str(FAKE_SERVER), "success"]),
+    )
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS", "20")
+    workspace = tmp_path / "session"
+    workspace.mkdir()
+    with TestClient(create_app(workspace_root=str(tmp_path))) as executor:
+        response = executor.post(
+            "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "session_key": "tooluniverse-enabled",
+                "run_id": "tooluniverse-enabled-run",
+                "code": _executor_provider_call_code(),
+            },
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["exit_code"] == 0, body
+    result = json.loads(body["stdout"])
+    assert result["status"] == "protocol_ok"
+    assert result["run_id"] == "tooluniverse-enabled-run"
+    assert result["response"]["content"][0]["text"] == "Protein function for P05067"
 
 
 def test_cli_is_disabled_without_an_explicit_command():

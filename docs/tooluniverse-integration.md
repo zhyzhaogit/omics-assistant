@@ -1,10 +1,10 @@
-# ToolUniverse 接入：第一阶段协议预检
+# ToolUniverse 接入：可选 Executor helper
 
 ## 当前交付
 
 ToolUniverse 将作为**可选的外部科学知识工具来源**，不替代 A1、Executor、
-本地统计分析或交付门禁。第一阶段只有独立的管理员探针，**尚未接入 Fusion/A1**，
-不会自动启动进程，不增加主项目依赖，也不改变现有任务。
+本地统计分析或交付门禁。当前提供一个由管理员显式配置的 Executor 固定 helper，
+以及独立 CLI 探针；默认关闭，不增加主项目依赖，也不改变现有任务。
 
 选择依据：官方 [仓库](https://github.com/mims-harvard/ToolUniverse) 与
 [文档](https://zitniklab.hms.harvard.edu/ToolUniverse/)。预检参考发行版 **1.5.7**，
@@ -13,13 +13,29 @@ ToolUniverse 将作为**可选的外部科学知识工具来源**，不替代 A1
 不能直接在 runtime factory 调用现有 `A1.add_mcp()`：它在 Runtime 注册
 `mcp_servers.*` 动态模块，但模型代码实际在独立 Executor 执行。
 `test_runtime_dynamic_mcp_module_is_not_available_in_executor` 用真实 Executor
-子进程验证了这个边界；不能把“工具已注册”当作“工具可执行”。
+子进程验证了这个边界；现在的 helper 位于 Executor worker 可导入的共享代码中，
+不能把“工具已注册”当作“工具可执行”。当前仍未实现模型自动选择、RunRecord 证据归档或 UI 开关。
 
 ## 窄接口与使用方式
 
-`scripts/tooluniverse_mcp_probe.py` 固定调用
+`services.executor.app.tooluniverse.query_uniprot_function` 与
+`scripts/tooluniverse_mcp_probe.py` 都固定调用
 `UniProt_get_function_by_accession`，只接受一个规范的公开 UniProt accession。
 不接受任意工具名、自由文本、URL、文件路径或矩阵；管理员启动命令不交给模型。
+
+Executor 中仅有以下窄接口：
+
+```python
+from services.executor.app.tooluniverse import query_uniprot_function
+result = query_uniprot_function("P05067")
+```
+
+管理员在 `deploy/compose.dev.yml` 中通过环境变量配置 provider 命令（JSON 数组），
+例如 `BIOMNI_TOOLUNIVERSE_COMMAND='["/opt/tooluniverse/bin/tooluniverse-smcp-stdio","--categories","uniprot"]'`，
+并可设置 `BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS`。Runtime 的
+`BIOMNI_TOOLUNIVERSE_ENABLED` 默认是 `false`；启用后仅向执行提示增加这项能力说明。
+provider 进程由 helper 在当前 Executor worker 进程组内启动，现有 Executor worker 的
+超时、取消和关闭流程负责回收它。
 
 无显式命令时不导入 MCP、不启动 provider，返回 `status: disabled`：
 
@@ -86,23 +102,21 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
 主环境没有 MCP SDK，相应协议测试明确跳过。用现有
 `local/biomni-runtime:stdlib-py31113-v1` 镜像中的 **MCP 客户端 1.12.3**，
 在 `--network none --read-only`、临时 `/tmp`、仅只读源码挂载的自动移除容器中，
-2026-10-15 通过 fake stdio server 执行真实协议测试，**54 项通过**，包括分页、多块返回、结构化 JSON、
+2026-10-17 通过 fake stdio server 执行真实协议测试，**57 项通过**，包括分页、多块返回、结构化 JSON、
 错误、输出上限、环境隔离，以及超时/取消后 provider **及一个直接子进程均不再运行**。
 这是离线协议证据，不是 ToolUniverse 1.5.7 或真实 API 兼容性证明。
 
 真实公开查询验收见 [2026-10-15 记录](tooluniverse-live-acceptance-2026-10-15.md)。
 
-同日完整 Python 离线回归：**1163 passed / 21 skipped / 1 live deselected**。
-其中 18 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
+同日完整 Python 离线回归：**1166 passed / 22 skipped / 1 deselected**。
+其中 19 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
 Ruff、格式检查、改动文件 compileall、`git diff --check` 和领域评分器 selftest 通过。
 未运行真实模型、浏览器或科学 API 业务验收；未改前端、主依赖、上游 `biomni/`、
-Compose 或真实数据库，项目服务保持停止，重启策略仍为 `no`。
+生产/portable 配置或真实数据库；仅在开发 Compose 中加入默认关闭的配置项。
+项目服务保持停止，重启策略仍为 `no`。
 
-## 下一阶段（未完成）
+## 尚未完成
 
-1. 在无用户数据挂载的隔离 provider 中验证一个真实公开 accession，核验安装版本、
-   API 响应和失败表现；不扩大工具集合。
-2. 再提供 Executor 可调用的窄接口，管理员配置与模型参数分离；禁止让模型自由指定
-   启动命令。验证关闭 provider 时本地分析不受影响。
-3. 将来源证据纳入既有运行归档，并复测真实模型选用工具和端到端取消；完成这些以后，
-   才称为产品接入。当前不增加通用网关、工作流引擎、UI 配置或全量工具注册。
+1. 将 helper 返回的来源证据纳入既有运行归档，并补充用户可见的失败状态。
+2. 在隔离 provider 中复测真实模型选用工具和端到端取消；完成后再评估是否需要 UI 配置。
+3. 当前不增加通用网关、工作流引擎或全量工具注册，也不把本阶段称为完整 Fusion/A1 产品接入。

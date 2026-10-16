@@ -507,6 +507,12 @@ def _execution_environment(workspace: Path) -> dict[str, str]:
     python_path = os.environ.get("PYTHONPATH")
     if python_path:
         env["PYTHONPATH"] = python_path
+    # Optional public-science provider configuration is administrator-owned.
+    # It is copied only when explicitly set; user code never supplies it.
+    for key in ("BIOMNI_TOOLUNIVERSE_COMMAND", "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS"):
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
     return env
 
 

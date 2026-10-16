@@ -261,6 +261,21 @@ def test_generic_explicit_execution_preserves_recovery_without_rna_anchoring():
     assert "最终成功版本" in prompt
 
 
+def test_tooluniverse_prompt_note_requires_administrator_enablement(monkeypatch):
+    from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+
+    monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_ENABLED", raising=False)
+    disabled = reinforce_explicit_execution_request("用 Python 查询 P05067")
+    assert "ToolUniverse" not in disabled
+    assert "query_uniprot_function" not in disabled
+
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", "true")
+    enabled = reinforce_explicit_execution_request("用 Python 查询 P05067")
+    assert "query_uniprot_function" in enabled
+    assert "protocol_ok" in enabled
+    assert "不接受文件、矩阵、URL 或任意工具名" in enabled
+
+
 @pytest.mark.parametrize("branch", ["attached", "inventory", "explicit_code_discussion"])
 def test_fusion_does_not_force_execution_from_files_or_natural_language_hints(tmp_path, branch):
     (tmp_path / "results").mkdir()
