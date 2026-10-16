@@ -28,9 +28,12 @@ def main() -> int:
     if len(sys.argv) < 2 or any("\0" in arg for arg in sys.argv[1:]):
         return 2
     child: subprocess.Popen[bytes] | None = None
+    parent_dead = False
 
     def terminate_child(_signum: int, _frame: object) -> None:
+        nonlocal parent_dead
         if child is None or child.poll() is not None:
+            parent_dead = True
             return
         try:
             os.killpg(child.pid, signal.SIGKILL)
@@ -40,6 +43,8 @@ def main() -> int:
     signal.signal(signal.SIGTERM, terminate_child)
     signal.signal(signal.SIGINT, terminate_child)
     _set_parent_death_signal()
+    if parent_dead:
+        return 143
     try:
         child = subprocess.Popen(
             sys.argv[1:],
