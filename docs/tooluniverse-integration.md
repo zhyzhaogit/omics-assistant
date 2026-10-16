@@ -115,7 +115,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
 
 真实公开查询验收见 [2026-10-15 记录](tooluniverse-live-acceptance-2026-10-15.md)。
 
-同日完整 Python 离线回归：**1167 passed / 24 skipped / 1 deselected**。
+同日完整 Python 离线回归：**1168 passed / 24 skipped / 1 deselected**。
 其中 21 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
 Ruff、格式检查、改动文件 compileall、`git diff --check` 和领域评分器 selftest 通过。
 未运行真实模型、浏览器或科学 API 业务验收；未改前端、主依赖、上游 `biomni/`、
