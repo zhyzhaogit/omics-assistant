@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 from datetime import UTC, datetime
 from typing import Any
@@ -49,7 +50,16 @@ async def _call_mcp(command: tuple[str, ...], arguments: dict, *, timeout_second
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
         }
-        params = StdioServerParameters(command=command[0], args=list(command[1:]), env=environment, cwd=directory)
+        # The MCP SDK starts stdio providers in a new session. A tiny stdlib
+        # wrapper adds parent-death signalling so Executor cancellation still
+        # reaps that otherwise independent process group.
+        wrapper = os.path.join(os.path.dirname(__file__), "tooluniverse_provider.py")
+        params = StdioServerParameters(
+            command=os.path.abspath(sys.executable),
+            args=[wrapper, command[0], *command[1:]],
+            env=environment,
+            cwd=directory,
+        )
         async with asyncio.timeout(timeout_seconds), stdio_client(params, errlog=log) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 initialized = await session.initialize()

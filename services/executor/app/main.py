@@ -107,7 +107,7 @@ class _LocalExecutions:
             try:
                 process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
                     command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, bufsize=1, env=_execution_environment(workspace), start_new_session=True, **credentials,
+                    text=True, bufsize=1, env=_execution_environment(workspace, request.run_id), start_new_session=True, **credentials,
                 )
             except (OSError, ValueError):
                 # Popen validates arguments/reaps a failed exec before raising.
@@ -495,7 +495,7 @@ def _max_output_bytes(configured: int | None) -> int:
         return DEFAULT_MAX_OUTPUT_BYTES
 
 
-def _execution_environment(workspace: Path) -> dict[str, str]:
+def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[str, str]:
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(workspace),
@@ -507,6 +507,8 @@ def _execution_environment(workspace: Path) -> dict[str, str]:
     python_path = os.environ.get("PYTHONPATH")
     if python_path:
         env["PYTHONPATH"] = python_path
+    if run_id:
+        env["BIOMNI_RUN_ID"] = run_id
     # Optional public-science provider configuration is administrator-owned.
     # It is copied only when explicitly set; user code never supplies it.
     for key in ("BIOMNI_TOOLUNIVERSE_COMMAND", "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS"):

@@ -7,7 +7,9 @@ import json
 import os
 import subprocess
 import sys
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -320,11 +322,15 @@ def test_executor_worker_exposes_helper_but_provider_is_disabled_by_default(tmp_
     result = json.loads(body["stdout"])
     assert result["status"] == "disabled"
     assert result["run_id"] == "tooluniverse-disabled-run"
+    assert not (workspace / "results").exists()
 
 
-def test_executor_helper_does_not_accept_provider_command_override():
+def test_executor_helper_does_not_accept_provider_command_override(monkeypatch):
     with pytest.raises(TypeError, match="unexpected keyword argument"):
         query_uniprot_function("P05067", command=("/tmp/provider",))  # type: ignore[call-arg]
+    monkeypatch.setenv("BIOMNI_RUN_ID", "current-run")
+    with pytest.raises(ValueError, match="current Executor run"):
+        query_uniprot_function("P05067", run_id="other-run")
 
 
 @needs_mcp
@@ -354,6 +360,83 @@ def test_executor_worker_passes_run_id_to_real_fake_provider(tmp_path, monkeypat
     assert result["status"] == "protocol_ok"
     assert result["run_id"] == "tooluniverse-enabled-run"
     assert result["response"]["content"][0]["text"] == "Protein function for P05067"
+    evidence_path = workspace / "results" / "tooluniverse" / "tooluniverse-enabled-run" / "P05067.json"
+    assert result["evidence_artifact_path"] == "results/tooluniverse/tooluniverse-enabled-run/P05067.json"
+    evidence = json.loads(evidence_path.read_text())
+    assert evidence["status"] == "protocol_ok"
+    assert evidence["run_id"] == "tooluniverse-enabled-run"
+    assert evidence["response_sha256"] == result["response_sha256"]
+    assert "response" not in evidence
+
+
+@needs_mcp
+def test_executor_one_shot_python_passes_run_id_to_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "BIOMNI_TOOLUNIVERSE_COMMAND",
+        json.dumps([sys.executable, str(FAKE_SERVER), "success"]),
+    )
+    workspace = tmp_path / "one-shot"
+    workspace.mkdir()
+    with TestClient(create_app(workspace_root=str(tmp_path))) as executor:
+        response = executor.post(
+            "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "run_id": "tooluniverse-one-shot-run",
+                "code": _executor_provider_call_code(),
+            },
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["exit_code"] == 0, body
+    result = json.loads(body["stdout"])
+    assert result["status"] == "protocol_ok"
+    assert result["run_id"] == "tooluniverse-one-shot-run"
+
+
+@needs_mcp
+def test_executor_cancel_terminates_tooluniverse_provider_group(tmp_path, monkeypatch):
+    marker = tmp_path / "provider-pids"
+    monkeypatch.setenv(
+        "BIOMNI_TOOLUNIVERSE_COMMAND",
+        json.dumps([sys.executable, str(FAKE_SERVER), "hang_descendant", str(marker)]),
+    )
+    workspace = tmp_path / "cancel"
+    workspace.mkdir()
+    app = create_app(workspace_root=str(tmp_path))
+    with TestClient(app) as executor, ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            executor.post,
+            "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "run_id": "tooluniverse-cancel-run",
+                "code": _executor_provider_call_code(),
+                "timeout_seconds": 30,
+            },
+        )
+        for _ in range(200):
+            if marker.exists() and len(marker.read_text().splitlines()) == 2:
+                break
+            time.sleep(0.01)
+        assert marker.exists()
+        pids = [int(pid) for pid in marker.read_text().splitlines()]
+        cancellation = executor.post("/runs/tooluniverse-cancel-run/cancel")
+        assert cancellation.status_code == 200
+        assert cancellation.json()["terminated"] is True
+        response = future.result(timeout=10)
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+    survivors = []
+    for pid in pids:
+        if _is_running(pid):
+            try:
+                survivors.append((pid, Path(f"/proc/{pid}/stat").read_text()))
+            except OSError:
+                survivors.append((pid, "unreadable"))
+    assert not survivors, survivors
 
 
 def test_cli_is_disabled_without_an_explicit_command():

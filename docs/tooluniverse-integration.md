@@ -14,7 +14,7 @@ ToolUniverse 将作为**可选的外部科学知识工具来源**，不替代 A1
 `mcp_servers.*` 动态模块，但模型代码实际在独立 Executor 执行。
 `test_runtime_dynamic_mcp_module_is_not_available_in_executor` 用真实 Executor
 子进程验证了这个边界；现在的 helper 位于 Executor worker 可导入的共享代码中，
-不能把“工具已注册”当作“工具可执行”。当前仍未实现模型自动选择、RunRecord 证据归档或 UI 开关。
+不能把“工具已注册”当作“工具可执行”。当前仍未实现模型自动选择或 UI 开关。
 
 ## 窄接口与使用方式
 
@@ -22,6 +22,7 @@ ToolUniverse 将作为**可选的外部科学知识工具来源**，不替代 A1
 `scripts/tooluniverse_mcp_probe.py` 都固定调用
 `UniProt_get_function_by_accession`，只接受一个规范的公开 UniProt accession。
 不接受任意工具名、自由文本、URL、文件路径或矩阵；管理员启动命令不交给模型。
+在 Executor 中，helper 的 `run_id` 自动绑定当前执行；传入不一致的值会被拒绝。
 
 Executor 中仅有以下窄接口：
 
@@ -35,7 +36,13 @@ result = query_uniprot_function("P05067")
 并可设置 `BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS`。Runtime 的
 `BIOMNI_TOOLUNIVERSE_ENABLED` 默认是 `false`；启用后仅向执行提示增加这项能力说明。
 provider 进程由 helper 在当前 Executor worker 进程组内启动，现有 Executor worker 的
-超时、取消和关闭流程负责回收它。
+超时、取消和关闭流程负责回收它；MCP SDK 的独立 session 由 stdlib wrapper 绑定
+parent-death signal，并在 provider 派生子进程时一起清理。
+
+每次启用调用都会在当前工作区生成一个小型
+`results/tooluniverse/<run_id>/<accession>.json` provenance 产物；Fusion 既有工作区
+对账和 run snapshot 会把它冻结到 RunRecord。产物只保留来源、参数哈希、响应哈希、
+状态和时间，不复制外部响应原文。
 
 无显式命令时不导入 MCP、不启动 provider，返回 `status: disabled`：
 
@@ -102,14 +109,14 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
 主环境没有 MCP SDK，相应协议测试明确跳过。用现有
 `local/biomni-runtime:stdlib-py31113-v1` 镜像中的 **MCP 客户端 1.12.3**，
 在 `--network none --read-only`、临时 `/tmp`、仅只读源码挂载的自动移除容器中，
-2026-10-17 通过 fake stdio server 执行真实协议测试，**57 项通过**，包括分页、多块返回、结构化 JSON、
+2026-10-17 通过 fake stdio server 执行真实协议测试，**59 项通过**，包括分页、多块返回、结构化 JSON、
 错误、输出上限、环境隔离，以及超时/取消后 provider **及一个直接子进程均不再运行**。
 这是离线协议证据，不是 ToolUniverse 1.5.7 或真实 API 兼容性证明。
 
 真实公开查询验收见 [2026-10-15 记录](tooluniverse-live-acceptance-2026-10-15.md)。
 
-同日完整 Python 离线回归：**1166 passed / 22 skipped / 1 deselected**。
-其中 19 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
+同日完整 Python 离线回归：**1167 passed / 24 skipped / 1 deselected**。
+其中 21 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
 Ruff、格式检查、改动文件 compileall、`git diff --check` 和领域评分器 selftest 通过。
 未运行真实模型、浏览器或科学 API 业务验收；未改前端、主依赖、上游 `biomni/`、
 生产/portable 配置或真实数据库；仅在开发 Compose 中加入默认关闭的配置项。
@@ -117,6 +124,6 @@ Ruff、格式检查、改动文件 compileall、`git diff --check` 和领域评�
 
 ## 尚未完成
 
-1. 将 helper 返回的来源证据纳入既有运行归档，并补充用户可见的失败状态。
-2. 在隔离 provider 中复测真实模型选用工具和端到端取消；完成后再评估是否需要 UI 配置。
+1. 补充用户可见的 provider 失败状态，并在真实运行流中复测取消回执。
+2. 在隔离 provider 中复测真实模型选用工具；完成后再评估是否需要 UI 配置。
 3. 当前不增加通用网关、工作流引擎或全量工具注册，也不把本阶段称为完整 Fusion/A1 产品接入。

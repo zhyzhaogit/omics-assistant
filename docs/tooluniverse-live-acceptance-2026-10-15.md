@@ -1,5 +1,10 @@
 # ToolUniverse 真实公开查询验收（2026-10-15）
 
+> 历史记录：本文记录当日独立探针验收时尚未完成的边界。后续已增加默认关闭的
+> Executor 固定 helper 与 run-scoped provenance 产物，当前状态以
+> [`tooluniverse-integration.md`](tooluniverse-integration.md) 为准；以下“没有证明”
+> 仍只描述当日测试范围，不是当前代码状态声明。
+
 ## 范围
 
 这是一次独立、人工启动的 ToolUniverse 1.5.7 探针验收，不启动

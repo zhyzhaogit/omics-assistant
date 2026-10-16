@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.governance_pipeline import finalize_session_governance
@@ -72,6 +74,38 @@ def test_result_found_without_runtime_artifact_event_is_run_scoped(tmp_path):
     assert run.id in artifact.path
     assert artifact.sha256
     assert any(event.type == "artifact_created" for event in app.state.storage.list_events("sess-reconcile", run.id))
+
+
+def test_tooluniverse_provenance_file_is_frozen_into_run_archive(tmp_path):
+    class Runtime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, **kwargs):
+            run_id = kwargs["run_id"]
+            path = tmp_path / session_id / "results" / "tooluniverse" / run_id / "P05067.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"status": "protocol_ok", "run_id": run_id}) + "\n")
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-tooluniverse"})
+    response = client.post("/chat/sessions/sess-tooluniverse/messages", json={"message": "query"})
+
+    assert response.status_code == 200
+    run = app.state.storage.list_runs("sess-tooluniverse")[0]
+    artifact = next(item for item in app.state.storage.get_session("sess-tooluniverse").artifacts if item.name == "P05067.json")
+    assert artifact.path.startswith(f".artifacts/{run.id}/")
+    assert artifact.sha256
+    archived = tmp_path / "sess-tooluniverse" / artifact.path
+    assert archived.is_file()
+    assert json.loads(archived.read_text())["status"] == "protocol_ok"
+    assert any(
+        event.type == "artifact_created" and event.metadata.get("sha256") == artifact.sha256
+        for event in app.state.storage.list_events("sess-tooluniverse", run.id)
+    )
 
 
 def test_early_artifact_event_is_not_registered_until_file_exists(tmp_path):
