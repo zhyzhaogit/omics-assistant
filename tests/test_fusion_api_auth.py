@@ -89,6 +89,23 @@ def test_auth_session_is_public_and_silent_for_login_route_guards(monkeypatch):
     assert authenticated.json()["user"]["username"] == "researcher"
 
 
+def test_local_auth_never_falls_back_to_a_known_password(monkeypatch):
+    monkeypatch.setenv("BIOMNI_AUTH_MODE", "local")
+    monkeypatch.setenv("BIOMNI_LOCAL_USERNAME", "researcher")
+    monkeypatch.delenv("BIOMNI_LOCAL_PASSWORD", raising=False)
+    client = TestClient(create_app(runtime_client_factory=lambda: AuthRuntimeClient()))
+
+    csrf_token = _csrf(client)
+    response = client.post(
+        "/auth/login",
+        json={"username": "researcher", "password": "biomni"},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Local auth password is not configured"}
+
+
 def test_local_login_requires_csrf_and_uses_generic_credential_failures(monkeypatch):
     client = _client(monkeypatch, mode="local")
 

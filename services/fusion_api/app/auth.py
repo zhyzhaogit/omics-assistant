@@ -377,7 +377,9 @@ def _local_user() -> LocalAuthUser:
     username = os.environ.get("BIOMNI_LOCAL_USERNAME", "biomni")
     email = os.environ.get("BIOMNI_LOCAL_EMAIL", username if "@" in username else f"{username}@biomni.invalid")
     display_name = os.environ.get("BIOMNI_LOCAL_DISPLAY_NAME", username)
-    password = os.environ.get("BIOMNI_LOCAL_PASSWORD", "biomni")
+    password = os.environ.get("BIOMNI_LOCAL_PASSWORD")
+    if not password:
+        raise HTTPException(status_code=500, detail="Local auth password is not configured")
     return LocalAuthUser(
         id=os.environ.get("BIOMNI_LOCAL_USER_ID", f"user-local-{_safe_user_id_fragment(username)}"),
         username=username,
