@@ -226,7 +226,12 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="Biomni Fusion API", version="0.1.0")
     configured_storage_path = storage_path or os.environ.get("BIOMNI_FUSION_DB_PATH")
-    storage = SQLiteFusionStorage(configured_storage_path) if configured_storage_path else MemoryFusionStorage()
+    if configured_storage_path:
+        storage = SQLiteFusionStorage(configured_storage_path)
+    elif os.environ.get("BIOMNI_ALLOW_MEMORY_STORAGE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        storage = MemoryFusionStorage()
+    else:
+        raise RuntimeError("BIOMNI_FUSION_DB_PATH is required; set BIOMNI_ALLOW_MEMORY_STORAGE only for tests")
     app.state.fusion_storage = storage
     app.state.storage = storage
     artifact_workspace_root = Path(
@@ -521,8 +526,13 @@ def create_app(
 
     @app.delete("/chat/sessions/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
-        if not storage.delete_session_for_user(session_id, _current_user()):
+        current_user = _current_user()
+        session = storage.get_session_for_user(session_id, current_user)
+        if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
+        if not storage.delete_session_for_user(session_id, current_user):
+            raise HTTPException(status_code=404, detail="Session not found")
+        _cleanup_session_workspace(storage, artifact_workspace_root, session)
         return Response(status_code=204)
 
     @app.get("/chat/sessions/{session_id}/projection")
@@ -2538,6 +2548,46 @@ def _ensure_workspace_dir(root: Path, workspace_path: str) -> Path:
             return workspace
         raise
     return workspace
+
+
+def _resolved_session_workspace(root: Path, workspace_path: str | None) -> Path | None:
+    """Resolve a session workspace only when it is safely inside the root."""
+    if not workspace_path:
+        return None
+    try:
+        workspace = Path(workspace_path)
+        if not workspace.is_absolute():
+            workspace = root / workspace
+        workspace = workspace.resolve()
+        workspace.relative_to(root)
+        if workspace == root:
+            return None
+    except (OSError, ValueError):
+        return None
+    return workspace
+
+
+def _cleanup_session_workspace(storage: FusionStorage, root: Path, session: ChatSession) -> None:
+    """Remove a deleted session's files without touching shared or unsafe paths."""
+    workspace = _resolved_session_workspace(root, session.workspace_path)
+    if workspace is None:
+        _logger.warning("session workspace cleanup skipped for unsafe path: %s", session.id)
+        return
+
+    # A caller may intentionally reuse a workspace path. Never remove it while
+    # another session still references it, even across users.
+    for remaining in storage.list_sessions():
+        other_workspace = _resolved_session_workspace(root, remaining.workspace_path)
+        if other_workspace == workspace:
+            _logger.warning("session workspace cleanup skipped because it is still referenced: %s", workspace)
+            return
+
+    if not workspace.exists():
+        return
+    try:
+        shutil.rmtree(workspace)
+    except OSError:
+        _logger.exception("failed to remove deleted session workspace: %s", workspace)
 
 
 def _safe_artifact_file(root: Path, workspace_path: str | None, artifact_path: str) -> Path:

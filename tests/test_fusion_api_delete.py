@@ -59,7 +59,7 @@ def _populate_session(client: TestClient, *, session_id: str = "sess-delete") ->
     return {"share_id": replay_response.json()["id"]}
 
 
-def test_delete_session_removes_owned_metadata_but_keeps_workspace_files_for_memory_storage(tmp_path):
+def test_delete_session_removes_owned_metadata_and_workspace_files_for_memory_storage(tmp_path):
     workspace_root = tmp_path / "workspace-root"
     client = _client(workspace_root=workspace_root)
     ids = _populate_session(client)
@@ -72,8 +72,8 @@ def test_delete_session_removes_owned_metadata_but_keeps_workspace_files_for_mem
 
     assert response.status_code == 204
     assert response.content == b""
-    assert uploaded_file.read_bytes() == b"input"
-    assert manual_workspace_file.read_text(encoding="utf-8") == "preserve manual workspace data"
+    assert not uploaded_file.exists()
+    assert not manual_workspace_file.exists()
     assert client.get("/chat/sessions/sess-delete").status_code == 404
     assert client.get("/chat/sessions/sess-delete/traces").status_code == 404
     assert client.get("/chat/sessions/sess-delete/files").status_code == 404
@@ -95,7 +95,7 @@ def test_delete_session_removes_all_session_owned_sqlite_rows_and_replays(tmp_pa
     response = client.delete("/chat/sessions/sess-delete")
 
     assert response.status_code == 204
-    assert uploaded_file.exists()
+    assert not uploaded_file.exists()
     assert client.get(f"/replay/{ids['share_id']}").status_code == 404
     with sqlite3.connect(db_path) as conn:
         session_count = conn.execute("SELECT COUNT(*) FROM sessions WHERE id = ?", ("sess-delete",)).fetchone()[0]
@@ -104,3 +104,22 @@ def test_delete_session_removes_all_session_owned_sqlite_rows_and_replays(tmp_pa
             count = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", ("sess-delete",)).fetchone()[0]
             assert count == 0, table
     assert client.delete("/chat/sessions/sess-delete").status_code == 404
+
+
+def test_delete_session_keeps_workspace_when_another_session_references_it(tmp_path):
+    workspace_root = tmp_path / "workspace-root"
+    client = _client(workspace_root=workspace_root)
+    shared_path = "workspace/shared"
+    for session_id in ("sess-delete-a", "sess-delete-b"):
+        response = client.post(
+            "/chat/sessions",
+            json={"session_id": session_id, "workspace_path": shared_path},
+        )
+        assert response.status_code == 200
+    shared_file = workspace_root / shared_path / "keep.txt"
+    shared_file.write_text("shared", encoding="utf-8")
+
+    response = client.delete("/chat/sessions/sess-delete-a")
+
+    assert response.status_code == 204
+    assert shared_file.read_text(encoding="utf-8") == "shared"

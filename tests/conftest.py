@@ -20,3 +20,6 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("BIOMNI_AUTH_MODE", "disabled")
 os.environ.setdefault("BIOMNI_ALLOW_REGISTER", "")
 os.environ.setdefault("BIOMNI_COOKIE_SECURE", "")
+# Unit tests opt into the explicit in-memory backend; deployed services must
+# provide BIOMNI_FUSION_DB_PATH instead.
+os.environ.setdefault("BIOMNI_ALLOW_MEMORY_STORAGE", "1")

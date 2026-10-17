@@ -79,7 +79,7 @@ def test_disabled_auth_mode_preserves_explicit_workspace_path_for_dev_compatibil
     assert runtime.create_calls == [("sess-dev", "workspace/dev-session")]
 
 
-def test_session_delete_keeps_scoped_workspace_files(monkeypatch, tmp_path):
+def test_session_delete_removes_scoped_workspace_files(monkeypatch, tmp_path):
     monkeypatch.setenv("BIOMNI_AUTH_MODE", "local")
     app = create_app(runtime_client_factory=lambda: WorkspaceRuntimeClient(), workspace_root=str(tmp_path))
     client = TestClient(app)
@@ -99,4 +99,4 @@ def test_session_delete_keeps_scoped_workspace_files(monkeypatch, tmp_path):
     delete = client.delete("/chat/sessions/sess-delete", headers={"X-CSRF-Token": csrf})
 
     assert delete.status_code == 204
-    assert marker.read_text(encoding="utf-8") == "gene,score\nBRCA1,1\n"
+    assert not marker.exists()

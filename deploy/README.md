@@ -42,6 +42,10 @@ development state and have no other copy. Back them up before changes that
 touch the database schema, authentication, or storage, and run one routine
 backup per working day while the stack sees use:
 
+The API requires `BIOMNI_FUSION_DB_PATH` in deployed environments. The
+in-memory backend is an explicit test-only opt-in and is not a persistence
+fallback.
+
 ```bash
 python3 scripts/backup_dev.py                 # backup + retention (7 daily, 4 weekly)
 python3 scripts/backup_dev.py --dry-run       # show what retention would prune
