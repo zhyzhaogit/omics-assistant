@@ -46,7 +46,7 @@ done
 此步骤只构建镜像，不启动服务。外部完整基础镜像的从零构建仍不在本仓库内。
 
 ```bash
-mkdir -p .runtime/workspace .runtime/db
+mkdir -p .runtime/workspace .runtime/db .runtime/environment
 cp -n .env.example .env  # 仅首次创建；保留已有配置，编辑本地密码和模型凭据
 
 cd services/fusion_web
@@ -57,6 +57,10 @@ cd ../..
 docker compose -f deploy/compose.dev.yml up -d
 docker compose -f deploy/compose.dev.yml ps
 curl --fail http://127.0.0.1:18002/health
+
+# 记录实际运行镜像 ID 和依赖版本；不向运行时开放 Docker socket。
+.venv/bin/python scripts/capture_dev_environment.py \
+  --output .runtime/environment/inventory.json
 ```
 
 默认本机访问 `http://127.0.0.1:18002/app/`；局域网访问使用 `http://<主机局域网IP>:18002/app/`。若 `.env` 设置了 `BIOMNI_DEV_PORT`，请使用该端口。仅在可信局域网开放访问。停止整个开发栈：
@@ -64,6 +68,23 @@ curl --fail http://127.0.0.1:18002/health
 ```bash
 docker compose -f deploy/compose.dev.yml down
 ```
+
+## 输入、技能与执行边界
+
+- 直接上传数据并描述需求，不必先填写分组表单。智能体先读取文件，只有关键
+  信息不明确时才澄清；有依据的分析设计与“用户已确认”仍是不同事实，未执行
+  的科学门禁保持 `NOT_RUN`。
+- 技能库目前是只读方法文档，不代表所引用脚本、依赖或商业许可已经就绪。
+  `python scripts/install_skills.py --audit .runtime/know_how` 可只读检查哈希和
+  本地引用；加 `--strict-references` 会在缺少安装文件时返回非零。安装不会
+  删除无关文档或覆盖不同内容；更新请先安装到独立目录审核。
+- 每个 Executor 默认服务预算为 **2 CPU / 3 GiB / 128 PID**、最多 **2** 个
+  并发执行，执行前要求工作区文件系统至少剩余 **256 MiB**；参数见
+  `.env.example`。这些是服务保护和磁盘预检，不是逐任务硬磁盘配额，也不是
+  多租户沙箱。无法证明已停止的执行继续占用名额，不会静默降级到宿主机。
+- 每次运行保存实际技能选择哈希与可获得的环境身份。镜像信息来自带采集时间
+  的管理员清单（不是每次运行现场证明）；镜像或依赖变化后须重新采集，缺失
+  信息明确为 `not_reported`。清单和数据一样只留在 `.runtime/`，不提交 Git。
 
 ## 测试
 
@@ -99,6 +120,8 @@ SQLite 原子版本升级、错误数据库拒绝和并发/崩溃回滚见 [sche
 
 ToolUniverse 的可选工具来源接入见 [Executor helper 与边界](docs/tooluniverse-integration.md)；真实公开查询另有[独立验收记录](docs/tooluniverse-live-acceptance-2026-10-15.md)。当前仅在管理员显式配置时由 Executor 暴露固定的公开 UniProt helper，不会自动启用或上传用户文件。
 
+直接对话入口、技能文档审计、运行来源快照与执行容量保护见 [2026-10-20 验收记录](docs/workflow-hardening-acceptance-2026-10-20.md)，包含真实 RNA/代谢组、断网脚本复现、浏览器与停止测试。
+
 ## 当前成熟度与限制
 
 这是可运行的开发版本，不是已经证明可安全多租户部署的生产平台。
@@ -110,7 +133,7 @@ ToolUniverse 的可选工具来源接入见 [Executor helper 与边界](docs/too
 - 结果按运行和内容哈希归档，不覆盖此前下载；统计摘要不能替代完整方法溯源，当前生成的统计结论仍标为 `provisional`。
 - 已发布报告固定绑定具体运行；当前输入设计与历史分析证据分开展示。报告/导出可指定 `run_id`，签署必须指定；运行失败、输入漂移或证据未封存时不伪造报告。ZIP 只导出该运行哈希校验通过的产物，超过 100 MiB 明确拒绝。
 - Fusion 使用 SQLite 原生 `user_version` 管理 schema；支持未版本化旧库一次性原子升级到 v1，拒绝不兼容和未来版本。实际部署升级前需要完整备份；后续结构变更须增加明确升级步骤和回滚测试，不手工修改版本号绕过校验。
-- Executor 提供开发环境下的进程隔离，但尚无生产级多用户隔离、资源配额或安全沙箱证明。
+- Executor 提供开发环境下的进程隔离、服务级资源限制与并发准入，但尚无逐任务硬配额、生产级多用户隔离或安全沙箱证明。
 - 数据湖与上游 `biomni/` 属外部资产，许可审计完成前不能默认视为可商用内容。
 
 开发时优先保证科学事实、执行状态和结果来源真实，再扩展新的组学模板或展示功能。
