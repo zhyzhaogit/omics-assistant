@@ -22,6 +22,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.executor.app.budgets import (
+    DEFAULT_MAX_CONCURRENT,
+    DEFAULT_MIN_FREE_DISK_BYTES,
+    ExecutionBudget,
+    ExecutionLease,
+    configured_nonnegative_int,
+    validate_service_resource_environment,
+)
 from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
 from services.executor.app.sessions import SessionRegistry
 from services.executor.app.stop_proofs import StopProofStore
@@ -197,8 +205,14 @@ def _durable_execution_identity(state_root: Path, workspace_root: Path) -> tuple
 
 
 def create_app(
-    *, workspace_root: str | None = None, max_output_bytes: int | None = None, state_root: str | None = None,
+    *,
+    workspace_root: str | None = None,
+    max_output_bytes: int | None = None,
+    state_root: str | None = None,
+    execution_concurrency: int | None = None,
+    min_free_disk_bytes: int | None = None,
 ) -> FastAPI:
+    validate_service_resource_environment()
     root = Path(workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/tmp/biomni-workspaces")).resolve()
     configured_state = state_root or os.environ.get("BIOMNI_EXECUTOR_STATE_ROOT")
     proofs = None
@@ -209,6 +223,15 @@ def create_app(
         proofs = StopProofStore(private)
     local = _LocalExecutions(proofs=proofs, identity=identity)
     sessions = SessionRegistry(proofs=proofs, identity=identity)
+    budget = ExecutionBudget(
+        configured_nonnegative_int(
+            "BIOMNI_EXECUTOR_MAX_CONCURRENT", execution_concurrency, DEFAULT_MAX_CONCURRENT, positive=True,
+        ),
+        configured_nonnegative_int(
+            "BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES", min_free_disk_bytes, DEFAULT_MIN_FREE_DISK_BYTES,
+        ),
+        lambda workspace: shutil.disk_usage(workspace),
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -232,6 +255,7 @@ def create_app(
     app.state.executor_local = local
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs
+    app.state.executor_budget = budget
     remote_targets: dict[str, set[str]] = {}
     remote_lock = threading.Lock()
 
@@ -329,24 +353,47 @@ def create_app(
     def execute(request: ExecuteRequest) -> ExecuteResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
+        workspace = root if profile.runner_url else prepare_workspace(request.workspace_path)
+        lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
-            return _forward_execute(
-                profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
-            )
-        workspace = prepare_workspace(request.workspace_path)
+            try:
+                result = _forward_execute(
+                    profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
+                )
+            except HTTPException as exc:
+                # Admission/proof rejection happens before the runner request.
+                if exc.status_code != 502:
+                    lease.release()
+                raise
+            except Exception:
+                # A transport failure cannot prove that remote work stopped.
+                raise
+            lease.release()
+            return result
         if request.language == "python" and request.session_key:
-            result = sessions.execute(
-                request.session_key,
-                request.code,
-                workspace,
-                request.timeout_seconds,
-                output_limit,
-                _truncate_output,
-                run_id=request.run_id,
-            )
+            try:
+                result = sessions.execute(
+                    request.session_key,
+                    request.code,
+                    workspace,
+                    request.timeout_seconds,
+                    output_limit,
+                    _truncate_output,
+                    run_id=request.run_id,
+                )
+            except HTTPException as exc:
+                if "termination is unconfirmed" not in str(exc.detail).lower():
+                    lease.release()
+                raise
+            lease.release()
             return ExecuteResponse(**result)
-        command = _command_for(request.language, request.code)
-        process = local.spawn(request, command, workspace)
+        try:
+            command = _command_for(request.language, request.code)
+            process = local.spawn(request, command, workspace)
+        except Exception:
+            # spawn() publishes only successful processes and rolls back its proof.
+            lease.release()
+            raise
         try:
             stdout_text, stderr_text = process.communicate(timeout=request.timeout_seconds)
             if not local.finish(process):
@@ -386,21 +433,25 @@ def create_app(
                 stderr_truncated=stderr_truncated,
             )
         finally:
-            if not local.finish(process):
+            if local.finish(process):
+                lease.release()
+            else:
                 raise HTTPException(status_code=503, detail="Execution termination is unconfirmed")
 
     @app.post("/execute/stream", responses={200: {"content": {"text/event-stream": {}}}})
     def execute_stream(request: ExecuteRequest) -> StreamingResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
+        workspace = root if profile.runner_url else prepare_workspace(request.workspace_path)
+        lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
             return StreamingResponse(
                 _forward_execute_stream(
-                    profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
+                    profile.runner_url, request, profile.id, check_admission,
+                    admit_remote(request, profile.runner_url), lease,
                 ),
                 media_type="text/event-stream",
             )
-        workspace = prepare_workspace(request.workspace_path)
         if request.language == "python" and request.session_key:
             return StreamingResponse(
                 _stream_session_execute(
@@ -410,6 +461,7 @@ def create_app(
                     profile_id=profile.id,
                     workspace=workspace,
                     output_limit=output_limit,
+                    lease=lease,
                 ),
                 media_type="text/event-stream",
             )
@@ -422,6 +474,7 @@ def create_app(
                 workspace=workspace,
                 command=command,
                 output_limit=output_limit,
+                lease=lease,
             ),
             media_type="text/event-stream",
         )
@@ -473,11 +526,15 @@ def create_app(
                 "terminated": bool(receipts) and all(row["terminated"] for row in receipts),
                 "namespace_reset": any(row["terminated"] and row["namespace_reset"] for row in receipts),
             }
+            if ack["terminated"]:
+                budget.confirm_terminated(run_id)
             return {"run_id": run_id, **ack, "cancelled": ack["terminated"]}
         ack = _merge_cancel_ack(sessions.cancel_run(run_id), local.cancel(run_id))
         for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
             ack = _merge_cancel_ack(ack, _forward_cancel(str(runner_url), run_id))
         local.remember_cancel(run_id, ack)
+        if ack["terminated"]:
+            budget.confirm_terminated(run_id)
         return {"run_id": run_id, **ack, "cancelled": ack["terminated"]}
 
     return app
@@ -624,11 +681,13 @@ def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
 
 def _forward_execute_stream(
     runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
-    admit: Callable[[], None] | None = None,
+    admit: Callable[[], None] | None = None, lease: ExecutionLease | None = None,
 ) -> Iterator[str]:
     try:
         check_admission(request.run_id)
     except HTTPException as exc:
+        if lease:
+            lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
     payload = request.model_dump()
@@ -644,11 +703,25 @@ def _forward_execute_stream(
         if admit:
             admit()
     except HTTPException as exc:
+        if lease:
+            lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
     try:
         with urllib_request.urlopen(stream_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
-            yield from (chunk.decode("utf-8") for chunk in response)
+            terminal_event_seen = False
+            event_buffer = ""
+            for chunk in response:
+                content = chunk.decode("utf-8")
+                event_buffer += content.replace("\r\n", "\n")
+                while "\n\n" in event_buffer:
+                    event, event_buffer = event_buffer.split("\n\n", 1)
+                    terminal_event_seen = terminal_event_seen or _is_confirmed_completion_event(event, request)
+                if terminal_event_seen and lease:
+                    # Release before handing the terminal chunk to the client;
+                    # GeneratorExit after this yield must not strand the slot.
+                    lease.release()
+                yield content
             return
     except Exception:
         # A remote stream failure cannot prove whether code started or stopped.
@@ -675,13 +748,20 @@ def _stream_local_execute(
     workspace: Path,
     command: list[str],
     output_limit: int,
+    lease: ExecutionLease | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
         process = local.spawn(request, command, workspace)
     except HTTPException as exc:
+        if lease:
+            lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
+    except Exception:
+        if lease:
+            lease.release()
+        raise
     try:
         yield _format_sse(
             "execution_started",
@@ -781,7 +861,10 @@ def _stream_local_execute(
         )
     finally:
         # Also covers GeneratorExit immediately after the first stream chunk.
-        if not local.finish(process):
+        if local.finish(process):
+            if lease:
+                lease.release()
+        else:
             raise RuntimeError("Execution termination is unconfirmed")
 
 
@@ -793,14 +876,18 @@ def _stream_session_execute(
     profile_id: str,
     workspace: Path,
     output_limit: int,
+    lease: ExecutionLease | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
         check_admission(request.run_id)
     except HTTPException as exc:
+        if lease:
+            lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
     started = False
+    execution_finished = False
     steps = sessions.execute_steps(
         request.session_key or "", request.code, workspace, request.timeout_seconds,
         output_limit, _truncate_output, run_id=request.run_id,
@@ -820,11 +907,23 @@ def _stream_session_execute(
                 next(steps)
             except StopIteration as stopped:
                 result = stopped.value
+        execution_finished = True
     except HTTPException as exc:
+        if "termination is unconfirmed" not in str(exc.detail).lower():
+            if lease:
+                lease.release()
         yield _stream_rejection(request, profile_id, exc, started=started)
         return
     finally:
         steps.close()
+        if started and not execution_finished and lease and request.run_id:
+            # Generator close requests exact session cancellation. Release only
+            # when this stream owned the run and the registry can return its
+            # confirmed termination receipt. A duplicate run never owns it.
+            if sessions.cancel_run(request.run_id)["terminated"]:
+                lease.release()
+    if lease:
+        lease.release()
     for stream_name in ("stdout", "stderr"):
         content = result.get(stream_name) or ""
         if content:
@@ -868,6 +967,32 @@ def _stream_rejection(
             "status_code": error.status_code, "retryable": False,
         },
     })
+
+
+def _is_confirmed_completion_event(event: str, request: ExecuteRequest) -> bool:
+    event_name = None
+    data_lines = []
+    for line in event.splitlines():
+        if line.startswith("event:"):
+            event_name = line.removeprefix("event:").strip()
+        elif line.startswith("data:"):
+            data_lines.append(line.removeprefix("data:").lstrip())
+    if event_name != "execution_completed" or not data_lines:
+        return False
+    try:
+        payload = json_module.loads("\n".join(data_lines))
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict) or payload.get("type") != "execution_completed":
+        return False
+    metadata = payload.get("metadata")
+    return bool(
+        isinstance(metadata, dict)
+        and metadata.get("run_id") == request.run_id
+        and type(metadata.get("exit_code")) is int
+        and type(metadata.get("timed_out")) is bool
+        and type(metadata.get("cancelled")) is bool
+    )
 
 
 def _base_execution_metadata(request: ExecuteRequest, profile_id: str) -> dict[str, object]:
