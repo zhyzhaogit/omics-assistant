@@ -19,6 +19,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.biomni_runtime.app.provenance import (
+    RunProvenanceTracker,
+    instrument_a1_retrieval,
+    instrument_a1_runtime_policy,
+    runtime_environment_identity,
+)
+
 
 class CreateSessionRequest(BaseModel):
     session_id: str | None = None
@@ -127,14 +134,22 @@ def _default_adapter_factory(
     # factory (tests monkeypatch this seam) keeps working otherwise.
     available = _available_libraries.get("value")
     a1_factory = create_a1_factory(available_libraries=available) if available is not None else create_a1_factory()
-    return BiomniRuntimeAdapter(
-        a1_factory=a1_factory,
+    tracker = RunProvenanceTracker()
+
+    def instrumented_a1_factory() -> Any:
+        agent = instrument_a1_runtime_policy(a1_factory())
+        return instrument_a1_retrieval(agent, tracker)
+
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=instrumented_a1_factory,
         session_id=session_id,
         run_id=run_id,
         workspace_path=adapter_workspace_path,
         executor_client=ExecutorClient(executor_url) if executor_url else None,
         executor_timeout_seconds=executor_timeout,
     )
+    adapter._runtime_provenance_tracker = tracker
+    return adapter
 
 
 def _resolve_runtime_workspace_path(workspace_path: str | None) -> str | None:
@@ -219,6 +234,8 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
             executor_activity_seen = False
             executor_terminal_seen = False
             cancelled_before_stream = False
+            provenance_emitted = False
+            tracker: RunProvenanceTracker | None = None
             try:
                 adapter = runtime_session.adapter
                 if adapter is None:
@@ -229,6 +246,13 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         workspace_path=runtime_session.workspace_path,
                     )
                     runtime_session.adapter = adapter
+                tracker = getattr(adapter, "_runtime_provenance_tracker", None)
+                if not isinstance(tracker, RunProvenanceTracker):
+                    tracker = RunProvenanceTracker(environment=runtime_environment_identity())
+                    tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
+                tracker.bind_run(run_id)
+                if not isinstance(adapter, BiomniRuntimeAdapter):
+                    tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
                 bind_run = getattr(adapter, "bind_run", None)
                 if callable(bind_run):
                     bind_run(run_id)
@@ -291,6 +315,9 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                             # executor completion so reset metadata is not lost,
                             # while suppressing stale normal output.
                             continue
+                    if event.type == "done" and not provenance_emitted:
+                        yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                        provenance_emitted = True
                     event.session_id = session_id
                     event.run_id = run_id
                     yield _format_sse(event)
@@ -300,8 +327,14 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         done_seen = True
                         if event.metadata.get("ok") is False:
                             ok = False
+                if not provenance_emitted:
+                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    provenance_emitted = True
             except _RuntimeRunCancelled:
                 ok = False
+                if tracker is not None and not provenance_emitted:
+                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    provenance_emitted = True
                 yield _format_sse(
                     error_event(
                         "run_cancelled",
@@ -313,6 +346,13 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 )
             except Exception as exc:
                 ok = False
+                if tracker is None:
+                    tracker = RunProvenanceTracker(environment=runtime_environment_identity())
+                    tracker.bind_run(run_id)
+                    tracker.mark_not_reported("adapter_factory_error")
+                if not provenance_emitted:
+                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    provenance_emitted = True
                 yield _format_sse(
                     error_event(
                         "runtime_error",
@@ -430,6 +470,16 @@ def _format_sse(event: AgentEvent) -> str:
     import json
 
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+
+
+def _provenance_event(tracker: RunProvenanceTracker, *, session_id: str, run_id: str) -> AgentEvent:
+    return AgentEvent(
+        type="trace",
+        session_id=session_id,
+        run_id=run_id,
+        content="Runtime provenance recorded.",
+        metadata={"phase": "runtime_provenance", "provenance": tracker.snapshot()},
+    )
 
 
 app = create_app()

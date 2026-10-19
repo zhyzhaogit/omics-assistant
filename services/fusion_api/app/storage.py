@@ -32,7 +32,7 @@ from services.fusion_api.app.main_models import (
 )
 
 FUSION_SCHEMA_VERSION = 1
-RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "signoff"})
+RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
 
 
 def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
@@ -64,7 +64,7 @@ def _canonical_run_snapshot(
 def _validate_run_snapshot_write(status: str, metadata: dict[str, Any], key: str) -> None:
     if key in metadata:
         raise ValueError(f"run snapshot already exists: {key}")
-    if key in {"input_context", "governance"}:
+    if key in {"input_context", "governance", "provenance"}:
         if status != "running":
             raise ValueError(f"{key} snapshot requires a running run")
         return

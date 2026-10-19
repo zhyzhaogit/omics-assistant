@@ -1,0 +1,312 @@
+import hashlib
+import inspect
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from services.biomni_runtime.app import main
+from services.biomni_runtime.app import provenance as provenance_module
+from services.biomni_runtime.app.provenance import (
+    RunProvenanceTracker,
+    instrument_a1_retrieval,
+    instrument_a1_runtime_policy,
+    runtime_environment_identity,
+)
+
+
+class _Loader:
+    def __init__(self, directory: Path, document: dict):
+        self.know_how_dir = str(directory)
+        self.documents = {document["id"]: document}
+
+    def get_document_by_id(self, doc_id):
+        return self.documents.get(doc_id)
+
+
+def _agent(tmp_path: Path):
+    path = tmp_path / "skill.md"
+    raw = "# Trusted skill\n\nsecret-free guidance\n"
+    path.write_text(raw)
+    content = "# Trusted skill\n\nsecret-free guidance"
+    document = {
+        "id": "skill",
+        "name": "Trusted skill",
+        "content": raw,
+        "content_without_metadata": content,
+        "filepath": str(path),
+    }
+
+    class Agent:
+        def __init__(self):
+            self.calls = 0
+            self.know_how_loader = _Loader(tmp_path, document)
+            self.selection = {
+                "tools": [],
+                "data_lake": [],
+                "libraries": [],
+                "know_how": [{"id": "skill", "name": "Trusted skill", "content": content}],
+            }
+
+        def _prepare_resources_for_retrieval(self, prompt):
+            self.calls += 1
+            return self.selection
+
+    return Agent(), content
+
+
+def test_retrieval_wrapper_calls_original_once_returns_identity_and_records_content_hash(tmp_path):
+    agent, content = _agent(tmp_path)
+    tracker = RunProvenanceTracker(environment={"model": {"provider": "test", "model": "model"}})
+    tracker.bind_run("run-1")
+    instrument_a1_retrieval(agent, tracker)
+    instrument_a1_retrieval(agent, tracker)
+
+    selected = agent._prepare_resources_for_retrieval("do not persist this prompt token=secret")
+    snapshot = tracker.snapshot()
+
+    assert agent.calls == 1
+    assert selected is agent.selection
+    assert selected["know_how"][0]["content"] == content
+    assert snapshot["retrieval"] == {
+        "status": "known",
+        "skills": [
+            {
+                "id": "skill",
+                "name": "Trusted skill",
+                "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+                "document_sha256": hashlib.sha256((tmp_path / "skill.md").read_bytes()).hexdigest(),
+                "source_status": "not_reported",
+            }
+        ],
+    }
+    serialized = json.dumps(snapshot)
+    assert "do not persist" not in serialized
+    assert "token=secret" not in serialized
+    assert "secret-free guidance" not in serialized
+
+
+def test_retrieval_provenance_is_cleared_between_runs(tmp_path):
+    agent, _ = _agent(tmp_path)
+    tracker = RunProvenanceTracker(environment={})
+    instrument_a1_retrieval(agent, tracker)
+    tracker.bind_run("run-1")
+    agent._prepare_resources_for_retrieval("first")
+    assert tracker.snapshot()["retrieval"]["skills"]
+
+    tracker.bind_run("run-2")
+
+    assert tracker.snapshot()["run_id"] == "run-2"
+    assert tracker.snapshot()["retrieval"] == {
+        "status": "not_reported",
+        "reason": "retrieval_hook_not_called",
+        "skills": [],
+    }
+
+
+def test_default_environment_refreshes_per_run_without_mutating_prior_snapshot(monkeypatch):
+    environments = iter(({"marker": "first"}, {"marker": "second"}))
+    monkeypatch.setattr(provenance_module, "runtime_environment_identity", lambda: next(environments))
+    tracker = RunProvenanceTracker()
+
+    tracker.bind_run("run-1")
+    first = tracker.snapshot()
+    tracker.bind_run("run-2")
+    second = tracker.snapshot()
+
+    assert first["run_id"] == "run-1"
+    assert first["environment"] == {"marker": "first"}
+    assert second["run_id"] == "run-2"
+    assert second["environment"] == {"marker": "second"}
+    assert first["environment"] == {"marker": "first"}
+
+
+def test_missing_hook_and_hook_error_are_reported_without_exception_text():
+    class Missing:
+        pass
+
+    missing = RunProvenanceTracker(environment={})
+    missing.bind_run("missing")
+    instrument_a1_retrieval(Missing(), missing)
+    assert missing.snapshot()["retrieval"]["reason"] == "retrieval_hook_unavailable"
+
+    class Failing:
+        def _prepare_resources_for_retrieval(self, _prompt):
+            raise RuntimeError("api_key=must-not-leak")
+
+    failing = Failing()
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("failed")
+    instrument_a1_retrieval(failing, tracker)
+    with pytest.raises(RuntimeError, match="must-not-leak"):
+        failing._prepare_resources_for_retrieval("prompt")
+    serialized = json.dumps(tracker.snapshot())
+    assert tracker.snapshot()["retrieval"]["reason"] == "retrieval_hook_error"
+    assert "must-not-leak" not in serialized
+
+
+def test_unsupported_result_and_capture_error_do_not_change_original_behavior(tmp_path, monkeypatch):
+    agent, _ = _agent(tmp_path)
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("unsupported")
+    agent.selection = None
+    instrument_a1_retrieval(agent, tracker)
+    assert agent._prepare_resources_for_retrieval("query") is None
+    assert tracker.snapshot()["retrieval"]["reason"] == "unsupported_retrieval_result"
+
+    agent2, _ = _agent(tmp_path)
+    tracker2 = RunProvenanceTracker(environment={})
+    tracker2.bind_run("capture-error")
+    instrument_a1_retrieval(agent2, tracker2)
+    expected = agent2.selection
+    monkeypatch.setattr(tracker2, "record_selection", lambda *_args: (_ for _ in ()).throw(ValueError("boom")))
+    assert agent2._prepare_resources_for_retrieval("query") is expected
+    assert agent2.calls == 1
+    assert tracker2.snapshot()["retrieval"]["reason"] == "provenance_capture_error"
+
+
+def test_trusted_catalog_source_is_attached_only_when_installed_bytes_match(tmp_path):
+    agent, _ = _agent(tmp_path)
+    document_sha256 = hashlib.sha256((tmp_path / "skill.md").read_bytes()).hexdigest()
+    (tmp_path / "catalog.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "installation_mode": "documents_only",
+                "documents": [
+                    {
+                        "id": "skill",
+                        "path": "skill.md",
+                        "sha256": document_sha256,
+                        "source": {"path": "library/skill.md", "sha256": "c" * 64},
+                        "license": {"status": "declared", "declaration": "Apache-2.0"},
+                        "status": "readable_only",
+                        "references": [],
+                    }
+                ],
+            }
+        )
+    )
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("run-catalog")
+    instrument_a1_retrieval(agent, tracker)
+
+    agent._prepare_resources_for_retrieval("query")
+
+    skill = tracker.snapshot()["retrieval"]["skills"][0]
+    assert skill["source_status"] == "known"
+    assert skill["source"] == {"path": "library/skill.md", "sha256": "c" * 64}
+    # audit_catalog derives the installed document's actual declaration; it does
+    # not trust a stale manifest license field.
+    assert skill["license"] == {"status": "unknown", "declaration": None}
+
+
+def test_runtime_factory_wraps_real_a1_hook_and_emits_one_provenance_trace(monkeypatch, tmp_path):
+    agent, _ = _agent(tmp_path)
+    prompts = []
+
+    def go_stream(prompt, *, history=None):
+        prompts.append(prompt)
+        agent._prepare_resources_for_retrieval(prompt)
+        yield {"output": "<solution>done</solution>"}
+
+    agent.go_stream = go_stream
+    monkeypatch.setattr(main, "create_a1_factory", lambda **_kwargs: lambda: agent)
+    monkeypatch.setattr(main, "_start_environment_inventory_thread", lambda: None)
+    client = TestClient(main.create_app())
+    client.post("/sessions", json={"session_id": "sess-1"})
+
+    response = client.post(
+        "/sessions/sess-1/messages/stream",
+        json={"message": "hello", "run_id": "run-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.text.count('"phase": "runtime_provenance"') == 1
+    assert response.text.index('"phase": "runtime_provenance"') < response.text.index("event: done")
+    assert agent.calls == 1
+    assert prompts[0].endswith("hello")
+    assert "只读文档指导" in prompts[0]
+    assert "A/B/C" in prompts[0]
+    assert "不猜测分组" in prompts[0]
+
+
+def test_runtime_policy_preserves_original_result_and_is_wrapped_once():
+    class Agent:
+        def __init__(self):
+            self.prompts = []
+            self.result = object()
+
+        def go_stream_events(self, prompt, *, history=None):
+            self.prompts.append((prompt, history))
+            return self.result
+
+    agent = Agent()
+    before = inspect.signature(agent.go_stream_events)
+    instrument_a1_runtime_policy(agent)
+    instrument_a1_runtime_policy(agent)
+    after = inspect.signature(agent.go_stream_events)
+
+    result = agent.go_stream_events("用户请求", history=[{"role": "user", "content": "之前"}])
+
+    assert result is agent.result
+    assert after == before
+    assert len(agent.prompts) == 1
+    assert agent.prompts[0][0].endswith("用户请求")
+    assert agent.prompts[0][1] == [{"role": "user", "content": "之前"}]
+
+
+def test_environment_inventory_accepts_only_attested_service_identities(monkeypatch, tmp_path):
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "captured_at": "2026-10-19T12:34:56Z",
+                "services": {
+                    "biomni_runtime": {"image": "runtime:dev", "digest": "runtime:dev"},
+                    "executor": {
+                        "image": "executor:dev",
+                        "digest": "sha256:" + "a" * 64,
+                        "identity_kind": "image_id",
+                        "python": "3.11.15",
+                        "packages_sha256": "b" * 64,
+                        "packages": {"pandas": "2.3.3"},
+                        "api_key": "must-not-leak",
+                    },
+                    "executor_r_base": {
+                        "digest": "sha256:" + "c" * 64,
+                        "identity_kind": "image_id",
+                        "r": "4.5.1",
+                        "password": "must-not-leak",
+                    },
+                },
+            }
+        )
+    )
+    monkeypatch.setenv("BIOMNI_IMAGE_INVENTORY_PATH", str(inventory))
+
+    environment = runtime_environment_identity()
+
+    assert environment["execution_environments"]["biomni_runtime"] == {"status": "not_reported"}
+    assert environment["execution_environments"]["executor"] == {
+        "status": "known",
+        "digest": "sha256:" + "a" * 64,
+        "source": "operator_inventory",
+        "captured_at": "2026-10-19T12:34:56Z",
+        "live_verified": False,
+        "identity_kind": "image_id",
+        "name": "executor:dev",
+        "packages_sha256": "b" * 64,
+        "python": "3.11.15",
+    }
+    assert environment["execution_environments"]["executor_r_base"] == {
+        "status": "known",
+        "digest": "sha256:" + "c" * 64,
+        "source": "operator_inventory",
+        "captured_at": "2026-10-19T12:34:56Z",
+        "live_verified": False,
+        "identity_kind": "image_id",
+        "r": "4.5.1",
+    }
+    assert "must-not-leak" not in json.dumps(environment)

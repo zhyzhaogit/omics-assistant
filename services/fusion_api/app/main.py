@@ -68,6 +68,7 @@ from services.fusion_api.app.run_evidence import (
     report_for_run,
     select_analysis_run,
 )
+from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
 
@@ -1157,6 +1158,34 @@ def create_app(
                         break
                     event = _sanitize_runtime_event(event)
                     event = _event_with_run_id(event, run_id)
+                    if _is_runtime_provenance_event(event):
+                        provenance = normalize_runtime_provenance(event.metadata.get("provenance"), run_id=run_id)
+                        event_metadata = dict(event.metadata)
+                        if provenance is None:
+                            event_metadata.pop("provenance", None)
+                            event_metadata["provenance_status"] = "not_reported"
+                        else:
+                            event_metadata["provenance"] = provenance
+                        event = AgentEvent(
+                            type=event.type,
+                            session_id=event.session_id,
+                            run_id=event.run_id,
+                            content=event.content,
+                            metadata=event_metadata,
+                            timestamp=event.timestamp,
+                        )
+                        current_run = storage.get_run(session_id, run_id)
+                        if (
+                            provenance is not None
+                            and current_run is not None
+                            and "provenance" not in current_run.metadata
+                        ):
+                            storage.save_run_snapshot(
+                                session_id,
+                                run_id,
+                                key="provenance",
+                                snapshot=provenance,
+                            )
                     if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
                         continue
                     if event.type == "done":
@@ -1604,6 +1633,11 @@ def _sanitize_runtime_event(event: AgentEvent) -> AgentEvent:
         metadata=metadata,
         timestamp=event.timestamp,
     )
+
+
+def _is_runtime_provenance_event(event: AgentEvent) -> bool:
+    metadata = event.metadata if isinstance(event.metadata, dict) else {}
+    return event.type == "trace" and metadata.get("phase") == "runtime_provenance"
 
 
 def _event_with_run_id(event: AgentEvent, run_id: str) -> AgentEvent:
