@@ -5,9 +5,11 @@ import { useOmicsStore } from '../../store/useOmicsStore';
 
 const originalState = useOmicsStore.getInitialState();
 const submit = vi.fn();
+const stopStreaming = vi.fn();
 
 beforeEach(() => {
   submit.mockReset();
+  stopStreaming.mockReset();
   useOmicsStore.setState({
     ...originalState,
     locale: 'zh',
@@ -16,6 +18,7 @@ beforeEach(() => {
     composerDraft: '',
     pendingMessageFiles: [],
     submitMessage: submit,
+    stopStreaming,
   });
 });
 
@@ -115,16 +118,51 @@ describe('modality-neutral composer actions', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('opens the design confirmation only for a first data-analysis request with two inputs', () => {
+  it.each([
+    ['CSV', ['uploads/counts.csv', 'uploads/metadata.csv']],
+    ['TSV', ['uploads/counts.tsv', 'uploads/metadata.tsv']],
+    ['h5ad', ['uploads/reference.h5ad', 'uploads/query.h5ad']],
+  ])('submits a first analysis request with two %s inputs directly to the store', (_kind, attachments) => {
+    const prompt = '请比较 treated 和 control，并先读取实际数据确认分组。';
     useOmicsStore.setState({
-      composerDraft: '请比较 treated 和 control 的表达矩阵。',
-      pendingMessageFiles: ['uploads/counts.csv', 'uploads/metadata.csv'],
+      composerDraft: prompt,
+      pendingMessageFiles: attachments,
     });
     render(<InputConsole />);
 
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
 
-    expect(screen.getByTestId('design-wizard-modal')).toBeInTheDocument();
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(prompt);
+    expect(screen.queryByTestId('design-wizard-modal')).not.toBeInTheDocument();
+  });
+
+  it('submits a non-analysis conversation with two attachments without opening a dialog', () => {
+    const prompt = '请告诉我你能否读取这两个附件；暂时不要分析。';
+    useOmicsStore.setState({
+      composerDraft: prompt,
+      pendingMessageFiles: ['uploads/notes.txt', 'uploads/protocol.pdf'],
+    });
+    render(<InputConsole />);
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(prompt);
+    expect(screen.queryByTestId('design-wizard-modal')).not.toBeInTheDocument();
+  });
+
+  it('keeps Stop behavior and ignores Enter while a run is streaming', () => {
+    useOmicsStore.setState({
+      composerDraft: '不要覆盖这个草稿',
+      isStreaming: true,
+    });
+    render(<InputConsole />);
+
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     expect(submit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '停止当前运行' }));
+    expect(stopStreaming).toHaveBeenCalledOnce();
   });
 });

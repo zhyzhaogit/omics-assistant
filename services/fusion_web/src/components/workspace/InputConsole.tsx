@@ -1,19 +1,14 @@
-import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef } from "react";
 import { Paperclip, Send, Square, Sparkles } from "lucide-react";
 import { Button } from "../ui/button";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
-import { ExperimentalDesignWizardModal } from "../bio/ExperimentalDesignWizardModal";
 
 const ACTION_CHIPS = [
   { icon: "🔎", label: "reviewResultsAction", prompt: "reviewResultsPrompt" },
   { icon: "📦", label: "organizeDeliveryAction", prompt: "organizeDeliveryPrompt" },
   { icon: "💬", label: "discussNextStepsAction", prompt: "discussNextStepsPrompt" },
 ] as const;
-
-function looksLikeDataAnalysisRequest(value: string): boolean {
-  return /(分析|比较|差异|表达|矩阵|组学|统计|differential|expression|matrix|treated|control|omics|count)/i.test(value);
-}
 
 export function InputConsole() {
   const { t } = useI18n();
@@ -38,19 +33,6 @@ export function InputConsole() {
   );
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const messages = useOmicsStore((state) => state.messages);
-  const [isWizardOpen, setIsWizardOpen] = useState(false);
-
-  function maybeOpenDesignWizard(value: string): boolean {
-    // For a first analysis with two uploaded inputs, inspect the metadata
-    // before starting a run. The wizard now auto-proposes columns/levels and
-    // only asks the user to resolve ambiguity; ordinary chat remains direct.
-    if (messages.length === 0 && pendingAttachments.length >= 2 && looksLikeDataAnalysisRequest(value)) {
-      setIsWizardOpen(true);
-      return true;
-    }
-    return false;
-  }
-
   function handleActionChipClick(prompt: string) {
     historyBrowsingRef.current = false;
     setDraft(draft.trim() ? `${draft}\n\n${prompt}` : prompt);
@@ -71,7 +53,7 @@ export function InputConsole() {
       void stopStreaming();
       return;
     }
-    if (!maybeOpenDesignWizard(draft)) void submitMessage(draft);
+    void submitMessage(draft);
   }
 
   function handleAttachmentChange(event: ChangeEvent<HTMLInputElement>) {
@@ -109,7 +91,7 @@ export function InputConsole() {
     ) {
       event.preventDefault();
       if (isStreaming) return;
-      if (!maybeOpenDesignWizard(draft)) void submitMessage(draft);
+      void submitMessage(draft);
       return;
     }
     if (
@@ -259,11 +241,6 @@ export function InputConsole() {
           )}
         </div>
       </div>
-
-      <ExperimentalDesignWizardModal
-        isOpen={isWizardOpen}
-        onClose={() => setIsWizardOpen(false)}
-      />
     </form>
   );
 }
