@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ExperimentalDesignWizardModal } from './ExperimentalDesignWizardModal';
 import { useBiomniStore } from '../../store/useBiomniStore';
-import { ApiStatusError } from '../../api/fusionClient';
+import { ApiStatusError, fusionClient } from '../../api/fusionClient';
 
 const csvFile = (id: string, filename: string) => ({
   id,
@@ -28,6 +28,7 @@ describe('ExperimentalDesignWizardModal', () => {
   const submitMessage = vi.fn(async (_message, _design, onAccepted?: () => void) => { onAccepted?.(); });
 
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     useBiomniStore.setState({
       activeProjectId: 'project-1',
@@ -77,6 +78,27 @@ describe('ExperimentalDesignWizardModal', () => {
       covariates: ['batch', 'sex', 'donor_id'],
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('previews metadata and proposes a binary comparison without requiring manual typing', async () => {
+    vi.spyOn(fusionClient, 'previewFile').mockResolvedValue({
+      kind: 'table',
+      columns: ['sample', 'condition', 'batch'],
+      rows: [
+        ['ctrl-1', 'control', '1'],
+        ['ctrl-2', 'control', '2'],
+        ['trt-1', 'treated', '1'],
+        ['trt-2', 'treated', '2'],
+      ],
+    });
+    render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText('计数或特征矩阵'), { target: { value: 'matrix-1' } });
+    fireEvent.change(screen.getByLabelText('样本元数据'), { target: { value: 'metadata-1' } });
+
+    await waitFor(() => expect(screen.getByLabelText('分组列名')).toHaveValue('condition'));
+    expect(screen.getByLabelText('检验组原始值')).toHaveValue('treated');
+    expect(screen.getByLabelText('参照组原始值')).toHaveValue('control');
+    expect(screen.getByRole('button', { name: '确认并开始分析' })).not.toBeDisabled();
   });
 
   it('rejects reused inputs, equal contrast levels, and the condition column as a covariate', () => {

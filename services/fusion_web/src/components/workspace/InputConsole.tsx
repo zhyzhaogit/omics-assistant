@@ -1,5 +1,5 @@
 import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { Paperclip, Send, Square, Sparkles, FlaskConical } from "lucide-react";
+import { Paperclip, Send, Square, Sparkles } from "lucide-react";
 import { Button } from "../ui/button";
 import { useBiomniStore } from "../../store/useBiomniStore";
 import { useI18n } from "../../i18n";
@@ -10,6 +10,10 @@ const ACTION_CHIPS = [
   { icon: "📦", label: "organizeDeliveryAction", prompt: "organizeDeliveryPrompt" },
   { icon: "💬", label: "discussNextStepsAction", prompt: "discussNextStepsPrompt" },
 ] as const;
+
+function looksLikeDataAnalysisRequest(value: string): boolean {
+  return /(分析|比较|差异|表达|矩阵|组学|统计|differential|expression|matrix|treated|control|omics|count)/i.test(value);
+}
 
 export function InputConsole() {
   const { t } = useI18n();
@@ -36,6 +40,17 @@ export function InputConsole() {
   const messages = useBiomniStore((state) => state.messages);
   const [isWizardOpen, setIsWizardOpen] = useState(false);
 
+  function maybeOpenDesignWizard(value: string): boolean {
+    // For a first analysis with two uploaded inputs, inspect the metadata
+    // before starting a run. The wizard now auto-proposes columns/levels and
+    // only asks the user to resolve ambiguity; ordinary chat remains direct.
+    if (messages.length === 0 && pendingAttachments.length >= 2 && looksLikeDataAnalysisRequest(value)) {
+      setIsWizardOpen(true);
+      return true;
+    }
+    return false;
+  }
+
   function handleActionChipClick(prompt: string) {
     historyBrowsingRef.current = false;
     setDraft(draft.trim() ? `${draft}\n\n${prompt}` : prompt);
@@ -56,7 +71,7 @@ export function InputConsole() {
       void stopStreaming();
       return;
     }
-    void submitMessage(draft);
+    if (!maybeOpenDesignWizard(draft)) void submitMessage(draft);
   }
 
   function handleAttachmentChange(event: ChangeEvent<HTMLInputElement>) {
@@ -94,7 +109,7 @@ export function InputConsole() {
     ) {
       event.preventDefault();
       if (isStreaming) return;
-      void submitMessage(draft);
+      if (!maybeOpenDesignWizard(draft)) void submitMessage(draft);
       return;
     }
     if (
@@ -145,14 +160,6 @@ export function InputConsole() {
           </span>
           <button
             type="button"
-            onClick={() => setIsWizardOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/90 px-3 py-1 text-blue-700 hover:bg-blue-100 hover:border-blue-300 font-medium transition cursor-pointer shadow-2xs active:scale-95"
-          >
-            <FlaskConical className="h-3.5 w-3.5 text-blue-600" />
-            <span>{t("designWizardAction")}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => handleActionChipClick(t("inputCheckPrompt"))}
             className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer shadow-2xs active:scale-95"
           >
@@ -168,15 +175,6 @@ export function InputConsole() {
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />
             {t("inputContinueActions")}
           </span>
-          <button
-            type="button"
-            onClick={() => setIsWizardOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-200 bg-blue-50/90 px-2.5 py-1 text-blue-700 hover:border-blue-300 hover:bg-blue-100 transition cursor-pointer shadow-2xs active:scale-95"
-            title={t("designWizardTooltip")}
-          >
-            <FlaskConical className="h-3 w-3 text-blue-600" />
-            <span className="font-medium">{t("designWizardAction")}</span>
-          </button>
           {ACTION_CHIPS.map((chip) => (
             <button
               key={chip.label}
@@ -238,15 +236,6 @@ export function InputConsole() {
               title={t("attachFileTooltip")}
             >
               <Paperclip className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              aria-label={t("openDesignWizardAria")}
-              className="h-8 w-8 px-0 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-md border-0 shadow-none bg-transparent"
-              onClick={() => setIsWizardOpen(true)}
-              title={t("designWizardTooltip")}
-            >
-              <FlaskConical className="h-4 w-4" />
             </Button>
           </div>
           {isStreaming ? (

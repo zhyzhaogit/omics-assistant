@@ -115,9 +115,15 @@ describe('modality-neutral composer actions', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('keeps the explicit design confirmation entry separate from generic input checking', () => {
+  it('opens the design confirmation only for a first data-analysis request with two inputs', () => {
+    useBiomniStore.setState({
+      composerDraft: '请比较 treated 和 control 的表达矩阵。',
+      pendingMessageFiles: ['uploads/counts.csv', 'uploads/metadata.csv'],
+    });
     render(<InputConsole />);
-    fireEvent.click(screen.getByRole('button', { name: '打开实验设计向导' }));
+
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+
     expect(screen.getByTestId('design-wizard-modal')).toBeInTheDocument();
     expect(submit).not.toHaveBeenCalled();
   });
