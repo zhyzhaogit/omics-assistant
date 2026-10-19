@@ -29,6 +29,7 @@ data/
 data_lake/
 /workspace/
 .runtime/
+/.omx/
 *.sqlite3
 *.sqlite3-*
 *.db
