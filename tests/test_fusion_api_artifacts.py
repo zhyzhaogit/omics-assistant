@@ -205,13 +205,15 @@ def test_run_artifact_snapshot_rejects_internal_snapshot_sources(tmp_path):
     assert not (tmp_path / "workspace/sess-1/.artifacts/run-new").exists()
 
 
-@pytest.mark.parametrize("relative", [".scratch/check.csv", "check-link.csv", ".scratch/result-link.csv"])
-def test_fusion_api_rejects_explicit_scratch_artifacts_and_aliases(tmp_path, relative):
-    _write_output(tmp_path, ".scratch/check.csv", b"temporary")
+@pytest.mark.parametrize("internal", [".scratch", ".cache"])
+@pytest.mark.parametrize("relative", ["check.csv", "check-link.csv", "result-link.csv"])
+def test_fusion_api_rejects_explicit_internal_artifacts_and_aliases(tmp_path, relative, internal):
+    relative = relative if relative == "check-link.csv" else f"{internal}/{relative}"
+    _write_output(tmp_path, f"{internal}/check.csv", b"temporary")
     _write_output(tmp_path, "results/result.csv", b"deliverable")
     workspace = tmp_path / "workspace/sess-1"
-    (workspace / "check-link.csv").symlink_to(workspace / ".scratch/check.csv")
-    (workspace / ".scratch/result-link.csv").symlink_to(workspace / "results/result.csv")
+    (workspace / "check-link.csv").symlink_to(workspace / f"{internal}/check.csv")
+    (workspace / f"{internal}/result-link.csv").symlink_to(workspace / "results/result.csv")
 
     class ScratchRuntimeClient(FakeRuntimeClient):
         def stream_message(self, session_id, message, *, files=None):
@@ -230,16 +232,17 @@ def test_fusion_api_rejects_explicit_scratch_artifacts_and_aliases(tmp_path, rel
     assert "event: artifact_created" not in response.text
 
 
-def test_fusion_workspace_reconciliation_excludes_scratch_but_preserves_results_and_inputs(tmp_path):
+@pytest.mark.parametrize("internal", [".scratch", ".cache"])
+def test_fusion_workspace_reconciliation_excludes_internal_dirs_but_preserves_results_and_inputs(tmp_path, internal):
     from services.fusion_api.app.main import _workspace_file_snapshot
 
     class ScratchRuntimeClient(FakeRuntimeClient):
         def stream_message(self, session_id, message, *, files=None):
-            for relative in [".scratch/check.csv", "results/.scratch/legitimate.csv", "results/.notes.txt"]:
+            for relative in [f"{internal}/check.csv", f"results/{internal}/legitimate.csv", "results/.notes.txt"]:
                 _write_output(tmp_path, relative, b"data")
             workspace = tmp_path / "workspace/sess-1"
-            (workspace / "check-link.csv").symlink_to(workspace / ".scratch/check.csv")
-            (workspace / ".scratch/result-link.csv").symlink_to(workspace / "results/.notes.txt")
+            (workspace / "check-link.csv").symlink_to(workspace / f"{internal}/check.csv")
+            (workspace / f"{internal}/result-link.csv").symlink_to(workspace / "results/.notes.txt")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Created outputs")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
@@ -257,6 +260,6 @@ def test_fusion_workspace_reconciliation_excludes_scratch_but_preserves_results_
     artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
     assert sorted(item["name"] for item in artifacts) == [".notes.txt", "legitimate.csv"]
     session = ChatSession(id="sess-1", workspace_path="workspace/sess-1")
-    assert sorted(_workspace_file_snapshot(tmp_path, session)) == [
-        "results/.notes.txt", "results/.scratch/legitimate.csv", "uploads/input.csv",
-    ]
+    assert sorted(_workspace_file_snapshot(tmp_path, session)) == sorted([
+        "results/.notes.txt", f"results/{internal}/legitimate.csv", "uploads/input.csv",
+    ])
