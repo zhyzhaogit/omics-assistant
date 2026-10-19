@@ -116,7 +116,7 @@ def test_fusion_api_serves_replay_html_view_for_browser_sharing(tmp_path):
 
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "Biomni Fusion Replay" in response.text
+    assert "Omics Assistant 组学助手 Replay" in response.text
     assert "answer: summarize" in response.text
     assert "artifact_created" in response.text
     run_id = client.get("/chat/sessions/sess-replay/runs").json()["runs"][0]["id"]

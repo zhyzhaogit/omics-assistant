@@ -155,7 +155,11 @@ def _run_browser_and_validate(
 def _validate_result(result: FusionUiSmokeResult, *, include_artifact: bool, route_path: str = "/legacy") -> None:
     if result.console_errors:
         raise FusionUiSmokeFailure(f"browser console errors: {result.console_errors}")
-    expected_title = "Biomni Scientific Dashboard" if _is_react_route(route_path) else "Biomni Fusion"
+    expected_title = (
+        "组学助手 Omics Assistant Scientific Workbench"
+        if _is_react_route(route_path)
+        else "Omics Assistant 组学助手"
+    )
     if result.page_title != expected_title:
         raise FusionUiSmokeFailure(f"unexpected page title: {result.page_title}")
     missing = []
@@ -320,7 +324,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
         )
         try:
             page.goto(f"{config.base_url}{config.route_path}", wait_until="networkidle", timeout=config.timeout_ms)
-            page.get_by_role("heading", name="Biomni", exact=True).wait_for(timeout=config.timeout_ms)
+            page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
             page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
             page.evaluate(
                 """([sessionId, projectId]) => {
@@ -330,7 +334,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
                 [config.session_id, "biomni-general-biology"],
             )
             page.reload(wait_until="networkidle", timeout=config.timeout_ms)
-            page.get_by_role("heading", name="Biomni", exact=True).wait_for(timeout=config.timeout_ms)
+            page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
             page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
 
             page.locator("#file-upload-input").set_input_files(str(config.upload_path))
@@ -340,7 +344,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
             page.get_by_text("/replay/").first.wait_for(timeout=config.timeout_ms)
             replay_visible = True
 
-            page.get_by_label("Biomni 指令输入框").fill(config.message)
+            page.get_by_label("组学助手指令输入框").fill(config.message)
             page.get_by_role("button", name="发送").click()
             page.get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
             message_event_visible = True
@@ -357,7 +361,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
                     )
                 artifact_preview_visible = True
                 page.reload(wait_until="networkidle", timeout=config.timeout_ms)
-                page.get_by_role("heading", name="Biomni", exact=True).wait_for(timeout=config.timeout_ms)
+                page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
                 page.get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
                 _artifact_preview_button_locator(page).first.wait_for(timeout=config.timeout_ms)
                 refresh_restored = True
@@ -365,7 +369,7 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
             raise FusionUiSmokeFailure(f"Timed out waiting for Fusion React UI smoke state: {exc}") from exc
         finally:
             title = page.title()
-            cockpit_visible = page.get_by_role("heading", name="Biomni", exact=True).count() > 0
+            cockpit_visible = page.get_by_role("heading", name="组学助手", exact=True).count() > 0
             upload_visible = page.get_by_text(config.upload_path.name).count() > 0
             composer_action_visible = (
                 page.get_by_role("button", name="发送", exact=True).count() > 0

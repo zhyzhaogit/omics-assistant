@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ExperimentalDesignWizardModal } from './ExperimentalDesignWizardModal';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 import { ApiStatusError, fusionClient } from '../../api/fusionClient';
 
 const csvFile = (id: string, filename: string) => ({
@@ -30,7 +30,7 @@ describe('ExperimentalDesignWizardModal', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeProjectId: 'project-1',
       activeSessionId: 'session-1',
       cloudFiles: [csvFile('matrix-1', 'counts.csv'), csvFile('metadata-1', 'metadata.csv')],
@@ -52,7 +52,7 @@ describe('ExperimentalDesignWizardModal', () => {
   });
 
   it('submits exact selected input IDs and explicit roles without guessing', async () => {
-    useBiomniStore.setState({ composerDraft: '请比较 treated 和 control，并输出可复现结果。' });
+    useOmicsStore.setState({ composerDraft: '请比较 treated 和 control，并输出可复现结果。' });
     render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
 
     fireEvent.change(screen.getByLabelText('组学类型'), { target: { value: 'bulk_rna_seq' } });
@@ -136,7 +136,7 @@ describe('ExperimentalDesignWizardModal', () => {
     fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
     expect(screen.getByLabelText('分组列名')).toHaveValue('condition');
 
-    useBiomniStore.setState({ activeSessionId: 'session-2' });
+    useOmicsStore.setState({ activeSessionId: 'session-2' });
     rerender(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
 
     expect(screen.getByLabelText('分组列名')).toHaveValue('');
@@ -148,7 +148,7 @@ describe('ExperimentalDesignWizardModal', () => {
     fireEvent.change(screen.getByLabelText('分组列名'), { target: { value: 'condition' } });
     expect(screen.getByLabelText('计数或特征矩阵')).toHaveValue('matrix-1');
 
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       cloudFiles: [
         { ...csvFile('matrix-1', 'counts.csv'), sha256: 'changed-hash' },
         csvFile('metadata-1', 'metadata.csv'),
@@ -160,7 +160,7 @@ describe('ExperimentalDesignWizardModal', () => {
   });
 
   it('clears role fields when the user selects a different input ID', () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       cloudFiles: [
         csvFile('matrix-1', 'counts.csv'),
         csvFile('matrix-2', 'replacement-counts.csv'),
@@ -186,7 +186,7 @@ describe('ExperimentalDesignWizardModal', () => {
   });
 
   it('blocks confirmation while another analysis is streaming', () => {
-    useBiomniStore.setState({ isStreaming: true });
+    useOmicsStore.setState({ isStreaming: true });
     render(<ExperimentalDesignWizardModal isOpen onClose={onClose} />);
     expect(screen.getByRole('button', { name: '分析进行中' })).toBeDisabled();
   });

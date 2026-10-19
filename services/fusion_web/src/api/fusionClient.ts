@@ -587,7 +587,7 @@ export class FusionClient {
     const downloadUrl = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = downloadUrl;
-    link.download = `biomni_research_dossier_${sessionId}.zip`;
+    link.download = `omics-assistant-research-dossier-${sessionId}.zip`;
     document.body.appendChild(link);
     link.click();
     window.URL.revokeObjectURL(downloadUrl);

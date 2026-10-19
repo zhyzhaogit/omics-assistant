@@ -278,11 +278,11 @@ def test_fusion_react_app_delete_archive_controls_are_guarded_and_console_clean(
             )
             page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("Run React delete/archive Playwright E2E")
+            page.get_by_label("组学助手指令输入框").fill("Run React delete/archive Playwright E2E")
             page.get_by_role("button", name="发送").click()
             expect(page.get_by_text("React delete/archive smoke complete.")).to_be_visible(timeout=5000)
             expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
@@ -370,11 +370,11 @@ def test_fusion_react_app_delete_archive_cancel_keeps_state(tmp_path):
             page.on("request", lambda request: requested_mutations.append(request.url) if request.method == "DELETE" else None)
             page.on("dialog", lambda dialog: dialog.dismiss())
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("Run React cancel Playwright E2E")
+            page.get_by_label("组学助手指令输入框").fill("Run React cancel Playwright E2E")
             page.get_by_role("button", name="发送").click()
             expect(page.get_by_text("React cancel smoke complete.")).to_be_visible(timeout=5000)
             expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
@@ -469,16 +469,16 @@ def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_
 
             page.on("dialog", handle_dialog)
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
             page.get_by_role("button", name="新建项目").click()
-            expect(page.get_by_text("新建 Biomni 项目")).to_be_visible(timeout=5000)
+            expect(page.get_by_text("新建组学助手项目")).to_be_visible(timeout=5000)
 
-            project_row = page.get_by_text("新建 Biomni 项目").first.locator("xpath=ancestor::li[1]")
+            project_row = page.get_by_text("新建组学助手项目").first.locator("xpath=ancestor::li[1]")
             project_row.hover()
-            page.get_by_role("button", name=re.compile("重命名项目 新建 Biomni 项目", re.I)).click()
+            page.get_by_role("button", name=re.compile("重命名项目 新建组学助手项目", re.I)).click()
             expect(page.get_by_text("React Project Renamed")).to_be_visible(timeout=5000)
 
             renamed_row = page.get_by_text("React Project Renamed").first.locator("xpath=ancestor::li[1]")
@@ -557,11 +557,11 @@ def test_fusion_react_app_replay_link_is_created_from_artifact_panel(tmp_path):
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("Run React replay Playwright E2E")
+            page.get_by_label("组学助手指令输入框").fill("Run React replay Playwright E2E")
             page.get_by_role("button", name="发送").click()
             expect(page.get_by_text("Replay smoke complete.")).to_be_visible(timeout=5000)
 
@@ -715,11 +715,11 @@ def test_fusion_react_app_restores_active_session_history_after_reload(tmp_path)
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("persist this react conversation")
+            page.get_by_label("组学助手指令输入框").fill("persist this react conversation")
             page.get_by_role("button", name="发送").click()
             center_pane = page.get_by_test_id("center-pane")
             expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(
@@ -804,11 +804,11 @@ def test_fusion_react_app_task_focus_reveals_related_trace_context(tmp_path):
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("run task focus smoke")
+            page.get_by_label("组学助手指令输入框").fill("run task focus smoke")
             page.get_by_role("button", name="发送").click()
             expect(page.get_by_text("Task focus smoke complete.")).to_be_visible(timeout=5000)
             expect(page.get_by_role("button", name=re.compile("显示轨迹", re.I))).to_be_visible(timeout=5000)
@@ -886,11 +886,11 @@ def test_fusion_react_app_composer_arrow_keys_recall_prompt_history(tmp_path):
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            composer = page.get_by_label("Biomni 指令输入框")
+            composer = page.get_by_label("组学助手指令输入框")
             composer.fill("first reusable prompt")
             composer.press("Enter")
             expect(page.get_by_text("History ack: first reusable prompt")).to_be_visible(timeout=5000)
@@ -975,11 +975,11 @@ def test_fusion_react_app_composer_enter_sends_and_ctrl_enter_keeps_newline(tmp_
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            composer = page.get_by_label("Biomni 指令输入框")
+            composer = page.get_by_label("组学助手指令输入框")
             composer.fill("line one")
             composer.press("Control+Enter")
             expect(composer).to_have_value("line one\n", timeout=5000)
@@ -1066,11 +1066,11 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
                 else None,
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Biomni", exact=True)).to_be_visible(timeout=5000)
+            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
             page.evaluate("localStorage.clear()")
             page.reload(wait_until="networkidle")
 
-            page.get_by_label("Biomni 指令输入框").fill("prepare an approval-gated workflow")
+            page.get_by_label("组学助手指令输入框").fill("prepare an approval-gated workflow")
             page.get_by_role("button", name="发送").click()
 
             approval_card = page.get_by_label("计划审批待处理")

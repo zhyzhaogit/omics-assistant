@@ -25,7 +25,7 @@ def test_fusion_api_exposes_default_project_and_project_scoped_tasks():
     assert projects.json()["projects"] == [
         {
             "id": "biomni-general-biology",
-            "title": "Biomni Research",
+            "title": "Omics Assistant Research",
             "description": "General biomedical analysis workspace",
             "created_at": projects.json()["projects"][0]["created_at"],
             "updated_at": projects.json()["projects"][0]["updated_at"],

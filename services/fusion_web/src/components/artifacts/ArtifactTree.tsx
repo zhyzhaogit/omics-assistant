@@ -25,8 +25,8 @@ import { Separator } from "../ui/separator";
 import {
   type Artifact,
   type ArtifactPreviewState,
-  useBiomniStore,
-} from "../../store/useBiomniStore";
+  useOmicsStore,
+} from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
@@ -41,8 +41,8 @@ function ArtifactIcon({ artifact }: { artifact: Artifact }) {
 }
 function ArtifactRow({ artifact }: { artifact: Artifact }) {
   const { t } = useI18n();
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
-  const previewArtifact = useBiomniStore((state) => state.previewArtifact);
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const previewArtifact = useOmicsStore((state) => state.previewArtifact);
   const href =
     artifact.id.startsWith("artifact-") && activeSessionId
       ? `/chat/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
@@ -520,9 +520,9 @@ export function ArtifactPreviewPanel({
 }
 export function ArtifactTree() {
   const { t } = useI18n();
-  const artifacts = useBiomniStore((state) => state.artifacts);
-  const replayUrl = useBiomniStore((state) => state.replayUrl);
-  const createReplayLink = useBiomniStore((state) => state.createReplayLink);
+  const artifacts = useOmicsStore((state) => state.artifacts);
+  const replayUrl = useOmicsStore((state) => state.replayUrl);
+  const createReplayLink = useOmicsStore((state) => state.createReplayLink);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async (url: string) => {

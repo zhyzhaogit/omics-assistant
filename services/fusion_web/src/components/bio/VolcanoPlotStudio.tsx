@@ -7,7 +7,7 @@ import {
   Download,
   FlaskConical,
 } from "lucide-react";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { downloadSvgElement } from "../../utils/exportUtils";
 
 export interface GenePoint {
@@ -65,7 +65,7 @@ export function VolcanoPlotStudio({
       return genes.find((gene) => gene.is_landmark) || genes[0] || null;
     });
   }, [genes]);
-  const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
+  const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
 
   const width = 640;
   const height = 380;

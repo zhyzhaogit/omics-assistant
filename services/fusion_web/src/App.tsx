@@ -10,7 +10,7 @@ import { PlanList } from "./components/plan/PlanList";
 import { ArtifactTree } from "./components/artifacts/ArtifactTree";
 import { ArtifactPreviewPane } from "./components/artifacts/ArtifactPreviewPane";
 import { PlanApprovalCard } from "./components/approval/PlanApprovalCard";
-import { useBiomniStore } from "./store/useBiomniStore";
+import { useOmicsStore } from "./store/useOmicsStore";
 
 function CenterPane() {
   return (
@@ -37,8 +37,8 @@ function RightPane() {
 }
 
 function Dashboard() {
-  const hydrateFromApi = useBiomniStore((state) => state.hydrateFromApi);
-  const artifactPreview = useBiomniStore((state) => state.artifactPreview);
+  const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
+  const artifactPreview = useOmicsStore((state) => state.artifactPreview);
   const { user } = useAuth();
 
   useEffect(() => {

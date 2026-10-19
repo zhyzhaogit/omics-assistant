@@ -25,7 +25,7 @@ _DEFAULT_DISABLED_USER = {
     "id": "user-local-dev",
     "email": "local-dev@biomni.invalid",
     "username": "local-dev",
-    "display_name": "Local Biomni User",
+    "display_name": "Local Omics Assistant User",
 }
 _GENERIC_CREDENTIAL_ERROR = "Invalid username or password"
 _LOGIN_FAILURE_LIMIT = 5

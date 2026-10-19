@@ -59,6 +59,7 @@ from services.fusion_api.app.main_models import (
     StoredPlanStep,
     StoredReplay,
     StoredTrace,
+    default_project_id_for_user,
 )
 from services.fusion_api.app.projections import build_session_projection
 from services.fusion_api.app.run_evidence import (
@@ -224,7 +225,7 @@ def create_app(
     runtime_heartbeat_seconds: float | None = None,
     runtime_max_seconds: float | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Biomni Fusion API", version="0.1.0")
+    app = FastAPI(title="Omics Assistant API", version="0.1.0")
     configured_storage_path = storage_path or os.environ.get("BIOMNI_FUSION_DB_PATH")
     if configured_storage_path:
         storage = SQLiteFusionStorage(configured_storage_path)
@@ -392,7 +393,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "biomni-fusion-api"}
+        return {"status": "ok", "service": "omics-assistant-api"}
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next: Any) -> Response:
@@ -417,7 +418,7 @@ def create_app(
 
     @app.get("/chat/projects")
     def list_projects() -> dict[str, Any]:
-        return {"projects": [project.to_dict() for project in storage.list_projects_for_user(_current_user())]}
+        return {"projects": [_project_for_display(project) for project in storage.list_projects_for_user(_current_user())]}
 
     @app.post("/chat/projects", status_code=201)
     def create_project(request: CreateProjectRequest) -> dict[str, Any]:
@@ -858,7 +859,7 @@ def create_app(
             zip_bytes = build_run_dossier(run, workspace_dir)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        filename = f"biomni_research_dossier_{session_id}_{run.id}.zip"
+        filename = f"omics_assistant_research_dossier_{session_id}_{run.id}.zip"
         return Response(
             content=zip_bytes,
             media_type="application/zip",
@@ -1636,6 +1637,14 @@ def _get_session_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
     return session
 
 
+def _project_for_display(project: ProjectRecord) -> dict[str, Any]:
+    """Present the retired default title without rewriting durable project data."""
+    payload = project.to_dict()
+    if project.id == default_project_id_for_user(project.owner_user_id) and project.title == "Biomni Research":
+        payload["title"] = "Omics Assistant Research"
+    return payload
+
+
 def _is_auth_disabled() -> bool:
     return os.getenv("BIOMNI_AUTH_MODE", "disabled").strip().lower() in {"", "disabled", "off", "false", "0"}
 
@@ -2309,7 +2318,7 @@ def _render_replay_html(replay: dict[str, Any]) -> str:
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Biomni Fusion Replay</title>
+    <title>Omics Assistant 组学助手 Replay</title>
     <style>
       body {{ margin: 0; font-family: "Aptos", "Segoe UI", system-ui, sans-serif; color: #2A241F; background: #F8F3EA; }}
       main {{ max-width: 1120px; margin: 0 auto; padding: 28px; }}
@@ -2327,8 +2336,8 @@ def _render_replay_html(replay: dict[str, Any]) -> str:
   <body>
     <main>
       <section class="hero">
-        <div class="muted">Biomni Fusion · replay</div>
-        <h1>Biomni Fusion Replay</h1>
+        <div class="muted">Omics Assistant · 组学助手 · replay</div>
+        <h1>Omics Assistant 组学助手 Replay</h1>
         <p class="muted">Session {escape(str(replay.get("session_id", "")))} · created {escape(str(replay.get("created_at", "")))}</p>
       </section>
       <section class="panel">

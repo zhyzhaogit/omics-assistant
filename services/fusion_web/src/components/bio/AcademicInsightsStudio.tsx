@@ -16,7 +16,7 @@ import {
   Microscope,
   MessageSquareQuote,
 } from "lucide-react";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 
 interface TargetDruggabilityItem {
   gene: string;
@@ -125,7 +125,7 @@ export function AcademicInsightsStudio({
   const [selectedTarget, setSelectedTarget] = useState<TargetDruggabilityItem>(LANDMARK_TARGETS[0]);
   const [copied, setCopied] = useState<boolean>(false);
   const [filterCategory, setFilterCategory] = useState<"all" | "up" | "down">("all");
-  const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
+  const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
 
   const filteredTargets = LANDMARK_TARGETS.filter((t) => {
     if (filterCategory === "all") return true;
@@ -133,7 +133,7 @@ export function AcademicInsightsStudio({
   });
 
   const handleCopySummary = () => {
-    const text = `【Biomni 生信转化研究成果摘要 · GSE52778 原代人气道平滑肌细胞转录组分析】
+    const text = `【组学助手生信转化研究成果摘要 · GSE52778 原代人气道平滑肌细胞转录组分析】
 1. 核心生物学发现：
    - 糖皮质激素（1µM 地塞米松）驱动了稳健且高度一致的转录组重构（4 位配对供体 PC1 均呈正向位移，解释 27.2% 方差）。
    - 双引擎（PyDESeq2 + edgeR）共识仲裁共检出 689 个高置信 DEGs（Pearson 相关系数 r = 0.99，Jaccard 一致率 73.9%）。
@@ -150,7 +150,7 @@ export function AcademicInsightsStudio({
   };
 
   const handleExportMarkdown = () => {
-    const mdContent = `# Biomni 生信科研成果与转化医学深度评估报告
+    const mdContent = `# 组学助手生信科研成果与转化医学深度评估报告
 
 **数据集编号**：GEO GSE52778  
 **样本类型**：原代人气道平滑肌细胞 (Human Airway Smooth Muscle Cells, HASMC)  
@@ -183,14 +183,14 @@ ${LANDMARK_TARGETS.map(
 4. **通路拓扑富集显著性**：MAPK 及细胞因子信号通路 padj < 1e-6（PASS）
 5. **文献基准交叉校验**：与 PLoS ONE (2014, PMID: 24926665) 靶点一致（PASS）
 
-*报告由 Biomni Next 智能科研平台自动生成*
+*报告由组学助手智能科研工作台自动生成*
 `;
 
     const blob = new Blob([mdContent], { type: "text/markdown;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "Biomni_GSE52778_Translational_Report.md";
+    link.download = "omics-assistant-gse52778-translational-report.md";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

@@ -118,7 +118,7 @@ def test_auth_routes_are_exposed_by_application_route_list_once_phase_2_lands():
 def test_login_route_is_served_by_react_shell_for_production_auth_refreshes(tmp_path):
     dist = tmp_path / "dist"
     dist.mkdir()
-    (dist / "index.html").write_text("<!doctype html><title>Biomni Login Shell</title>", encoding="utf-8")
+    (dist / "index.html").write_text("<!doctype html><title>Omics Assistant Login Shell</title>", encoding="utf-8")
     app = create_app(fusion_web_dist_path=str(dist))
     paths = {
         route.path
@@ -150,7 +150,7 @@ def test_frontend_auth_contract_references_mode_csrf_credentials_and_no_localsto
 
 def test_authenticated_frontend_does_not_surface_running_demo_as_real_work():
     left_navigation = (FRONTEND_SRC / "components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    store = (FRONTEND_SRC / "store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = (FRONTEND_SRC / "store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "fusion-deseq2-demo" not in left_navigation
     assert "DESeq2 reproducibility demo" not in left_navigation

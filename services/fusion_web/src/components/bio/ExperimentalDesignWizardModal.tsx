@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, FileSpreadsheet, FlaskConical, X } from 'lucide-react';
 import { ApiStatusError, fusionClient } from '../../api/fusionClient';
 import type { StudyDesignContext, StudyModality } from '../../domain/agentEvents';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 interface ExperimentalDesignWizardModalProps {
   isOpen: boolean;
@@ -83,11 +83,11 @@ function designErrorMessage(error: unknown): string {
 }
 
 export function ExperimentalDesignWizardModal({ isOpen, onClose }: ExperimentalDesignWizardModalProps) {
-  const activeProjectId = useBiomniStore((state) => state.activeProjectId);
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
-  const cloudFiles = useBiomniStore((state) => state.cloudFiles);
-  const isStreaming = useBiomniStore((state) => state.isStreaming);
-  const submitMessage = useBiomniStore((state) => state.submitMessage);
+  const activeProjectId = useOmicsStore((state) => state.activeProjectId);
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const submitMessage = useOmicsStore((state) => state.submitMessage);
 
   const [modality, setModality] = useState<StudyModality | ''>('');
   const [studyRequest, setStudyRequest] = useState('');
@@ -125,7 +125,7 @@ export function ExperimentalDesignWizardModal({ isOpen, onClose }: ExperimentalD
 
   useEffect(() => {
     if (!isOpen) return;
-    const currentState = useBiomniStore.getState();
+    const currentState = useOmicsStore.getState();
     const contractQuestion = currentState.governance?.contract?.primary_question?.trim() ?? '';
     setStudyRequest(currentState.composerDraft.trim() || (contractQuestion === 'unspecified' ? '' : contractQuestion));
     setModality('');

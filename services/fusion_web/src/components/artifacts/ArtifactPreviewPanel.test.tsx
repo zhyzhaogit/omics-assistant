@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ArtifactPreviewPanel } from './ArtifactTree';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,7 +21,7 @@ describe('ArtifactPreviewPanel', () => {
   it('derives charts only from current rows and labels the current source, without fetching raw expression', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ samples: [] }) });
     vi.stubGlobal('fetch', fetchMock);
-    useBiomniStore.setState({ activeSessionId: 'has-real-session' });
+    useOmicsStore.setState({ activeSessionId: 'has-real-session' });
     render(<ArtifactPreviewPanel preview={degPreview} expanded />);
     fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
     await screen.findAllByText('CURRENT_GENE');

@@ -33,7 +33,7 @@ def test_react_composer_enter_sends_and_modified_enter_keeps_newline():
 
 def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_files():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "pendingMessageFiles" in store
@@ -67,29 +67,29 @@ def test_react_browser_smoke_targets_sidebar_cloud_upload_input_unambiguously():
 
 
 def test_react_store_persists_active_session_across_refreshes():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
-    assert "BIOMNI_ACTIVE_SESSION_KEY" in store
-    assert "localStorage.getItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY" in store
-    assert "localStorage.setItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY" in store
-    assert "localStorage.removeItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY" in store
+    assert "ACTIVE_SESSION_KEY" in store
+    assert "localStorage.getItem(localStorageKeyForUser(ACTIVE_SESSION_KEY" in store
+    assert "localStorage.setItem(localStorageKeyForUser(ACTIVE_SESSION_KEY" in store
+    assert "localStorage.removeItem(localStorageKeyForUser(ACTIVE_SESSION_KEY" in store
     assert "storedActiveId" in store
 
 
 def test_react_store_persists_active_project_across_refreshes():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
-    assert "BIOMNI_ACTIVE_PROJECT_KEY" in store
-    assert "localStorage.getItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY" in store
-    assert "localStorage.setItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY" in store
-    assert "localStorage.removeItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY" in store
+    assert "ACTIVE_PROJECT_KEY" in store
+    assert "localStorage.getItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY" in store
+    assert "localStorage.setItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY" in store
+    assert "localStorage.removeItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY" in store
     assert "storedActiveProjectId" in store
     assert "activeProjectId: projects[0]?.id" not in store
 
 
 def test_react_plan_task_focus_scrolls_to_matching_trace_event():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 
     assert "focusedStepId" in store
@@ -103,7 +103,7 @@ def test_react_plan_task_focus_scrolls_to_matching_trace_event():
 
 
 def test_react_artifact_table_preview_renders_columns_and_rows_as_text():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "record.columns" in store
     assert "columns.join(',')" in store or 'columns.join(",")' in store
@@ -112,7 +112,7 @@ def test_react_artifact_table_preview_renders_columns_and_rows_as_text():
 
 def test_react_sidebar_models_projects_with_nested_tasks_instead_of_flat_quick_tasks():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "interface ProjectSummary" in store
     assert "projects:" in store
@@ -129,7 +129,7 @@ def test_react_sidebar_models_projects_with_nested_tasks_instead_of_flat_quick_t
 
 def test_react_artifact_preview_uses_structured_table_image_text_components():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "interface ArtifactPreviewState" in store
@@ -145,7 +145,7 @@ def test_react_artifact_preview_uses_structured_table_image_text_components():
 
 
 def test_react_store_hydrates_session_from_projection_and_durable_events():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "interface ApiSessionProjection" in client
@@ -154,12 +154,12 @@ def test_react_store_hydrates_session_from_projection_and_durable_events():
     assert "async listEvents" in client
     assert "fusionClient.getProjection(sessionId)" in store
     assert "fusionClient.listEvents(sessionId" in store
-    refresh_body = store.split("async function refreshSessionProjection", 1)[1].split("export const useBiomniStore", 1)[0]
+    refresh_body = store.split("async function refreshSessionProjection", 1)[1].split("export const useOmicsStore", 1)[0]
     assert "listTraces" not in refresh_body
 
 
 def test_react_store_pages_durable_events_per_run_when_hydrating_session():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "async function listAllRunEvents" in store
     assert "while (page.pagination?.has_more)" in store
@@ -171,7 +171,7 @@ def test_react_store_pages_durable_events_per_run_when_hydrating_session():
 
 def test_react_client_and_store_hydrate_projects_then_project_tasks():
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "export interface ApiProject" in client
     assert "async listProjects" in client
@@ -185,7 +185,7 @@ def test_react_client_and_store_hydrate_projects_then_project_tasks():
 
 def test_react_sidebar_can_switch_and_create_projects_through_fusion_api():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async createProject" in client
@@ -200,7 +200,7 @@ def test_react_sidebar_can_switch_and_create_projects_through_fusion_api():
 
 def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async updateProject" in client
@@ -219,7 +219,7 @@ def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback(
 
 def test_react_sidebar_keeps_project_rename_visible_and_uploaded_files_previewable():
     sidebar = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     rename_button = sidebar.split('aria-label={t("renameProjectAria"', 1)[1].split("</Button>", 1)[0]
@@ -242,7 +242,7 @@ def test_react_client_streams_file_body_without_base64_copy():
 
 
 def test_react_store_resets_new_task_but_preserves_activity_until_session_projection():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     new_session_body = store.split("startNewSession: () => {", 1)[1].split("switchSession:", 1)[0]
     switch_body = store.split("switchSession: async (sessionId) => {", 1)[1].split("deleteSession:", 1)[0]
 
@@ -259,7 +259,7 @@ def test_react_store_resets_new_task_but_preserves_activity_until_session_projec
 
 
 def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
     stop_body = store.split("stopStreaming: async () => {", 1)[1].split("createReplayLink:", 1)[0]
 
@@ -270,7 +270,7 @@ def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel
 
 
 def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
 
     assert "runtime_heartbeat" in store
@@ -281,7 +281,7 @@ def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message
 
 def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
     app = read_ui_sources()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async decidePlanApproval" in client
@@ -314,7 +314,7 @@ def test_react_chat_stream_places_meaningful_traces_inside_each_conversation_tur
 
 def test_react_streaming_assistant_placeholder_renders_before_first_token_delta():
     chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "isPending?: boolean" in store
@@ -476,11 +476,11 @@ def test_react_send_button_label_is_visible_without_hover():
 
 def test_react_locale_toggle_defaults_to_chinese_and_persists_choice():
     i18n = Path("services/fusion_web/src/i18n.ts").read_text(encoding="utf-8")
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
 
     assert "export type Locale = 'zh' | 'en'" in i18n
     assert "const DEFAULT_LOCALE: Locale = 'zh'" in store
-    assert "BIOMNI_LOCALE_KEY" in store
+    assert "LOCALE_KEY" in store
     assert "locale:" in store
     assert "toggleLocale:" in store
     assert "persistLocale" in store

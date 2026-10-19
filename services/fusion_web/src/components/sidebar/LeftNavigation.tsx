@@ -3,7 +3,7 @@ import { Activity, FileText, Pencil, Trash2 } from "lucide-react";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Separator } from "../ui/separator";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { type Locale, type I18nKey, useI18n } from "../../i18n";
 import { summarizeTaskTitle } from "../../utils/taskTitler";
 import { UserFooter } from "./UserFooter";
@@ -13,10 +13,11 @@ interface SidebarTask {
   message_count?: number;
   updated_at?: string;
 }
-function BiomniLogo() {
-  const { t } = useI18n();
+function OmicsAssistantLogo() {
+  const { locale, t } = useI18n();
+  const productName = locale === "zh" ? "组学助手" : "Omics Assistant";
   return (
-    <div className="flex items-center gap-2" aria-label="Biomni logo">
+    <div className="flex items-center gap-2" aria-label={`${productName} logo`}>
       <div className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 bg-slate-900 text-white">
         <svg
           viewBox="0 0 24 24"
@@ -42,7 +43,7 @@ function BiomniLogo() {
       </div>
       <div className="min-w-0">
         <h1 className="text-[16px] font-medium leading-tight text-slate-900">
-          Biomni
+          {productName}
         </h1>
         <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-400">
           {t("logoSubtitle")}
@@ -66,26 +67,26 @@ function formatTaskMeta(task: SidebarTask, locale: Locale, t: (key: I18nKey, val
 }
 export function LeftNavigation() {
   const { locale, t, toggleLocale } = useI18n();
-  const projects = useBiomniStore((state) => state.projects);
-  const activeProjectId = useBiomniStore((state) => state.activeProjectId);
-  const switchProject = useBiomniStore((state) => state.switchProject);
-  const createProject = useBiomniStore((state) => state.createProject);
-  const renameProject = useBiomniStore((state) => state.renameProject);
-  const deleteProject = useBiomniStore((state) => state.deleteProject);
-  const projectTasksExpanded = useBiomniStore(
+  const projects = useOmicsStore((state) => state.projects);
+  const activeProjectId = useOmicsStore((state) => state.activeProjectId);
+  const switchProject = useOmicsStore((state) => state.switchProject);
+  const createProject = useOmicsStore((state) => state.createProject);
+  const renameProject = useOmicsStore((state) => state.renameProject);
+  const deleteProject = useOmicsStore((state) => state.deleteProject);
+  const projectTasksExpanded = useOmicsStore(
     (state) => state.projectTasksExpanded,
   );
-  const toggleProjectTasksExpanded = useBiomniStore(
+  const toggleProjectTasksExpanded = useOmicsStore(
     (state) => state.toggleProjectTasksExpanded,
   );
-  const cloudFiles = useBiomniStore((state) => state.cloudFiles);
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
-  const sessions = useBiomniStore((state) => state.sessions);
-  const switchSession = useBiomniStore((state) => state.switchSession);
-  const startNewSession = useBiomniStore((state) => state.startNewSession);
-  const deleteSession = useBiomniStore((state) => state.deleteSession);
-  const uploadCloudFiles = useBiomniStore((state) => state.uploadCloudFiles);
-  const previewCloudFile = useBiomniStore((state) => state.previewCloudFile);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const sessions = useOmicsStore((state) => state.sessions);
+  const switchSession = useOmicsStore((state) => state.switchSession);
+  const startNewSession = useOmicsStore((state) => state.startNewSession);
+  const deleteSession = useOmicsStore((state) => state.deleteSession);
+  const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
+  const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -129,7 +130,7 @@ export function LeftNavigation() {
   return (
     <aside className="flex h-full flex-col bg-white text-[14px] text-slate-600">
       <div className="px-3 py-3">
-        <BiomniLogo />
+        <OmicsAssistantLogo />
         <button
           type="button"
           aria-label={t("languageToggleAria")}

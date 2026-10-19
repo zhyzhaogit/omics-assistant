@@ -5,22 +5,22 @@ FUSION_UI_HTML = """<!doctype html>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Biomni Fusion</title>
+    <title>Omics Assistant 组学助手</title>
     <link rel="stylesheet" href="/ui/fusion.css" />
   </head>
   <body>
     <main id="chat-shell" class="chat-shell">
       <aside class="session-sidebar">
         <div class="sidebar-header">
-          <span class="chat-eyebrow">Biomni Fusion · shadow</span>
-          <h1 class="sidebar-title">Cancer spatial multi-omics dashboard</h1>
-          <p class="sidebar-subtitle">A professional scientific workspace around the real Biomni A1 runtime for cancer spatial multi-omics workflows.</p>
+          <span class="chat-eyebrow">Omics Assistant · 组学助手</span>
+          <h1 class="sidebar-title">Multi-omics analysis workspace</h1>
+          <p class="sidebar-subtitle">A professional workspace for reproducible multi-omics analysis.</p>
         </div>
         <div class="sidebar-card">
           <h2>Run context</h2>
           <dl>
             <dt>Fusion API</dt><dd>product shell</dd>
-            <dt>Runtime</dt><dd>Biomni A1 / Python</dd>
+            <dt>Runtime</dt><dd>scientific agent / Python</dd>
             <dt>Executor boundary</dt><dd>workspace scoped</dd>
           </dl>
         </div>
@@ -65,8 +65,8 @@ FUSION_UI_HTML = """<!doctype html>
           <div id="event-stream" class="event-stream" aria-live="polite"></div>
           <button id="jump-to-latest" class="jump-to-latest" type="button" hidden>Jump to latest</button>
           <form id="fusion-chat-form" data-testid="fusion-chat-form" class="composer">
-            <textarea id="message-input" rows="4" placeholder="Ask Biomni to analyze a biomedical task..."></textarea>
-            <button id="send-button" type="submit">Send to Biomni</button>
+            <textarea id="message-input" rows="4" placeholder="Ask Omics Assistant to analyze a biomedical task..."></textarea>
+            <button id="send-button" type="submit">Send to Omics Assistant</button>
           </form>
         </section>
       </section>
@@ -1916,4 +1916,4 @@ applyResponsiveDrawerMode();
 restoreInitialSession().catch((error) => addCard("error", error instanceof Error ? error.message : String(error), {}));
 """
 
-FUSION_FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Biomni Fusion"><rect width="64" height="64" rx="14" fill="#F8FAFC"/><path d="M12 42c9-18 23-27 40-30" stroke="#334155" stroke-width="4" stroke-linecap="round" fill="none"/><circle cx="24" cy="28" r="9" fill="#166534" fill-opacity="0.9"/><circle cx="42" cy="38" r="10" fill="#475569" fill-opacity="0.78"/><path d="M18 49h28" stroke="#E2E8F0" stroke-width="4" stroke-linecap="round"/></svg>"""
+FUSION_FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Omics Assistant 组学助手"><rect width="64" height="64" rx="14" fill="#F8FAFC"/><path d="M12 42c9-18 23-27 40-30" stroke="#334155" stroke-width="4" stroke-linecap="round" fill="none"/><circle cx="24" cy="28" r="9" fill="#166534" fill-opacity="0.9"/><circle cx="42" cy="38" r="10" fill="#475569" fill-opacity="0.78"/><path d="M18 49h28" stroke="#E2E8F0" stroke-width="4" stroke-linecap="round"/></svg>"""

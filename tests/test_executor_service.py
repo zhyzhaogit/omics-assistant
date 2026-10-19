@@ -8,7 +8,7 @@ def test_executor_service_health():
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "biomni-executor"}
+    assert response.json() == {"status": "ok", "service": "omics-assistant-executor"}
 
 
 def test_executor_service_reports_language_environments(monkeypatch, tmp_path):

@@ -1,4 +1,4 @@
-# Biomni Fusion auth route/resource matrix
+# Omics Assistant auth route/resource matrix
 
 Status: Phase 0 contract. This matrix is the acceptance source for future endpoint authorization retrofit. "Current exposure" documents the pre-auth implementation; "Target contract" is the required behavior after the relevant phase lands.
 

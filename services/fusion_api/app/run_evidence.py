@@ -17,6 +17,21 @@ if TYPE_CHECKING:
     from services.fusion_api.app.storage import FusionStorage
 
 MAX_DOSSIER_BYTES = 100 * 1024 * 1024
+_DOSSIER_SHELL_BRAND_REPLACEMENTS = (
+    (" - Biomni Research Dossier</title>", " - Omics Assistant Research Dossier</title>"),
+    ("<span>Biomni Research Dossier</span>", "<span>Omics Assistant Research Dossier</span>"),
+    (
+        "<span>BioMesh Next · Generated Session: <code>",
+        "<span>Omics Assistant · Generated Session: <code>",
+    ),
+)
+
+
+def _brand_dossier_shell(rendered_html: str) -> str:
+    """Rebrand exporter chrome while leaving frozen report content untouched."""
+    for retired_label, current_label in _DOSSIER_SHELL_BRAND_REPLACEMENTS:
+        rendered_html = rendered_html.replace(retired_label, current_label, 1)
+    return rendered_html
 
 
 def _frozen_report(run: RunRecord) -> dict[str, Any] | None:
@@ -173,12 +188,14 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
 
     markdown = str(report.get("markdown_content") or "")
     report_bytes = markdown.encode("utf-8")
-    html_bytes = markdown_to_academic_html(
-        title=str(report.get("title") or f"Scientific Investigation Report ({run.session_id})"),
-        markdown_content=markdown,
-        session_id=run.session_id,
-        signoff=report.get("signoff"),
-        included_files=included,
+    html_bytes = _brand_dossier_shell(
+        markdown_to_academic_html(
+            title=str(report.get("title") or f"Scientific Investigation Report ({run.session_id})"),
+            markdown_content=markdown,
+            session_id=run.session_id,
+            signoff=report.get("signoff"),
+            included_files=included,
+        )
     ).encode("utf-8")
     for name, data in (("REPORT.md", report_bytes), ("REPORT.html", html_bytes)):
         total = _add_with_budget(files, name, data, total)

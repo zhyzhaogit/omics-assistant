@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { OnboardingGuide } from './OnboardingGuide';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('OnboardingGuide', () => {
   beforeEach(() => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       messages: [],
       composerDraft: '',
       locale: 'zh',
@@ -23,7 +23,7 @@ describe('OnboardingGuide', () => {
   });
 
   it('does not render when there are existing messages in session', () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       messages: [
         { id: 'msg-1', role: 'user', content: 'Hello' },
       ],
@@ -37,12 +37,12 @@ describe('OnboardingGuide', () => {
     const deseq2Button = screen.getByText('Bulk RNA-seq 差异表达 (DESeq2)');
     fireEvent.click(deseq2Button);
 
-    const draft = useBiomniStore.getState().composerDraft;
+    const draft = useOmicsStore.getState().composerDraft;
     expect(draft).toContain('Bulk RNA-seq 的 DESeq2 差异表达分析');
   });
 
   it('renders English templates when locale is en', () => {
-    useBiomniStore.setState({ locale: 'en' });
+    useOmicsStore.setState({ locale: 'en' });
     render(<OnboardingGuide />);
     expect(screen.getByText('Quick Start')).toBeInTheDocument();
     expect(screen.getByText('Bulk RNA-seq DE Analysis (DESeq2)')).toBeInTheDocument();
@@ -52,7 +52,7 @@ describe('OnboardingGuide', () => {
     render(<OnboardingGuide />);
     const closeButton = screen.getByLabelText('关闭结果预览');
     fireEvent.click(closeButton);
-    expect(useBiomniStore.getState().hasSeenOnboarding).toBe(true);
+    expect(useOmicsStore.getState().hasSeenOnboarding).toBe(true);
     expect(screen.queryByTestId('onboarding-guide')).not.toBeInTheDocument();
   });
 });

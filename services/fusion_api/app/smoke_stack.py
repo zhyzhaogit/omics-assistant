@@ -145,7 +145,7 @@ def run_shadow_stack_smoke(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run live Biomni Fusion shadow stack smoke checks.")
+    parser = argparse.ArgumentParser(description="Run live Omics Assistant stack smoke checks.")
     parser.add_argument("--fusion-url", default=DEFAULT_FUSION_URL)
     parser.add_argument("--executor-url", default=DEFAULT_EXECUTOR_URL)
     parser.add_argument("--r-base-url", default="http://127.0.0.1:8011")

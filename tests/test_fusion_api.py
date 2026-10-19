@@ -25,7 +25,7 @@ def test_fusion_api_health_does_not_call_runtime():
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "biomni-fusion-api"}
+    assert response.json() == {"status": "ok", "service": "omics-assistant-api"}
     assert called == []
 
 

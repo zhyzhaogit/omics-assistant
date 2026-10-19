@@ -1,0 +1,17 @@
+Omics Assistant (组学助手)
+
+This repository includes software from the Biomni project:
+https://github.com/snap-stanford/Biomni
+
+The upstream Python package metadata identifies the Biomni Team as its author.
+Its Python namespace, attribution, and license notices are retained. The root
+LICENSE contains the Apache License, Version 2.0. Third-party components and
+external data assets remain subject to their respective licenses and terms.
+
+Omics Assistant is the product name of this workbench. Renaming the workbench
+does not change the authorship of upstream software, imply upstream endorsement,
+or establish commercial rights to the external data lake or other assets.
+
+Product-facing branding changes are documented in
+docs/product-rebrand-2026-10-19.md. Historical records and persistent operational
+identifiers may retain their original names.

@@ -28,7 +28,7 @@ import { MultiPanelFigureStudio } from "./MultiPanelFigureStudio";
 import { SingleGeneDossierStudio } from "./SingleGeneDossierStudio";
 import type { EnrichedTerm } from "../../utils/enrichmentParser";
 import benchmarkData from "./benchmarkData.json";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 
 interface BioWorkbenchModalProps {
   isOpen: boolean;
@@ -50,9 +50,9 @@ export function BioWorkbenchModal({
   const [activeTab, setActiveTab] = useState<"figures" | "dossier" | "volcano" | "heatmap" | "pca" | "enrichment" | "table" | "validation" | "insights">(initialTab);
   const [validationTargetGene, setValidationTargetGene] = useState<string>("CRISPLD2");
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
-  const exportDossier = useBiomniStore((state) => state.exportDossier);
-  const isExportingDossier = useBiomniStore((state) => state.isExportingDossier);
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const exportDossier = useOmicsStore((state) => state.exportDossier);
+  const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
 
   const handleOpenValidation = (geneName: string) => {
     setValidationTargetGene(geneName);

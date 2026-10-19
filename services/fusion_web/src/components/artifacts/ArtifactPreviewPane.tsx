@@ -2,13 +2,13 @@ import { useState } from "react";
 import { Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "../ui/button";
 import { ArtifactPreviewPanel } from "./ArtifactTree";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 
 export function ArtifactPreviewPane() {
   const { t } = useI18n();
-  const artifactPreview = useBiomniStore((state) => state.artifactPreview);
-  const clearArtifactPreview = useBiomniStore((state) => state.clearArtifactPreview);
+  const artifactPreview = useOmicsStore((state) => state.artifactPreview);
+  const clearArtifactPreview = useOmicsStore((state) => state.clearArtifactPreview);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   return (

@@ -354,7 +354,7 @@ export function MolecularValidationStudio({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `biomni_qpcr_primers_order_${sessionId || "benchmark"}.csv`;
+    link.download = `omics-assistant-qpcr-primers-order-${sessionId || "benchmark"}.csv`;
     document.body.appendChild(link);
     link.click();
     URL.revokeObjectURL(url);

@@ -85,7 +85,7 @@ export interface ArtifactPreviewState {
   truncated?: boolean;
 }
 
-interface BiomniState {
+interface OmicsState {
   activeSessionId: string;
   activeProjectId: string;
   locale: Locale;
@@ -159,10 +159,11 @@ interface BiomniState {
   dismissOnboarding: () => void;
 }
 
-const BIOMNI_ACTIVE_SESSION_KEY = 'activeSessionId';
-const BIOMNI_ACTIVE_PROJECT_KEY = 'activeProjectId';
-const BIOMNI_LOCALE_KEY = 'locale';
-const BIOMNI_HAS_SEEN_ONBOARDING_KEY = 'biomni.has_seen_onboarding';
+const ACTIVE_SESSION_KEY = 'activeSessionId';
+const ACTIVE_PROJECT_KEY = 'activeProjectId';
+const LOCALE_KEY = 'locale';
+// Retain the historical key so existing users do not see onboarding again after the rebrand.
+const LEGACY_HAS_SEEN_ONBOARDING_KEY = 'biomni.has_seen_onboarding';
 const DEFAULT_LOCALE: Locale = 'zh';
 
 function readInitialActiveSessionId(): string {
@@ -177,7 +178,7 @@ function userScopedStorageUserId(): string {
 function readStoredActiveSessionId(): string | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const stored = localStorage.getItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY, userScopedStorageUserId()));
+    const stored = localStorage.getItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()));
     return stored && stored.trim() ? stored : null;
   } catch {
     return null;
@@ -188,7 +189,7 @@ function readStoredActiveSessionId(): string | null {
 function readStoredLocale(): Locale {
   try {
     if (typeof localStorage === 'undefined') return DEFAULT_LOCALE;
-    const stored = localStorage.getItem(localStorageKeyForUser(BIOMNI_LOCALE_KEY, userScopedStorageUserId()));
+    const stored = localStorage.getItem(localStorageKeyForUser(LOCALE_KEY, userScopedStorageUserId()));
     return stored === 'en' || stored === 'zh' ? stored : DEFAULT_LOCALE;
   } catch {
     return DEFAULT_LOCALE;
@@ -198,7 +199,7 @@ function readStoredLocale(): Locale {
 function persistLocale(locale: Locale): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(BIOMNI_LOCALE_KEY, userScopedStorageUserId()), locale);
+    localStorage.setItem(localStorageKeyForUser(LOCALE_KEY, userScopedStorageUserId()), locale);
   } catch {
     // localStorage may be blocked in hardened browsers; locale persistence is best-effort.
   }
@@ -207,7 +208,7 @@ function persistLocale(locale: Locale): void {
 function readStoredHasSeenOnboarding(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
-    return localStorage.getItem(localStorageKeyForUser(BIOMNI_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true';
+    return localStorage.getItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true';
   } catch {
     return false;
   }
@@ -216,7 +217,7 @@ function readStoredHasSeenOnboarding(): boolean {
 function persistHasSeenOnboarding(seen: boolean): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(BIOMNI_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()), seen ? 'true' : 'false');
+    localStorage.setItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()), seen ? 'true' : 'false');
   } catch {
     // localStorage may be blocked in hardened browsers; onboarding persistence is best-effort.
   }
@@ -225,7 +226,7 @@ function persistHasSeenOnboarding(seen: boolean): void {
 function readStoredActiveProjectId(): string | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const stored = localStorage.getItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
+    const stored = localStorage.getItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
     return stored && stored.trim() ? stored : null;
   } catch {
     return null;
@@ -235,7 +236,7 @@ function readStoredActiveProjectId(): string | null {
 function persistActiveSessionId(sessionId: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY, userScopedStorageUserId()), sessionId);
+    localStorage.setItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()), sessionId);
   } catch {
     // localStorage may be blocked in hardened browsers; session persistence is best-effort.
   }
@@ -244,7 +245,7 @@ function persistActiveSessionId(sessionId: string): void {
 function persistActiveProjectId(projectId: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY, userScopedStorageUserId()), projectId);
+    localStorage.setItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()), projectId);
   } catch {
     // localStorage may be blocked in hardened browsers; project persistence is best-effort.
   }
@@ -253,7 +254,7 @@ function persistActiveProjectId(projectId: string): void {
 function clearActiveSessionId(): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(localStorageKeyForUser(BIOMNI_ACTIVE_SESSION_KEY, userScopedStorageUserId()));
+    localStorage.removeItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()));
   } catch {
     // localStorage may be blocked in hardened browsers; session persistence is best-effort.
   }
@@ -262,7 +263,7 @@ function clearActiveSessionId(): void {
 function clearActiveProjectId(): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(localStorageKeyForUser(BIOMNI_ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
+    localStorage.removeItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
   } catch {
     // localStorage may be blocked in hardened browsers; project persistence is best-effort.
   }
@@ -537,7 +538,7 @@ function previewToState(preview: ApiArtifactPreview): ArtifactPreviewState {
   return { kind: 'json', name, content: JSON.stringify(preview, null, 2), truncated };
 }
 
-function appendTrace(state: BiomniState, event: ApiAgentEvent): TraceEvent[] {
+function appendTrace(state: OmicsState, event: ApiAgentEvent): TraceEvent[] {
   return appendTraceFromEvent(state.traces, event);
 }
 
@@ -592,7 +593,7 @@ let activeHydrationGeneration = 0;
 let activeSessionLoadGeneration = 0;
 let activeStreamGeneration = 0;
 
-export const useBiomniStore = create<BiomniState>((set, get) => ({
+export const useOmicsStore = create<OmicsState>((set, get) => ({
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
   hasSeenOnboarding: readStoredHasSeenOnboarding(),
@@ -686,7 +687,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
     }
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
     try {
-      const project = mapProject(await fusionClient.createProject(get().locale === 'zh' ? '新建 Biomni 项目' : 'New Biomni Project'));
+      const project = mapProject(await fusionClient.createProject(get().locale === 'zh' ? '新建组学助手项目' : 'New Omics Assistant Project'));
       const sessions = await fusionClient.listProjectTasks(project.id);
       clearActiveSessionId();
       persistActiveProjectId(project.id);
@@ -1544,7 +1545,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
       const warnings = res.warnings?.filter((warning) => warning.trim());
       set((state) => {
         if (state.activeSessionId !== sessionId) return {};
-        const update: Partial<BiomniState> = {};
+        const update: Partial<OmicsState> = {};
         if (warnings?.length) update.errorMessage = warnings.join('\n');
         if (state.governance?.analysis_run_id === res.signoff.run_id) {
           update.governance = { ...state.governance, signoff: res.signoff };
@@ -1563,7 +1564,7 @@ export const useBiomniStore = create<BiomniState>((set, get) => ({
 
 if (typeof window !== 'undefined') {
   window.addEventListener('biomni:auth-restored', () => {
-    const { activeSessionId, hydrateFromApi } = useBiomniStore.getState();
+    const { activeSessionId, hydrateFromApi } = useOmicsStore.getState();
     if (activeSessionId) void hydrateFromApi();
   });
 }

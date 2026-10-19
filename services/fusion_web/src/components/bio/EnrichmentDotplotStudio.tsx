@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo, useRef } from "react";
 import { Sparkles, BarChart2, Filter, Search, Dna, Info, Download } from "lucide-react";
 import type { EnrichedTerm } from "../../utils/enrichmentParser";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { downloadSvgElement } from "../../utils/exportUtils";
 
 interface EnrichmentDotplotStudioProps {
@@ -119,7 +119,7 @@ export function EnrichmentDotplotStudio({
 }: EnrichmentDotplotStudioProps) {
   const terms = customTerms ?? [];
   const [activeTerm, setActiveTerm] = useState<EnrichedTerm | null>(null);
-  const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
+  const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
   const svgRef = useRef<SVGSVGElement>(null);
 
   const handleExportSvg = () => {

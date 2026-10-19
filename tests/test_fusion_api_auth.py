@@ -63,7 +63,7 @@ def test_auth_me_returns_dummy_user_in_disabled_mode(monkeypatch):
             "id": "user-local-dev",
             "email": "local-dev@biomni.invalid",
             "username": "local-dev",
-            "display_name": "Local Biomni User",
+            "display_name": "Local Omics Assistant User",
         },
     }
 

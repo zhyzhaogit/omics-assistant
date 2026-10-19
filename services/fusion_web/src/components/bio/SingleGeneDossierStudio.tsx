@@ -454,7 +454,7 @@ export function SingleGeneDossierStudio({
 
   // Copy Executive Dossier Summary
   const handleCopySummary = async () => {
-    const summaryText = `【${profile.gene} 单基因立项评估档案 · Biomni Executive Dossier】
+    const summaryText = `【${profile.gene} 单基因立项评估档案 · Omics Assistant Executive Dossier】
 - 官方全称: ${profile.fullName} (${profile.chromosome})
 - 调控方向: ${profile.category === "up" ? "显著上调" : "显著下调"} (log2FC = ${profile.log2fc > 0 ? "+" : ""}${profile.log2fc}, FDR = ${profile.fdr})
 - 蛋白质类型: ${profile.proteinClass}

@@ -6,7 +6,7 @@ import {
   extractCodeContent,
   extractArtifactFilenames,
 } from './ChatStream';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('ChatStream Timeline Interleaving', () => {
   beforeEach(() => {
@@ -14,7 +14,7 @@ describe('ChatStream Timeline Interleaving', () => {
   });
 
   it('renders a continuous timeline with interleaved assistant messages and collapsible trace blocks', () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       messages: [
         {
           id: 'user-1',
@@ -176,7 +176,7 @@ describe('ChatStream Timeline Interleaving', () => {
 
   describe('Initial State & Loading Handling', () => {
     it('renders conversation loading skeleton during initial load without flashing quick start', () => {
-      useBiomniStore.setState({
+      useOmicsStore.setState({
         messages: [],
         traces: [],
         isLoading: true,
@@ -190,7 +190,7 @@ describe('ChatStream Timeline Interleaving', () => {
     });
 
     it('renders clean empty workspace state when customer has seen onboarding', () => {
-      useBiomniStore.setState({
+      useOmicsStore.setState({
         messages: [],
         traces: [],
         isLoading: false,
@@ -204,7 +204,7 @@ describe('ChatStream Timeline Interleaving', () => {
     });
 
     it('renders onboarding guide for brand new customer with 0 sessions', () => {
-      useBiomniStore.setState({
+      useOmicsStore.setState({
         messages: [],
         traces: [],
         isLoading: false,

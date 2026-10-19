@@ -1,4 +1,9 @@
-# Development deployment
+# Omics Assistant development deployment
+
+The product is named 组学助手 / Omics Assistant. Existing image, service,
+configuration and volume names below are operational identities, not branding;
+keep them unchanged to preserve existing state. See
+[the rebrand boundary](../docs/product-rebrand-2026-10-19.md).
 
 This stack reuses the existing `local/biomni-*` images. It does not build or
 copy the 14 GB data lake. Only `biomni/` and `services/` are mounted read-only
@@ -13,7 +18,7 @@ API keys commented out until the previously exposed credentials have been
 rotated on the provider side. Executors never receive `.env` values.
 
 ```bash
-cd /path/to/biomni-next
+cd /path/to/omics-assistant  # use your actual checkout directory
 mkdir -p .runtime/workspace .runtime/db
 cp -n .env.example .env   # first checkout only; preserve existing configuration
 docker compose -f deploy/compose.dev.yml up -d

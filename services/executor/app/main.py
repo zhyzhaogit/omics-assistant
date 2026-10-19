@@ -228,7 +228,7 @@ def create_app(
                 if proofs:
                     proofs.close()
 
-    app = FastAPI(title="Biomni Executor", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant Executor", version="0.1.0", lifespan=lifespan)
     app.state.executor_local = local
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs
@@ -267,7 +267,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "biomni-executor"}
+        return {"status": "ok", "service": "omics-assistant-executor"}
 
     @app.get("/environments", response_model=EnvironmentsResponse)
     def environments() -> EnvironmentsResponse:

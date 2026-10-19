@@ -1,4 +1,4 @@
-import { useBiomniStore } from './store/useBiomniStore';
+import { useOmicsStore } from './store/useOmicsStore';
 
 export type Locale = 'zh' | 'en';
 
@@ -38,10 +38,10 @@ const translations = {
     message: '条消息',
     messages: '条消息',
     noDate: '',
-    untitledTask: '未命名 Biomni 任务',
+    untitledTask: '未命名组学助手任务',
     uploadMessageAttachmentsAria: '上传消息附件',
     pendingAttachments: '待发送附件',
-    inputAria: 'Biomni 指令输入框',
+    inputAria: '组学助手指令输入框',
     inputPlaceholder: '描述生物分析需求、附加文件，或要求执行可复现的 Python/R/Bash 任务…',
     attachFileAria: '添加文件',
     send: '发送',
@@ -182,10 +182,10 @@ const translations = {
     message: 'message',
     messages: 'messages',
     noDate: '',
-    untitledTask: 'Untitled Biomni task',
+    untitledTask: 'Untitled Omics Assistant task',
     uploadMessageAttachmentsAria: 'Upload message attachments',
     pendingAttachments: 'Pending attachments',
-    inputAria: 'Biomni command input',
+    inputAria: 'Omics Assistant command input',
     inputPlaceholder: 'Describe a biomedical analysis, attach files, or ask for a reproducible Python/R/Bash run…',
     attachFileAria: 'Attach file',
     send: 'Send',
@@ -304,9 +304,9 @@ export function translate(locale: Locale, key: I18nKey, values: Record<string, s
 }
 
 export function useI18n() {
-  const locale = useBiomniStore((state) => state.locale);
-  const setLocale = useBiomniStore((state) => state.setLocale);
-  const toggleLocale = useBiomniStore((state) => state.toggleLocale);
+  const locale = useOmicsStore((state) => state.locale);
+  const setLocale = useOmicsStore((state) => state.setLocale);
+  const toggleLocale = useOmicsStore((state) => state.toggleLocale);
   return {
     locale,
     setLocale,

@@ -177,7 +177,7 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
     export_resp = client.get(f"/chat/sessions/{session_id}/export-dossier?run_id={run_id}")
     assert export_resp.status_code == 200
     assert export_resp.headers["content-type"] == "application/zip"
-    assert f"biomni_research_dossier_{session_id}_{run_id}.zip" in export_resp.headers.get("content-disposition", "")
+    assert f"omics_assistant_research_dossier_{session_id}_{run_id}.zip" in export_resp.headers.get("content-disposition", "")
 
     # Check zip validity
     with zipfile.ZipFile(io.BytesIO(export_resp.content), "r") as zf:

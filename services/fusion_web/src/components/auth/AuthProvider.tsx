@@ -212,7 +212,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
     <div className={modal ? 'rounded-lg border border-slate-200 bg-white p-5' : 'flex min-h-screen items-center justify-center bg-slate-50 p-6'}>
       <div className="w-full max-w-sm space-y-4 rounded-lg border border-slate-200 bg-white p-6 text-slate-900">
         <div>
-          <h1 className="text-lg font-semibold">Biomni 登录</h1>
+          <h1 className="text-lg font-semibold">组学助手登录</h1>
           <p className="mt-1 text-sm text-slate-500">请输入凭据以继续，或使用企业 SSO。</p>
         </div>
         {authMode === 'oidc-placeholder' ? (

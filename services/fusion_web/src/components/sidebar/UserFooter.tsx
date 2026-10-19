@@ -1,14 +1,14 @@
 import { useState, useRef, useEffect } from "react";
 import { User, Settings, LogOut, RotateCcw, MoreVertical, ShieldCheck } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 import { UserAccountModal } from "./UserAccountModal";
 
 export function UserFooter() {
   const { user, authMode, logout } = useAuth();
   const { t } = useI18n();
-  const hydrateFromApi = useBiomniStore((state) => state.hydrateFromApi);
+  const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);

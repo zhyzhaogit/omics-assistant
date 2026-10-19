@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { X, User, Settings, CheckCircle2, RotateCcw, Shield, Terminal, Database } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 import { Button } from "../ui/button";
 
@@ -21,10 +21,10 @@ export function UserAccountModal({
   const [activeTab, setActiveTab] = useState<"profile" | "settings">(initialTab);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const hydrateFromApi = useBiomniStore((state) => state.hydrateFromApi);
-  const sessions = useBiomniStore((state) => state.sessions);
-  const projects = useBiomniStore((state) => state.projects);
-  const activeProjectId = useBiomniStore((state) => state.activeProjectId);
+  const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
+  const sessions = useOmicsStore((state) => state.sessions);
+  const projects = useOmicsStore((state) => state.projects);
+  const activeProjectId = useOmicsStore((state) => state.activeProjectId);
 
   const activeProject = projects.find((p) => p.id === activeProjectId);
 
@@ -65,7 +65,7 @@ export function UserAccountModal({
                 {displayName}
               </h3>
               <p className="text-xs text-slate-500">
-                {user?.email || "biomni-researcher@workspace.local"}
+                {user?.email || "omics-assistant-researcher@workspace.local"}
               </p>
             </div>
           </div>
@@ -115,7 +115,7 @@ export function UserAccountModal({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-500">{t("username")}</span>
                   <span className="font-mono font-medium text-slate-800">
-                    {user?.username || "biomni-dev"}
+                    {user?.username || "omics-assistant-dev"}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs">

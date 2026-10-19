@@ -28,6 +28,7 @@ def test_fusion_openapi_snapshot_fixture_exists_and_documents_phase_1_routes():
 
     assert fixture.is_file()
     snapshot = json.loads(fixture.read_text())
+    assert snapshot["info"]["title"] == _client().app.title
     paths = snapshot["paths"]
     assert "/chat/sessions/{session_id}/projection" in paths
     assert "/chat/sessions/{session_id}/events" in paths
@@ -108,7 +109,7 @@ def test_legacy_and_react_shadow_routes_coexist(tmp_path):
     asset = client.get("/assets/app.js")
 
     assert legacy.status_code == 200
-    assert "Biomni Fusion" in legacy.text
+    assert "Omics Assistant 组学助手" in legacy.text
     assert app.status_code == 200
     assert '<div id="root"></div>' in app.text
     assert asset.status_code == 200

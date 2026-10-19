@@ -5,7 +5,7 @@ import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
 import { TracePanel, type TracePanelRecord } from "../traces/TracePanel";
-import { useBiomniStore, type PlanStep } from "../../store/useBiomniStore";
+import { useOmicsStore, type PlanStep } from "../../store/useOmicsStore";
 import { type I18nKey, useI18n } from "../../i18n";
 
 type ChatMessageView = {
@@ -493,13 +493,13 @@ function formatTraceClipboard(
 
 export function ChatStream() {
   const { t } = useI18n();
-  const messages = useBiomniStore((state) => state.messages);
-  const traces = useBiomniStore((state) => state.traces);
-  const planSteps = useBiomniStore((state) => state.planSteps);
-  const focusedStepId = useBiomniStore((state) => state.focusedStepId);
-  const isLoading = useBiomniStore((state) => state.isLoading);
-  const sessions = useBiomniStore((state) => state.sessions);
-  const hasSeenOnboarding = useBiomniStore((state) => state.hasSeenOnboarding);
+  const messages = useOmicsStore((state) => state.messages);
+  const traces = useOmicsStore((state) => state.traces);
+  const planSteps = useOmicsStore((state) => state.planSteps);
+  const focusedStepId = useOmicsStore((state) => state.focusedStepId);
+  const isLoading = useOmicsStore((state) => state.isLoading);
+  const sessions = useOmicsStore((state) => state.sessions);
+  const hasSeenOnboarding = useOmicsStore((state) => state.hasSeenOnboarding);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { PlanList } from './PlanList';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('PlanList run history', () => {
   beforeEach(() => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeRunId: null,
       planSteps: [],
       runs: [],
@@ -13,7 +13,7 @@ describe('PlanList run history', () => {
   });
 
   it('uses only the latest run for progress and keeps stopped history collapsed', () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       planSteps: [
         { id: 'todo-run-cancelled-1', description: 'Interrupted work', status: 'in_progress' },
         { id: 'todo-run-cancelled-2', description: 'Old pending work', status: 'pending' },
@@ -43,7 +43,7 @@ describe('PlanList run history', () => {
   });
 
   it('shows ungrouped legacy tasks without claiming pending work completed', () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       planSteps: [
         { id: 'legacy-done', description: 'Legacy complete', status: 'completed' },
         { id: 'legacy-pending', description: 'Legacy pending', status: 'pending' },
@@ -60,7 +60,7 @@ describe('PlanList run history', () => {
     ['cancelled', '已停止'],
     ['failed', '失败'],
   ])('shows the terminal status of the latest %s run', (rawStatus, label) => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       planSteps: [{ id: 'todo-run-latest-1', description: 'Latest work', status: 'pending' }],
       runs: [{
         id: 'run-latest',

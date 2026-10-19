@@ -1,7 +1,7 @@
 import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Paperclip, Send, Square, Sparkles } from "lucide-react";
 import { Button } from "../ui/button";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 import { ExperimentalDesignWizardModal } from "../bio/ExperimentalDesignWizardModal";
 
@@ -20,24 +20,24 @@ export function InputConsole() {
   const historyBrowsingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const draft = useBiomniStore((state) => state.composerDraft);
-  const pendingAttachments = useBiomniStore((state) => state.pendingMessageFiles);
-  const setDraft = useBiomniStore((state) => state.setComposerDraft);
-  const submitMessage = useBiomniStore((state) => state.submitMessage);
-  const stopStreaming = useBiomniStore((state) => state.stopStreaming);
-  const uploadCloudFiles = useBiomniStore((state) => state.uploadCloudFiles);
-  const recallPreviousComposerHistory = useBiomniStore(
+  const draft = useOmicsStore((state) => state.composerDraft);
+  const pendingAttachments = useOmicsStore((state) => state.pendingMessageFiles);
+  const setDraft = useOmicsStore((state) => state.setComposerDraft);
+  const submitMessage = useOmicsStore((state) => state.submitMessage);
+  const stopStreaming = useOmicsStore((state) => state.stopStreaming);
+  const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
+  const recallPreviousComposerHistory = useOmicsStore(
     (state) => state.recallPreviousComposerHistory,
   );
-  const recallNextComposerHistory = useBiomniStore(
+  const recallNextComposerHistory = useOmicsStore(
     (state) => state.recallNextComposerHistory,
   );
-  const composerHistory = useBiomniStore((state) => state.composerHistory);
-  const isBrowsingComposerHistory = useBiomniStore(
+  const composerHistory = useOmicsStore((state) => state.composerHistory);
+  const isBrowsingComposerHistory = useOmicsStore(
     (state) => state.composerHistoryCursor !== null,
   );
-  const isStreaming = useBiomniStore((state) => state.isStreaming);
-  const messages = useBiomniStore((state) => state.messages);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const messages = useOmicsStore((state) => state.messages);
   const [isWizardOpen, setIsWizardOpen] = useState(false);
 
   function maybeOpenDesignWizard(value: string): boolean {

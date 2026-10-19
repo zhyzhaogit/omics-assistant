@@ -29,13 +29,13 @@ def build_capabilities(
             "ui_mode": ui_mode,
         },
         "runtime": {
-            "service": "biomni-runtime",
+            "service": "omics-assistant-runtime",
             "a1_available": None,
             "availability_status": "unknown",
             "streaming": _runtime_streaming_capabilities(),
         },
         "executor": {
-            "service": "biomni-executor",
+            "service": "omics-assistant-executor",
             "browser_direct_access": False,
             "languages": executor_languages,
             "profiles": executor_profiles,

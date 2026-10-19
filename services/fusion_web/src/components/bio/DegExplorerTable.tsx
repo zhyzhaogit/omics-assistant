@@ -13,7 +13,7 @@ import {
   FlaskConical,
 } from "lucide-react";
 import benchmarkData from "./benchmarkData.json";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { downloadCsvString } from "../../utils/exportUtils";
 
 export interface GeneRow {
@@ -49,7 +49,7 @@ export function DegExplorerTable({
   const [page, setPage] = useState<number>(0);
   const pageSize = 12;
 
-  const setComposerDraft = useBiomniStore((state) => state.setComposerDraft);
+  const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
 
   const genes: GeneRow[] = useMemo(() => {
     if (customGenes && customGenes.length > 0) {
@@ -117,7 +117,7 @@ export function DegExplorerTable({
       `"${g.title || ""} ${g.detail || ""}"`,
     ]);
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    downloadCsvString(csvContent, `biomni_deg_results_${filterTab}.csv`);
+    downloadCsvString(csvContent, `omics-assistant-deg-results-${filterTab}.csv`);
   };
 
   return (

@@ -1,5 +1,5 @@
 import { Activity } from "lucide-react";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 import { summarizeTaskTitle } from "../../utils/taskTitler";
 
@@ -28,10 +28,10 @@ export function deriveWorkspaceTitle(
 
 export function WorkspaceHeader() {
   const { t } = useI18n();
-  const errorMessage = useBiomniStore((state) => state.errorMessage);
-  const messages = useBiomniStore((state) => state.messages);
-  const sessions = useBiomniStore((state) => state.sessions);
-  const activeSessionId = useBiomniStore((state) => state.activeSessionId);
+  const errorMessage = useOmicsStore((state) => state.errorMessage);
+  const messages = useOmicsStore((state) => state.messages);
+  const sessions = useOmicsStore((state) => state.sessions);
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const title = deriveWorkspaceTitle(messages, sessions, activeSessionId, t("untitledTask"));
 
   return (

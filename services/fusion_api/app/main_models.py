@@ -7,7 +7,7 @@ from hashlib import sha256
 from typing import Any
 
 DEFAULT_PROJECT_ID = "biomni-general-biology"
-DEFAULT_PROJECT_TITLE = "Biomni Research"
+DEFAULT_PROJECT_TITLE = "Omics Assistant Research"
 DEFAULT_PROJECT_DESCRIPTION = "General biomedical analysis workspace"
 DEFAULT_DISABLED_USER_ID = "user-local-dev"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end smoke test against a running biomni-next development stack.
+"""End-to-end smoke test against a running Omics Assistant development stack.
 
 Drives the exact first-contact flow a new user takes, using only the HTTP API
 of the Fusion API (default http://127.0.0.1:18002) and the standard library:
@@ -166,7 +166,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     if not session_id:
         return steps
 
-    content = base64.b64encode(b"biomni smoke test file\n").decode("ascii")
+    content = base64.b64encode(b"omics assistant smoke test file\n").decode("ascii")
     resp = client.request("POST", f"/chat/sessions/{session_id}/files/upload", {
         "name": "hello.txt", "path": "smoke/hello.txt", "mime_type": "text/plain", "content_base64": content,
     }, csrf=client.csrf_token())

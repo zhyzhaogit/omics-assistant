@@ -14,7 +14,7 @@ import {
   Copy,
   Check,
 } from "lucide-react";
-import type { TaskStatus } from "../../store/useBiomniStore";
+import type { TaskStatus } from "../../store/useOmicsStore";
 import { ArtifactFilePill } from "../markdown/MarkdownRenderer";
 import { useI18n } from "../../i18n";
 

@@ -11,7 +11,7 @@ def test_react_fusion_client_exposes_browser_safe_capabilities_contract():
 
 
 def test_react_dashboard_fetches_and_renders_executor_capabilities():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text(encoding="utf-8")
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text(encoding="utf-8")
     app = Path("services/fusion_web/src/components/capabilities/ExecutorCapabilities.tsx").read_text(encoding="utf-8")
 
     assert "capabilities:" in store

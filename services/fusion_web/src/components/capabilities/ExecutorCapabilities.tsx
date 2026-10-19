@@ -1,11 +1,11 @@
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 const executorLanguageLabels: Record<string, string> = {
   python: "Python",
   bash: "Bash",
   r: "R",
 };
 export function ExecutorCapabilities() {
-  const capabilities = useBiomniStore((state) => state.capabilities);
+  const capabilities = useOmicsStore((state) => state.capabilities);
   const languages = capabilities?.executor?.languages ?? [
     { id: "python", available: false, reason: "Loading capability probe" },
     { id: "bash", available: false, reason: "Loading capability probe" },

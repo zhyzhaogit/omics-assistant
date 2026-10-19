@@ -348,7 +348,7 @@ def _decode_json(payload: bytes) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run a live Biomni executor smoke test.")
+    parser = argparse.ArgumentParser(description="Run a live Omics Assistant executor smoke test.")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--include-r-base", action="store_true")
     parser.add_argument("--r-base-url", default="http://127.0.0.1:8011")

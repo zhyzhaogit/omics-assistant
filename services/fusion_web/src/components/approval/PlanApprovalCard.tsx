@@ -1,13 +1,13 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { Button } from '../ui/button';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 
 export function PlanApprovalCard() {
   const { t } = useI18n();
-  const planApproval = useBiomniStore((state) => state.planApproval);
-  const approvePlan = useBiomniStore((state) => state.approvePlan);
-  const rejectPlan = useBiomniStore((state) => state.rejectPlan);
+  const planApproval = useOmicsStore((state) => state.planApproval);
+  const approvePlan = useOmicsStore((state) => state.approvePlan);
+  const rejectPlan = useOmicsStore((state) => state.rejectPlan);
 
   if (planApproval.status === 'approved') {
     return (

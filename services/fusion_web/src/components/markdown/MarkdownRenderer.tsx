@@ -16,7 +16,7 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react";
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 
 type MarkdownDensity = "chat" | "preview" | "compact";
@@ -28,9 +28,9 @@ interface MarkdownRendererProps {
 }
 
 function densityClass(density: MarkdownDensity): string {
-  if (density === "preview") return "biomni-markdown-preview";
-  if (density === "compact") return "biomni-markdown-compact";
-  return "biomni-markdown-chat";
+  if (density === "preview") return "omics-markdown-preview";
+  if (density === "compact") return "omics-markdown-compact";
+  return "omics-markdown-chat";
 }
 
 const ARTIFACT_EXT_REGEX =
@@ -57,7 +57,7 @@ export function ArtifactFilePill({
   href?: string;
 }) {
   const { t } = useI18n();
-  const previewArtifactByName = useBiomniStore(
+  const previewArtifactByName = useOmicsStore(
     (state) => state.previewArtifactByName
   );
   const type = getArtifactFileType(filename);
@@ -323,7 +323,7 @@ export function MarkdownRenderer({
   density = "chat",
   className = "",
 }: MarkdownRendererProps) {
-  const rootClassName = ["biomni-markdown", densityClass(density), className]
+  const rootClassName = ["omics-markdown", densityClass(density), className]
     .filter(Boolean)
     .join(" ");
 
@@ -342,13 +342,13 @@ export function MarkdownRenderer({
       ol: ({ ...props }) => <ol {...props} />,
       li: ({ ...props }) => <li {...props} />,
       blockquote: ({ children, ...props }) => (
-        <blockquote className="biomni-markdown-blockquote" {...props}>
+        <blockquote className="omics-markdown-blockquote" {...props}>
           {children}
         </blockquote>
       ),
       hr: ({ ...props }) => <hr {...props} />,
       table: ({ children, ...props }) => (
-        <div className="biomni-markdown-table-wrap">
+        <div className="omics-markdown-table-wrap">
           <table {...props}>{children}</table>
         </div>
       ),

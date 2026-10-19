@@ -5,8 +5,8 @@ import {
   type PlanStep,
   type RunSummary,
   type TaskStatus,
-  useBiomniStore,
-} from "../../store/useBiomniStore";
+  useOmicsStore,
+} from "../../store/useOmicsStore";
 import { planStepRunId } from "../../store/reducers/planReducer";
 import { useI18n } from "../../i18n";
 
@@ -30,8 +30,8 @@ export function TaskStatusIcon({ status }: { status: TaskStatus }) {
 function PlanRow({ step }: { step: PlanStep }) {
   const { t } = useI18n();
   const completed = step.status === "completed";
-  const archivePlanStep = useBiomniStore((state) => state.archivePlanStep);
-  const focusPlanStep = useBiomniStore((state) => state.focusPlanStep);
+  const archivePlanStep = useOmicsStore((state) => state.archivePlanStep);
+  const focusPlanStep = useOmicsStore((state) => state.focusPlanStep);
   function handleArchivePlanStep() {
     if (!window.confirm(t("archiveTaskConfirm", { title: step.description }))) return;
     void archivePlanStep(step.id);
@@ -122,9 +122,9 @@ function HistoryGroup({ group }: { group: PlanGroup }) {
 
 export function PlanList() {
   const { t } = useI18n();
-  const planSteps = useBiomniStore((state) => state.planSteps);
-  const runs = useBiomniStore((state) => state.runs);
-  const activeRunId = useBiomniStore((state) => state.activeRunId);
+  const planSteps = useOmicsStore((state) => state.planSteps);
+  const runs = useOmicsStore((state) => state.runs);
+  const activeRunId = useOmicsStore((state) => state.activeRunId);
   const { current, history } = buildPlanGroups(planSteps, runs, activeRunId);
   const currentSteps = current?.steps ?? [];
   const completedCount = currentSteps.filter((step) => step.status === "completed").length;

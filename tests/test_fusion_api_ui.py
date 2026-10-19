@@ -25,7 +25,7 @@ def test_fusion_api_serves_legacy_shadow_chat_ui_shell():
 
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "Biomni Fusion" in response.text
+    assert "Omics Assistant 组学助手" in response.text
     assert 'data-testid="fusion-chat-form"' in response.text
     assert "/ui/fusion.js" in response.text
     assert "/ui/fusion.css" in response.text
@@ -114,7 +114,7 @@ def test_fusion_api_serves_favicon_without_browser_console_404():
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("image/svg+xml")
-    assert "Biomni Fusion" in response.text
+    assert "Omics Assistant 组学助手" in response.text
 
 
 def test_fusion_ui_shell_uses_biomni_lite_inspired_layout_sections():
@@ -182,7 +182,7 @@ def test_design_contract_documents_cancer_spatial_multiomics_cockpit_direction()
     assert "#FFFFFF" in design
     assert "#F1F5F9" in design
     assert "#E2E8F0" in design
-    assert "Biomni A1/Python runtime remains the biomedical main agent" in design
+    assert "Build Omics Assistant around the upstream Biomni A1/Python runtime" in design
 
 
 def test_fusion_ui_css_uses_light_scientific_dashboard_tokens():
@@ -239,9 +239,9 @@ def test_fusion_ui_shell_copy_matches_professional_scientific_dashboard():
 
     html = client.get("/legacy").text
 
-    assert "Cancer spatial multi-omics dashboard" in html
-    assert "professional scientific workspace" in html
-    assert "Biomni A1 / Python" in html
+    assert "Multi-omics analysis workspace" in html
+    assert "professional workspace for reproducible multi-omics analysis" in html
+    assert "scientific agent / Python" in html
     assert "workspace scoped" in html
 
 
@@ -691,7 +691,7 @@ def test_react_app_displays_executor_profiles_from_capabilities():
 
 def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
     source = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text()
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
     trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text()
 
     assert "function buildConversationTurns" in source
@@ -704,7 +704,7 @@ def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
 
 
 def test_react_live_assistant_messages_include_timestamps_for_chronological_sorting():
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text()
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
 
     assert "createdAt: event.timestamp ?? new Date().toISOString()" in store
     assert "createdAt: streamingAssistantCreatedAt" in store
@@ -712,7 +712,7 @@ def test_react_live_assistant_messages_include_timestamps_for_chronological_sort
 
 def test_react_composer_supports_arrow_key_prompt_history():
     source = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text()
-    store = Path("services/fusion_web/src/store/useBiomniStore.ts").read_text()
+    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
 
     assert "composerHistory" in store
     assert "recallPreviousComposerHistory" in store

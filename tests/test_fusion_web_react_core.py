@@ -55,13 +55,13 @@ def test_fusion_web_declares_react_scientific_dashboard_stack():
 
 
 def test_fusion_web_store_models_general_workflow_without_demo_scientific_state():
-    store = read("src/store/useBiomniStore.ts")
+    store = read("src/store/useOmicsStore.ts")
 
     assert "export type { TaskStatus } from '../domain/agentEvents'" in store or 'export type { TaskStatus } from "../domain/agentEvents"' in store
     assert "export interface ProjectSummary" in store
     assert "export interface PlanStep" in store
     assert "export interface Artifact" in store
-    assert "export const useBiomniStore = create<BiomniState>" in store
+    assert "export const useOmicsStore = create<OmicsState>" in store
     assert "projects:" in store
     assert "activeProjectId" in store
     for demo_value in [
@@ -87,7 +87,7 @@ def test_fusion_web_dashboard_implements_required_three_pane_layout_and_sections
         assert key in ui
     for retired in ["快速任务", "我的工作方式", "Cancer Multi-omics Agent", "Biomni AI Gateway", "A1 runtime + Fusion API + executor boundary", "Strict science:"]:
         assert retired not in ui
-    assert "function BiomniLogo" in ui
+    assert "function OmicsAssistantLogo" in ui
     assert "deriveWorkspaceTitle" in ui
     assert "Plan. Execute. Reproduce." not in ui
     assert "transform: scale" not in ui
@@ -252,10 +252,10 @@ def test_fusion_web_uses_shared_dense_markdown_renderer_for_chat_and_artifacts()
     renderer = renderer_path.read_text(encoding="utf-8")
     chat = read("src/components/workspace/ChatStream.tsx")
     artifacts = read("src/components/artifacts/ArtifactTree.tsx")
-    store = read("src/store/useBiomniStore.ts")
+    store = read("src/store/useOmicsStore.ts")
     css = read("src/index.css")
 
-    for token in ["ReactMarkdown", "remarkGfm", "components={markdownComponents}", "biomni-markdown", "allowElement"]:
+    for token in ["ReactMarkdown", "remarkGfm", "components={markdownComponents}", "omics-markdown", "allowElement"]:
         assert token in renderer
     for token in ["table:", "th:", "td:", "code:", "blockquote:", "a:"]:
         assert token in renderer
@@ -270,11 +270,11 @@ def test_fusion_web_uses_shared_dense_markdown_renderer_for_chat_and_artifacts()
     assert "kind: 'empty' | 'table' | 'image' | 'text' | 'markdown' | 'link' | 'json'" in store
     assert "record.kind === 'markdown'" in store
     for selector in [
-        ".biomni-markdown :where(h1, h2, h3, h4)",
-        ".biomni-markdown :where(table)",
-        ".biomni-markdown :where(th, td)",
-        ".biomni-markdown :where(pre)",
-        ".biomni-markdown :where(blockquote)",
-        ".biomni-markdown :where(ul, ol)",
+        ".omics-markdown :where(h1, h2, h3, h4)",
+        ".omics-markdown :where(table)",
+        ".omics-markdown :where(th, td)",
+        ".omics-markdown :where(pre)",
+        ".omics-markdown :where(blockquote)",
+        ".omics-markdown :where(ul, ol)",
     ]:
         assert selector in css

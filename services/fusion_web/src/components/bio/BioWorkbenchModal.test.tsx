@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { BioWorkbenchModal } from './BioWorkbenchModal';
 
-vi.mock('../../store/useBiomniStore', () => ({
-  useBiomniStore: (selector: any) =>
+vi.mock('../../store/useOmicsStore', () => ({
+  useOmicsStore: (selector: any) =>
     selector({
       activeSessionId: 'sess-test-bio-workbench',
       exportDossier: vi.fn(),

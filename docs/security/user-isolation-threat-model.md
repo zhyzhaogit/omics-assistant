@@ -1,10 +1,10 @@
-# Biomni Fusion user-isolation threat model
+# Omics Assistant user-isolation threat model
 
 Status: Phase 0 security contract. This document freezes intended behavior before backend auth, storage ownership, endpoint authorization, workspace isolation, and browser UX implementation.
 
 ## Assets
 
-Biomni Fusion must treat the following as user-owned assets:
+Omics Assistant must treat the following as user-owned assets:
 
 - projects and project task views;
 - sessions and session metadata;

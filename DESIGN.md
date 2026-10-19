@@ -1,23 +1,24 @@
-# Design
+# Omics Assistant Design
 
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-05-16
-- Primary product surfaces: Fusion API shadow workbench (`/`), SSE chat stream, session history, cloud files, execution traces, plan/to-do state, artifact tree and previews, replay snapshots.
+- Brand refreshed: 2026-10-19. The visual principles below were first recorded on 2026-05-16; references to the shadow shell describe that legacy surface, not the current React implementation.
+- Primary product surfaces: React workbench (`/app/`), login, SSE chat stream, session history, cloud files, execution traces, plan/to-do state, artifact tree and previews, replay snapshots. The legacy HTML shell remains at `/legacy`.
 - Evidence reviewed:
-  - `services/fusion_api/app/ui.py` — current single-file Fusion UI shell, CSS, JavaScript, favicon.
-  - `tests/test_fusion_api_ui.py` — UI contract tests for SSE cards, sessions, files, artifacts, plan, replay.
-  - `figs/biomni_logo.png` — existing Biomni visual asset.
-  - No previous repo-root `DESIGN.md` was present.
+  - `services/fusion_web/src/` and `services/fusion_web/index.html` — current product shell, style tokens and embedded icon.
+  - `services/fusion_api/app/ui.py` and `tests/test_fusion_api_ui.py` — legacy shell and its contract tests.
+  - `figs/biomni_logo.png` — retained upstream asset, not the current product logo.
 
 ## Brand
+- Product name: 组学助手 / Omics Assistant. Use plain, descriptive language for multi-omics analysis; do not imply scientific certification or limit the product to RNA-seq.
+- Current product entrypoint: `/app/`, implemented in `services/fusion_web/`. The upstream Biomni A1 name is attribution, not the workbench brand. Persistent deployment/configuration identifiers are intentionally unchanged; see `docs/product-rebrand-2026-10-19.md`.
 - Personality: academic, rigorous, precise, calm, and clinical; a light-first professional scientific dashboard for doctors, researchers, and bioinformatics operators rather than a dark IDE terminal.
 - Trust signals: explicit runtime boundaries, reproducible traces, workspace/artifact visibility, scientific data readability, restrained color, deterministic status states.
 - Avoid: dark terminal aesthetics, warm consumer-card UI, large gradients, heavy shadows, excessive borders/padding, decorative saturation, playful motion, and UI that competes with heatmaps, UMAPs, spatial plots, or other scientific outputs.
 
 ## Product goals
 - Goals:
-  - Productize Biomni A1 without replacing it: Biomni A1/Python runtime remains the biomedical main agent; Fusion UI/API is the orchestrating product shell.
+  - Build Omics Assistant around the upstream Biomni A1/Python runtime without claiming ownership of the upstream implementation; Fusion UI/API is the orchestrating product shell.
   - Make long-running cancer spatial multi-omics workflows understandable through live SSE traces, plan status, files, and artifacts.
   - Reduce cognitive load for researchers monitoring retrieval, tool calls, Python/R/Bash execution, failure convergence, and generated outputs.
   - Preserve shadow deployment and rollback safety while evolving toward independent runtime and executor services.
@@ -38,7 +39,7 @@
 - User jobs:
   - Start or resume an analysis session.
   - Upload or reference input datasets.
-  - Ask Biomni to plan, retrieve context, execute tools/code, and generate results.
+  - Ask Omics Assistant to plan, retrieve context, execute tools/code, and generate results.
   - Monitor live traces and diagnose tool or credential/configuration failures.
   - Inspect artifacts, previews, and replay snapshots.
 - Key contexts of use: long desktop sessions, clinical/research workstations, large file trees, multi-step workflows, frequent log inspection, and visual review of scientific plots where UI color must not distort interpretation.
@@ -132,7 +133,7 @@
 
 ## Content voice
 - Tone: precise, technical, restrained, and explicit.
-- Terminology: use “Biomni A1 / Python runtime”, “Fusion API”, “workspace”, “data lake”, “SSE trace”, “artifact”, “failure convergence”, “executor boundary”.
+- Terminology: use “组学助手 / Omics Assistant” for the product and “Biomni A1 / Python runtime” only for the upstream dependency; preserve “Fusion API”, “workspace”, “data lake”, “SSE trace”, “artifact”, “failure convergence”, and “executor boundary” for technical concepts.
 - Microcopy rules: prefer status/action nouns over marketing slogans; state boundaries and safety posture plainly.
 
 ## Implementation constraints

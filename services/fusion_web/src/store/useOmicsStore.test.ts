@@ -26,7 +26,7 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
   return { ...actual, fusionClient: client };
 });
 
-import { useBiomniStore } from './useBiomniStore';
+import { useOmicsStore } from './useOmicsStore';
 import { ApiStatusError } from '../api/fusionClient';
 
 const storageValues = new Map<string, string>();
@@ -57,7 +57,7 @@ describe('project context transitions', () => {
     client.listPlan.mockResolvedValue([]);
     client.streamMessage.mockResolvedValue(undefined);
     client.downloadResearchDossier.mockResolvedValue(undefined);
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
       projects: [{ id: 'project-old', title: 'Old project' }],
@@ -78,9 +78,9 @@ describe('project context transitions', () => {
   it('clears the previous task when creating a project', async () => {
     client.createProject.mockResolvedValue({ id: 'project-new', title: 'New project' });
 
-    await useBiomniStore.getState().createProject();
+    await useOmicsStore.getState().createProject();
 
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     expect(state.activeProjectId).toBe('project-new');
     expect(state.activeSessionId).toBe('');
     expect(state.sessions).toEqual([]);
@@ -95,29 +95,29 @@ describe('project context transitions', () => {
 
   it('keeps the stream and run active while cancellation is only accepted', async () => {
     client.cancelRun.mockResolvedValue({ accepted: true, terminated: false, namespace_reset: false });
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
-    await useBiomniStore.getState().stopStreaming();
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useOmicsStore.getState().stopStreaming();
     expect(client.abortActiveStream).not.toHaveBeenCalled();
-    expect(useBiomniStore.getState().isStreaming).toBe(true);
-    expect(useBiomniStore.getState().activeRunId).toBe('run-active');
+    expect(useOmicsStore.getState().isStreaming).toBe(true);
+    expect(useOmicsStore.getState().activeRunId).toBe('run-active');
   });
 
   it('does not hide a cancellation failure or unlock the composer', async () => {
     client.cancelRun.mockRejectedValue(new Error('Runtime unavailable'));
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
-    await useBiomniStore.getState().stopStreaming();
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useOmicsStore.getState().stopStreaming();
     expect(client.abortActiveStream).not.toHaveBeenCalled();
-    expect(useBiomniStore.getState().isStreaming).toBe(true);
-    expect(useBiomniStore.getState().errorMessage).toContain('Runtime unavailable');
+    expect(useOmicsStore.getState().isStreaming).toBe(true);
+    expect(useOmicsStore.getState().errorMessage).toContain('Runtime unavailable');
   });
 
   it('aborts only after termination is confirmed and explains namespace reset', async () => {
     client.cancelRun.mockResolvedValue({ accepted: true, terminated: true, namespace_reset: true });
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-active' });
-    await useBiomniStore.getState().stopStreaming();
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-active' });
+    await useOmicsStore.getState().stopStreaming();
     expect(client.abortActiveStream).toHaveBeenCalledOnce();
-    expect(useBiomniStore.getState().isStreaming).toBe(false);
-    expect(useBiomniStore.getState().messages.some((message) => message.content.includes('变量已重置'))).toBe(true);
+    expect(useOmicsStore.getState().isStreaming).toBe(false);
+    expect(useOmicsStore.getState().messages.some((message) => message.content.includes('变量已重置'))).toBe(true);
   });
 
   it('does not let a stale hydration overwrite a newly created project', async () => {
@@ -125,14 +125,14 @@ describe('project context transitions', () => {
     client.listProjects.mockReturnValue(new Promise((resolve) => { releaseProjects = resolve; }));
     client.createProject.mockResolvedValue({ id: 'project-new', title: 'New project' });
 
-    const hydration = useBiomniStore.getState().hydrateFromApi();
+    const hydration = useOmicsStore.getState().hydrateFromApi();
     await Promise.resolve();
-    await useBiomniStore.getState().createProject();
+    await useOmicsStore.getState().createProject();
     releaseProjects([{ id: 'project-old', title: 'Old project' }]);
     await hydration;
 
-    expect(useBiomniStore.getState().activeProjectId).toBe('project-new');
-    expect(useBiomniStore.getState().activeSessionId).toBe('');
+    expect(useOmicsStore.getState().activeProjectId).toBe('project-new');
+    expect(useOmicsStore.getState().activeSessionId).toBe('');
   });
 
   it('does not let an in-flight session load overwrite a newly created project', async () => {
@@ -140,9 +140,9 @@ describe('project context transitions', () => {
     client.getProjection.mockReturnValue(new Promise((resolve) => { releaseProjection = resolve; }));
     client.createProject.mockResolvedValue({ id: 'project-new', title: 'New project' });
 
-    const sessionLoad = useBiomniStore.getState().switchSession('session-old');
+    const sessionLoad = useOmicsStore.getState().switchSession('session-old');
     await Promise.resolve();
-    await useBiomniStore.getState().createProject();
+    await useOmicsStore.getState().createProject();
     releaseProjection({
       session: { id: 'session-old', project_id: 'project-old', messages: [] },
       messages: [],
@@ -155,8 +155,8 @@ describe('project context transitions', () => {
     });
     await sessionLoad;
 
-    expect(useBiomniStore.getState().activeProjectId).toBe('project-new');
-    expect(useBiomniStore.getState().activeSessionId).toBe('');
+    expect(useOmicsStore.getState().activeProjectId).toBe('project-new');
+    expect(useOmicsStore.getState().activeSessionId).toBe('');
   });
 
   it('refreshes only the active project task list after an upload', async () => {
@@ -173,7 +173,7 @@ describe('project context transitions', () => {
     client.listSessions.mockResolvedValue([
       { id: 'session-old', project_id: 'project-old', title: 'Old task' },
     ]);
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeProjectId: 'project-new',
       activeSessionId: 'session-new',
       sessions: [],
@@ -181,13 +181,13 @@ describe('project context transitions', () => {
       pendingMessageFiles: [],
     });
 
-    await useBiomniStore.getState().uploadCloudFiles([
+    await useOmicsStore.getState().uploadCloudFiles([
       new File(['gene,count\nA,1\n'], 'matrix.csv', { type: 'text/csv' }),
     ]);
 
     expect(client.listProjectTasks).toHaveBeenCalledWith('project-new');
     expect(client.listSessions).not.toHaveBeenCalled();
-    expect(useBiomniStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
+    expect(useOmicsStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
   });
 
   it('preserves run-scoped plan ids and cancellation status when refreshing a projection', async () => {
@@ -211,9 +211,9 @@ describe('project context transitions', () => {
     });
     client.listEvents.mockResolvedValue({ events: [] });
 
-    await useBiomniStore.getState().switchSession('session-history');
+    await useOmicsStore.getState().switchSession('session-history');
 
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     expect(state.planSteps.map((item) => item.id)).toEqual([
       'todo-run-cancelled-1',
       'todo-run-retry-1',
@@ -233,9 +233,9 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().switchSession('session-running');
+    await useOmicsStore.getState().switchSession('session-running');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: true,
       activeRunId: 'run-running',
       statusText: '等待运行结束确认',
@@ -258,9 +258,9 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().hydrateFromApi();
+    await useOmicsStore.getState().hydrateFromApi();
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       activeSessionId: 'session-running',
       isStreaming: true,
       activeRunId: 'run-running',
@@ -291,9 +291,9 @@ describe('project context transitions', () => {
       }],
     });
 
-    await useBiomniStore.getState().switchSession('session-running');
+    await useOmicsStore.getState().switchSession('session-running');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: true,
       activeRunId: 'run-running',
       statusText: '正在停止，等待执行结束确认',
@@ -301,7 +301,7 @@ describe('project context transitions', () => {
   });
 
   it('releases restored composer activity after cancellation is confirmed', async () => {
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-running' });
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-running' });
     client.getProjection.mockResolvedValue({
       session: { id: 'session-running', project_id: 'project-old', messages: [] },
       messages: [],
@@ -313,9 +313,9 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().switchSession('session-running');
+    await useOmicsStore.getState().switchSession('session-running');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: false,
       activeRunId: null,
       statusText: 'Ready',
@@ -329,9 +329,9 @@ describe('project context transitions', () => {
     client.listRuns.mockRejectedValue(new Error('projection temporarily unavailable'));
     client.getProjection.mockResolvedValue({ governance: null });
 
-    await useBiomniStore.getState().submitMessage('continue analysis');
+    await useOmicsStore.getState().submitMessage('continue analysis');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: true,
       activeRunId: 'run-unconfirmed',
       statusText: '等待运行结束确认',
@@ -347,9 +347,9 @@ describe('project context transitions', () => {
       throw streamError;
     });
 
-    await useBiomniStore.getState().submitMessage('continue analysis');
+    await useOmicsStore.getState().submitMessage('continue analysis');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: true,
       activeRunId: 'run-accepted',
       statusText: '等待运行结束确认',
@@ -360,7 +360,7 @@ describe('project context transitions', () => {
     ['same', 'session-old'],
     ['other', 'session-other'],
   ])('does not implicitly cancel a restored run when switching to the %s session', async (_label, sessionId) => {
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
     client.getProjection.mockResolvedValue({
       session: { id: sessionId, project_id: 'project-old', messages: [] },
       messages: [],
@@ -372,7 +372,7 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().switchSession(sessionId);
+    await useOmicsStore.getState().switchSession(sessionId);
 
     expect(client.cancelRun).not.toHaveBeenCalled();
   });
@@ -381,16 +381,16 @@ describe('project context transitions', () => {
     ['same', 'session-old'],
     ['other', 'session-other'],
   ])('keeps the restored run locked when the %s session projection fails', async (_label, sessionId) => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       isStreaming: true,
       activeRunId: 'run-restored',
     });
     client.getProjection.mockRejectedValue(new Error('projection unavailable'));
 
-    await useBiomniStore.getState().switchSession(sessionId);
+    await useOmicsStore.getState().switchSession(sessionId);
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       activeSessionId: 'session-old',
       isStreaming: true,
       activeRunId: 'run-restored',
@@ -400,7 +400,7 @@ describe('project context transitions', () => {
   });
 
   it('keeps the restored run locked when event restoration fails after projection', async () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       isStreaming: true,
       activeRunId: 'run-restored',
@@ -417,9 +417,9 @@ describe('project context transitions', () => {
     });
     client.listEvents.mockRejectedValue(new Error('events unavailable'));
 
-    await useBiomniStore.getState().switchSession('session-other');
+    await useOmicsStore.getState().switchSession('session-other');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       activeSessionId: 'session-old',
       isStreaming: true,
       activeRunId: 'run-restored',
@@ -429,15 +429,15 @@ describe('project context transitions', () => {
   });
 
   it('does not implicitly cancel a restored run when starting a new session', () => {
-    useBiomniStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-restored' });
 
-    useBiomniStore.getState().startNewSession();
+    useOmicsStore.getState().startNewSession();
 
     expect(client.cancelRun).not.toHaveBeenCalled();
   });
 
   it('does not implicitly cancel a restored run while auth hydration selects a session', async () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
       isStreaming: true,
@@ -456,7 +456,7 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().hydrateFromApi();
+    await useOmicsStore.getState().hydrateFromApi();
 
     expect(client.cancelRun).not.toHaveBeenCalled();
   });
@@ -464,7 +464,7 @@ describe('project context transitions', () => {
   it('keeps the pending-cancellation label after refreshing the same running run', async () => {
     client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
       onEvent({ type: 'trace', run_id: 'run-stopping', content: 'accepted' });
-      useBiomniStore.setState({ statusText: '正在停止，等待执行结束确认' });
+      useOmicsStore.setState({ statusText: '正在停止，等待执行结束确认' });
     });
     client.listRuns.mockResolvedValue([
       { id: 'run-stopping', session_id: 'session-old', status: 'running' },
@@ -476,9 +476,9 @@ describe('project context transitions', () => {
       governance: null,
     });
 
-    await useBiomniStore.getState().submitMessage('stop after this step');
+    await useOmicsStore.getState().submitMessage('stop after this step');
 
-    expect(useBiomniStore.getState()).toMatchObject({
+    expect(useOmicsStore.getState()).toMatchObject({
       isStreaming: true,
       activeRunId: 'run-stopping',
       statusText: '正在停止，等待执行结束确认',
@@ -486,7 +486,7 @@ describe('project context transitions', () => {
   });
 
   it('forwards a confirmed design only with the message that submitted it', async () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: 'session-old',
       pendingMessageFiles: ['uploads/counts.csv', 'uploads/metadata.csv'],
@@ -500,7 +500,7 @@ describe('project context transitions', () => {
       covariates: [],
     };
 
-    await useBiomniStore.getState().submitMessage('Compare the groups', designContext);
+    await useOmicsStore.getState().submitMessage('Compare the groups', designContext);
 
     expect(client.streamMessage).toHaveBeenCalledWith(
       'session-old',
@@ -513,7 +513,7 @@ describe('project context transitions', () => {
   });
 
   it('exports the dossier for the analysis run projected by governance', async () => {
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       governance: {
         analysis_run_id: 'run-analysis-1',
@@ -523,7 +523,7 @@ describe('project context transitions', () => {
       },
     });
 
-    await useBiomniStore.getState().exportDossier();
+    await useOmicsStore.getState().exportDossier();
 
     expect(client.downloadResearchDossier).toHaveBeenCalledWith('session-old', 'run-analysis-1');
   });
@@ -551,7 +551,7 @@ describe('project context transitions', () => {
         markdown_content: '# Report',
       },
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       governance: {
         analysis_run_id: 'run-analysis-1',
@@ -561,7 +561,7 @@ describe('project context transitions', () => {
       },
     });
 
-    await useBiomniStore.getState().submitScientistSignoff({
+    await useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
@@ -570,7 +570,7 @@ describe('project context transitions', () => {
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
-    expect(useBiomniStore.getState().governance).toMatchObject({
+    expect(useOmicsStore.getState().governance).toMatchObject({
       analysis_run_id: 'run-analysis-1',
       signoff,
     });
@@ -600,7 +600,7 @@ describe('project context transitions', () => {
         markdown_content: '# Old report',
       },
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       governance: {
         analysis_run_id: 'run-analysis-2',
@@ -611,19 +611,19 @@ describe('project context transitions', () => {
       },
     });
 
-    const result = await useBiomniStore.getState().submitScientistSignoff({
+    const result = await useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
 
     expect(result?.signoff).toEqual(olderSignoff);
-    expect(useBiomniStore.getState().governance?.signoff).toEqual(currentSignoff);
+    expect(useOmicsStore.getState().governance?.signoff).toEqual(currentSignoff);
   });
 
   it('does not attach a completed sign-off after the user switches sessions', async () => {
     let resolveSignoff!: (value: Record<string, unknown>) => void;
     client.submitScientistSignoff.mockReturnValue(new Promise((resolve) => { resolveSignoff = resolve; }));
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       governance: {
         analysis_run_id: 'run-analysis-1',
@@ -633,11 +633,11 @@ describe('project context transitions', () => {
       },
     });
 
-    const pending = useBiomniStore.getState().submitScientistSignoff({
+    const pending = useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-new',
       governance: {
         analysis_run_id: 'run-analysis-new',
@@ -669,11 +669,11 @@ describe('project context transitions', () => {
     });
     await pending;
 
-    expect(useBiomniStore.getState().activeSessionId).toBe('session-new');
-    expect(useBiomniStore.getState().governance).toMatchObject({
+    expect(useOmicsStore.getState().activeSessionId).toBe('session-new');
+    expect(useOmicsStore.getState().governance).toMatchObject({
       analysis_run_id: 'run-analysis-new',
     });
-    expect(useBiomniStore.getState().governance?.signoff).toBeUndefined();
+    expect(useOmicsStore.getState().governance?.signoff).toBeUndefined();
   });
 
   it('surfaces sign-off warnings without rejecting a valid same-session response', async () => {
@@ -699,7 +699,7 @@ describe('project context transitions', () => {
         markdown_content: '# Report',
       },
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       errorMessage: null,
       governance: {
@@ -710,13 +710,13 @@ describe('project context transitions', () => {
       },
     });
 
-    const result = await useBiomniStore.getState().submitScientistSignoff({
+    const result = await useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
 
     expect(result?.status).toBe('signed');
-    expect(useBiomniStore.getState().errorMessage).toContain('Memory distillation failed');
+    expect(useOmicsStore.getState().errorMessage).toContain('Memory distillation failed');
   });
 
   it('rejects a sign-off response whose report identity does not match the request', async () => {
@@ -741,7 +741,7 @@ describe('project context transitions', () => {
         markdown_content: '# Wrong report',
       },
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       errorMessage: null,
       governance: {
@@ -752,19 +752,19 @@ describe('project context transitions', () => {
       },
     });
 
-    await expect(useBiomniStore.getState().submitScientistSignoff({
+    await expect(useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     })).rejects.toThrow('identity mismatch');
 
-    expect(useBiomniStore.getState().governance?.signoff).toBeUndefined();
-    expect(useBiomniStore.getState().errorMessage).toContain('identity mismatch');
+    expect(useOmicsStore.getState().governance?.signoff).toBeUndefined();
+    expect(useOmicsStore.getState().errorMessage).toContain('identity mismatch');
   });
 
   it('does not expose an old sign-off request failure after switching sessions', async () => {
     let rejectSignoff!: (reason: Error) => void;
     client.submitScientistSignoff.mockReturnValue(new Promise((_resolve, reject) => { rejectSignoff = reject; }));
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-old',
       errorMessage: null,
       governance: {
@@ -775,11 +775,11 @@ describe('project context transitions', () => {
       },
     });
 
-    const pending = useBiomniStore.getState().submitScientistSignoff({
+    const pending = useOmicsStore.getState().submitScientistSignoff({
       run_id: 'run-analysis-1',
       signer_name: 'Scientist',
     });
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-new',
       errorMessage: null,
       governance: {
@@ -792,14 +792,14 @@ describe('project context transitions', () => {
     rejectSignoff(new Error('Old session request failed'));
 
     await expect(pending).rejects.toThrow('Old session request failed');
-    expect(useBiomniStore.getState().activeSessionId).toBe('session-new');
-    expect(useBiomniStore.getState().errorMessage).toBeNull();
+    expect(useOmicsStore.getState().activeSessionId).toBe('session-new');
+    expect(useOmicsStore.getState().errorMessage).toBeNull();
   });
 
   it('rolls back only the rejected optimistic design message and restores user input on 422', async () => {
     const originalMessages = [{ id: 'existing', role: 'assistant' as const, content: 'previous result' }];
     const originalSessions = [{ id: 'session-old', project_id: 'project-old', title: null }];
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       messages: originalMessages,
       sessions: originalSessions,
       composerDraft: 'Compare treated and control',
@@ -819,10 +819,10 @@ describe('project context transitions', () => {
       covariates: [],
     };
 
-    await expect(useBiomniStore.getState().submitMessage('Compare treated and control', designContext))
+    await expect(useOmicsStore.getState().submitMessage('Compare treated and control', designContext))
       .rejects.toMatchObject({ status: 422 });
 
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     expect(state.messages).toEqual(originalMessages);
     expect(state.sessions).toEqual(originalSessions);
     expect(state.pendingMessageFiles).toEqual(['uploads/counts.csv', 'uploads/metadata.csv']);
@@ -837,7 +837,7 @@ describe('project context transitions', () => {
       onEvent({ type: 'trace', run_id: 'run-accepted', content: 'accepted' });
     });
 
-    await useBiomniStore.getState().submitMessage('ordinary request', undefined, onAccepted);
+    await useOmicsStore.getState().submitMessage('ordinary request', undefined, onAccepted);
 
     expect(onAccepted).toHaveBeenCalledOnce();
   });
@@ -858,7 +858,7 @@ describe('artifact preview selection ownership', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       activeSessionId: 'session-preview',
       cloudFiles: [{ id: 'file-a', filename: 'input.csv', size: '1 B', type: 'data', generatedAt: 'now' }],
       artifacts: [
@@ -878,23 +878,23 @@ describe('artifact preview selection ownership', () => {
     const latest = { kind: 'text', name: 'latest.txt', content: 'latest result' };
     (first === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
     (second === 'file' ? client.previewFile : client.previewArtifact).mockResolvedValueOnce(latest);
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     const oldRequest = first === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
     await (second === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-b'));
     pending.resolve({ kind: 'text', name: 'old.txt', content: 'stale result' });
     await oldRequest;
-    expect(useBiomniStore.getState().artifactPreview).toMatchObject(latest);
+    expect(useOmicsStore.getState().artifactPreview).toMatchObject(latest);
   });
 
   it.each(['file', 'artifact'] as const)('clears prior preview while %s is loading', async (kind) => {
     const pending = deferred();
     (kind === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     const request = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
-    expect(useBiomniStore.getState().artifactPreview).toMatchObject({
+    expect(useOmicsStore.getState().artifactPreview).toMatchObject({
       kind: 'text', name: kind === 'file' ? 'input.csv' : 'results.csv', content: 'Loading preview…',
     });
-    expect(useBiomniStore.getState().artifactPreview.contentUrl).toBeUndefined();
+    expect(useOmicsStore.getState().artifactPreview.contentUrl).toBeUndefined();
     pending.resolve({ kind: 'text', name: 'new.txt', content: 'new' });
     await request;
   });
@@ -904,28 +904,28 @@ describe('artifact preview selection ownership', () => {
     const second = deferred();
     (kind === 'file' ? client.previewFile : client.previewArtifact)
       .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     const a = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
-    const firstLoading = useBiomniStore.getState().artifactPreview;
+    const firstLoading = useOmicsStore.getState().artifactPreview;
     const b = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-b');
-    const secondLoading = useBiomniStore.getState().artifactPreview;
+    const secondLoading = useOmicsStore.getState().artifactPreview;
     expect(secondLoading).not.toBe(firstLoading);
     first.reject(new Error('old preview failed'));
     await a;
-    expect(useBiomniStore.getState().artifactPreview).toBe(secondLoading);
-    expect(useBiomniStore.getState().errorMessage).toBeNull();
+    expect(useOmicsStore.getState().artifactPreview).toBe(secondLoading);
+    expect(useOmicsStore.getState().errorMessage).toBeNull();
     second.resolve({ kind: 'text', name: 'results.csv', content: 'new version' });
     await b;
-    expect(useBiomniStore.getState().artifactPreview.content).toBe('new version');
+    expect(useOmicsStore.getState().artifactPreview.content).toBe('new version');
   });
 
   it.each(['file', 'artifact'] as const)('reports current %s preview failures honestly', async (kind) => {
     (kind === 'file' ? client.previewFile : client.previewArtifact).mockRejectedValueOnce(new Error('current preview failed'));
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     await (kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a'));
-    expect(useBiomniStore.getState().errorMessage).toBe('current preview failed');
-    expect(useBiomniStore.getState().artifactPreview.kind).toBe('text');
-    expect(useBiomniStore.getState().statusText).toBe('Preview needs attention');
+    expect(useOmicsStore.getState().errorMessage).toBe('current preview failed');
+    expect(useOmicsStore.getState().artifactPreview.kind).toBe('text');
+    expect(useOmicsStore.getState().statusText).toBe('Preview needs attention');
   });
 
   it.each([
@@ -936,25 +936,25 @@ describe('artifact preview selection ownership', () => {
   ] as const)('ignores late %s %s preview %s', async (kind, action, outcome) => {
     const pending = deferred();
     (kind === 'file' ? client.previewFile : client.previewArtifact).mockReturnValueOnce(pending.promise);
-    const state = useBiomniStore.getState();
+    const state = useOmicsStore.getState();
     const request = kind === 'file' ? state.previewCloudFile('file-a') : state.previewArtifact('artifact-a');
     if (action === 'close') state.clearArtifactPreview();
-    else useBiomniStore.setState({ activeSessionId: 'another-session', artifactPreview: { kind: 'empty' } });
-    useBiomniStore.setState({ statusText: 'Other action', errorMessage: null });
+    else useOmicsStore.setState({ activeSessionId: 'another-session', artifactPreview: { kind: 'empty' } });
+    useOmicsStore.setState({ statusText: 'Other action', errorMessage: null });
     if (outcome === 'success') pending.resolve({ kind: 'text', name: 'stale.txt', content: 'stale' });
     else pending.reject(new Error('stale failure'));
     await request;
-    expect(useBiomniStore.getState().artifactPreview).toEqual({ kind: 'empty' });
-    expect(useBiomniStore.getState().statusText).toBe('Other action');
-    expect(useBiomniStore.getState().errorMessage).toBeNull();
+    expect(useOmicsStore.getState().artifactPreview).toEqual({ kind: 'empty' });
+    expect(useOmicsStore.getState().statusText).toBe('Other action');
+    expect(useOmicsStore.getState().errorMessage).toBeNull();
   });
 
   it('keeps metadata-only previews available without a session', async () => {
-    useBiomniStore.setState({ activeSessionId: '' });
-    await useBiomniStore.getState().previewCloudFile('file-a');
-    expect(useBiomniStore.getState().artifactPreview.content).toContain('input.csv');
-    await useBiomniStore.getState().previewArtifact('artifact-a');
-    expect(useBiomniStore.getState().artifactPreview.content).toContain('results.csv');
+    useOmicsStore.setState({ activeSessionId: '' });
+    await useOmicsStore.getState().previewCloudFile('file-a');
+    expect(useOmicsStore.getState().artifactPreview.content).toContain('input.csv');
+    await useOmicsStore.getState().previewArtifact('artifact-a');
+    expect(useOmicsStore.getState().artifactPreview.content).toContain('results.csv');
     expect(client.previewFile).not.toHaveBeenCalled();
     expect(client.previewArtifact).not.toHaveBeenCalled();
   });

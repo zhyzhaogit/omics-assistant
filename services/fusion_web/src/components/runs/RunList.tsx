@@ -1,9 +1,9 @@
 import { PlayCircle, XCircle } from "lucide-react";
 import { Button } from "../ui/button";
 import { TaskStatusIcon } from "../plan/PlanList";
-import { type RunSummary, useBiomniStore } from "../../store/useBiomniStore";
+import { type RunSummary, useOmicsStore } from "../../store/useOmicsStore";
 function RunRow({ run }: { run: RunSummary }) {
-  const cancelRun = useBiomniStore((state) => state.cancelRun);
+  const cancelRun = useOmicsStore((state) => state.cancelRun);
   return (
     <li className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100">
       {run.status === "in_progress" ? (
@@ -29,7 +29,7 @@ function RunRow({ run }: { run: RunSummary }) {
   );
 }
 export function RunList() {
-  const runs = useBiomniStore((state) => state.runs);
+  const runs = useOmicsStore((state) => state.runs);
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
       <div className="mb-2 flex items-center justify-between">

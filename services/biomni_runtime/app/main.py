@@ -171,14 +171,14 @@ def _build_adapter(
 
 
 def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
-    app = FastAPI(title="Biomni Runtime", version="0.1.0")
+    app = FastAPI(title="Omics Assistant Runtime", version="0.1.0")
     sessions: dict[str, RuntimeSession] = {}
     sessions_lock = threading.Lock()
     make_adapter = adapter_factory or _default_adapter_factory
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "biomni-runtime"}
+        return {"status": "ok", "service": "omics-assistant-runtime"}
 
     @app.post("/sessions", response_model=CreateSessionResponse)
     def create_session(request: CreateSessionRequest) -> CreateSessionResponse:
@@ -316,7 +316,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 yield _format_sse(
                     error_event(
                         "runtime_error",
-                        sanitize_error_message(str(exc)) or "Biomni runtime failed.",
+                        sanitize_error_message(str(exc)) or "Omics Assistant runtime failed.",
                         session_id=session_id,
                         run_id=run_id,
                         details={"retryable": False},

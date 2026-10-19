@@ -1,5 +1,5 @@
 /**
- * Smart Task Title Summarizer for Biomni
+ * Smart Task Title Summarizer for Omics Assistant
  * Extracts concise, domain-relevant titles from user prompts
  * instead of raw conversational text or awkward long string slicing.
  */

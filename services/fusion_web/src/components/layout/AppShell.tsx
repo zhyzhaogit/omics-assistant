@@ -18,7 +18,7 @@ export function AppShell({ left, center, right, preview }: AppShellProps) {
       <PanelGroup
         orientation="horizontal"
         data-direction="horizontal"
-        id="biomni-fusion-panels"
+        id="omics-assistant-panels"
         resizeTargetMinimumSize={{ fine: 6, coarse: 24 }}
         className="h-screen w-full"
       >

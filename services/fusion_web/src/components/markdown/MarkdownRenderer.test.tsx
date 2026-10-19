@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('MarkdownRenderer', () => {
   beforeEach(() => {
@@ -58,7 +58,7 @@ After execution
 
   it('renders artifact filenames as blue clickable pills and triggers preview on click', () => {
     const previewSpy = vi.fn().mockResolvedValue(true);
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       previewArtifactByName: previewSpy,
     });
 
@@ -78,7 +78,7 @@ After execution
 
   it('renders bare filenames in prose as clickable pills', () => {
     const previewSpy = vi.fn().mockResolvedValue(true);
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       previewArtifactByName: previewSpy,
     });
 
@@ -100,7 +100,7 @@ After execution
 
     const markdown = `
 \`\`\`bash
-echo "Testing Biomni Next"
+echo "Testing Omics Assistant"
 ls -la
 \`\`\`
 `;
@@ -109,7 +109,7 @@ ls -la
     const copyBtn = screen.getByTestId('copy-code-button');
     fireEvent.click(copyBtn);
 
-    expect(writeTextSpy).toHaveBeenCalledWith('echo "Testing Biomni Next"\nls -la');
+    expect(writeTextSpy).toHaveBeenCalledWith('echo "Testing Omics Assistant"\nls -la');
     expect(await screen.findByText('已复制')).toBeInTheDocument();
   });
 

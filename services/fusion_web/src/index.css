@@ -33,35 +33,35 @@ body {
   line-height: 1.5;
 }
 
-.prose-biomni :where(code, pre),
-.biomni-markdown :where(code, pre, table) {
+.prose-omics :where(code, pre),
+.omics-markdown :where(code, pre, table) {
   font-family: "Fira Code", "JetBrains Mono", "Geist Mono", ui-monospace, monospace;
 }
 
-.biomni-markdown {
+.omics-markdown {
   color: var(--text-primary);
   font-size: 14px;
   line-height: 1.52;
 }
 
-.biomni-markdown-compact {
+.omics-markdown-compact {
   font-size: 13px;
   line-height: 1.46;
 }
 
-.biomni-markdown-preview {
+.omics-markdown-preview {
   font-size: 14px;
 }
 
-.biomni-markdown :where(p) {
+.omics-markdown :where(p) {
   margin: 0 0 0.45rem;
 }
 
-.biomni-markdown :where(p:last-child) {
+.omics-markdown :where(p:last-child) {
   margin-bottom: 0;
 }
 
-.biomni-markdown :where(h1, h2, h3, h4) {
+.omics-markdown :where(h1, h2, h3, h4) {
   margin: 1rem 0 0.4rem;
   color: #0F172A;
   font-weight: 650;
@@ -69,47 +69,47 @@ body {
   letter-spacing: -0.01em;
 }
 
-.biomni-markdown :where(h1:first-child, h2:first-child, h3:first-child, h4:first-child) {
+.omics-markdown :where(h1:first-child, h2:first-child, h3:first-child, h4:first-child) {
   margin-top: 0;
 }
 
-.biomni-markdown :where(h1) {
+.omics-markdown :where(h1) {
   font-size: 17px;
   border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 4px;
 }
 
-.biomni-markdown :where(h2) {
+.omics-markdown :where(h2) {
   font-size: 15px;
 }
 
-.biomni-markdown :where(h3) {
+.omics-markdown :where(h3) {
   font-size: 14px;
 }
 
-.biomni-markdown :where(h4) {
+.omics-markdown :where(h4) {
   font-size: 13.5px;
 }
 
-.biomni-markdown :where(strong) {
+.omics-markdown :where(strong) {
   color: var(--text-primary);
   font-weight: 650;
 }
 
-.biomni-markdown :where(ul, ol) {
+.omics-markdown :where(ul, ol) {
   margin: 0.35rem 0 0.55rem;
   padding-left: 1.25rem;
 }
 
-.biomni-markdown :where(li) {
+.omics-markdown :where(li) {
   margin: 0.15rem 0;
 }
 
-.biomni-markdown :where(li > p) {
+.omics-markdown :where(li > p) {
   margin-bottom: 0.2rem;
 }
 
-.biomni-markdown-table-wrap {
+.omics-markdown-table-wrap {
   margin: 0.75rem 0 1rem;
   max-width: 100%;
   overflow-x: auto;
@@ -118,7 +118,7 @@ body {
   background: #FFFFFF;
 }
 
-.biomni-markdown :where(table) {
+.omics-markdown :where(table) {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
@@ -127,14 +127,14 @@ body {
   border-bottom: 2px solid #334155;
 }
 
-.biomni-markdown :where(th, td) {
+.omics-markdown :where(th, td) {
   padding: 6px 12px;
   text-align: left;
   vertical-align: middle;
   font-variant-numeric: tabular-nums;
 }
 
-.biomni-markdown :where(th) {
+.omics-markdown :where(th) {
   border-bottom: 1.5px solid #64748B;
   background: #F8FAFC;
   color: #0F172A;
@@ -145,20 +145,20 @@ body {
   white-space: nowrap;
 }
 
-.biomni-markdown :where(td) {
+.omics-markdown :where(td) {
   color: #334155;
   border-bottom: 1px solid #F1F5F9;
 }
 
-.biomni-markdown :where(tbody tr:hover) {
+.omics-markdown :where(tbody tr:hover) {
   background-color: #F8FAFC;
 }
 
-.biomni-markdown :where(tr:last-child td) {
+.omics-markdown :where(tr:last-child td) {
   border-bottom: 0;
 }
 
-.biomni-markdown :where(pre) {
+.omics-markdown :where(pre) {
   margin: 0.5rem 0 0.65rem;
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
@@ -169,13 +169,13 @@ body {
   line-height: 1.45;
 }
 
-.biomni-markdown :where(pre code) {
+.omics-markdown :where(pre code) {
   background: transparent;
   border: 0;
   padding: 0;
 }
 
-.biomni-markdown :where(:not(pre) > code) {
+.omics-markdown :where(:not(pre) > code) {
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
   background: var(--bg-trace);
@@ -184,7 +184,7 @@ body {
   font-size: 12px;
 }
 
-.biomni-markdown :where(blockquote) {
+.omics-markdown :where(blockquote) {
   margin: 0.5rem 0 0.65rem;
   border-left: 2px solid #94A3B8;
   background: #F8FAFC;
@@ -192,27 +192,27 @@ body {
   color: var(--text-secondary);
 }
 
-.biomni-markdown :where(a) {
+.omics-markdown :where(a) {
   color: #1D4ED8;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.biomni-markdown :where(hr) {
+.omics-markdown :where(hr) {
   margin: 0.75rem 0;
   border: 0;
   border-top: 1px solid var(--border-subtle);
 }
 
 /* KaTeX Scientific Formula Styling */
-.biomni-markdown .katex-display {
+.omics-markdown .katex-display {
   margin: 0.75rem 0;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.25rem 0;
 }
 
-.biomni-markdown .katex {
+.omics-markdown .katex {
   font-size: 1.05em;
   text-rendering: auto;
 }

@@ -1,6 +1,6 @@
-import { useBiomniStore } from "../../store/useBiomniStore";
+import { useOmicsStore } from "../../store/useOmicsStore";
 export function RuntimeCapabilities() {
-  const capabilities = useBiomniStore((state) => state.capabilities);
+  const capabilities = useOmicsStore((state) => state.capabilities);
   const streaming = capabilities?.runtime?.streaming;
   const mode = String(streaming?.mode ?? "graph_step");
   const provider = String(streaming?.provider ?? "runtime");

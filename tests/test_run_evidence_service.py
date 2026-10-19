@@ -150,7 +150,12 @@ def test_dossier_includes_only_verified_run_artifacts_and_scripts(tmp_path):
         assert "artifacts/scripts/reproduce.py" in names
         assert not any("unrelated" in name for name in names)
         assert archive.read("REPORT.md").decode() == _report(run.id)["markdown_content"]
-        assert archive.read("REPORT.html").startswith(b"<!DOCTYPE html>")
+        report_html = archive.read("REPORT.html")
+        assert report_html.startswith(b"<!DOCTYPE html>")
+        assert b"Omics Assistant Research Dossier" in report_html
+        assert b"Omics Assistant \xc2\xb7 Generated Session" in report_html
+        assert b"Biomni Research Dossier" not in report_html
+        assert b"BioMesh Next" not in report_html
         metadata = json.loads(archive.read("METADATA.json"))
         assert metadata["run_id"] == run.id
         assert metadata["contract"] == {"contrast": ["treated", "control"]}
@@ -160,6 +165,28 @@ def test_dossier_includes_only_verified_run_artifacts_and_scripts(tmp_path):
             "artifacts/scripts/reproduce.py",
         }
         assert "CHECKSUMS.sha256" in names
+
+
+def test_dossier_rebrands_only_exporter_chrome_and_preserves_frozen_report_language(tmp_path):
+    run = _run("run-brand-boundary")
+    report = run.metadata["governance"]["report"]
+    report["title"] = "Biomni Research Dossier"
+    report["markdown_content"] = (
+        "# Historical wording\n\n"
+        "The frozen record cites Biomni Research Dossier and BioMesh Next exactly.\n"
+    )
+
+    payload = run_evidence.build_run_dossier(run, tmp_path)
+
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        markdown = archive.read("REPORT.md").decode()
+        rendered = archive.read("REPORT.html").decode()
+
+    assert "Biomni Research Dossier and BioMesh Next exactly" in markdown
+    assert "Biomni Research Dossier and BioMesh Next exactly" in rendered
+    assert "<title>Biomni Research Dossier - Omics Assistant Research Dossier</title>" in rendered
+    assert "<span>Omics Assistant Research Dossier</span>" in rendered
+    assert "<span>Omics Assistant · Generated Session: <code>" in rendered
 
 
 @pytest.mark.parametrize("failure", ["missing", "tampered", "size", "unsafe"])

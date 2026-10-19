@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Back up the biomni-next development stack's persistent state.
+"""Back up the Omics Assistant development stack's persistent state.
 
 Creates a timestamped backup under .runtime/backups/ containing:
 

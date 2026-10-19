@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { InputConsole } from './InputConsole';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('InputConsole Stop Generating UX', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       composerDraft: '',
       isStreaming: false,
       activeRunId: null,
@@ -23,7 +23,7 @@ describe('InputConsole Stop Generating UX', () => {
   });
 
   it('transforms Send button into Stop button when isStreaming is true', () => {
-    useBiomniStore.setState({ isStreaming: true });
+    useOmicsStore.setState({ isStreaming: true });
     render(<InputConsole />);
 
     const stopButton = screen.getByRole('button', { name: /停止|stop/i });
@@ -33,7 +33,7 @@ describe('InputConsole Stop Generating UX', () => {
 
   it('clicking Stop button triggers stopStreaming', () => {
     const stopStreamingMock = vi.fn();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       isStreaming: true,
       stopStreaming: stopStreamingMock,
     });
@@ -47,14 +47,14 @@ describe('InputConsole Stop Generating UX', () => {
 
   it('pressing Escape key while streaming triggers stopStreaming', () => {
     const stopStreamingMock = vi.fn();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       isStreaming: true,
       stopStreaming: stopStreamingMock,
       composerDraft: 'Writing a new idea...',
     });
 
     render(<InputConsole />);
-    const textarea = screen.getByLabelText(/Biomni/i);
+    const textarea = screen.getByLabelText(/组学助手/i);
     fireEvent.keyDown(textarea, { key: 'Escape' });
 
     expect(stopStreamingMock).toHaveBeenCalledTimes(1);
@@ -62,14 +62,14 @@ describe('InputConsole Stop Generating UX', () => {
 
   it('pressing Enter while streaming does not submit new message', () => {
     const submitMessageMock = vi.fn();
-    useBiomniStore.setState({
+    useOmicsStore.setState({
       isStreaming: true,
       submitMessage: submitMessageMock,
       composerDraft: 'Draft message',
     });
 
     render(<InputConsole />);
-    const textarea = screen.getByLabelText(/Biomni/i);
+    const textarea = screen.getByLabelText(/组学助手/i);
     fireEvent.keyDown(textarea, { key: 'Enter' });
 
     expect(submitMessageMock).not.toHaveBeenCalled();

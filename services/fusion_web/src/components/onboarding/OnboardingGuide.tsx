@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Activity, ArrowUpRight, Beaker, Dna, FileText, Sparkles, X } from 'lucide-react';
-import { useBiomniStore } from '../../store/useBiomniStore';
+import { useOmicsStore } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 
 interface TemplateItem {
@@ -58,9 +58,9 @@ const TEMPLATES: TemplateItem[] = [
 export function OnboardingGuide() {
   const [dismissed, setDismissed] = useState(false);
   const { t, locale } = useI18n();
-  const messages = useBiomniStore((s) => s.messages);
-  const setComposerDraft = useBiomniStore((s) => s.setComposerDraft);
-  const dismissOnboarding = useBiomniStore((s) => s.dismissOnboarding);
+  const messages = useOmicsStore((s) => s.messages);
+  const setComposerDraft = useOmicsStore((s) => s.setComposerDraft);
+  const dismissOnboarding = useOmicsStore((s) => s.dismissOnboarding);
 
   if (dismissed || messages.length > 0) return null;
 

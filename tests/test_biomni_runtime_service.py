@@ -17,7 +17,7 @@ def test_health_does_not_initialize_adapter():
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "biomni-runtime"}
+    assert response.json() == {"status": "ok", "service": "omics-assistant-runtime"}
     assert called == []
 
 

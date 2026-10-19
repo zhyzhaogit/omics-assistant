@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { AcademicInsightsStudio } from './AcademicInsightsStudio';
 
-vi.mock('../../store/useBiomniStore', () => ({
-  useBiomniStore: (selector: any) =>
+vi.mock('../../store/useOmicsStore', () => ({
+  useOmicsStore: (selector: any) =>
     selector({
       setComposerDraft: vi.fn(),
     }),

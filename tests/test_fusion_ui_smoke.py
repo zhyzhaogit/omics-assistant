@@ -38,7 +38,7 @@ def test_fusion_ui_smoke_prepares_session_upload_and_validates_browser_result(tm
         assert config.include_artifact is True
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Fusion",
+            page_title="Omics Assistant 组学助手",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -100,7 +100,7 @@ def test_fusion_ui_smoke_fails_on_browser_console_errors(tmp_path):
     def fake_browser_driver(config):
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Fusion",
+            page_title="Omics Assistant 组学助手",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -129,7 +129,7 @@ def test_fusion_ui_smoke_fails_when_responsive_layout_contract_breaks(tmp_path):
     def fake_browser_driver(config):
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Fusion",
+            page_title="Omics Assistant 组学助手",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -159,7 +159,7 @@ def test_fusion_ui_smoke_fails_when_composer_or_document_scroll_integrity_breaks
     def fake_browser_driver(config):
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Fusion",
+            page_title="Omics Assistant 组学助手",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -190,7 +190,7 @@ def test_fusion_ui_smoke_requires_composer_action_on_react_app_route(tmp_path):
     def fake_browser_driver(config):
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Scientific Dashboard",
+            page_title="组学助手 Omics Assistant Scientific Workbench",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -247,7 +247,7 @@ def test_react_ui_smoke_requires_refresh_restore_for_session_state(tmp_path):
     def fake_browser_driver(config):
         return FusionUiSmokeResult(
             session_id=config.session_id,
-            page_title="Biomni Scientific Dashboard",
+            page_title="组学助手 Omics Assistant Scientific Workbench",
             cockpit_visible=True,
             upload_visible=True,
             replay_visible=True,
@@ -271,13 +271,13 @@ def test_react_ui_smoke_requires_refresh_restore_for_session_state(tmp_path):
         )
 
 
-def test_react_ui_smoke_targets_general_biomni_logo_not_cancer_heading():
+def test_react_ui_smoke_targets_omics_assistant_logo_not_cancer_heading():
     source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
-    assert 'aria-label="Biomni logo"' in Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    assert 'name="Biomni"' in react_driver
-    assert 'page.get_by_role("heading", name="Biomni", exact=True)' in react_driver
+    assert 'aria-label={`${productName} logo`}' in Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    assert 'name="组学助手"' in react_driver
+    assert 'page.get_by_role("heading", name="组学助手", exact=True)' in react_driver
     assert "Cancer Multi-omics Agent" not in react_driver
 
 
