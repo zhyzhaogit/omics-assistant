@@ -12,6 +12,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from biomni.report import markdown_to_academic_html
 
+from services.fusion_api.app.artifact_policy import is_core_dump
+
 if TYPE_CHECKING:
     from services.fusion_api.app.main_models import RunRecord
     from services.fusion_api.app.storage import FusionStorage
@@ -137,6 +139,8 @@ def _read_artifact(workspace: Path, archive_root: Path, artifact: dict[str, Any]
     if actual_size != expected_size:
         raise ValueError("artifact size does not match snapshot")
     try:
+        if is_core_dump(resolved):
+            raise ValueError("Process core dumps cannot be exported")
         with resolved.open("rb") as handle:
             data = handle.read(expected_size + 1)
     except OSError as exc:

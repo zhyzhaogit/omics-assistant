@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from services.fusion_api.app.artifact_policy import is_text_preview, preview_kind
+from services.fusion_api.app.artifact_policy import is_core_dump, is_text_preview, preview_kind
 from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
 from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import build_events_page
@@ -681,6 +681,8 @@ def create_app(
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Artifact file not found")
+        if is_core_dump(path):
+            raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         return _artifact_preview(session_id, artifact, path)
 
     @app.get("/chat/sessions/{session_id}/artifacts/{artifact_id}/content")
@@ -690,6 +692,8 @@ def create_app(
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Artifact file not found")
+        if is_core_dump(path):
+            raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         return FileResponse(path, media_type=artifact.mime_type, filename=artifact.name)
 
     @app.get("/chat/sessions/{session_id}/plan")
@@ -1254,23 +1258,32 @@ def create_app(
                     heartbeat_seconds=heartbeat_seconds,
                     max_seconds=runtime_budget_seconds,
                 ):
+                    cancelled_event = None
                     if _has_cancellation_request(storage, session_id, run_id):
                         acknowledgement = cancel_active_runtime_stream(session_id, run_id)
                         if acknowledgement["terminated"]:
-                            storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+                            cancelled = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+                            if cancelled is not None:
+                                cancelled_event = AgentEvent(
+                                    type="run_cancelled", session_id=session_id, run_id=run_id,
+                                    content="Run cancelled by user.",
+                                    metadata={"cancelled_by": "user", **acknowledgement},
+                                )
+                                _append_control_event(storage, session_id, run_id, cancelled_event)
+                                storage.add_trace(session_id, StoredTrace(
+                                    type=cancelled_event.type, payload=cancelled_event.to_dict(),
+                                ))
                     current_run = storage.get_run(session_id, run_id)
                     if current_run and current_run.status == "cancelled":
                         ok = False
                         error_summary = current_run.error_summary or "Run cancelled by user."
                         cancel_active_runtime_stream(session_id, run_id)
-                        cancelled_event = AgentEvent(
-                            type="run_cancelled",
-                            session_id=session_id,
-                            run_id=run_id,
-                            content="Run cancelled by user.",
-                            metadata={"cancelled_by": "user"},
-                        )
-                        yield _format_sse(cancelled_event)
+                        # A control endpoint may already own the stored receipt;
+                        # still notify this stream without inventing another proof.
+                        yield _format_sse(cancelled_event or AgentEvent(
+                            type="run_cancelled", session_id=session_id, run_id=run_id,
+                            content=error_summary, metadata={"cancelled_by": "user"},
+                        ))
                         break
                     runtime_metadata_run_id = event.metadata.get("run_id")
                     event = _sanitize_runtime_event(event)
@@ -2175,7 +2188,7 @@ def _reconcile_workspace_artifacts(
     ]
     for relative_path in sorted(changed_paths):
         path = _safe_artifact_file(workspace_root, session.workspace_path, relative_path)
-        if not path.is_file():
+        if not path.is_file() or is_core_dump(path):
             continue
         artifact = StoredFile(
                 id=f"artifact-{uuid4().hex}",
@@ -2228,7 +2241,7 @@ def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFil
     if source_parts and source_parts[0] in {".artifacts", ".scratch", ".cache"}:
         return None
     source = _safe_artifact_file(root, session.workspace_path or session.id, artifact.path)
-    if not source.is_file():
+    if not source.is_file() or is_core_dump(source):
         return None
     workspace = _safe_artifact_file(root, session.workspace_path or session.id, ".")
     if source.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
@@ -2237,6 +2250,9 @@ def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFil
     snapshot_root.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=snapshot_root) as staged:
         shutil.copyfile(source, staged.name)
+        # Validate the frozen bytes too: the working file may change during copy.
+        if is_core_dump(Path(staged.name)):
+            return None
         digest = compute_file_sha256(Path(staged.name))
         if not digest:
             raise OSError("Could not verify artifact snapshot bytes.")

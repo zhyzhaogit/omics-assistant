@@ -9,6 +9,10 @@ x-shadow-service: &shadow-service
   profiles: [legacy-shadow]
   security_opt:
     - no-new-privileges:true
+  ulimits:
+    core:
+      soft: 0
+      hard: 0
   volumes:
     - type: bind
       source: ${BIOMNI_SHADOW_WORKSPACE:-./.runtime/legacy-shadow-workspace}

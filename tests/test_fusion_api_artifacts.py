@@ -263,3 +263,61 @@ def test_fusion_workspace_reconciliation_excludes_internal_dirs_but_preserves_re
     assert sorted(_workspace_file_snapshot(tmp_path, session)) == sorted([
         "results/.notes.txt", f"results/{internal}/legitimate.csv", "uploads/input.csv",
     ])
+
+
+@pytest.mark.parametrize("byteorder", ["little", "big"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_core_dumps_are_not_deliverables_even_when_renamed_or_symlinked(tmp_path, byteorder, explicit):
+    header = b"\x7fELF\x02" + bytes([1 if byteorder == "little" else 2]) + b"\x01" + b"\0" * 9
+    dump = header + (4).to_bytes(2, byteorder) + b"\0" * 46
+    executable = header + (2).to_bytes(2, byteorder) + b"\0" * 46
+
+    class CoreDumpRuntimeClient(FakeRuntimeClient):
+        def stream_message(self, session_id, message, *, files=None):
+            for relative in ("core", "core.272", "results/memory.bin"):
+                _write_output(tmp_path, relative, dump)
+            _write_output(tmp_path, "results/core.csv", b"gene,value\nA,1\n")
+            _write_output(tmp_path, "results/core.123", b"legitimate data")
+            _write_output(tmp_path, "results/program", executable)
+            workspace = tmp_path / "workspace/sess-1"
+            (workspace / "results/alias.bin").symlink_to(workspace / "core.272")
+            if explicit:
+                for relative in ("core", "core.272", "results/memory.bin", "results/alias.bin"):
+                    yield AgentEvent(type="artifact_created", session_id=session_id,
+                                     metadata={"name": "data.bin", "path": relative, "size_bytes": len(dump)})
+            yield AgentEvent(type="final_answer", session_id=session_id, content="done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    client = TestClient(create_app(runtime_client_factory=lambda: CoreDumpRuntimeClient(), workspace_root=str(tmp_path)))
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+
+    response = client.post("/chat/sessions/sess-1/messages", json={"message": "make outputs"})
+
+    assert response.status_code == 200
+    artifacts = client.get("/chat/sessions/sess-1/artifacts").json()["artifacts"]
+    assert sorted(a["name"] for a in artifacts) == ["core.123", "core.csv", "program"]
+    assert client.get("/chat/sessions/sess-1/runs").json()["runs"][-1]["status"] == "completed"
+    assert (tmp_path / "workspace/sess-1/core.272").read_bytes() == dump
+    snapshots = tmp_path / "workspace/sess-1/.artifacts"
+    assert all(path.read_bytes() != dump for path in snapshots.rglob("*") if path.is_file())
+
+
+def test_legacy_core_dump_cannot_be_previewed_downloaded_or_exported(tmp_path):
+    from services.fusion_api.app.run_evidence import _read_artifact
+
+    dump = b"\x7fELF\x02\x01\x01" + b"\0" * 9 + b"\x04\0" + b"\0" * 46
+    relative = ".artifacts/run-old/hash/results/memory.bin"
+    _write_output(tmp_path, relative, dump)
+    app = create_app(runtime_client_factory=FakeRuntimeClient, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    artifact = StoredFile(id="old-core", name="memory.bin", path=relative,
+                          mime_type="application/octet-stream", size_bytes=len(dump),
+                          sha256=hashlib.sha256(dump).hexdigest())
+    app.state.storage.add_file("sess-1", artifact, kind="artifact")
+
+    for suffix in ("preview", "content"):
+        assert client.get(f"/chat/sessions/sess-1/artifacts/old-core/{suffix}").status_code == 403
+    workspace = tmp_path / "workspace/sess-1"
+    with pytest.raises(ValueError, match="core dump"):
+        _read_artifact(workspace, workspace / ".artifacts/run-old", artifact.to_dict())

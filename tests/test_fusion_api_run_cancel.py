@@ -216,6 +216,9 @@ def test_concurrent_cancel_and_runtime_error_keep_contiguous_events_and_cancelle
     events = app.state.storage.list_events("sess-race", run.id)
     assert [event.sequence for event in events] == list(range(1, len(events) + 1))
     assert any(event.metadata.get("phase") == "cancellation_requested" for event in events)
+    termination_events = [event for event in events if event.type == "run_cancelled"]
+    assert len(termination_events) == 1
+    assert termination_events[0].metadata["terminated"] is True
 
 
 def test_final_cancellation_ack_precedes_throwable_result_finalization(tmp_path, monkeypatch):

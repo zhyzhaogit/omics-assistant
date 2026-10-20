@@ -64,3 +64,10 @@ def test_stdlib_recipe_reinstalls_the_exact_existing_python_without_dependency_u
     assert "statsmodels.api" in recipe
     assert "pydeseq2.dds" in recipe
     assert "/usr/lib/python" not in recipe
+
+
+@pytest.mark.parametrize("service", ["executor", "executor-r-base", "biomni-runtime", "fusion-api"])
+@pytest.mark.parametrize("compose_file", ["deploy/compose.dev.yml", "docker-compose.fusion.yml"])
+def test_dev_services_disable_process_memory_dumps(service, compose_file):
+    compose = yaml.safe_load(Path(compose_file).read_text())
+    assert compose["services"][service]["ulimits"]["core"] == {"soft": 0, "hard": 0}
