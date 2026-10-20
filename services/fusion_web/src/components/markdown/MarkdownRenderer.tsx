@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -36,10 +36,14 @@ function densityClass(density: MarkdownDensity): string {
 const ARTIFACT_EXT_REGEX =
   /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html)$/i;
 
-function isArtifactFilename(text: string): boolean {
+const MarkdownLinkContext = createContext(false);
+
+function isArtifactReference(text: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.includes(" ") || trimmed.length > 80) return false;
-  return ARTIFACT_EXT_REGEX.test(trimmed);
+  if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|[\/#])/i.test(trimmed)) return false;
+  if (trimmed.split("/").includes("..")) return false;
+  const filename = trimmed.split("/").pop() || "";
+  return filename.length <= 80 && ARTIFACT_EXT_REGEX.test(filename);
 }
 
 function getArtifactFileType(filename: string): "image" | "table" | "data" {
@@ -51,12 +55,14 @@ function getArtifactFileType(filename: string): "image" | "table" | "data" {
 
 export function ArtifactFilePill({
   filename,
-  href,
+  reference,
 }: {
   filename: string;
-  href?: string;
+  reference?: string;
 }) {
   const { t } = useI18n();
+  const withinLink = useContext(MarkdownLinkContext);
+  const [unresolved, setUnresolved] = useState(false);
   const previewArtifactByName = useOmicsStore(
     (state) => state.previewArtifactByName
   );
@@ -67,27 +73,35 @@ export function ArtifactFilePill({
   const handleClick = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const found = await previewArtifactByName(filename);
-    if (!found && href && !href.startsWith("#")) {
-      window.open(href, "_blank", "noreferrer,noopener");
-    }
+    const found = await previewArtifactByName(reference ?? filename);
+    setUnresolved(!found);
   };
 
+  // Inline code inside a normal link must not turn into a nested interactive button.
+  if (withinLink) return <code>{filename}</code>;
+
   return (
-    <button
-      type="button"
-      data-testid="artifact-file-pill"
-      data-filename={filename}
-      onClick={handleClick}
-      className="inline-flex items-center gap-1 px-2 py-0.5 my-0.5 mx-0.5 rounded text-blue-700 bg-blue-50/90 border border-blue-200/90 hover:bg-blue-100 hover:text-blue-900 hover:border-blue-400 font-medium text-[12px] transition-colors cursor-pointer shadow-2xs align-baseline group select-none"
-      title={t("previewArtifactTooltip")}
-      aria-label={`预览产物 ${filename}`}
-    >
-      <Icon className="h-3 w-3 flex-shrink-0 text-blue-600 group-hover:text-blue-800" />
-      <span className="font-mono text-[12px] underline decoration-blue-300 underline-offset-2 group-hover:decoration-blue-700">
-        {filename}
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid="artifact-file-pill"
+        data-filename={filename}
+        onClick={handleClick}
+        className="inline-flex items-center gap-1 px-2 py-0.5 my-0.5 mx-0.5 rounded text-blue-700 bg-blue-50/90 border border-blue-200/90 hover:bg-blue-100 hover:text-blue-900 hover:border-blue-400 font-medium text-[12px] transition-colors cursor-pointer shadow-2xs align-baseline group select-none"
+        title={t("previewArtifactTooltip")}
+        aria-label={`预览产物 ${filename}`}
+      >
+        <Icon className="h-3 w-3 flex-shrink-0 text-blue-600 group-hover:text-blue-800" />
+        <span className="font-mono text-[12px] underline decoration-blue-300 underline-offset-2 group-hover:decoration-blue-700">
+          {filename}
+        </span>
+      </button>
+      {unresolved && (
+        <span role="status" className="ml-1 text-xs text-amber-700">
+          {t("artifactReferenceUnresolved")}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -369,7 +383,7 @@ export function MarkdownRenderer({
 
         if (isInline) {
           const trimmed = codeText.trim();
-          if (isArtifactFilename(trimmed)) {
+          if (isArtifactReference(trimmed)) {
             return <ArtifactFilePill filename={trimmed} />;
           }
           return (
@@ -392,24 +406,29 @@ export function MarkdownRenderer({
       },
       a: ({ href, children, ...props }) => {
         const text = typeof children === "string" ? children.trim() : "";
-        if (isArtifactFilename(text)) {
-          return <ArtifactFilePill filename={text} href={href} />;
-        }
         if (href) {
-          const lastSegment = href.split("/").pop() || "";
-          if (isArtifactFilename(lastSegment)) {
-            return <ArtifactFilePill filename={lastSegment} href={href} />;
+          let reference = href;
+          try {
+            reference = decodeURIComponent(href);
+          } catch {
+            // Malformed URL escapes cannot identify a different local file.
+          }
+          if (isArtifactReference(reference)) {
+            const label = isArtifactReference(text) ? text : reference.split("/").pop()!;
+            return <ArtifactFilePill filename={label} reference={reference} />;
           }
         }
         return (
-          <a
-            href={href}
-            target={href?.startsWith("#") ? undefined : "_blank"}
-            rel={href?.startsWith("#") ? undefined : "noreferrer noopener"}
-            {...props}
-          >
-            {children}
-          </a>
+          <MarkdownLinkContext.Provider value={true}>
+            <a
+              href={href}
+              target={href?.startsWith("#") ? undefined : "_blank"}
+              rel={href?.startsWith("#") ? undefined : "noreferrer noopener"}
+              {...props}
+            >
+              {children}
+            </a>
+          </MarkdownLinkContext.Provider>
         );
       },
     }),

@@ -28,6 +28,7 @@ import {
   useOmicsStore,
 } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
+import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
 import { VolcanoPlotStudio } from "../bio/VolcanoPlotStudio";
@@ -43,6 +44,8 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
   const { t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
+  const snapshot = parseArtifactSnapshotPath(artifact.path || "");
+  const sourcePath = snapshot?.sourcePath ?? artifact.path;
   const href =
     artifact.id.startsWith("artifact-") && activeSessionId
       ? `/chat/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
@@ -58,10 +61,18 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
         <p className="truncate text-[13px] text-slate-700">
           {artifact.filename}
         </p>
+        {sourcePath && (
+          <p className="truncate text-[11px] text-slate-500" title={sourcePath}>
+            {sourcePath}
+          </p>
+        )}
         <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
           <span>{artifact.size}</span>
           <span>·</span>
           <span>{artifact.generatedAt}</span>
+          {snapshot && (
+            <span title={snapshot.runId}>· run:{snapshot.runId.slice(0, 12)}</span>
+          )}
           {artifact.sha256 && (
             <span
               title={`SHA-256: ${artifact.sha256}`}

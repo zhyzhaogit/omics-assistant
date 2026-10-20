@@ -1,5 +1,10 @@
 import type { AgentEvent, ArtifactRecord } from '../../domain/agentEvents';
 
+export function parseArtifactSnapshotPath(path: string): { runId: string; sourcePath: string } | null {
+  const snapshot = path.match(/^\.artifacts\/([^/]+)\/[a-f0-9]{64}\/(.+)$/);
+  return snapshot ? { runId: snapshot[1], sourcePath: snapshot[2] } : null;
+}
+
 function formatBytes(sizeBytes: number | undefined): string {
   const bytes = Number.isFinite(sizeBytes) ? Number(sizeBytes) : 0;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -54,8 +59,8 @@ export function dedupeArtifactsByPath(artifacts: ArtifactRecord[]): ArtifactReco
   for (const artifact of artifacts) {
     const path = artifact.path || artifact.filename || artifact.id;
     if (!path) continue;
-    const snapshot = path.match(/^\.artifacts\/([^/]+)\/[a-f0-9]{64}\/(.+)$/);
-    const displayPath = snapshot ? `snapshot:${snapshot[1]}:${snapshot[2]}` : `path:${path}`;
+    const snapshot = parseArtifactSnapshotPath(path);
+    const displayPath = snapshot ? `snapshot:${snapshot.runId}:${snapshot.sourcePath}` : `path:${path}`;
     byPath.set(displayPath, artifact);
   }
   return Array.from(byPath.values());

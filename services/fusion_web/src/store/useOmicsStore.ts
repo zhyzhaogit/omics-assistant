@@ -33,7 +33,7 @@ import {
   normalizeTaskStatus,
 } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
-import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
+import { dedupeArtifactsByPath, handleArtifactCreated, parseArtifactSnapshotPath } from './reducers/artifactReducer';
 import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
 import { appendTraceFromEvent, handleTraceUpdate } from './reducers/traceReducer';
 import { summarizeTaskTitle } from '../utils/taskTitler';
@@ -1548,19 +1548,18 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
     }
   },
   previewArtifactByName: async (filename: string) => {
-    const trimmed = filename.trim();
-    if (!trimmed) return false;
-    const clean = trimmed.split('/').pop()?.toLowerCase();
-    if (!clean) return false;
-    const match = get().artifacts.find((item) => {
-      const itemBase = item.filename.trim().split('/').pop()?.toLowerCase();
-      return itemBase === clean || item.filename.toLowerCase() === trimmed.toLowerCase();
+    const reference = filename.trim().replace(/^(\.\/)+/, '');
+    if (!reference) return false;
+    const matches = get().artifacts.filter((item) => {
+      const path = item.path || item.filename;
+      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
+      return path === reference || sourcePath === reference
+        || (!reference.includes('/') && sourcePath.split('/').pop() === reference);
     });
-    if (match) {
-      await get().previewArtifact(match.id);
-      return true;
-    }
-    return false;
+    // A source path can have several frozen run versions; never guess which one a message meant.
+    if (matches.length !== 1) return false;
+    await get().previewArtifact(matches[0].id);
+    return true;
   },
   clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
   archivePlanStep: async (stepId) => {

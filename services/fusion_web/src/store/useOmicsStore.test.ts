@@ -1278,6 +1278,86 @@ describe('project context transitions', () => {
 });
 
 
+describe('artifact references', () => {
+  const snapshot = (run: string, source: string) => `.artifacts/${run}/${'a'.repeat(64)}/${source}`;
+  const artifact = (id: string, path: string) => ({
+    id, path, filename: path.split('/').pop()!, size: '1 B',
+    type: 'data' as const, generatedAt: 'now',
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    client.previewArtifact.mockResolvedValue({ kind: 'text', name: 'summary.csv', content: 'selected' });
+    useOmicsStore.setState({ activeSessionId: 'session-links', artifacts: [] });
+  });
+
+  it.each(['results/metabolomics/summary.csv', './results/metabolomics/summary.csv'])(
+    'resolves the full source path %s instead of the first matching basename', async (reference) => {
+      useOmicsStore.setState({ artifacts: [
+        artifact('rna', snapshot('run-rna', 'results/rna/summary.csv')),
+        artifact('metabolomics', snapshot('run-metabolomics', 'results/metabolomics/summary.csv')),
+      ] });
+      expect(await useOmicsStore.getState().previewArtifactByName(reference)).toBe(true);
+      expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', 'metabolomics');
+    },
+  );
+
+  it('resolves the exact frozen path without substituting another run', async () => {
+    const currentPath = snapshot('run-new', 'results/summary.csv');
+    useOmicsStore.setState({ artifacts: [
+      artifact('old', snapshot('run-old', 'results/summary.csv')),
+      artifact('new', currentPath),
+    ] });
+    expect(await useOmicsStore.getState().previewArtifactByName(currentPath)).toBe(true);
+    expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', 'new');
+  });
+
+  it.each(['summary.csv', 'results/summary.csv'])(
+    'does not guess a run from an ambiguous reference %s', async (reference) => {
+      const artifacts = [
+        artifact('old', snapshot('run-old', 'results/summary.csv')),
+        artifact('new', snapshot('run-new', 'results/summary.csv')),
+      ];
+      useOmicsStore.setState({ artifacts });
+      expect(await useOmicsStore.getState().previewArtifactByName(reference)).toBe(false);
+      expect(client.previewArtifact).not.toHaveBeenCalled();
+      expect(useOmicsStore.getState().artifacts).toEqual(artifacts);
+    },
+  );
+
+  it('does not guess a directory for an ambiguous basename', async () => {
+    useOmicsStore.setState({ artifacts: [
+      artifact('rna', snapshot('run-one', 'results/rna/summary.csv')),
+      artifact('metabolomics', snapshot('run-one', 'results/metabolomics/summary.csv')),
+    ] });
+    expect(await useOmicsStore.getState().previewArtifactByName('summary.csv')).toBe(false);
+    expect(client.previewArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing/summary.csv', snapshot('missing-run', 'results/summary.csv'), 'Summary.csv'])(
+    'does not reduce a missing or case-mismatched reference %s to a basename', async (reference) => {
+      useOmicsStore.setState({ artifacts: [artifact('only', snapshot('run-one', 'results/summary.csv'))] });
+      expect(await useOmicsStore.getState().previewArtifactByName(reference)).toBe(false);
+      expect(client.previewArtifact).not.toHaveBeenCalled();
+    },
+  );
+
+  it('distinguishes case-sensitive filenames', async () => {
+    useOmicsStore.setState({ artifacts: [
+      artifact('lower', snapshot('run-one', 'results/summary.csv')),
+      artifact('upper', snapshot('run-one', 'results/Summary.csv')),
+    ] });
+    expect(await useOmicsStore.getState().previewArtifactByName('Summary.csv')).toBe(true);
+    expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', 'upper');
+  });
+
+  it('still resolves a unique basename', async () => {
+    useOmicsStore.setState({ artifacts: [artifact('only', snapshot('run-one', 'results/summary.csv'))] });
+    expect(await useOmicsStore.getState().previewArtifactByName('summary.csv')).toBe(true);
+    expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', 'only');
+  });
+});
+
 describe('artifact preview selection ownership', () => {
   function deferred() {
     let resolve!: (value: { kind: string; name: string; content: string }) => void;

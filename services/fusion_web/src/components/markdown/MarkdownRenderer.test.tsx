@@ -90,6 +90,86 @@ After execution
     expect(screen.getByText('summary_report.md')).toBeInTheDocument();
   });
 
+  it('uses a relative link target rather than its filename label', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content="[summary.csv](results/metabolomics/actual.csv)" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/metabolomics/actual.csv');
+  });
+
+  it('preserves an exact frozen target for a generically labelled file link', () => {
+    const path = `.artifacts/run-original/${'a'.repeat(64)}/results/summary.csv`;
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content={`[查看结果](${path})`} />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it('recognizes a relative source path in inline code without dropping directories', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content="查看 `results/metabolomics/summary.csv`。" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/metabolomics/summary.csv');
+  });
+
+  it.each([
+    'https://example.org/summary.csv', '//example.org/summary.csv',
+    '/chat/sessions/other/artifacts/artifact-original/content', '#summary.csv',
+    'mailto:help@example.org', '../summary.csv',
+  ])('preserves %s as an ordinary link rather than opening a local namesake', (href) => {
+    const previewSpy = vi.fn();
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content={`[summary.csv](${href})`} />);
+    expect(screen.getByRole('link', { name: 'summary.csv' })).toHaveAttribute('href', href);
+    expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
+    expect(previewSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not turn an inline-code external link label into a nested file button', () => {
+    render(<MarkdownRenderer content="[`summary.csv`](https://example.org/summary.csv)" />);
+    expect(screen.getByRole('link', { name: 'summary.csv' })).toHaveAttribute('href', 'https://example.org/summary.csv');
+    expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
+  });
+
+  it('does not reinterpret a custom-scheme link as a local file or bypass URL sanitization', () => {
+    const previewSpy = vi.fn();
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const { container } = render(<MarkdownRenderer content="[`summary.csv`](sandbox:/results/summary.csv)" />);
+    expect(container.querySelector('a')).toBeInTheDocument();
+    expect(container.querySelector('a')).not.toHaveAttribute('href', 'sandbox:/results/summary.csv');
+    expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
+    expect(previewSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses the relative href with a formatted filename label', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content="[**`summary.csv`**](results/actual.csv)" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/actual.csv');
+  });
+
+  it('decodes a relative URL path before locating the actual artifact', () => {
+    const previewSpy = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    render(<MarkdownRenderer content="[summary.csv](results/%E4%BB%A3%E8%B0%A2%E7%BB%84/summary.csv)" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/代谢组/summary.csv');
+  });
+
+  it('explains an unresolved relative reference without opening an unrelated URL', async () => {
+    const previewSpy = vi.fn().mockResolvedValue(false);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    useOmicsStore.setState({ previewArtifactByName: previewSpy, locale: 'zh' });
+    render(<MarkdownRenderer content="[summary.csv](results/summary.csv)" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(await screen.findByRole('status')).toHaveTextContent('无法唯一定位');
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
   it('allows copying code from collapsible code block', async () => {
     const writeTextSpy = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, {
