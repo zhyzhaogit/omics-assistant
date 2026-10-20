@@ -33,6 +33,10 @@ _RUNTIME_POLICY = """[平台运行边界]
 """
 
 
+class _A1ResponseProtocolError(Exception):
+    pass
+
+
 def runtime_environment_identity() -> dict[str, Any]:
     """Return only service/runtime identities that can be established locally."""
     provider = os.environ.get("BIOMNI_SOURCE") or "OpenAI"
@@ -218,10 +222,32 @@ def instrument_a1_retrieval(agent: Any, tracker: RunProvenanceTracker) -> Any:
 
 
 def instrument_a1_runtime_policy(agent: Any) -> Any:
-    """Apply platform policy and reject A1's synthetic budget-exhaustion answer."""
+    """Apply policy and fail closed on synthetic completion or misrouted reports."""
     if getattr(agent, _POLICY_WRAPPED_ATTRIBUTE, False):
         return agent
     wrapped_any = False
+    original_execute = getattr(agent, "_execute_graph_step", None)
+    if callable(original_execute):
+        from biomni.agent.runtime_adapter import extract_legacy_execute, extract_legacy_solution
+
+        @wraps(original_execute)
+        def guarded_execute(state: Any, *args: Any, **kwargs: Any) -> Any:
+            messages = state.get("messages") if isinstance(state, dict) else None
+            content = (
+                getattr(messages[-1], "content", None) if isinstance(messages, (list, tuple)) and messages else None
+            )
+            # A display fence inside a solution can be routed here by upstream.
+            # Reject that contradiction rather than executing nothing and regenerating.
+            if (
+                isinstance(content, str)
+                and extract_legacy_solution(content) is not None
+                and extract_legacy_execute(content) is None
+            ):
+                raise _A1ResponseProtocolError
+            return original_execute(state, *args, **kwargs)
+
+        agent._execute_graph_step = guarded_execute
+        wrapped_any = True
     method_names = ("go_stream_events",) if callable(getattr(agent, "go_stream_events", None)) else ("go_stream",)
     for method_name in method_names:
         original = getattr(agent, method_name, None)
@@ -259,6 +285,12 @@ def _guard_a1_completion(stream: Iterator[Any], agent: Any) -> Iterator[Any]:
                 }
                 return
             yield step
+    except _A1ResponseProtocolError:
+        yield {
+            "type": "error",
+            "content": "智能体报告被错误路由到执行节点，本轮已停止，未提交最终答复。已有文件和执行记录已保留。",
+            "metadata": {"error_code": "agent_response_protocol_error", "retryable": False},
+        }
     finally:
         close = getattr(stream, "close", None)
         if callable(close):

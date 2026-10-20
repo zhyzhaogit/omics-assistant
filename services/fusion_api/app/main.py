@@ -1512,7 +1512,7 @@ def create_app(
                         for key in final_cancellation_ack
                     }
                 try:
-                    assistant_content = final_content or "".join(assistant_delta_parts)
+                    assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
                     if assistant_content:
                         storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
                     _reconcile_workspace_artifacts(storage, session, artifact_workspace_root, workspace_before, run_id=run_id)
