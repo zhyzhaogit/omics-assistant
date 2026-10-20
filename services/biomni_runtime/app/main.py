@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.biomni_runtime.app.execution_bridge import ExecutionLedger, instrument_a1_execution
 from services.biomni_runtime.app.provenance import (
     RunProvenanceTracker,
     instrument_a1_retrieval,
@@ -138,6 +139,7 @@ def _default_adapter_factory(
 
     def instrumented_a1_factory() -> Any:
         agent = instrument_a1_runtime_policy(a1_factory())
+        agent = instrument_a1_execution(agent)
         return instrument_a1_retrieval(agent, tracker)
 
     adapter = BiomniRuntimeAdapter(
@@ -231,11 +233,36 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
         def generate() -> Iterator[str]:
             ok = True
             done_seen = False
-            executor_activity_seen = False
-            executor_terminal_seen = False
             cancelled_before_stream = False
             provenance_emitted = False
+            generator_closed = False
+            model_loop_finished = False
+            execution = ExecutionLedger(run_id)
             tracker: RunProvenanceTracker | None = None
+
+            def retain_unresolved_execution(adapter: Any) -> AgentEvent:
+                run_cancel_event.set()
+                cancel = getattr(adapter, "cancel_run", None)
+                downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                with runtime_session.run_lock:
+                    if runtime_session.active_run_id == run_id:
+                        runtime_session.cancel_ack = _merge_cancel_ack(
+                            runtime_session.cancel_ack,
+                            {"accepted": True, "terminated": False, "namespace_reset": False},
+                            downstream,
+                        )
+                return error_event(
+                    "executor_stream_incomplete",
+                    "Executor action ended without a confirmed terminal result.",
+                    session_id=session_id,
+                    run_id=run_id,
+                    details={
+                        "retryable": False,
+                        "execution_uncertain": True,
+                        "reason": "missing_terminal",
+                    },
+                )
+
             try:
                 adapter = runtime_session.adapter
                 if adapter is None:
@@ -281,17 +308,21 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     task_context=request.task_context,
                 ):
                     error_code = str(event.metadata.get("error_code") or "")
-                    if event.type in {
-                        "execution_started",
-                        "execution_stdout",
-                        "execution_stderr",
-                        "execution_completed",
-                    } or (event.type == "error" and error_code.startswith("executor_")):
-                        executor_activity_seen = True
-                    if event.type == "tool_call_started" and event.metadata.get("tool_name") == "executor":
-                        executor_activity_seen = True
-                    if event.type == "execution_completed" or error_code == "executor_execution_rejected":
-                        executor_terminal_seen = True
+                    execution.observe(event)
+                    if event.type == "done" and execution.has_unresolved and not run_cancel_event.is_set():
+                        ok = False
+                        yield _format_sse(retain_unresolved_execution(adapter))
+                    if event.type == "error" and event.metadata.get("execution_uncertain") is True:
+                        run_cancel_event.set()
+                        cancel = getattr(adapter, "cancel_run", None)
+                        downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                        with runtime_session.run_lock:
+                            if runtime_session.active_run_id == run_id:
+                                runtime_session.cancel_ack = _merge_cancel_ack(
+                                    runtime_session.cancel_ack,
+                                    {"accepted": True, "terminated": False, "namespace_reset": False},
+                                    downstream,
+                                )
                     if event.type == "error" and error_code == "run_cancelled" and not run_cancel_event.is_set():
                         run_cancel_event.set()
                         cancellation_outcome = getattr(adapter, "cancellation_outcome", None)
@@ -310,7 +341,10 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         if not callable(cancellation_outcome) and event.type != "done":
                             raise _RuntimeRunCancelled()
                         is_cancel_error = event.type == "error" and event.metadata.get("error_code") == "run_cancelled"
-                        if not is_cancel_error and event.type != "done":
+                        is_uncertain_execution_error = (
+                            event.type == "error" and event.metadata.get("execution_uncertain") is True
+                        )
+                        if not is_cancel_error and not is_uncertain_execution_error and event.type != "done":
                             # Drain cancellation-aware adapters through their
                             # executor completion so reset metadata is not lost,
                             # while suppressing stale normal output.
@@ -318,6 +352,8 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     if event.type == "done" and not provenance_emitted:
                         yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
                         provenance_emitted = True
+                    if event.type == "done" and event.metadata.get("ok") is not False and not execution.permits_success():
+                        event.metadata = {**event.metadata, "ok": False}
                     event.session_id = session_id
                     event.run_id = run_id
                     yield _format_sse(event)
@@ -327,9 +363,28 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                         done_seen = True
                         if event.metadata.get("ok") is False:
                             ok = False
+                model_loop_finished = True
+                if execution.has_unresolved and not run_cancel_event.is_set():
+                    ok = False
+                    yield _format_sse(retain_unresolved_execution(adapter))
                 if not provenance_emitted:
                     yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
                     provenance_emitted = True
+            except GeneratorExit:
+                generator_closed = True
+                ok = False
+                run_cancel_event.set()
+                adapter = runtime_session.adapter
+                cancel = getattr(adapter, "cancel_run", None)
+                downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                with runtime_session.run_lock:
+                    if runtime_session.active_run_id == run_id:
+                        runtime_session.cancel_ack = _merge_cancel_ack(
+                            runtime_session.cancel_ack,
+                            {"accepted": True, "terminated": False, "namespace_reset": False},
+                            downstream,
+                        )
+                raise
             except _RuntimeRunCancelled:
                 ok = False
                 if tracker is not None and not provenance_emitted:
@@ -346,6 +401,8 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 )
             except Exception as exc:
                 ok = False
+                if execution.has_unresolved and not run_cancel_event.is_set():
+                    yield _format_sse(retain_unresolved_execution(adapter))
                 if tracker is None:
                     tracker = RunProvenanceTracker(environment=runtime_environment_identity())
                     tracker.bind_run(run_id)
@@ -366,7 +423,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 try:
                     if run_cancel_event.is_set():
                         ok = False
-                    if not ok and not done_seen:
+                    if not generator_closed and not ok and not done_seen:
                         yield _format_sse(
                             AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": False})
                         )
@@ -380,10 +437,12 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                                     runtime_session.cancel_ack,
                                     adapter_ack,
                                 )
-                                runtime_proved = (
-                                    cancelled_before_stream
-                                    or executor_terminal_seen
-                                    or (done_seen and not executor_activity_seen)
+                                runtime_proved = cancelled_before_stream or (
+                                    model_loop_finished
+                                    and (
+                                        execution.all_actions_terminal
+                                        or not execution.has_activity
+                                    )
                                 )
                                 if runtime_proved:
                                     final_ack = _merge_cancel_ack(

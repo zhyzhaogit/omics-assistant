@@ -1,8 +1,10 @@
 import threading
 
+import anyio
+import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.main import create_app
+from services.biomni_runtime.app.main import CreateSessionRequest, StreamMessageRequest, create_app
 
 
 def test_health_does_not_initialize_adapter():
@@ -745,3 +747,205 @@ def test_missing_runtime_session_never_invents_executor_termination(monkeypatch)
     assert response.status_code == 200
     assert response.json()["terminated"] is False
     assert response.json()["accepted"] is False
+
+
+def test_prior_completed_action_does_not_prove_current_action_cancelled():
+    second_started = threading.Event()
+    release = threading.Event()
+
+    class MultiActionAdapter:
+        def __init__(self):
+            self.cancel_calls = 0
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="execution_started", metadata={"action_id": "action-1"})
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={
+                    "action_id": "action-1",
+                    "run_id": "run-actions",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": True,
+                },
+            )
+            second_started.set()
+            yield AgentEvent(type="execution_started", metadata={"action_id": "action-2"})
+            release.wait(timeout=2)
+
+        def cancel_run(self, run_id):
+            assert run_id == self.run_id
+            self.cancel_calls += 1
+            terminated = self.cancel_calls >= 2
+            return {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+
+        def cancellation_outcome(self, run_id):
+            assert run_id == self.run_id
+            return {
+                "accepted": self.cancel_calls > 0,
+                "terminated": False,
+                "namespace_reset": False,
+            }
+
+    adapter = MultiActionAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-actions"})
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post(
+                "/sessions/sess-actions/messages/stream",
+                json={"message": "run", "run_id": "run-actions"},
+            ),
+        )
+    )
+    worker.start()
+    assert second_started.wait(timeout=1)
+    pending = client.post("/sessions/sess-actions/runs/run-actions/cancel").json()
+    assert pending["terminated"] is False
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+
+    blocked = client.post(
+        "/sessions/sess-actions/messages/stream",
+        json={"message": "must remain blocked", "run_id": "run-next"},
+    )
+    assert blocked.status_code == 409
+    proved = client.post("/sessions/sess-actions/runs/run-actions/cancel").json()
+    assert proved["terminated"] is True
+    assert adapter.cancel_calls == 2
+
+
+def test_stream_disconnect_cancels_exact_run_and_retains_unconfirmed_identity():
+    class DisconnectAdapter:
+        def __init__(self):
+            self.cancel_calls = 0
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="execution_started", metadata={"action_id": "action-1"})
+            yield AgentEvent(type="execution_stdout", content="still running")
+
+        def cancel_run(self, run_id):
+            assert run_id == self.run_id
+            self.cancel_calls += 1
+            terminated = self.cancel_calls >= 2
+            return {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+
+        def cancellation_outcome(self, run_id):
+            assert run_id == self.run_id
+            return {
+                "accepted": self.cancel_calls > 0,
+                "terminated": False,
+                "namespace_reset": False,
+            }
+
+    adapter = DisconnectAdapter()
+    app = create_app(adapter_factory=lambda **_kwargs: adapter)
+    create_session = next(route for route in app.routes if getattr(route, "path", None) == "/sessions")
+    stream = next(
+        route
+        for route in app.routes
+        if getattr(route, "path", None) == "/sessions/{session_id}/messages/stream"
+    )
+    create_session.endpoint(CreateSessionRequest(session_id="sess-disconnect"))
+    response = stream.endpoint(
+        "sess-disconnect",
+        StreamMessageRequest(message="run", run_id="run-disconnect"),
+    )
+
+    async def consume_one_then_disconnect():
+        chunk = await anext(response.body_iterator)
+        assert "event: execution_started" in chunk
+        await response.body_iterator.aclose()
+
+    anyio.run(consume_one_then_disconnect)
+
+    assert adapter.cancel_calls == 1
+    client = TestClient(app)
+    blocked = client.post(
+        "/sessions/sess-disconnect/messages/stream",
+        json={"message": "must remain blocked", "run_id": "run-next"},
+    )
+    assert blocked.status_code == 409
+    proved = client.post("/sessions/sess-disconnect/runs/run-disconnect/cancel").json()
+    assert proved["terminated"] is True
+    assert proved["namespace_reset"] is True
+
+
+@pytest.mark.parametrize("end_mode", ["done", "eof", "error"])
+def test_unresolved_execution_at_adapter_end_is_cancelled_and_retained(end_mode):
+    class UnterminatedAdapter:
+        def __init__(self):
+            self.cancel_calls = 0
+
+        def bind_run(self, run_id):
+            self.run_id = run_id
+
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(
+                type="execution_started",
+                metadata={"action_id": "action-unresolved", "run_id": self.run_id},
+            )
+            if end_mode == "done":
+                yield AgentEvent(type="done", metadata={"ok": True})
+            if end_mode == "error":
+                raise RuntimeError("adapter failed after execution started")
+
+        def cancel_run(self, run_id):
+            assert run_id == self.run_id
+            self.cancel_calls += 1
+            terminated = self.cancel_calls >= 2
+            return {
+                "accepted": True,
+                "terminated": terminated,
+                "namespace_reset": terminated,
+            }
+
+        def cancellation_outcome(self, run_id):
+            assert run_id == self.run_id
+            return {
+                "accepted": self.cancel_calls > 0,
+                "terminated": False,
+                "namespace_reset": False,
+            }
+
+    adapter = UnterminatedAdapter()
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
+    client.post("/sessions", json={"session_id": "sess-unresolved-end"})
+
+    response = client.post(
+        "/sessions/sess-unresolved-end/messages/stream",
+        json={"message": "run", "run_id": "run-unresolved-end"},
+    )
+
+    assert adapter.cancel_calls == 1
+    assert "executor_stream_incomplete" in response.text
+    assert response.text.count("event: done") == 1
+    assert '"ok": false' in response.text
+    assert client.post(
+        "/sessions/sess-unresolved-end/messages/stream",
+        json={"message": "must remain blocked", "run_id": "run-next"},
+    ).status_code == 409
+
+    proved = client.post(
+        "/sessions/sess-unresolved-end/runs/run-unresolved-end/cancel"
+    ).json()
+    assert proved["terminated"] is True
+    assert proved["namespace_reset"] is True

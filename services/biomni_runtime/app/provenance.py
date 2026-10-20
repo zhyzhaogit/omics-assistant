@@ -59,6 +59,7 @@ def _runtime_code_identity() -> dict[str, str]:
     files = (
         Path(__file__),
         Path(__file__).with_name("main.py"),
+        Path(__file__).with_name("execution_bridge.py"),
         *(Path(source) for source in imported_sources if source is not None),
     )
     digest = hashlib.sha256()

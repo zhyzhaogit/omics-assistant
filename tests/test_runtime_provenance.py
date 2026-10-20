@@ -310,3 +310,16 @@ def test_environment_inventory_accepts_only_attested_service_identities(monkeypa
         "r": "4.5.1",
     }
     assert "must-not-leak" not in json.dumps(environment)
+
+
+def test_runtime_identity_includes_service_execution_bridge(monkeypatch):
+    before = provenance_module._runtime_code_identity()
+    read_bytes = Path.read_bytes
+
+    def changed_bridge(path):
+        raw = read_bytes(path)
+        return raw + b"\n# changed execution policy\n" if path.name == "execution_bridge.py" else raw
+
+    monkeypatch.setattr(Path, "read_bytes", changed_bridge)
+
+    assert provenance_module._runtime_code_identity() != before
