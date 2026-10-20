@@ -126,9 +126,9 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
         "execution_started",
         "execution_completed",
         "tool_result",
-        "final_answer",
         "artifact_created",
         "trace",
+        "final_answer",
         "done",
     ]
     assert "3.141592653589793" in stream_response.text
@@ -145,7 +145,7 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     assert runs[0]["status"] == "completed"
     run_detail = fusion_client.get(f"/chat/sessions/sess-real-chain/runs/{runs[0]['id']}").json()
     assert [event["type"] for event in run_detail["events"]] == event_types
-    assert run_detail["events"][-2]["metadata"]["phase"] == "runtime_provenance"
+    assert run_detail["events"][-3]["metadata"]["phase"] == "runtime_provenance"
     assert run_detail["run"]["metadata"]["provenance"]["retrieval"]["status"] == "not_reported"
     assert [event["sequence"] for event in run_detail["events"]] == list(range(1, len(event_types) + 1))
 

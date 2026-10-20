@@ -949,3 +949,126 @@ def test_unresolved_execution_at_adapter_end_is_cancelled_and_retained(end_mode)
     ).json()
     assert proved["terminated"] is True
     assert proved["namespace_reset"] is True
+
+
+def test_stream_commits_only_last_final_after_execution_terminal():
+    class Adapter:
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="assistant_delta", content="provisional tokens")
+            yield AgentEvent(type="final_answer", content="premature report")
+            yield AgentEvent(type="final_answer", content="premature report")
+            yield AgentEvent(type="execution_started", metadata={"action_id": "action"})
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={
+                    "action_id": "action",
+                    "run_id": "run",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": True,
+                },
+            )
+            yield AgentEvent(type="final_answer", content="verified final report")
+            yield AgentEvent(type="final_answer", content="verified final report")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
+    client.post("/sessions", json={"session_id": "terminal-final"})
+    response = client.post("/sessions/terminal-final/messages/stream", json={"message": "analyze", "run_id": "run"})
+
+    assert response.text.count("event: final_answer") == 1
+    assert "premature report" not in response.text
+    assert "verified final report" in response.text
+    assert response.text.index("event: execution_completed") < response.text.index("event: final_answer")
+    assert response.text.index("event: final_answer") < response.text.index("event: done")
+    assert "event: assistant_delta" in response.text
+
+
+@pytest.mark.parametrize("failure", ["tool_failed", "error", "stream_exception"])
+def test_stream_discards_final_invalidated_by_later_failure(failure):
+    class Adapter:
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="final_answer", content="must not be committed")
+            if failure == "stream_exception":
+                raise RuntimeError("stream interrupted")
+            if failure == "error":
+                yield AgentEvent(type="error", content="explicit failure", metadata={"error_code": "test_failure"})
+            else:
+                yield AgentEvent(type="execution_started", metadata={"action_id": "action"})
+                yield AgentEvent(
+                    type="execution_completed",
+                    metadata={
+                        "action_id": "action",
+                        "run_id": "run",
+                        "exit_code": 1,
+                        "timed_out": False,
+                        "cancelled": False,
+                        "ok": False,
+                    },
+                )
+            yield AgentEvent(type="done", metadata={"ok": False})
+
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
+    client.post("/sessions", json={"session_id": "invalid-final"})
+    response = client.post("/sessions/invalid-final/messages/stream", json={"message": "analyze", "run_id": "run"})
+
+    assert "event: final_answer" not in response.text
+    assert "must not be committed" not in response.text
+    assert response.text.count("event: done") == 1
+    assert '"ok": false' in response.text.split("event: done", 1)[1]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize("with_start", [False, True])
+def test_final_before_terminal_receipt_is_not_committed(exit_code, with_start):
+    class Adapter:
+        def stream_message(self, message, *, files=None):
+            if with_start:
+                yield AgentEvent(type="execution_started", metadata={"action_id": "action"})
+            yield AgentEvent(type="final_answer", content="unconfirmed result")
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={
+                    "action_id": "action",
+                    "run_id": "run",
+                    "exit_code": exit_code,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": exit_code == 0,
+                },
+            )
+            yield AgentEvent(type="done", metadata={"ok": exit_code == 0})
+
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
+    client.post("/sessions", json={"session_id": "receipt-first"})
+    response = client.post("/sessions/receipt-first/messages/stream", json={"message": "analyze", "run_id": "run"})
+    assert "event: final_answer" not in response.text
+    assert "unconfirmed result" not in response.text
+
+
+def test_final_failure_explanation_after_receipt_is_preserved():
+    class Adapter:
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="execution_started", metadata={"action_id": "action"})
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={
+                    "action_id": "action",
+                    "run_id": "run",
+                    "exit_code": 1,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": False,
+                },
+            )
+            yield AgentEvent(type="final_answer", content="Analysis could not run; no results were produced.")
+            yield AgentEvent(type="done", metadata={"ok": False})
+
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
+    client.post("/sessions", json={"session_id": "explanation"})
+    response = client.post("/sessions/explanation/messages/stream", json={"message": "analyze", "run_id": "run"})
+    assert response.text.count("event: final_answer") == 1
+    assert "no results were produced" in response.text
+    assert response.text.index("event: execution_completed") < response.text.index("event: final_answer")
+    assert '"ok": false' in response.text.split("event: done", 1)[1]

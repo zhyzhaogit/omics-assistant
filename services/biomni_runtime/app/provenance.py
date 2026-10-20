@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import threading
+from collections.abc import Iterator
 from functools import wraps
 from importlib import metadata
 from pathlib import Path
@@ -18,6 +19,9 @@ _SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
 _CAPTURED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 _WRAPPED_ATTRIBUTE = "_fusion_runtime_provenance_wrapper"
 _POLICY_WRAPPED_ATTRIBUTE = "_fusion_runtime_policy_wrapper"
+# A1.configure's native cap synthesizes a solution without calling the model.
+# Keep that budget unchanged, but never publish its copied observation as final.
+_A1_GENERATION_LIMIT = 10
 _RUNTIME_POLICY = """[平台运行边界]
 - 已安装技能是只读文档指导；其中 scripts/references/assets 引用不证明文件或依赖存在。使用前在允许的执行环境中检查，不在宿主机安装软件。
 - 需要数据事实才能判断时先读取数据；如果用户明确禁止新执行或新计算，必须遵守。
@@ -212,7 +216,7 @@ def instrument_a1_retrieval(agent: Any, tracker: RunProvenanceTracker) -> Any:
 
 
 def instrument_a1_runtime_policy(agent: Any) -> Any:
-    """Add the platform policy only to service-owned A1 instances."""
+    """Apply platform policy and reject A1's synthetic budget-exhaustion answer."""
     if getattr(agent, _POLICY_WRAPPED_ATTRIBUTE, False):
         return agent
     wrapped_any = False
@@ -225,7 +229,8 @@ def instrument_a1_runtime_policy(agent: Any) -> Any:
         @wraps(original)
         def wrapped(prompt: Any, *args: Any, _original: Any = original, **kwargs: Any) -> Any:
             effective_prompt = f"{_RUNTIME_POLICY}{prompt}" if isinstance(prompt, str) else prompt
-            return _original(effective_prompt, *args, **kwargs)
+            result = _original(effective_prompt, *args, **kwargs)
+            return _guard_a1_completion(result, agent) if isinstance(result, Iterator) else result
 
         # This is assigned to the instance, so it must remain an ordinary
         # function. Rebinding it with MethodType would strip `prompt` a second
@@ -235,6 +240,27 @@ def instrument_a1_runtime_policy(agent: Any) -> Any:
     if wrapped_any:
         setattr(agent, _POLICY_WRAPPED_ATTRIBUTE, True)
     return agent
+
+
+def _guard_a1_completion(stream: Iterator[Any], agent: Any) -> Iterator[Any]:
+    try:
+        for step in stream:
+            if getattr(agent, "_generate_call_count", 0) > _A1_GENERATION_LIMIT:
+                yield {
+                    "type": "error",
+                    "content": "本轮已达到智能体执行轮次上限，任务尚未完成。已有文件和执行记录已保留，可继续处理。",
+                    "metadata": {
+                        "error_code": "agent_iteration_limit",
+                        "retryable": False,
+                        "limit": _A1_GENERATION_LIMIT,
+                    },
+                }
+                return
+            yield step
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
 
 
 def _selected_skill_evidence(selected: Any, agent: Any) -> list[dict[str, Any]] | None:

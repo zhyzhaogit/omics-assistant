@@ -233,6 +233,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
         def generate() -> Iterator[str]:
             ok = True
             done_seen = False
+            pending_final: AgentEvent | None = None
             cancelled_before_stream = False
             provenance_emitted = False
             generator_closed = False
@@ -309,6 +310,17 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 ):
                     error_code = str(event.metadata.get("error_code") or "")
                     execution.observe(event)
+                    if event.type in {
+                        "tool_call_started",
+                        "tool_result",
+                        "execution_started",
+                        "execution_stdout",
+                        "execution_stderr",
+                        "execution_completed",
+                        "error",
+                        "failure_converged",
+                    }:
+                        pending_final = None
                     if event.type == "done" and execution.has_unresolved and not run_cancel_event.is_set():
                         ok = False
                         yield _format_sse(retain_unresolved_execution(adapter))
@@ -349,11 +361,26 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                             # executor completion so reset metadata is not lost,
                             # while suppressing stale normal output.
                             continue
+                    if event.type == "final_answer":
+                        # Graph state updates can repeat a solution or continue
+                        # executing after it. Commit only the terminal candidate.
+                        pending_final = None if execution.has_unresolved else event
+                        continue
                     if event.type == "done" and not provenance_emitted:
                         yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
                         provenance_emitted = True
                     if event.type == "done" and event.metadata.get("ok") is not False and not execution.permits_success():
                         event.metadata = {**event.metadata, "ok": False}
+                    if (
+                        event.type == "done"
+                        and pending_final is not None
+                        and not run_cancel_event.is_set()
+                        and not execution.has_unresolved
+                    ):
+                        pending_final.session_id = session_id
+                        pending_final.run_id = run_id
+                        yield _format_sse(pending_final)
+                        pending_final = None
                     event.session_id = session_id
                     event.run_id = run_id
                     yield _format_sse(event)

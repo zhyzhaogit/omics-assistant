@@ -323,3 +323,150 @@ def test_runtime_identity_includes_service_execution_bridge(monkeypatch):
     monkeypatch.setattr(Path, "read_bytes", changed_bridge)
 
     assert provenance_module._runtime_code_identity() != before
+
+
+@pytest.mark.parametrize("token_streaming", [False, True])
+def test_runtime_rejects_a1_forced_solution_instead_of_publishing_tool_output(monkeypatch, tmp_path, token_streaming):
+    class BudgetExhaustedAgent:
+        def go_stream(self, prompt, *, history=None):
+            self._generate_call_count = 10
+            yield {"output": "<observation>Data read; analysis remains pending.</observation>"}
+            self._generate_call_count = 11
+            if token_streaming:
+                yield {"type": "assistant_delta", "content": "<observation>raw data must not be final"}
+            yield {"output": "<solution><observation>raw data must not be final</solution>"}
+            raise AssertionError("The exhausted stream must not be resumed")
+
+    if token_streaming:
+        BudgetExhaustedAgent.go_stream_events = BudgetExhaustedAgent.go_stream
+
+    monkeypatch.setattr(main, "create_a1_factory", lambda: BudgetExhaustedAgent)
+    monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
+    client = TestClient(main.create_app())
+    client.post("/sessions", json={"session_id": "budget", "workspace_path": str(tmp_path)})
+
+    response = client.post("/sessions/budget/messages/stream", json={"message": "analyze", "run_id": "run-budget"})
+
+    assert response.status_code == 200
+    assert "event: tool_result" in response.text
+    assert "event: final_answer" not in response.text
+    assert "event: assistant_delta" not in response.text
+    assert "raw data must not be final" not in response.text
+    assert '"error_code": "agent_iteration_limit"' in response.text
+    assert response.text.count("event: done") == 1
+    assert '"ok": false' in response.text.split("event: done", 1)[1]
+
+
+def test_runtime_policy_preserves_tenth_generation_solution_and_repeated_calls():
+    class Agent:
+        def go_stream_events(self, prompt, *, history=None):
+            self._generate_call_count = 0
+            for count in range(1, 10):
+                self._generate_call_count = count
+                yield {"output": "<observation>Still working</observation>"}
+            self._generate_call_count = 10
+            yield {"output": "<solution>A real model answer at the budget boundary</solution>"}
+
+    agent = Agent()
+    instrument_a1_runtime_policy(agent)
+    instrument_a1_runtime_policy(agent)
+    for _ in range(2):
+        steps = list(agent.go_stream_events("request"))
+        assert len(steps) == 10
+        assert steps[-1]["output"].startswith("<solution>A real model answer")
+
+
+def test_completion_guard_rejects_real_a1_generation_cap(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    from biomni.agent.a1 import A1
+    from langchain_core.messages import AIMessage
+
+    agent = A1.__new__(A1)
+    agent.module2api = {}
+    agent.data_lake_dict = {}
+    agent.library_content_dict = {}
+    agent.path = str(tmp_path)
+    agent.timeout_seconds = 600
+    agent._custom_tools = {}
+    agent._custom_data = {}
+    agent._custom_software = {}
+    agent.know_how_loader = MagicMock(documents={})
+    agent.use_tool_retriever = False
+    agent.llm = MagicMock()
+    agent.llm.invoke.return_value = AIMessage(content="<execute>print('inspect data')</execute>")
+    agent.configure()
+
+    def observed_execution(state):
+        state["messages"].append(AIMessage(content="<observation>" + "still incomplete " * 150 + "</observation>"))
+        return state
+
+    agent._execute_graph_step = observed_execution
+    monkeypatch.setattr(main, "create_a1_factory", lambda: lambda: agent)
+    monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
+    monkeypatch.setenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", "false")
+    client = TestClient(main.create_app())
+    client.post("/sessions", json={"session_id": "real-budget", "workspace_path": str(tmp_path)})
+
+    response = client.post(
+        "/sessions/real-budget/messages/stream", json={"message": "analyze", "run_id": "real-budget-run"}
+    )
+
+    assert agent.llm.invoke.call_count == 10
+    assert agent._generate_call_count == 11
+    assert "event: final_answer" not in response.text
+    assert '"error_code": "agent_iteration_limit"' in response.text
+    assert response.text.count("event: done") == 1
+    assert '"ok": false' in response.text.split("event: done", 1)[1]
+
+
+def test_runtime_can_continue_same_session_after_iteration_limit(monkeypatch, tmp_path):
+    class Agent:
+        calls = 0
+
+        def go_stream_events(self, prompt, *, history=None):
+            self.calls += 1
+            self._generate_call_count = 11 if self.calls == 1 else 1
+            yield {"output": "<solution>Follow-up completed.</solution>"}
+
+    agent = Agent()
+    monkeypatch.setattr(main, "create_a1_factory", lambda: lambda: agent)
+    monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
+    client = TestClient(main.create_app())
+    client.post("/sessions", json={"session_id": "continue", "workspace_path": str(tmp_path)})
+    first = client.post("/sessions/continue/messages/stream", json={"message": "first", "run_id": "first"})
+    second = client.post("/sessions/continue/messages/stream", json={"message": "continue", "run_id": "second"})
+
+    assert '"error_code": "agent_iteration_limit"' in first.text
+    assert '"ok": false' in first.text.split("event: done", 1)[1]
+    assert second.status_code == 200
+    assert '"error_code"' not in second.text
+    assert "Follow-up completed." in second.text
+    assert second.text.count("event: done") == 1
+    assert '"ok": true' in second.text.split("event: done", 1)[1]
+    assert agent.calls == 2
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_runtime_policy_closes_underlying_stream_on_truncation_or_caller_close(exhausted):
+    closed = []
+
+    class Agent:
+        def go_stream_events(self, prompt):
+            try:
+                self._generate_call_count = 11 if exhausted else 1
+                yield {"output": "first step"}
+                raise AssertionError("The caller should not resume this stream")
+            finally:
+                closed.append(True)
+
+    agent = instrument_a1_runtime_policy(Agent())
+    stream = agent.go_stream_events("test")
+    first = next(stream)
+    if exhausted:
+        assert first["metadata"]["error_code"] == "agent_iteration_limit"
+        assert list(stream) == []
+    else:
+        assert first == {"output": "first step"}
+        stream.close()
+    assert closed == [True]
