@@ -372,8 +372,19 @@ def _parse_de_result(
     except Exception as exc:
         return None, None, [], f"Differential-expression result could not be read: {exc}"
 
-    if "gene" in result.columns:
-        result = result.set_index("gene")
+    feature_column = next(
+        (column for column in ("gene_id", "gene", "feature") if column in result.columns),
+        None,
+    )
+    has_trustworthy_feature_ids = False
+    if feature_column is not None:
+        feature_ids = result[feature_column].astype("string").str.strip()
+        has_trustworthy_feature_ids = bool(
+            feature_ids.notna().all() and feature_ids.ne("").all() and feature_ids.is_unique
+        )
+        if has_trustworthy_feature_ids:
+            result = result.assign(**{feature_column: feature_ids}).set_index(feature_column)
+    display_result = result if has_trustworthy_feature_ids else None
     lfc_column = next(
         (column for column in ("mean_logfc", "log2FoldChange", "deseq2_log2fc") if column in result.columns),
         None,
@@ -383,34 +394,43 @@ def _parse_de_result(
         None,
     )
     if lfc_column is None or padj_column is None:
-        return result, None, [], "Differential-expression result lacks fold-change or adjusted-p-value columns."
+        return display_result, None, [], "Differential-expression result lacks fold-change or adjusted-p-value columns."
 
     lfc = pd.to_numeric(result[lfc_column], errors="coerce")
     padj = pd.to_numeric(result[padj_column], errors="coerce")
     if ((padj.dropna() < 0) | (padj.dropna() > 1)).any() or not lfc.dropna().map(math.isfinite).all():
-        return result, None, [], "Differential-expression result contains invalid adjusted p-values or fold changes."
-    valid = lfc.notna() & padj.notna()
+        return display_result, None, [], "Differential-expression result contains invalid adjusted p-values or fold changes."
+    finite_lfc = lfc.map(lambda value: math.isfinite(value) if pd.notna(value) else False)
+    finite_padj = padj.map(lambda value: math.isfinite(value) if pd.notna(value) else False)
+    valid = lfc.notna() & padj.notna() & finite_lfc & finite_padj
+    if not valid.any():
+        return display_result, None, [], "Differential-expression result contains no finite effect and adjusted-p-value pairs."
     significant = result.loc[valid & (padj < 0.05) & (lfc.abs() >= 1.0)].copy()
     sig_lfc = pd.to_numeric(significant[lfc_column], errors="coerce")
     sig_padj = pd.to_numeric(significant[padj_column], errors="coerce")
     up = significant.loc[sig_lfc >= 1.0]
     down = significant.loc[sig_lfc <= -1.0]
-    top_up = up.assign(_padj=sig_padj.loc[up.index]).sort_values("_padj").index.astype(str).tolist()
-    top_down = down.assign(_padj=sig_padj.loc[down.index]).sort_values("_padj").index.astype(str).tolist()
+    top_up = (
+        up.assign(_padj=sig_padj.loc[up.index]).sort_values("_padj").index.astype(str).tolist()
+        if has_trustworthy_feature_ids else []
+    )
+    top_down = (
+        down.assign(_padj=sig_padj.loc[down.index]).sort_values("_padj").index.astype(str).tolist()
+        if has_trustworthy_feature_ids else []
+    )
 
     summary: dict[str, Any] = {
         "total_degs": int(len(significant)),
         "up": int(len(up)),
         "down": int(len(down)),
-        "fdr_applied": True,
-        "fdr_threshold": 0.05,
+        "adjusted_p_threshold": 0.05,
         "abs_log2fc_threshold": 1.0,
     }
     if top_up:
         summary["top_up"] = top_up[0]
     if top_down:
         summary["top_down"] = top_down[0]
-    return result, summary, (top_up + top_down)[:10], None
+    return display_result, summary, (top_up + top_down)[:10], None
 
 
 def finalize_session_governance(
@@ -431,18 +451,23 @@ def finalize_session_governance(
     session = storage.get_session(session_id)
     if session is None:
         return
+    if input_context is not None and input_context.get("validation_context_invalidated") is True:
+        raise ValueError("Run input context was invalidated before execution; no analysis report was published.")
     if input_context is not None:
         session = replace(session, files=[StoredFile(**item) for item in input_context["inputs"]])
         # Recheck actual bytes at completion, reusing these digests only within
         # this final gate. Later session registrations do not change run inputs.
-        input_hashes = {}
+        verified_hashes: dict[str, str] = {}
         for item in session.files:
-            digest = compute_file_sha256(_registered_input_path(workspace_dir, item))
-            input_hashes[item.id] = digest
+            digest = (input_hashes or {}).get(item.id) or compute_file_sha256(
+                _registered_input_path(workspace_dir, item)
+            )
+            verified_hashes[item.id] = digest
             if not item.sha256 or not digest or digest != item.sha256:
                 raise ValueError(
                     "Run inputs changed or could not be verified. Reconfirm the design before another analysis."
                 )
+        input_hashes = verified_hashes
 
     artifacts = list(session.artifacts)
     run = storage.get_run(session_id, run_id) if run_id else None
@@ -676,6 +701,15 @@ def finalize_session_governance(
                     "Multiple-testing control was not verified because no differential-expression result was produced.",
                 )
             )
+    else:
+        existing_checks = {result["check_name"] for result in validation_results}
+        if "multiple_testing_control" not in existing_checks:
+            validation_results.append(
+                _not_run_validation(
+                    "multiple_testing_control",
+                    "An adjusted-p-value column was present, but the correction method was not independently verified.",
+                )
+            )
 
     claim: Claim | None = None
     critic_review = None
@@ -697,14 +731,16 @@ def finalize_session_governance(
         else:
             statement = (
                 "Differential-expression analysis identified "
-                f"{effect_summary['total_degs']} genes meeting padj < 0.05 and |log2FC| >= 1 "
+                f"{effect_summary['total_degs']} genes meeting adjusted p < 0.05 and |log2FC| >= 1 "
                 f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated)."
             )
             confidence = "moderate"
 
         claim_validations = DeterministicGateRunner.validate_claim_scientific_integrity(
             statement=statement,
-            effect_summary=effect_summary,
+            # The artifact proves thresholded adjusted values, not which
+            # multiple-testing procedure generated them. Keep that gate NOT_RUN.
+            effect_summary=None,
             study_type=contract.get("study_type", "unspecified"),
             inference_level=contract.get("inference_level", "exploratory"),
         )

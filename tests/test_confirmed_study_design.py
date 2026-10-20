@@ -236,3 +236,95 @@ def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, 
     assert calls == {'a.csv': 2, 'b.csv': 2}
     assert contexts[0]['confirmed_design'] == contexts[1]['confirmed_design']
     assert storage.get_dataset_manifest('study')['validation_status'] == 'PASSED'
+
+
+def test_new_attachment_does_not_reuse_historical_confirmed_design(tmp_path):
+    client, storage, contexts, design, workspace = _client(tmp_path)
+    assert _send(client, design).status_code == 200
+    historical_context = contexts[-1]
+
+    new_path = workspace / "new_matrix.tsv"
+    new_path.write_text("feature\tnew_1\tnew_2\nM1\t1\t2\n")
+    storage.add_file(
+        "study",
+        StoredFile(
+            id="new-matrix",
+            name=new_path.name,
+            path=new_path.name,
+            mime_type="text/tab-separated-values",
+            size_bytes=new_path.stat().st_size,
+        ),
+        kind="file",
+    )
+
+    response = client.post(
+        "/chat/sessions/study/messages",
+        json={"message": "分析这次新上传的数据", "files": [new_path.name]},
+    )
+    assert response.status_code == 200
+    current = contexts[-1]
+    assert historical_context["confirmed_design"] is not None
+    assert current["confirmed_design"] is None
+    assert [item["id"] for item in current["inputs"]] == ["new-matrix"]
+    assert storage.get_research_contract("study")["contrast"] == design["contrast"]
+    run_context = storage.list_runs("study")[-1].metadata["input_context"]
+    assert [item["id"] for item in run_context["available_inputs"]] == ["matrix", "metadata", "new-matrix"]
+    assert run_context["contract"]["comparison"] == "unspecified"
+    assert run_context["manifest"]["validation_status"] == "NOT_RUN"
+
+    assert _send(client, message="继续分析刚才的数据").status_code == 200
+    follow_up = contexts[-1]
+    assert follow_up["confirmed_design"] is None
+    assert [item["id"] for item in follow_up["inputs"]] == ["new-matrix"]
+    follow_up_context = storage.list_runs("study")[-1].metadata["input_context"]
+    assert [item["id"] for item in follow_up_context["inputs"]] == ["new-matrix"]
+
+    new_path.write_text("feature\tnew_1\tnew_2\nM1\t10\t20\n")
+    assert _send(client, message="继续检查变化后的文件").status_code == 200
+    changed_follow_up = contexts[-1]
+    assert changed_follow_up["confirmed_design"] is None
+    assert [item["id"] for item in changed_follow_up["inputs"]] == ["new-matrix"]
+    changed_context = storage.list_runs("study")[-1].metadata["input_context"]
+    assert changed_context["contract"]["comparison"] == "unspecified"
+    assert changed_context["manifest"]["validation_status"] == "NOT_RUN"
+
+
+def test_unknown_message_attachment_is_rejected_before_run(tmp_path):
+    client, storage, contexts, _, _ = _client(tmp_path)
+
+    response = client.post(
+        "/chat/sessions/study/messages",
+        json={"message": "分析附件", "files": ["uploads/from-another-session.csv"]},
+    )
+
+    assert response.status_code == 422
+    assert storage.list_runs("study") == []
+    assert storage.get_session("study").messages == []
+    assert contexts == []
+
+
+def test_explicit_design_with_new_attachments_must_bind_those_attachments(tmp_path):
+    client, storage, contexts, design, workspace = _client(tmp_path)
+    new_path = workspace / "new_matrix.tsv"
+    new_path.write_text("feature\tnew_1\tnew_2\nM1\t1\t2\n")
+    storage.add_file(
+        "study",
+        StoredFile(
+            id="new-matrix",
+            name=new_path.name,
+            path=new_path.name,
+            mime_type="text/tab-separated-values",
+            size_bytes=new_path.stat().st_size,
+        ),
+        kind="file",
+    )
+
+    response = client.post(
+        "/chat/sessions/study/messages",
+        json={"message": "分析附件", "files": [new_path.name], "design_context": design},
+    )
+
+    assert response.status_code == 422
+    assert storage.list_runs("study") == []
+    assert storage.get_research_contract("study") is None
+    assert contexts == []

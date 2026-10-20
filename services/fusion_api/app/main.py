@@ -26,7 +26,7 @@ from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
-from biomni.governance.contract import StudyDesign  # noqa: TC002 - Pydantic resolves this request field at runtime.
+from biomni.governance.contract import StudyDesign
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.report import ScientistSignoff
 from fastapi import FastAPI, HTTPException, Request
@@ -246,6 +246,9 @@ def create_app(
     install_auth_routes(app)
     runtime_client_instance: Any | None = None
     runtime_client_lock = threading.Lock()
+    # This service owns one process-local runtime registry. Serialize workspace
+    # creation with deletion through cleanup, not just the database mutation.
+    session_lifecycle_lock = threading.Lock()
 
     @app.middleware("http")
     async def enforce_chat_auth(request: Request, call_next: Any) -> Response:
@@ -492,34 +495,35 @@ def create_app(
 
     @app.post("/chat/sessions")
     def create_session(request: CreateChatSessionRequest) -> dict[str, Any]:
-        session_id = request.session_id or f"sess-{uuid4().hex}"
-        if not _is_safe_identifier(session_id):
-            raise HTTPException(status_code=400, detail="Unsafe session id")
-        if storage.get_session(session_id) is not None:
-            raise HTTPException(status_code=409, detail="Session already exists")
-        current_user = _current_user()
-        default_project = storage.ensure_default_project(current_user)
-        project_id = default_project.id if request.project_id in {None, DEFAULT_PROJECT_ID} else request.project_id
-        if storage.get_project_for_user(project_id, current_user) is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        workspace_path = _workspace_path_for_session(
-            user=current_user,
-            project_id=project_id,
-            session_id=session_id,
-            requested_workspace_path=request.workspace_path,
-        )
-        _ensure_workspace_dir(artifact_workspace_root, workspace_path)
-        runtime_session = make_runtime_client().create_session(
-            workspace_path=workspace_path,
-            session_id=session_id,
-        )
-        session = ChatSession(
-            id=runtime_session.get("session_id") or session_id,
-            project_id=project_id,
-            workspace_path=workspace_path if not _is_auth_disabled() else runtime_session.get("workspace_path") or workspace_path,
-        )
-        storage.save_session_for_user(session, current_user)
-        return session.to_dict()
+        with session_lifecycle_lock:
+            session_id = request.session_id or f"sess-{uuid4().hex}"
+            if not _is_safe_identifier(session_id):
+                raise HTTPException(status_code=400, detail="Unsafe session id")
+            if storage.get_session(session_id) is not None:
+                raise HTTPException(status_code=409, detail="Session already exists")
+            current_user = _current_user()
+            default_project = storage.ensure_default_project(current_user)
+            project_id = default_project.id if request.project_id in {None, DEFAULT_PROJECT_ID} else request.project_id
+            if storage.get_project_for_user(project_id, current_user) is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            workspace_path = _workspace_path_for_session(
+                user=current_user,
+                project_id=project_id,
+                session_id=session_id,
+                requested_workspace_path=request.workspace_path,
+            )
+            _ensure_workspace_dir(artifact_workspace_root, workspace_path)
+            runtime_session = make_runtime_client().create_session(
+                workspace_path=workspace_path,
+                session_id=session_id,
+            )
+            session = ChatSession(
+                id=runtime_session.get("session_id") or session_id,
+                project_id=project_id,
+                workspace_path=workspace_path if not _is_auth_disabled() else runtime_session.get("workspace_path") or workspace_path,
+            )
+            storage.save_session_for_user(session, current_user)
+            return session.to_dict()
 
     @app.get("/chat/sessions/{session_id}")
     def get_session(session_id: str) -> dict[str, Any]:
@@ -528,14 +532,19 @@ def create_app(
 
     @app.delete("/chat/sessions/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
-        current_user = _current_user()
-        session = storage.get_session_for_user(session_id, current_user)
-        if session is None:
-            raise HTTPException(status_code=404, detail="Session not found")
-        if not storage.delete_session_for_user(session_id, current_user):
-            raise HTTPException(status_code=404, detail="Session not found")
-        _cleanup_session_workspace(storage, artifact_workspace_root, session)
-        return Response(status_code=204)
+        with session_lifecycle_lock:
+            current_user = _current_user()
+            session = storage.get_session_for_user(session_id, current_user)
+            if session is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            try:
+                deleted = storage.delete_session_for_user(session_id, current_user)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if not deleted:
+                raise HTTPException(status_code=404, detail="Session not found")
+            _cleanup_session_workspace(storage, artifact_workspace_root, session)
+            return Response(status_code=204)
 
     @app.get("/chat/sessions/{session_id}/projection")
     def get_projection(session_id: str) -> dict[str, Any]:
@@ -989,6 +998,22 @@ def create_app(
     @app.post("/chat/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
     def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
         session = _get_session_or_404(storage, session_id)
+        available_by_path = {item.path: item for item in session.files}
+        if len(set(request.files)) != len(request.files) or any(
+            path not in available_by_path for path in request.files
+        ):
+            raise HTTPException(status_code=422, detail="Every message attachment must belong to this session.")
+        request_inputs = [available_by_path[path] for path in request.files]
+        reusable_input_context = None
+        if not request_inputs and request.design_context is None:
+            reusable_input_context = next(
+                (
+                    run.metadata["input_context"]
+                    for run in reversed(storage.list_runs(session_id))
+                    if isinstance(run.metadata.get("input_context"), dict)
+                ),
+                None,
+            )
         confirmed_design = None
         if request.design_context is not None:
             workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
@@ -998,6 +1023,14 @@ def create_app(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if request_inputs:
+                selected_ids = {item.id for item in request_inputs}
+                design_ids = {confirmed_design["matrix_file_id"], confirmed_design["metadata_file_id"]}
+                if not design_ids.issubset(selected_ids):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="An explicit design must bind the inputs attached to this message.",
+                    )
         settle_requested_cancellations(session)
         run_id = f"run-{uuid4().hex}"
         workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
@@ -1034,29 +1067,107 @@ def create_app(
             cancellation_event: AgentEvent | None = None
             cache_warning: AgentEvent | None = None
             interrupted = False
+            rejected_executor_action_ids: set[str] = set()
+            executor_recovery_confirmed = False
+            executor_recovery_blocked = False
             suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
             try:
                 workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
                 # Reuse server-owned digests within this request, not client hashes or a cross-run cache.
                 prepared_hashes = (confirmed_design or {}).get("design_input_hashes", {})
+                validation_inputs = request_inputs or list(session.files)
                 input_hashes = {
                     item.id: prepared_hashes.get(item.id) or compute_file_sha256(
                         _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
                     )
-                    for item in session.files
+                    for item in validation_inputs
                 }
+                run_contract = dict(contract)
+                expected_design = (
+                    {key: value for key, value in confirmed_design.items() if key != "design_confirmed_by"}
+                    if confirmed_design is not None
+                    else None
+                )
+                admission_context = None
+                validation_context_invalidated = False
+                if reusable_input_context is not None:
+                    prior_items = reusable_input_context.get("inputs") or []
+                    current_by_id = {item.id: item for item in session.files}
+                    reusable_inputs = [current_by_id.get(item.get("id")) for item in prior_items]
+                    context_matches = len(reusable_inputs) == len(prior_items) and all(
+                        current is not None
+                        and current.path == prior.get("path")
+                        and input_hashes.get(current.id) == prior.get("sha256")
+                        for current, prior in zip(reusable_inputs, prior_items, strict=True)
+                    )
+                    validation_inputs = [
+                        current
+                        for current, prior in zip(reusable_inputs, prior_items, strict=True)
+                        if current is not None
+                        and current.path == prior.get("path")
+                        and bool(input_hashes.get(current.id))
+                    ]
+                    input_hashes = {item.id: input_hashes[item.id] for item in validation_inputs}
+                    run_contract = dict(reusable_input_context.get("contract") or contract)
+                    if context_matches:
+                        expected_design = reusable_input_context.get("confirmed_design")
+                    else:
+                        expected_design = None
+                        validation_context_invalidated = True
+                        run_contract["comparison"] = "unspecified"
+                    admission_context = {
+                        "contract": run_contract,
+                        "confirmed_design": expected_design,
+                        "inputs": [
+                            {**item.to_dict(), "sha256": input_hashes[item.id]}
+                            for item in validation_inputs
+                        ],
+                    }
+                elif request_inputs:
+                    if confirmed_design is None:
+                        for key in (
+                            *StudyDesign.model_fields,
+                            "design_input_hashes",
+                            "design_input_paths",
+                            "design_confirmed_at",
+                            "design_confirmed_by",
+                        ):
+                            if key not in ("modality", "organism"):
+                                run_contract.pop(key, None)
+                        run_contract["comparison"] = "unspecified"
+                    admission_context = {
+                        "contract": run_contract,
+                        "confirmed_design": expected_design,
+                        "inputs": [
+                            {**item.to_dict(), "sha256": input_hashes[item.id]}
+                            for item in validation_inputs
+                        ],
+                    }
                 admission = finalize_session_governance(
                     storage,
                     session_id,
                     workspace_dir=workspace,
                     run_id=run_id,
                     input_hashes=input_hashes,
+                    input_context=admission_context,
                     persist=latest_analysis_run(storage, session_id) is None,
                 )
                 current_design = admission["confirmed_design"]
+                available_inputs = []
+                for item in session.files:
+                    digest = input_hashes.get(item.id)
+                    if digest is None:
+                        digest = compute_file_sha256(
+                            _safe_artifact_file(
+                                artifact_workspace_root,
+                                session.workspace_path or session.id,
+                                item.path,
+                            )
+                        )
+                    available_inputs.append({**item.to_dict(), "sha256": digest})
                 input_context = {
                     "contract": {
-                        **contract,
+                        **run_contract,
                         "comparison": (
                             f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
                             if current_design
@@ -1064,7 +1175,12 @@ def create_app(
                         ),
                     },
                     "confirmed_design": current_design,
-                    "inputs": [{**item.to_dict(), "sha256": input_hashes[item.id]} for item in session.files],
+                    "inputs": [
+                        {**item.to_dict(), "sha256": input_hashes[item.id]}
+                        for item in validation_inputs
+                    ],
+                    "available_inputs": available_inputs,
+                    "validation_context_invalidated": validation_context_invalidated,
                     "manifest": admission["manifest"],
                     "validation_results": admission["validation_results"],
                 }
@@ -1156,6 +1272,7 @@ def create_app(
                         )
                         yield _format_sse(cancelled_event)
                         break
+                    runtime_metadata_run_id = event.metadata.get("run_id")
                     event = _sanitize_runtime_event(event)
                     event = _event_with_run_id(event, run_id)
                     if _is_runtime_provenance_event(event):
@@ -1188,10 +1305,43 @@ def create_app(
                             )
                     if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
                         continue
+                    event_metadata = event.metadata or {}
+                    error_code = event_metadata.get("error_code")
+                    if event.type == "error" and error_code == "executor_execution_rejected":
+                        rejected_action_id = event_metadata.get("action_id")
+                        if isinstance(rejected_action_id, str) and rejected_action_id.strip():
+                            rejected_executor_action_ids.add(rejected_action_id)
+                        else:
+                            executor_recovery_blocked = True
+                        executor_recovery_confirmed = False
+                    elif event.type in {"error", "failure_converged"}:
+                        executor_recovery_blocked = True
+                    elif event.type == "execution_completed" and rejected_executor_action_ids:
+                        completed_action_id = event_metadata.get("action_id")
+                        executor_recovery_confirmed = bool(
+                            runtime_metadata_run_id == run_id
+                            and isinstance(completed_action_id, str)
+                            and completed_action_id.strip()
+                            and completed_action_id not in rejected_executor_action_ids
+                            and type(event_metadata.get("exit_code")) is int
+                            and event_metadata.get("exit_code") == 0
+                            and event_metadata.get("timed_out") is False
+                            and event_metadata.get("cancelled") is False
+                        )
                     if event.type == "done":
                         pending_done = event
                         if event.metadata.get("ok") is False:
                             ok = False
+                        elif (
+                            event.metadata.get("ok") is True
+                            and rejected_executor_action_ids
+                            and executor_recovery_confirmed
+                            and not executor_recovery_blocked
+                            and not interrupted
+                            and not _has_cancellation_request(storage, session_id, run_id)
+                        ):
+                            ok = True
+                            error_summary = None
                         continue
                     _apply_plan_event(storage, session_id, event)
                     if event.type == "artifact_created":
@@ -1200,6 +1350,7 @@ def create_app(
                             continue
                         artifact = _artifact_from_event(event)
                         if artifact is None:
+                            executor_recovery_blocked = True
                             unsafe = error_event(
                                 "unsafe_artifact_path",
                                 "Runtime produced an unsafe artifact path.",

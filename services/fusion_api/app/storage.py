@@ -332,6 +332,8 @@ class MemoryFusionStorage(FusionStorage):
 
     def create_run(self, run: RunRecord) -> None:
         with self._run_lock:
+            if run.session_id not in self.sessions:
+                raise ValueError("session does not exist")
             if run.id in self.runs:
                 raise ValueError("run already exists")
             if any(existing.session_id == run.session_id and existing.status == "running" for existing in self.runs.values()):
@@ -533,19 +535,24 @@ class MemoryFusionStorage(FusionStorage):
         return self.replays.get(share_id)
 
     def delete_session(self, session_id: str) -> bool:
-        if session_id not in self.sessions:
-            return False
-        del self.sessions[session_id]
-        self.replays = {share_id: replay for share_id, replay in self.replays.items() if replay.session_id != session_id}
-        self.runs = {run_id: run for run_id, run in self.runs.items() if run.session_id != session_id}
-        self.events = [event for event in self.events if event.session_id != session_id]
-        self.plan_approvals.pop(session_id, None)
-        return True
+        return self._delete_session_where(session_id)
 
     def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
-        if self.get_session_for_user(session_id, user_scope) is None:
-            return False
-        return self.delete_session(session_id)
+        return self._delete_session_where(session_id, owner_user_id=_user_id_from_scope(user_scope))
+
+    def _delete_session_where(self, session_id: str, *, owner_user_id: str | None = None) -> bool:
+        with self._run_lock:
+            session = self.sessions.get(session_id)
+            if session is None or (owner_user_id is not None and session.owner_user_id != owner_user_id):
+                return False
+            if any(run.session_id == session_id and run.status == "running" for run in self.runs.values()):
+                raise ValueError("Session has an active run; stop it before deleting.")
+            del self.sessions[session_id]
+            self.replays = {key: replay for key, replay in self.replays.items() if replay.session_id != session_id}
+            self.runs = {key: run for key, run in self.runs.items() if run.session_id != session_id}
+            self.events = [event for event in self.events if event.session_id != session_id]
+            self.plan_approvals.pop(session_id, None)
+            return True
 
     def update_session_timestamp(self, session_id: str) -> None:
         self.sessions[session_id].updated_at = _now()
@@ -1584,10 +1591,13 @@ class SQLiteFusionStorage(FusionStorage):
         self.add_file(session_id, file, kind=kind)
 
     def create_run(self, run: RunRecord) -> None:
-        with self._connection_context() as conn:
+        with self._connection_context() as conn, conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (run.session_id,)).fetchone()
-            if session is not None:
-                run.owner_user_id = session["owner_user_id"]
+            if session is None:
+                raise ValueError("session does not exist")
+            run.owner_user_id = session["owner_user_id"]
             inserted = conn.execute(
                 """
                 INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
@@ -2004,6 +2014,9 @@ class SQLiteFusionStorage(FusionStorage):
     def _delete_session_where(self, session_id: str, *, owner_user_id: str | None = None) -> bool:
         with self._connection_context() as conn:
             with conn:
+                # Serialize the check and deletion with concurrent run admission.
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
                 if owner_user_id is None:
                     existing = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
                 else:
@@ -2013,6 +2026,10 @@ class SQLiteFusionStorage(FusionStorage):
                     ).fetchone()
                 if existing is None:
                     return False
+                if conn.execute(
+                    "SELECT 1 FROM runs WHERE session_id = ? AND status = 'running'", (session_id,)
+                ).fetchone() is not None:
+                    raise ValueError("Session has an active run; stop it before deleting.")
                 for table in ("messages", "traces", "files", "plan_steps", "plan_approvals", "replay_snapshots", "events", "runs"):
                     conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))

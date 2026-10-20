@@ -122,12 +122,29 @@ def _sse_payloads(response):
     return [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
 
 
+def _register_input(client, tmp_path, session_id):
+    path = tmp_path / "workspace" / session_id / "uploads" / "input.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("feature,value\nx,1\n")
+    response = client.post(
+        f"/chat/sessions/{session_id}/files",
+        json={
+            "name": "input.csv",
+            "path": "uploads/input.csv",
+            "mime_type": "text/csv",
+            "size_bytes": path.stat().st_size,
+        },
+    )
+    assert response.status_code == 200
+
+
 def test_fusion_api_tool_loop_mode_is_explicit_opt_in_and_persists_replayable_events(tmp_path, monkeypatch):
     monkeypatch.setattr(fusion_main, "FusionAgentOrchestrator", FakeModelOwnedToolLoop)
     client = TestClient(
         create_app(runtime_client_factory=lambda: RuntimeClientThatMustNotStream(), workspace_root=str(tmp_path))
     )
     client.post("/chat/sessions", json={"session_id": "sess-tool", "workspace_path": "workspace/sess-tool"})
+    _register_input(client, tmp_path, "sess-tool")
 
     response = client.post(
         "/chat/sessions/sess-tool/messages",
@@ -179,6 +196,7 @@ def test_fusion_api_tool_loop_mode_alias_does_not_change_default_a1_route(tmp_pa
     client = TestClient(create_app(runtime_client_factory=lambda: DefaultRuntimeClient(), workspace_root=str(tmp_path)))
     client.post("/chat/sessions", json={"session_id": "sess-default"})
     client.post("/chat/sessions", json={"session_id": "sess-mode", "workspace_path": "workspace/sess-mode"})
+    _register_input(client, tmp_path, "sess-mode")
 
     default_response = client.post("/chat/sessions/sess-default/messages", json={"message": "hello"})
     mode_response = client.post(

@@ -1,8 +1,14 @@
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 
+import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+from services.fusion_api.app import main as fusion_main
 from services.fusion_api.app.main import create_app
+from services.fusion_api.app.main_models import ChatSession, RunRecord, UserScope
+from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
 
 
 class DeleteRuntimeClient:
@@ -123,3 +129,158 @@ def test_delete_session_keeps_workspace_when_another_session_references_it(tmp_p
 
     assert response.status_code == 204
     assert shared_file.read_text(encoding="utf-8") == "shared"
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+@pytest.mark.parametrize("replacement_id", ["old-session", "new-session"])
+def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monkeypatch, sqlite, replacement_id):
+    workspace_root = tmp_path / "workspaces"
+    workspace = workspace_root / "shared"
+
+    class RuntimeClient(DeleteRuntimeClient):
+        def create_session(self, *, workspace_path=None, session_id=None):
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / "created.txt").write_text(session_id)
+            return super().create_session(workspace_path=workspace_path, session_id=session_id)
+
+    app = create_app(
+        runtime_client_factory=RuntimeClient,
+        storage_path=str(tmp_path / "fusion.db") if sqlite else None,
+        workspace_root=str(workspace_root),
+    )
+    client = TestClient(app)
+    assert client.post(
+        "/chat/sessions", json={"session_id": "old-session", "workspace_path": "shared"},
+    ).status_code == 200
+    cleanup_entered = threading.Event()
+    release_cleanup = threading.Event()
+    create_requested = threading.Event()
+    original_rmtree = fusion_main.shutil.rmtree
+
+    def paused_rmtree(path, *args, **kwargs):
+        if path == workspace:
+            cleanup_entered.set()
+            assert release_cleanup.wait(timeout=5)
+        original_rmtree(path, *args, **kwargs)
+
+    def replace_session():
+        create_requested.set()
+        return client.post(
+            "/chat/sessions", json={"session_id": replacement_id, "workspace_path": "shared"},
+        )
+
+    monkeypatch.setattr(fusion_main.shutil, "rmtree", paused_rmtree)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deleting = pool.submit(client.delete, "/chat/sessions/old-session")
+        assert cleanup_entered.wait(timeout=5)
+        creating = pool.submit(replace_session)
+        try:
+            assert create_requested.wait(timeout=5)
+            try:
+                creating.result(timeout=0.3)
+            except TimeoutError:
+                pass  # Creation may safely wait for cleanup to release its workspace.
+        finally:
+            release_cleanup.set()
+        assert deleting.result(timeout=5).status_code == 204
+        assert creating.result(timeout=5).status_code == 200
+
+    assert (workspace / "created.txt").read_text() == replacement_id
+    assert app.state.storage.get_session(replacement_id) is not None
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+def test_active_session_cannot_be_deleted_or_lose_its_workspace(tmp_path, sqlite):
+    app = create_app(
+        storage_path=str(tmp_path / "fusion.db") if sqlite else None,
+        workspace_root=str(tmp_path / "workspaces"),
+    )
+    storage = app.state.storage
+    session = ChatSession(id="sess-active-delete", workspace_path="sess-active-delete")
+    storage.save_session(session)
+    storage.create_run(RunRecord(id="run-active-delete", session_id=session.id))
+    workspace = tmp_path / "workspaces" / session.id
+    workspace.mkdir(parents=True)
+    (workspace / "input.txt").write_text("original input")
+    client = TestClient(app)
+
+    response = client.delete(f"/chat/sessions/{session.id}")
+
+    assert response.status_code == 409
+    assert storage.get_session(session.id) is not None
+    assert storage.get_run(session.id, "run-active-delete").status == "running"
+    assert (workspace / "input.txt").read_text() == "original input"
+    storage.cancel_run(session.id, "run-active-delete")
+    assert client.delete(f"/chat/sessions/{session.id}").status_code == 204
+    assert not workspace.exists()
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+def test_storage_delete_checks_run_state_and_ownership_before_mutation(tmp_path, sqlite):
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    session = ChatSession(id="sess-running", owner_user_id="owner")
+    storage.save_session(session)
+    storage.create_run(RunRecord(id="run-running", session_id=session.id))
+
+    assert not storage.delete_session_for_user(session.id, UserScope(user_id="other"))
+    with pytest.raises(ValueError, match="active run"):
+        storage.delete_session_for_user(session.id, UserScope(user_id="owner"))
+    with pytest.raises(ValueError, match="active run"):
+        storage.delete_session(session.id)
+    assert storage.get_run(session.id, "run-running") is not None
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+def test_run_admission_after_session_deletion_does_not_create_orphan(tmp_path, sqlite):
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    storage.save_session(ChatSession(id="sess-deleted"))
+    assert storage.delete_session("sess-deleted")
+
+    with pytest.raises(ValueError, match="session"):
+        storage.create_run(RunRecord(id="run-orphan", session_id="sess-deleted"))
+
+    assert storage.get_run("sess-deleted", "run-orphan") is None
+
+
+@pytest.mark.parametrize("sqlite", [False, True])
+def test_delete_and_run_admission_are_serialized(tmp_path, sqlite):
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    storage.save_session(ChatSession(id="sess-race"))
+    barrier = threading.Barrier(2)
+
+    def admit():
+        barrier.wait(timeout=5)
+        try:
+            storage.create_run(RunRecord(id="run-race", session_id="sess-race"))
+            return "created"
+        except ValueError:
+            return "rejected"
+
+    def delete():
+        barrier.wait(timeout=5)
+        try:
+            return "deleted" if storage.delete_session("sess-race") else "missing"
+        except ValueError:
+            return "blocked"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        admission = pool.submit(admit)
+        deletion = pool.submit(delete)
+        outcomes = (admission.result(timeout=10), deletion.result(timeout=10))
+
+    assert outcomes in {("created", "blocked"), ("rejected", "deleted")}
+    session_exists = storage.get_session("sess-race") is not None
+    run_exists = storage.get_run("sess-race", "run-race") is not None
+    assert session_exists == run_exists
+
+
+def test_sqlite_memory_rejected_delete_does_not_rollback_admitted_run():
+    storage = SQLiteFusionStorage(":memory:")
+    storage.save_session(ChatSession(id="sess-memory"))
+    storage.create_run(RunRecord(id="run-memory", session_id="sess-memory"))
+
+    with pytest.raises(ValueError, match="active run"):
+        storage.delete_session("sess-memory")
+
+    assert storage.get_session("sess-memory") is not None
+    assert storage.get_run("sess-memory", "run-memory").status == "running"

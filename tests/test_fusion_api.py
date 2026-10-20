@@ -149,7 +149,7 @@ def test_fusion_api_lists_sessions_ordered_by_recent_activity():
     assert sessions[0]["message_count"] == 0
 
 
-def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces():
+def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces(tmp_path):
     class FakeRuntimeClient:
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": "sess-1", "workspace_path": workspace_path}
@@ -162,8 +162,23 @@ def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces():
             yield AgentEvent(type="final_answer", session_id=session_id, content="done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path))
+    )
     client.post("/chat/sessions", json={"session_id": "sess-1"})
+    input_path = tmp_path / "sess-1" / "workspace" / "input.csv"
+    input_path.parent.mkdir(parents=True, exist_ok=True)
+    input_path.write_text("feature,value\nx,1\n")
+    registered = client.post(
+        "/chat/sessions/sess-1/files",
+        json={
+            "name": "input.csv",
+            "path": "workspace/input.csv",
+            "mime_type": "text/csv",
+            "size_bytes": input_path.stat().st_size,
+        },
+    )
+    assert registered.status_code == 200
 
     response = client.post(
         "/chat/sessions/sess-1/messages",

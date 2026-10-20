@@ -284,3 +284,116 @@ def test_fusion_api_normalizes_runtime_internal_run_id_in_event_metadata(tmp_pat
     assert execution["run_id"] == run["id"]
     assert execution["metadata"]["run_id"] == run["id"]
     assert execution["payload"]["metadata"]["run_id"] == run["id"]
+
+
+class RecoveringExecutorRuntimeClient:
+    def __init__(self, scenario="recovered"):
+        self.scenario = scenario
+
+    def create_session(self, *, workspace_path=None, session_id=None):
+        return {"session_id": session_id, "workspace_path": workspace_path}
+
+    def stream_message(self, session_id, message, *, run_id=None, **_kwargs):
+        rejected_action = "action-rejected"
+        yield AgentEvent(
+            type="error",
+            session_id=session_id,
+            run_id=run_id,
+            content="Executor rejected the first request.",
+            metadata={
+                "error_code": "executor_execution_rejected",
+                "retryable": False,
+                "action_id": rejected_action,
+                "run_id": run_id,
+            },
+        )
+        successful_action = rejected_action if self.scenario == "same_action" else "action-retry"
+        receipt_run_id = "different-run" if self.scenario == "different_run" else run_id
+        if self.scenario != "no_receipt":
+            yield AgentEvent(
+                type="execution_completed",
+                session_id=session_id,
+                run_id=run_id,
+                metadata={
+                    "action_id": successful_action,
+                    "run_id": receipt_run_id,
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": True,
+                },
+            )
+        if self.scenario == "other_error":
+            yield AgentEvent(
+                type="error",
+                content="Model failed after executor recovery.",
+                metadata={"error_code": "runtime_error", "retryable": False},
+            )
+        if self.scenario == "cancelled":
+            yield AgentEvent(
+                type="error",
+                content="Run cancelled.",
+                metadata={"error_code": "run_cancelled", "retryable": False},
+            )
+        if self.scenario == "unsafe_artifact":
+            yield AgentEvent(
+                type="artifact_created",
+                metadata={"name": "escape.csv", "path": "../escape.csv", "mime_type": "text/csv"},
+            )
+        yield AgentEvent(type="final_answer", content="Recovered successfully.")
+        done_metadata = {} if self.scenario == "done_missing_ok" else {"ok": True}
+        yield AgentEvent(type="done", metadata=done_metadata)
+
+    def cancel_run(self, session_id, run_id):
+        terminated = self.scenario == "cancelled"
+        return {"accepted": terminated, "terminated": terminated, "namespace_reset": terminated}
+
+
+def test_fusion_api_allows_strict_executor_rejection_recovery_and_keeps_error_audit(tmp_path):
+    client = _client(RecoveringExecutorRuntimeClient(), tmp_path)
+    client.post("/chat/sessions", json={"session_id": "sess-recovered"})
+
+    response = client.post("/chat/sessions/sess-recovered/messages", json={"message": "recover"})
+
+    run = client.app.state.storage.list_runs("sess-recovered")[0]
+    assert run.status == "completed"
+    assert run.error_summary is None
+    detail = client.get(f"/chat/sessions/sess-recovered/runs/{run.id}").json()
+    assert any(
+        event["type"] == "error"
+        and event["metadata"].get("error_code") == "executor_execution_rejected"
+        for event in detail["events"]
+    )
+    assert detail["events"][-1]["type"] == "done"
+    assert detail["events"][-1]["metadata"]["ok"] is True
+    assert '"ok": true' in response.text
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_status"),
+    [
+        ("different_run", "failed"),
+        ("same_action", "failed"),
+        ("no_receipt", "failed"),
+        ("done_missing_ok", "failed"),
+        ("other_error", "failed"),
+        ("cancelled", "cancelled"),
+        ("unsafe_artifact", "failed"),
+    ],
+)
+def test_fusion_api_does_not_recover_rejection_without_strict_clean_success(
+    tmp_path,
+    scenario,
+    expected_status,
+):
+    client = _client(RecoveringExecutorRuntimeClient(scenario), tmp_path)
+    session_id = f"sess-{scenario}"
+    client.post("/chat/sessions", json={"session_id": session_id})
+
+    client.post(f"/chat/sessions/{session_id}/messages", json={"message": "recover"})
+
+    run = client.app.state.storage.list_runs(session_id)[0]
+    assert run.status == expected_status
+    detail = client.get(f"/chat/sessions/{session_id}/runs/{run.id}").json()
+    done = next(event for event in reversed(detail["events"]) if event["type"] == "done")
+    assert done["metadata"]["ok"] is False

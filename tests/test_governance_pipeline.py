@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import pandas as pd
+from biomni.report import ScientificReportGenerator
 from services.fusion_api.app.governance_pipeline import (
+    _parse_de_result,
     ensure_session_contract,
     finalize_session_governance,
 )
@@ -252,6 +254,123 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
     assert claim["provenance"]["code_hash"] is None
     assert claim["provenance"]["execution_id"] == run.id
     assert claim["provenance"]["executed_at"] == run.started_at
+    fdr_gate = next(
+        item for item in storage.get_validation_results(session.id)
+        if item["check_name"] == "multiple_testing_control"
+    )
+    assert fdr_gate["passed"] is False
+    assert fdr_gate["details"]["status"] == "NOT_RUN"
+    assert "fdr_applied" not in claim["effect_summary"]
+    assert "fdr_threshold" not in claim["effect_summary"]
+
+
+def test_de_result_uses_gene_id_as_feature_identity_without_changing_source(tmp_path):
+    source = tmp_path / "de_results.csv"
+    source.write_text(
+        "gene_id,log2FoldChange,padj\nENSG000001,2.1,0.001\nENSG000002,-1.4,0.01\n"
+    )
+    original = source.read_bytes()
+    artifact = StoredFile(
+        id="result",
+        name=source.name,
+        path=source.name,
+        mime_type="text/csv",
+        size_bytes=source.stat().st_size,
+    )
+
+    frame, summary, candidates, error = _parse_de_result(artifact, tmp_path)
+
+    assert error is None
+    assert frame is not None
+    assert frame.index.tolist() == ["ENSG000001", "ENSG000002"]
+    assert summary is not None
+    assert summary["top_up"] == "ENSG000001"
+    assert summary["top_down"] == "ENSG000002"
+    assert candidates == ["ENSG000001", "ENSG000002"]
+    report = ScientificReportGenerator().generate(session_id="study", de_results=frame)
+    assert "ENSG000001" in report.markdown_content
+    assert "ENSG000002" in report.markdown_content
+    assert "| **0** |" not in report.markdown_content
+    assert "| **1** |" not in report.markdown_content
+    assert source.read_bytes() == original
+
+
+def test_de_result_without_trustworthy_feature_id_never_uses_range_index_as_gene(tmp_path):
+    source = tmp_path / "de_results.csv"
+    source.write_text("log2FoldChange,padj\n2.1,0.001\n-1.4,0.01\n")
+    artifact = StoredFile(
+        id="result",
+        name=source.name,
+        path=source.name,
+        mime_type="text/csv",
+        size_bytes=source.stat().st_size,
+    )
+
+    frame, summary, candidates, error = _parse_de_result(artifact, tmp_path)
+
+    assert error is None
+    assert frame is None
+    assert summary is not None
+    assert "top_up" not in summary
+    assert "top_down" not in summary
+    assert candidates == []
+
+
+def test_invalid_result_without_feature_ids_never_exposes_range_index_to_report(tmp_path):
+    source = tmp_path / "de_results.csv"
+    source.write_text("log2FoldChange\n2.1\n-1.4\n")
+    artifact = StoredFile(
+        id="result",
+        name=source.name,
+        path=source.name,
+        mime_type="text/csv",
+        size_bytes=source.stat().st_size,
+    )
+
+    frame, summary, candidates, error = _parse_de_result(artifact, tmp_path)
+
+    assert frame is None
+    assert summary is None
+    assert candidates == []
+    assert "lacks" in error.lower()
+
+
+def test_duplicate_feature_ids_are_not_used_as_report_row_identity(tmp_path):
+    source = tmp_path / "de_results.csv"
+    source.write_text("gene_id,log2FoldChange,padj\nENSG000001,2.1,0.001\nENSG000001,-1.4,0.01\n")
+    artifact = StoredFile(
+        id="result",
+        name=source.name,
+        path=source.name,
+        mime_type="text/csv",
+        size_bytes=source.stat().st_size,
+    )
+
+    frame, summary, candidates, error = _parse_de_result(artifact, tmp_path)
+
+    assert error is None
+    assert frame is None
+    assert summary is not None
+    assert candidates == []
+
+
+def test_de_result_with_no_finite_effect_adjusted_pairs_cannot_support_claim(tmp_path):
+    source = tmp_path / "de_results.csv"
+    source.write_text("gene_id,log2FoldChange,padj\nENSG000001,,\nENSG000002,,\n")
+    artifact = StoredFile(
+        id="result",
+        name=source.name,
+        path=source.name,
+        mime_type="text/csv",
+        size_bytes=source.stat().st_size,
+    )
+
+    frame, summary, candidates, error = _parse_de_result(artifact, tmp_path)
+
+    assert frame is not None
+    assert summary is None
+    assert candidates == []
+    assert "finite" in error.lower()
 
 
 def test_unregistered_workspace_csvs_are_not_inputs(tmp_path):

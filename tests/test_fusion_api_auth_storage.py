@@ -173,6 +173,7 @@ def test_owner_scoped_session_methods_filter_and_delete_without_removing_workspa
     assert storage.get_session_for_user("sess-a", UserScope(user_id="user-b")) is None
     assert not storage.delete_session_for_user("sess-a", UserScope(user_id="user-b"))
 
+    storage.complete_run("sess-a", "run-a", status="completed")
     assert storage.delete_session_for_user("sess-a", UserScope(user_id="user-a")) is True
 
     assert workspace_file.read_text() == "keep me"
