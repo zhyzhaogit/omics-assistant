@@ -50,6 +50,7 @@ export function handleArtifactCreated(artifacts: ArtifactRecord[], event: AgentE
       mimeType,
       sizeBytes,
       previewKind,
+      sha256: typeof metadata.sha256 === 'string' ? metadata.sha256 : undefined,
     },
   ]);
 }

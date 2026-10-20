@@ -17,15 +17,30 @@ describe('handleArtifactCreated', () => {
   it('replaces the visible same-run source version during streaming', () => {
     const first: ArtifactRecord = {
       id: 'first', filename: 'analysis.py', path: `.artifacts/run-1/${'a'.repeat(64)}/analysis.py`,
-      type: 'data', size: '100 B', generatedAt: '',
+      type: 'data', size: '100 B', generatedAt: '', sha256: 'a'.repeat(64),
     };
     const updated = handleArtifactCreated([first], {
       type: 'artifact_created', run_id: 'run-1', metadata: {
         id: 'latest', name: 'analysis.py', path: `.artifacts/run-1/${'b'.repeat(64)}/analysis.py`,
+        sha256: 'b'.repeat(64),
       },
     });
     expect(updated).toHaveLength(1);
     expect(updated[0].id).toBe('latest');
+    expect(updated[0].sha256).toBe('b'.repeat(64));
+  });
+  it('preserves the server-provided artifact fingerprint during streaming', () => {
+    const digest = 'c'.repeat(64);
+    const event = makeArtifactEvent('results/markers.csv');
+    event.metadata = { ...event.metadata, sha256: digest };
+    const result = handleArtifactCreated([], event);
+    expect(result[0].sha256).toBe(digest);
+  });
+
+  it.each([undefined, null, 42])('does not invent a fingerprint when metadata contains %s', (sha256) => {
+    const event = makeArtifactEvent(`.artifacts/run-1/${'a'.repeat(64)}/results/markers.csv`);
+    event.metadata = { ...event.metadata, sha256 };
+    expect(handleArtifactCreated([], event)[0].sha256).toBeUndefined();
   });
   it('creates an artifact from an event', () => {
     const existing: ArtifactRecord[] = [];

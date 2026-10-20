@@ -1,8 +1,78 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ArtifactPreviewPanel, ArtifactTree } from './ArtifactTree';
 import { useOmicsStore } from '../../store/useOmicsStore';
+import { handleArtifactCreated } from '../../store/reducers/artifactReducer';
+
+describe('ArtifactTree action isolation', () => {
+  const originalPreview = useOmicsStore.getState().previewArtifact;
+  const preview = vi.fn().mockResolvedValue(undefined);
+  const digest = 'b'.repeat(64);
+  const artifacts = handleArtifactCreated([], {
+    type: 'artifact_created', run_id: 'run-actions', metadata: {
+      id: 'artifact-actions', name: 'results.csv',
+      path: `.artifacts/run-actions/${digest}/results/results.csv`, sha256: digest,
+    },
+  });
+
+  beforeEach(() => {
+    preview.mockClear();
+    useOmicsStore.setState({
+      locale: 'zh', activeSessionId: 'session-actions', artifacts,
+      previewArtifact: preview, replayUrl: null,
+    });
+  });
+
+  afterEach(() => useOmicsStore.setState({ previewArtifact: originalPreview }));
+
+  it('previews a row exactly once by its artifact ID', async () => {
+    render(<ArtifactTree />);
+    await userEvent.setup().click(screen.getByText('results.csv'));
+    expect(preview).toHaveBeenCalledExactlyOnceWith('artifact-actions');
+  });
+
+  it.each(['click', 'Enter', 'Space'] as const)('previews exactly once when activating the eye with %s', async (activation) => {
+    const user = userEvent.setup();
+    render(<ArtifactTree />);
+    const button = screen.getByRole('button', { name: '预览 results.csv' });
+    if (activation === 'click') {
+      await user.click(button);
+    } else {
+      button.focus();
+      await user.keyboard(activation === 'Enter' ? '{Enter}' : ' ');
+    }
+    expect(preview).toHaveBeenCalledExactlyOnceWith('artifact-actions');
+  });
+
+  it('keeps native exact-ID downloading without also opening a preview', async () => {
+    render(<ArtifactTree />);
+    const link = screen.getByRole('link', { name: '下载 results.csv' });
+    expect(link).toHaveAttribute('href', '/chat/sessions/session-actions/artifacts/artifact-actions/content');
+    expect(link).toHaveAttribute('download');
+    // Avoid jsdom navigation, but preserve bubbling to expose any unwanted preview.
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    await userEvent.setup().click(link);
+    expect(preview).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing-session', 'unregistered-file'] as const)('disables an unavailable download for %s', async (reason) => {
+    useOmicsStore.setState(reason === 'missing-session'
+      ? { activeSessionId: '' }
+      : { artifacts: [{ ...artifacts[0], id: 'unregistered-file' }] });
+    render(<ArtifactTree />);
+    const button = screen.getByRole('button', { name: '下载 results.csv' });
+    expect(button).toBeDisabled();
+    await userEvent.setup().click(button);
+    expect(preview).not.toHaveBeenCalled();
+  });
+
+  it('shows the server-provided streamed fingerprint before any refresh', () => {
+    render(<ArtifactTree />);
+    expect(screen.getByTestId('artifact-sha256')).toHaveTextContent(`sha256:${digest.slice(0, 7)}`);
+    expect(screen.getByTestId('artifact-sha256')).toHaveAttribute('title', `SHA-256: ${digest}`);
+  });
+});
 
 describe('ArtifactTree core result actions', () => {
   it('keeps replay access without rendering the retired dossier export control', () => {

@@ -84,7 +84,10 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
           )}
         </div>
       </div>
-      <div className="flex opacity-0 transition group-hover:opacity-100">
+      <div
+        className="flex opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
+        onClick={(event) => event.stopPropagation()}
+      >
         <Button
           type="button"
           data-testid="artifact-preview-button"
@@ -108,8 +111,9 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
         ) : (
           <Button
             type="button"
+            disabled
             aria-label={t("downloadArtifactAria", { title: artifact.filename })}
-            title={t("download")}
+            title={t("downloadUnavailable")}
             className="ml-1 h-7 w-7 px-0"
           >
             <DownloadIcon className="h-3.5 w-3.5" />
