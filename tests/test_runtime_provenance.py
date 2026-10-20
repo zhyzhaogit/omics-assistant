@@ -256,6 +256,44 @@ def test_runtime_policy_preserves_original_result_and_is_wrapped_once():
     assert agent.prompts[0][1] == [{"role": "user", "content": "之前"}]
 
 
+@pytest.mark.parametrize("method_name", ["go_stream_events", "go_stream"])
+def test_runtime_policy_carries_generic_design_guidance_on_each_turn(method_name):
+    prompts = []
+    history = [{"role": "user", "content": "Use only previously verified metadata."}]
+
+    class Agent:
+        pass
+
+    def stream(prompt, *, history=None):
+        prompts.append((prompt, history))
+        yield {"output": "<solution>Use the executed results.</solution>"}
+
+    agent = Agent()
+    setattr(agent, method_name, stream)
+    instrument_a1_runtime_policy(agent)
+    instrument_a1_runtime_policy(agent)
+
+    for request in ("Analyze the uploaded matrix.", "Continue without new calculations."):
+        result = list(getattr(agent, method_name)(request, history=history))
+        assert result == [{"output": "<solution>Use the executed results.</solution>"}]
+        effective_prompt, forwarded_history = prompts[-1]
+        assert forwarded_history is history
+        assert effective_prompt.endswith(request)
+        assert effective_prompt.count("[平台运行边界]") == 1
+        policy = effective_prompt.removesuffix(request)
+        assert "已核实元数据" in policy
+        assert "不是把所有元数据列都加入模型" in policy
+        assert "可估计性" in policy
+        assert "排除依据" in policy
+        assert "完全混杂" in policy
+        assert "实际执行" in policy
+        assert "新计算" in policy
+        assert "pasilla" not in policy.lower()
+        assert "deseq" not in policy.lower()
+
+    assert len(prompts) == 2
+
+
 def test_environment_inventory_accepts_only_attested_service_identities(monkeypatch, tmp_path):
     inventory = tmp_path / "inventory.json"
     inventory.write_text(
