@@ -4,6 +4,8 @@ const client = vi.hoisted(() => ({
   abortActiveStream: vi.fn(),
   cancelRun: vi.fn(),
   createProject: vi.fn(),
+  createSession: vi.fn(),
+  deleteSession: vi.fn(),
   downloadResearchDossier: vi.fn(),
   getCapabilities: vi.fn(),
   getProjection: vi.fn(),
@@ -43,11 +45,23 @@ Object.defineProperty(globalThis, 'localStorage', {
 });
 
 describe('project context transitions', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     client.abortActiveStream.mockReturnValue(undefined);
     client.cancelRun.mockResolvedValue(undefined);
+    client.createSession.mockResolvedValue({ id: 'session-created', project_id: 'project-old' });
+    client.deleteSession.mockResolvedValue(undefined);
     client.getCapabilities.mockResolvedValue(null);
     client.listEvents.mockResolvedValue({ events: [] });
     client.listProjectTasks.mockResolvedValue([]);
@@ -188,6 +202,369 @@ describe('project context transitions', () => {
     expect(client.listProjectTasks).toHaveBeenCalledWith('project-new');
     expect(client.listSessions).not.toHaveBeenCalled();
     expect(useOmicsStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
+  });
+
+  it('waits for an in-flight upload before submitting its attachment', async () => {
+    const upload = deferred<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      size_bytes: number;
+    }>();
+    client.uploadFile.mockReturnValue(upload.promise);
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+      isLoading: false,
+      isStreaming: false,
+    });
+
+    const uploading = useOmicsStore.getState().uploadCloudFiles([
+      new File(['gene,count\nA,1\n'], 'matrix.csv', { type: 'text/csv' }),
+    ]);
+    const submitting = useOmicsStore.getState().submitMessage('Analyze this matrix');
+
+    expect(client.streamMessage).not.toHaveBeenCalled();
+
+    upload.resolve({
+      id: 'file-new',
+      name: 'matrix.csv',
+      path: 'uploads/matrix.csv',
+      mime_type: 'text/csv',
+      size_bytes: 17,
+    });
+    await Promise.all([uploading, submitting]);
+
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-old',
+      'Analyze this matrix',
+      ['uploads/matrix.csv'],
+      expect.any(Function),
+      undefined,
+      undefined,
+    );
+  });
+
+  it('does not write a completed upload into a session selected later', async () => {
+    const upload = deferred<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      size_bytes: number;
+    }>();
+    client.uploadFile.mockReturnValue(upload.promise);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-new', project_id: 'project-new', messages: [] },
+      messages: [],
+      runs: [],
+      files: [{ id: 'file-existing', name: 'new.csv', path: 'uploads/new.csv', size_bytes: 3 }],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+    });
+
+    const uploading = useOmicsStore.getState().uploadCloudFiles([
+      new File(['old'], 'old.csv', { type: 'text/csv' }),
+    ]);
+    await Promise.resolve();
+    await useOmicsStore.getState().switchSession('session-new');
+    upload.resolve({
+      id: 'file-old',
+      name: 'old.csv',
+      path: 'uploads/old.csv',
+      mime_type: 'text/csv',
+      size_bytes: 3,
+    });
+    await uploading;
+
+    expect(client.uploadFile).toHaveBeenCalledWith('session-old', expect.any(File));
+    expect(client.listProjectTasks).toHaveBeenCalledWith('project-old');
+    expect(useOmicsStore.getState()).toMatchObject({
+      activeProjectId: 'project-new',
+      activeSessionId: 'session-new',
+      pendingMessageFiles: [],
+    });
+    expect(useOmicsStore.getState().cloudFiles.map((file) => file.filename)).toEqual(['new.csv']);
+  });
+
+  it('does not let a delayed upload-created session reclaim a new blank task', async () => {
+    const createdSession = deferred<{ id: string; project_id: string }>();
+    client.createSession.mockReturnValue(createdSession.promise);
+    client.uploadFile.mockResolvedValue({
+      id: 'file-old',
+      name: 'old.csv',
+      path: 'uploads/old.csv',
+      mime_type: 'text/csv',
+      size_bytes: 3,
+    });
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: '',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+    });
+
+    const uploading = useOmicsStore.getState().uploadCloudFiles([
+      new File(['old'], 'old.csv', { type: 'text/csv' }),
+    ]);
+    await Promise.resolve();
+    useOmicsStore.getState().startNewSession();
+    createdSession.resolve({ id: 'session-from-old-upload', project_id: 'project-old' });
+    await uploading;
+
+    expect(client.uploadFile).toHaveBeenCalledWith('session-from-old-upload', expect.any(File));
+    expect(useOmicsStore.getState()).toMatchObject({
+      activeProjectId: 'project-old',
+      activeSessionId: '',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+    });
+  });
+
+  it('does not block a new session submission on an upload owned by the prior session', async () => {
+    const oldUpload = deferred<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      size_bytes: number;
+    }>();
+    client.uploadFile.mockReturnValueOnce(oldUpload.promise);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-new', project_id: 'project-old', messages: [] },
+      messages: [],
+      runs: [],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: { status: 'idle' },
+      governance: null,
+    });
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+    });
+
+    const uploading = useOmicsStore.getState().uploadCloudFiles([
+      new File(['old'], 'old.csv', { type: 'text/csv' }),
+    ]);
+    await Promise.resolve();
+    await useOmicsStore.getState().switchSession('session-new');
+    const submitting = useOmicsStore.getState().submitMessage('New task request');
+
+    await vi.waitFor(() => expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-new',
+      'New task request',
+      [],
+      expect.any(Function),
+      undefined,
+      undefined,
+    ));
+
+    oldUpload.resolve({
+      id: 'file-old',
+      name: 'old.csv',
+      path: 'uploads/old.csv',
+      mime_type: 'text/csv',
+      size_bytes: 3,
+    });
+    await Promise.all([uploading, submitting]);
+  });
+
+  it('waits for uploads added to the same task while submission is already waiting', async () => {
+    const first = deferred<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      size_bytes: number;
+    }>();
+    const second = deferred<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      size_bytes: number;
+    }>();
+    client.uploadFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+      isStreaming: false,
+    });
+
+    const firstUpload = useOmicsStore.getState().uploadCloudFiles([
+      new File(['one'], 'one.csv', { type: 'text/csv' }),
+    ]);
+    const submitting = useOmicsStore.getState().submitMessage('Analyze both files');
+    const secondUpload = useOmicsStore.getState().uploadCloudFiles([
+      new File(['two'], 'two.csv', { type: 'text/csv' }),
+    ]);
+    first.resolve({ id: 'file-one', name: 'one.csv', path: 'uploads/one.csv', mime_type: 'text/csv', size_bytes: 3 });
+    await firstUpload;
+
+    expect(client.streamMessage).not.toHaveBeenCalled();
+
+    second.resolve({ id: 'file-two', name: 'two.csv', path: 'uploads/two.csv', mime_type: 'text/csv', size_bytes: 3 });
+    await Promise.all([secondUpload, submitting]);
+
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-old',
+      'Analyze both files',
+      ['uploads/one.csv', 'uploads/two.csv'],
+      expect.any(Function),
+      undefined,
+      undefined,
+    );
+  });
+
+  it('shares one created session across concurrent uploads from the same blank task', async () => {
+    const createdSession = deferred<{ id: string; project_id: string }>();
+    client.createSession.mockReturnValue(createdSession.promise);
+    client.uploadFile.mockImplementation(async (_sessionId, file: File) => ({
+      id: `file-${file.name}`,
+      name: file.name,
+      path: `uploads/${file.name}`,
+      mime_type: file.type,
+      size_bytes: file.size,
+    }));
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: '',
+      cloudFiles: [],
+      pendingMessageFiles: [],
+      isStreaming: false,
+    });
+
+    const firstUpload = useOmicsStore.getState().uploadCloudFiles([
+      new File(['one'], 'one.csv', { type: 'text/csv' }),
+    ]);
+    const secondUpload = useOmicsStore.getState().uploadCloudFiles([
+      new File(['two'], 'two.csv', { type: 'text/csv' }),
+    ]);
+    const submitting = useOmicsStore.getState().submitMessage('Analyze both files');
+
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(client.streamMessage).not.toHaveBeenCalled();
+
+    createdSession.resolve({ id: 'session-shared', project_id: 'project-old' });
+    await Promise.all([firstUpload, secondUpload, submitting]);
+
+    expect(client.uploadFile).toHaveBeenCalledTimes(2);
+    expect(client.uploadFile).toHaveBeenNthCalledWith(1, 'session-shared', expect.any(File));
+    expect(client.uploadFile).toHaveBeenNthCalledWith(2, 'session-shared', expect.any(File));
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-shared',
+      'Analyze both files',
+      ['uploads/one.csv', 'uploads/two.csv'],
+      expect.any(Function),
+      undefined,
+      undefined,
+    );
+  });
+
+  it('does not let a prior stream refresh unlock or overwrite a newly selected running session', async () => {
+    const oldRuns = deferred<Array<{ id: string; session_id: string; status: string }>>();
+    const oldProjection = deferred<Record<string, unknown>>();
+    client.streamMessage.mockResolvedValue(undefined);
+    client.listRuns.mockReturnValueOnce(oldRuns.promise);
+    client.listArtifacts.mockResolvedValueOnce([]);
+    client.listPlan.mockResolvedValueOnce([]);
+    client.getProjection
+      .mockReturnValueOnce(oldProjection.promise)
+      .mockResolvedValueOnce({
+        session: { id: 'session-new', project_id: 'project-new', messages: [] },
+        messages: [],
+        runs: [{ id: 'run-new', session_id: 'session-new', status: 'running' }],
+        files: [],
+        artifacts: [],
+        plan: { steps: [] },
+        plan_approval: { status: 'idle' },
+        governance: null,
+      });
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      isStreaming: false,
+      activeRunId: null,
+    });
+
+    const oldSubmission = useOmicsStore.getState().submitMessage('Old analysis');
+    await vi.waitFor(() => expect(client.listRuns).toHaveBeenCalledWith('session-old'));
+    await useOmicsStore.getState().switchSession('session-new');
+    oldRuns.resolve([{ id: 'run-old', session_id: 'session-old', status: 'completed' }]);
+    oldProjection.resolve({
+      session: { id: 'session-old', project_id: 'project-old', messages: [] },
+      runs: [{ id: 'run-old', session_id: 'session-old', status: 'completed' }],
+      governance: null,
+    });
+    await oldSubmission;
+
+    expect(useOmicsStore.getState()).toMatchObject({
+      activeProjectId: 'project-new',
+      activeSessionId: 'session-new',
+      isStreaming: true,
+      activeRunId: 'run-new',
+    });
+    expect(useOmicsStore.getState().runs.map((run) => run.id)).toEqual(['run-new']);
+  });
+
+  it('does not let a slower project switch overwrite a later selection', async () => {
+    const first = deferred<Array<{ id: string; project_id: string }>>();
+    client.listProjectTasks
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([{ id: 'session-new', project_id: 'project-new' }]);
+
+    const oldSwitch = useOmicsStore.getState().switchProject('project-old');
+    await Promise.resolve();
+    await useOmicsStore.getState().switchProject('project-new');
+    first.resolve([{ id: 'session-old', project_id: 'project-old' }]);
+    await oldSwitch;
+
+    expect(useOmicsStore.getState().activeProjectId).toBe('project-new');
+    expect(useOmicsStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
+  });
+
+  it('restores the task list and keeps the active draft when deleting a running task is rejected', async () => {
+    client.deleteSession.mockRejectedValue(new ApiStatusError(
+      'Delete session',
+      new Response('', { status: 409 }),
+      '{"detail":"Session has an active run"}',
+    ));
+    useOmicsStore.setState({
+      activeProjectId: 'project-old',
+      activeSessionId: 'session-old',
+      sessions: [{ id: 'session-old', project_id: 'project-old', title: 'Running task' }],
+      composerDraft: 'Do not lose this draft',
+      isStreaming: true,
+      activeRunId: 'run-active',
+    });
+
+    await useOmicsStore.getState().deleteSession('session-old');
+
+    expect(useOmicsStore.getState()).toMatchObject({
+      activeSessionId: 'session-old',
+      composerDraft: 'Do not lose this draft',
+      isStreaming: true,
+      activeRunId: 'run-active',
+      statusText: 'Delete needs attention',
+    });
+    expect(useOmicsStore.getState().sessions.map((session) => session.id)).toEqual(['session-old']);
   });
 
   it('preserves run-scoped plan ids and cancellation status when refreshing a projection', async () => {
@@ -336,6 +713,62 @@ describe('project context transitions', () => {
       activeRunId: 'run-unconfirmed',
       statusText: '等待运行结束确认',
     });
+  });
+
+  it('prefers a projected terminal state over an earlier running list entry for the same run', async () => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-finishing', content: 'accepted' });
+    });
+    client.listRuns.mockResolvedValue([
+      { id: 'run-finishing', session_id: 'session-old', status: 'running' },
+    ]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-old', project_id: 'project-old', messages: [] },
+      runs: [{ id: 'run-finishing', session_id: 'session-old', status: 'completed' }],
+      active_run: null,
+      governance: null,
+    });
+
+    await useOmicsStore.getState().submitMessage('finish this analysis');
+
+    expect(useOmicsStore.getState()).toMatchObject({
+      isStreaming: false,
+      activeRunId: null,
+      statusText: 'Ready',
+    });
+    expect(useOmicsStore.getState().runs).toEqual([
+      expect.objectContaining({ id: 'run-finishing', rawStatus: 'completed' }),
+    ]);
+  });
+
+  it('keeps a newer projected active run locked while resolving an older run terminal state', async () => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({ type: 'trace', run_id: 'run-old', content: 'accepted' });
+    });
+    client.listRuns.mockResolvedValue([
+      { id: 'run-old', session_id: 'session-old', status: 'running' },
+    ]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'session-old', project_id: 'project-old', messages: [] },
+      runs: [
+        { id: 'run-old', session_id: 'session-old', status: 'completed' },
+        { id: 'run-new', session_id: 'session-old', status: 'running' },
+      ],
+      active_run: { id: 'run-new', session_id: 'session-old', status: 'running' },
+      governance: null,
+    });
+
+    await useOmicsStore.getState().submitMessage('old request');
+
+    expect(useOmicsStore.getState()).toMatchObject({
+      isStreaming: true,
+      activeRunId: 'run-new',
+      statusText: '等待运行结束确认',
+    });
+    expect(useOmicsStore.getState().runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'run-old', rawStatus: 'completed' }),
+      expect.objectContaining({ id: 'run-new', rawStatus: 'running' }),
+    ]));
   });
 
   it.each([

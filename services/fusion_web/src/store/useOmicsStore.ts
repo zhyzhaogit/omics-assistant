@@ -398,6 +398,28 @@ function mapRun(run: ApiRun): RunSummary {
   };
 }
 
+function isTerminalRunStatus(status: string): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
+function mergeRunSnapshots(listedRuns: ApiRun[], projectedRuns: ApiRun[]): ApiRun[] {
+  const merged = [...listedRuns];
+  const indexById = new Map(merged.map((run, index) => [run.id, index]));
+  for (const projected of projectedRuns) {
+    const index = indexById.get(projected.id);
+    if (index === undefined) {
+      indexById.set(projected.id, merged.length);
+      merged.push(projected);
+      continue;
+    }
+    const listed = merged[index];
+    if (!isTerminalRunStatus(listed.status) && isTerminalRunStatus(projected.status)) {
+      merged[index] = projected;
+    }
+  }
+  return merged;
+}
+
 function restoredRunActivity(runs: ApiRun[], events: ApiEventRecord[] = []) {
   const activeRun = runs.find((run) => run.status === 'running');
   if (!activeRun) {
@@ -589,9 +611,42 @@ function previewErrorMessage(error: unknown): string {
 }
 
 let inFlightHydration: Promise<void> | null = null;
+interface InFlightUpload {
+  projectId: string;
+  streamGeneration: number;
+  promise: Promise<boolean>;
+}
+const inFlightUploads = new Set<InFlightUpload>();
+const uploadSessionCreations = new Map<string, Promise<SessionDetail>>();
 let activeHydrationGeneration = 0;
 let activeSessionLoadGeneration = 0;
 let activeStreamGeneration = 0;
+
+function uploadsForContext(projectId: string, streamGeneration: number): InFlightUpload[] {
+  return [...inFlightUploads].filter((upload) => (
+    upload.projectId === projectId && upload.streamGeneration === streamGeneration
+  ));
+}
+
+function createSessionForUpload(projectId: string, streamGeneration: number): Promise<SessionDetail> {
+  const key = JSON.stringify([projectId, streamGeneration]);
+  const existing = uploadSessionCreations.get(key);
+  if (existing) return existing;
+  const creation = fusionClient.createSession(projectId).finally(() => {
+    if (uploadSessionCreations.get(key) === creation) uploadSessionCreations.delete(key);
+  });
+  uploadSessionCreations.set(key, creation);
+  return creation;
+}
+
+async function waitForUploads(projectId: string, streamGeneration: number): Promise<boolean> {
+  while (true) {
+    const uploads = uploadsForContext(projectId, streamGeneration);
+    if (uploads.length === 0) return true;
+    const results = await Promise.all(uploads.map((upload) => upload.promise));
+    if (results.some((uploaded) => !uploaded)) return false;
+  }
+}
 
 export const useOmicsStore = create<OmicsState>((set, get) => ({
   activeSessionId: readInitialActiveSessionId(),
@@ -639,7 +694,7 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
   toggleProjectTasksExpanded: () => set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
   switchProject: async (projectId) => {
     activeHydrationGeneration += 1;
-    activeSessionLoadGeneration += 1;
+    const sessionLoadGeneration = ++activeSessionLoadGeneration;
     activeStreamGeneration += 1;
     const current = get();
     if (current.isStreaming) {
@@ -648,6 +703,7 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
     set({ isLoading: true, statusText: 'Loading project tasks', errorMessage: null });
     try {
       const sessions = await fusionClient.listProjectTasks(projectId);
+      if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       clearActiveSessionId();
       persistActiveProjectId(projectId);
       set({
@@ -674,6 +730,7 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
         governance: null,
       });
     } catch (error) {
+      if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       set({ isLoading: false, statusText: 'Project needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
@@ -975,38 +1032,86 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
   },
   uploadCloudFiles: async (files) => {
     if (files.length === 0) return;
+    const projectId = get().activeProjectId;
+    const originalSessionId = get().activeSessionId;
+    const streamGeneration = activeStreamGeneration;
     activeHydrationGeneration += 1;
     activeSessionLoadGeneration += 1;
     set({ isLoading: true, statusText: 'Uploading files', errorMessage: null });
+    let sessionId = originalSessionId;
+    const uploadTask = (async () => {
+      try {
+        if (!sessionId) {
+          const session = await createSessionForUpload(projectId, streamGeneration);
+          sessionId = session.id;
+          if (
+            activeStreamGeneration === streamGeneration
+            && get().activeProjectId === projectId
+            && get().activeSessionId === ''
+          ) {
+            persistActiveSessionId(session.id);
+            if (session.project_id) persistActiveProjectId(session.project_id);
+            set({
+              activeSessionId: session.id,
+              activeProjectId: session.project_id ?? projectId,
+              messages: [],
+              traces: [],
+              planSteps: [],
+              artifacts: [],
+              cloudFiles: [],
+              pendingMessageFiles: [],
+            });
+          }
+        }
+        const uploaded: Artifact[] = [];
+        for (const file of files) {
+          uploaded.push(mapFileToArtifact(await fusionClient.uploadFile(sessionId, file)));
+        }
+        const uploadedPaths = uploaded.map((file) => file.path ?? file.filename);
+        const sessions = await fusionClient.listProjectTasks(projectId).catch(() => get().sessions);
+        if (
+          activeStreamGeneration === streamGeneration
+          && get().activeProjectId === projectId
+          && get().activeSessionId === sessionId
+        ) {
+          set((state) => ({
+            cloudFiles: [...state.cloudFiles, ...uploaded],
+            pendingMessageFiles: [...state.pendingMessageFiles, ...uploadedPaths],
+            sessions,
+            isLoading: false,
+            statusText: 'Ready',
+          }));
+        }
+        return true;
+      } catch (error) {
+        if (
+          get().activeProjectId === projectId
+          && activeStreamGeneration === streamGeneration
+          && (get().activeSessionId === sessionId || (!originalSessionId && get().activeSessionId === ''))
+        ) {
+          set({ isLoading: false, statusText: 'Upload needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+        }
+        return false;
+      }
+    })();
+    const upload = { projectId, streamGeneration, promise: uploadTask };
+    inFlightUploads.add(upload);
     try {
-      let sessionId = get().activeSessionId;
-      if (!sessionId) {
-        const session = await fusionClient.createSession(get().activeProjectId);
-        sessionId = session.id;
-        persistActiveSessionId(session.id);
-        if (session.project_id) persistActiveProjectId(session.project_id);
-        set({ activeSessionId: session.id, messages: [], traces: [], planSteps: [], artifacts: [], cloudFiles: [], pendingMessageFiles: [] });
-      }
-      const uploaded: Artifact[] = [];
-      for (const file of files) {
-        uploaded.push(mapFileToArtifact(await fusionClient.uploadFile(sessionId, file)));
-      }
-      const uploadedPaths = uploaded.map((file) => file.path ?? file.filename);
-      const sessions = await fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions);
-      set((state) => ({
-        cloudFiles: [...state.cloudFiles, ...uploaded],
-        pendingMessageFiles: [...state.pendingMessageFiles, ...uploadedPaths],
-        sessions,
-        isLoading: false,
-        statusText: 'Ready',
-      }));
-    } catch (error) {
-      set({ isLoading: false, statusText: 'Upload needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+      await uploadTask;
+    } finally {
+      inFlightUploads.delete(upload);
     }
   },
   submitMessage: async (message, designContext, onAccepted) => {
     const trimmed = message.trim();
-    if (!trimmed || get().isStreaming) return;
+    if (!trimmed) return;
+    const requestGeneration = activeStreamGeneration;
+    const requestProjectId = get().activeProjectId;
+    if (uploadsForContext(requestProjectId, requestGeneration).length > 0) {
+      const uploadsSucceeded = await waitForUploads(requestProjectId, requestGeneration);
+      if (!uploadsSucceeded || requestGeneration !== activeStreamGeneration) return;
+    }
+    if (get().isStreaming) return;
     const previousMessages = get().messages;
     const previousSessions = get().sessions;
     const previousComposerDraft = get().composerDraft;
@@ -1149,6 +1254,7 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
         fusionClient.listPlan(sessionId).catch(() => []),
         fusionClient.getProjection(sessionId).catch(() => null),
       ]);
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
       const projectedRuns = projection
         ? (projection.active_run && !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
             ? [projection.active_run, ...(projection.runs ?? [])]
@@ -1157,7 +1263,7 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
       const projectionHasRunState = projection !== null
         && (projection.runs !== undefined || projection.active_run !== undefined);
       const runStateConfirmed = runRefresh.confirmed || projectionHasRunState;
-      const runs = runRefresh.confirmed ? runRefresh.runs : projectedRuns;
+      const runs = runRefresh.confirmed ? mergeRunSnapshots(runRefresh.runs, projectedRuns) : projectedRuns;
       const liveArtifacts = get().artifacts;
       const livePlanSteps = get().planSteps;
       const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
