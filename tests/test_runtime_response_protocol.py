@@ -28,15 +28,12 @@ def configured_agent(tmp_path):
 
 
 @pytest.mark.parametrize("token_streaming", [False, True])
-def test_misrouted_report_fails_without_format_retry_or_final_and_session_can_continue(
+def test_solution_with_display_code_block_delivers_successfully(
     configured_agent, tmp_path, monkeypatch, token_streaming
 ):
     agent = configured_agent
     report = "<solution>Actual report\n```text\n~ condition + type\n```\nVerified result.</solution>"
-    agent.llm.invoke.side_effect = [
-        AIMessage(content=report),
-        AIMessage(content="<solution>Formatting fixed: complete `<solution>...</solution>` block.</solution>"),
-    ]
+    agent.llm.invoke.return_value = AIMessage(content=report)
     monkeypatch.setattr(main, "create_a1_factory", lambda: lambda: agent)
     monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
     monkeypatch.setenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", str(token_streaming).lower())
@@ -47,31 +44,18 @@ def test_misrouted_report_fails_without_format_retry_or_final_and_session_can_co
     client.post("/sessions", json={"session_id": "protocol", "workspace_path": str(tmp_path)})
 
     response = client.post(
-        "/sessions/protocol/messages/stream", json={"message": "summarize", "run_id": "bad-protocol"}
+        "/sessions/protocol/messages/stream", json={"message": "summarize", "run_id": "good-protocol"}
     )
 
     assert response.status_code == 200
     assert agent.llm.invoke.call_count == 1
-    assert '"error_code": "agent_response_protocol_error"' in response.text
-    assert "event: final_answer" not in response.text
+    assert "event: final_answer" in response.text
+    assert "Actual report" in response.text
     assert "event: execution_started" not in response.text
-    assert "Formatting fixed" not in response.text
+    assert "agent_response_protocol_error" not in response.text
     assert response.text.count("event: done") == 1
-    assert '"ok": false' in response.text.split("event: done", 1)[1]
+    assert '"ok": true' in response.text.split("event: done", 1)[1]
     assert (marker.read_bytes(), marker.stat().st_mtime_ns) == before
-
-    agent.llm.invoke.side_effect = None
-    agent.llm.invoke.return_value = AIMessage(
-        content="<solution>New model answer without a protocol conflict.</solution>"
-    )
-    continued = client.post(
-        "/sessions/protocol/messages/stream", json={"message": "continue", "run_id": "valid-protocol"}
-    )
-
-    assert "event: final_answer" in continued.text
-    assert "New model answer without a protocol conflict." in continued.text
-    assert "agent_response_protocol_error" not in continued.text
-    assert '"ok": true' in continued.text.split("event: done", 1)[1]
 
 
 @pytest.mark.parametrize(

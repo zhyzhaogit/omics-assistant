@@ -5,6 +5,9 @@ def test_response_parser_routes_legacy_and_plan_control_tags():
     assert determine_a1_next_step("<execute>print(1)</execute>") == "execute"
     assert determine_a1_next_step("```python\nprint(1)\n```") == "execute"
     assert determine_a1_next_step("<solution>done</solution>") == "end"
+    assert (
+        determine_a1_next_step("<solution>Report with code:\n```python\nprint('hello')\n```\nDone.</solution>") == "end"
+    )
     assert determine_a1_next_step("<execute>print(1)</execute><solution>done</solution>") == "execute"
     assert (
         determine_a1_next_step(
@@ -18,10 +21,7 @@ def test_response_parser_routes_legacy_and_plan_control_tags():
 
 def test_markdown_code_block_normalization_preserves_runtime_language():
     assert normalize_markdown_code_block_to_execute("```r\nprint(pi)\n```") == "<execute>#!R\nprint(pi)</execute>"
-    assert (
-        normalize_markdown_code_block_to_execute("```bash\necho ok\n```")
-        == "<execute>#!BASH\necho ok</execute>"
-    )
+    assert normalize_markdown_code_block_to_execute("```bash\necho ok\n```") == "<execute>#!BASH\necho ok</execute>"
 
 
 def test_normalize_a1_model_response_content_concatenates_text_blocks_and_closes_tags():
@@ -110,7 +110,10 @@ def test_stream_chunk_text_normalizes_tuple_tokens_and_content_blocks():
     from biomni.agent.response_parser import extract_a1_stream_chunk_text
 
     assert extract_a1_stream_chunk_text((SimpleNamespace(content="hi"), {"meta": 1})) == "hi"
-    assert extract_a1_stream_chunk_text(SimpleNamespace(content=[{"text": "a"}, {"content": "b"}, {"name": "skip"}])) == "ab"
+    assert (
+        extract_a1_stream_chunk_text(SimpleNamespace(content=[{"text": "a"}, {"content": "b"}, {"name": "skip"}]))
+        == "ab"
+    )
     assert extract_a1_stream_chunk_text(None) == ""
 
 
@@ -151,16 +154,19 @@ def test_nested_solution_restart_keeps_first_answer_not_duplicate_draft():
 
     class NestedA1:
         def go_stream(self, prompt):
-            yield {"output": normalize_a1_model_response_content(
-                "<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>"
-            )}
+            yield {
+                "output": normalize_a1_model_response_content(
+                    "<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>"
+                )
+            }
 
     adapter = BiomniRuntimeAdapter(a1_factory=NestedA1, session_id="s")
     final = next(e for e in adapter.stream_message("explain") if e.type == "final_answer")
     assert final.content == "first clean"
-    assert normalize_a1_model_response_content(
-        "<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>"
-    ) == "<solution>first clean</solution>"
+    assert (
+        normalize_a1_model_response_content("<solution>first clean<solution>duplicate draft PROVIDER_TAIL</solution>")
+        == "<solution>first clean</solution>"
+    )
 
 
 def test_nested_solution_stream_restart_never_leaks_raw_tags_across_chunk_boundaries():
@@ -169,8 +175,9 @@ def test_nested_solution_stream_restart_never_leaks_raw_tags_across_chunk_bounda
     raw = "<solution>first clean<solution>duplicate PROVIDER_TAIL</solution>"
     for chunk_size in (1, 2, 8, 10, len(raw)):
         state = {}
-        visible = "".join(consume_a1_solution_stream_delta(raw[i:i + chunk_size], state)
-                          for i in range(0, len(raw), chunk_size))
+        visible = "".join(
+            consume_a1_solution_stream_delta(raw[i : i + chunk_size], state) for i in range(0, len(raw), chunk_size)
+        )
         visible += flush_a1_solution_stream_delta(state)
         assert visible == "first clean", (chunk_size, visible)
         assert state["closed"] is True
@@ -200,7 +207,8 @@ def test_inline_solution_mention_stream_preserves_existing_behavior_for_every_ch
     raw = "prefix explanatory prose uses <solution> tag\n<solution>4</solution>"
     for chunk_size in range(1, len(raw) + 1):
         state = {}
-        visible = "".join(consume_a1_solution_stream_delta(raw[i:i + chunk_size], state)
-                          for i in range(0, len(raw), chunk_size))
+        visible = "".join(
+            consume_a1_solution_stream_delta(raw[i : i + chunk_size], state) for i in range(0, len(raw), chunk_size)
+        )
         visible += flush_a1_solution_stream_delta(state)
         assert visible == " tag\n<solution>4", (chunk_size, visible)

@@ -32,13 +32,15 @@ A1_REPEATED_PARSING_ERROR_MESSAGE = (
 
 def determine_a1_next_step(message: str) -> A1NextStep | None:
     """Return A1's next graph edge for a normalized model response."""
-    # Execute wins over solution: a response carrying both tags is malformed,
-    # and silently dropping the code in favour of the solution claim produced
-    # "results" that were never computed.
-    if _EXECUTE_RE.search(message) or _CODE_BLOCK_RE.search(message):
+    # Execute wins over solution when explicit code tags exist: a response carrying
+    # both tags is malformed, and silently dropping the code in favour of the solution
+    # claim produced "results" that were never computed.
+    if _EXECUTE_RE.search(message):
         return "execute"
     if _SOLUTION_RE.search(message):
         return "end"
+    if _CODE_BLOCK_RE.search(message):
+        return "execute"
     if is_plan_tool_call(message):
         return "end"
     if _THINK_RE.search(message):
@@ -103,13 +105,13 @@ def normalize_a1_model_response_content(content: Any) -> str:
         for solution in _SOLUTION_RE.finditer(normalized):
             # An inline tag mention in explanatory prose is not an action
             # opener; preserve existing recovery of a later standalone tag.
-            if normalized[:solution.start()].rsplit("\n", 1)[-1].strip():
+            if normalized[: solution.start()].rsplit("\n", 1)[-1].strip():
                 continue
             restart = solution.group(1).lower().find("<solution>")
             if restart >= 0:
                 # A nested opening is a restarted draft, not a second completed
                 # answer. Match the streaming boundary and discard that draft.
-                normalized = normalized[:solution.start()] + f"<solution>{solution.group(1)[:restart]}</solution>"
+                normalized = normalized[: solution.start()] + f"<solution>{solution.group(1)[:restart]}</solution>"
                 break
     return normalized
 
@@ -203,8 +205,7 @@ def consume_a1_solution_stream_delta(chunk: str, state: dict[str, Any]) -> str:
         state["inside"] = True
         prefix = state["buffer"][:open_index]
         state["standalone_open"] = not (
-            prefix.rsplit("\n", 1)[-1].strip()
-            or ("\n" not in prefix and state.get("line_has_text"))
+            prefix.rsplit("\n", 1)[-1].strip() or ("\n" not in prefix and state.get("line_has_text"))
         )
         state["buffer"] = state["buffer"][open_index + len(open_tag) :]
 
