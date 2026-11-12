@@ -68,14 +68,24 @@ class FusionClient:
             urllib_request.ProxyHandler({}), urllib_request.HTTPCookieProcessor(self.jar)
         )
 
-    def request(self, method: str, path: str, body: dict | None = None,
-                csrf: str | None = None, timeout: float | None = None) -> Response:
+    def request(self, method: str, path: str, body: dict | bytes | None = None,
+                csrf: str | None = None, timeout: float | None = None,
+                content_type: str | None = None) -> Response:
+        data = None
+        if isinstance(body, bytes):
+            data = body
+        elif body is not None:
+            data = json.dumps(body).encode("utf-8")
         req = urllib_request.Request(
             self.base_url + path,
-            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            data=data,
             method=method,
         )
-        if body is not None:
+        if content_type:
+            req.add_header("Content-Type", content_type)
+        elif isinstance(body, bytes):
+            req.add_header("Content-Type", "application/octet-stream")
+        elif body is not None:
             req.add_header("Content-Type", "application/json")
         if csrf:
             req.add_header("X-CSRF-Token", csrf)
@@ -166,10 +176,14 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     if not session_id:
         return steps
 
-    content = base64.b64encode(b"omics assistant smoke test file\n").decode("ascii")
-    resp = client.request("POST", f"/chat/sessions/{session_id}/files/upload", {
-        "name": "hello.txt", "path": "smoke/hello.txt", "mime_type": "text/plain", "content_base64": content,
-    }, csrf=client.csrf_token())
+    content = b"omics assistant smoke test file\n"
+    resp = client.request(
+        "POST",
+        f"/chat/sessions/{session_id}/files/upload?filename=hello.txt",
+        content,
+        csrf=client.csrf_token(),
+        content_type="text/plain",
+    )
     upload_ok = resp.status == 201
     if upload_ok:
         listing = client.request("GET", f"/chat/sessions/{session_id}/files")
