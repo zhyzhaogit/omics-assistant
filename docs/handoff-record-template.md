@@ -1,6 +1,6 @@
 # 交接/发布记录模板
 
-每次交接或发布复制本模板填写一份，追加到 `PROJECT_HANDOFF.md`（或在
+每次交接或发布复制本模板填写一份，追加到 `docs/archive/PROJECT_HANDOFF.md`（或在
 `docs/reports/` 存档）。只记录事实与位置，**不要粘贴密钥、密码、Cookie、
 数据库内容或日志原文**。
 

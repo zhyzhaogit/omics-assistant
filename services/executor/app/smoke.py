@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8010"
-DEFAULT_WORKSPACE_ROOT = Path("/home/zzy/biomni/workspace")
+DEFAULT_WORKSPACE_ROOT = Path(os.environ.get("BIOMNI_WORKSPACE_ROOT", ".runtime/workspace"))
 DEFAULT_WORKSPACE_PATH = "executor-smoke"
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8002"
-DEFAULT_WORKSPACE_ROOT = Path("/home/zzy/biomni/workspace")
+DEFAULT_WORKSPACE_ROOT = Path(os.environ.get("BIOMNI_WORKSPACE_ROOT", ".runtime/workspace"))
 DEFAULT_PAYLOAD = b"gene,count\nA,9\n"
 
 
