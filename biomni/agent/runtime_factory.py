@@ -45,6 +45,7 @@ class A1RuntimeConfig:
     timeout_seconds: int = 600
     commercial_mode: bool = False
     use_tool_retriever: bool = True
+    load_datalake: bool = True
 
     @classmethod
     def from_env(cls) -> A1RuntimeConfig:
@@ -59,10 +60,11 @@ class A1RuntimeConfig:
             timeout_seconds=_parse_timeout_seconds(os.getenv("BIOMNI_TIMEOUT_SECONDS"), default=600),
             commercial_mode=parse_bool_env(os.getenv("BIOMNI_COMMERCIAL_MODE"), default=False),
             use_tool_retriever=parse_bool_env(os.getenv("BIOMNI_USE_TOOL_RETRIEVER"), default=True),
+            load_datalake=parse_bool_env(os.getenv("BIOMNI_LOAD_DATALAKE"), default=True),
         )
 
     def to_a1_kwargs(self) -> dict[str, Any]:
-        return {
+        kwargs: dict[str, Any] = {
             "llm": self.llm,
             "source": self.source,
             "base_url": self.base_url,
@@ -72,6 +74,9 @@ class A1RuntimeConfig:
             "commercial_mode": self.commercial_mode,
             "use_tool_retriever": self.use_tool_retriever,
         }
+        if not self.load_datalake:
+            kwargs["expected_data_lake_files"] = []
+        return kwargs
 
 
 def create_a1_factory(

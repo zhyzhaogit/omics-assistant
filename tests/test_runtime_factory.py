@@ -116,3 +116,21 @@ def test_library_catalog_untouched_when_inventory_unknown():
 
     catalog = {"pandas": "df", "DESeq2": "r-de"}
     assert filter_library_catalog(catalog, None) is catalog
+
+
+def test_a1_runtime_config_skips_datalake_download_when_disabled():
+    with patch.dict("os.environ", {"BIOMNI_LOAD_DATALAKE": "false"}, clear=False):
+        config = A1RuntimeConfig.from_env()
+
+    assert config.load_datalake is False
+    assert config.to_a1_kwargs()["expected_data_lake_files"] == []
+
+
+def test_know_how_loader_falls_back_to_package_directory_without_env(monkeypatch):
+    from biomni.know_how.loader import KnowHowLoader
+
+    monkeypatch.delenv("BIOMNI_KNOW_HOW_DIR", raising=False)
+    loader = KnowHowLoader()
+
+    assert loader.know_how_dir.endswith("biomni/know_how")
+    assert loader.documents
