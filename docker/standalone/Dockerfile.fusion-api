@@ -1,0 +1,29 @@
+FROM node:22-alpine AS web-builder
+
+WORKDIR /web
+COPY services/fusion_web/package.json services/fusion_web/package-lock.json ./
+RUN npm ci
+COPY services/fusion_web/ ./
+RUN npm run build
+
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/opt/omics-assistant \
+    FUSION_WEB_DIST_PATH=/opt/omics-assistant/services/fusion_web/dist
+
+WORKDIR /opt/omics-assistant
+
+COPY docker/standalone/requirements-api.txt /tmp/requirements-api.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-api.txt && rm -f /tmp/requirements-api.txt
+
+COPY biomni ./biomni
+COPY services ./services
+COPY --from=web-builder /web/dist ./services/fusion_web/dist
+
+RUN mkdir -p /app/workspace /app/db
+WORKDIR /app/workspace
+
+EXPOSE 8002
+CMD ["python", "-m", "uvicorn", "services.fusion_api.app.main:app", "--host", "0.0.0.0", "--port", "8002"]

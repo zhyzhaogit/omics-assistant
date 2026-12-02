@@ -1,0 +1,164 @@
+name: omics-assistant
+
+x-service-common: &service-common
+  restart: "no"
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  ulimits:
+    core:
+      soft: 0
+      hard: 0
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  executor-r-base:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: docker/standalone/Dockerfile.executor-r-base
+    cpus: "${BIOMNI_EXECUTOR_CPUS:-2}"
+    mem_limit: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
+    pids_limit: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    environment:
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_EXECUTOR_PROFILE_ID: r-base
+      BIOMNI_EXECUTOR_STATE_ROOT: /var/lib/biomni-executor/proofs
+      BIOMNI_EXECUTOR_MAX_CONCURRENT: ${BIOMNI_EXECUTOR_MAX_CONCURRENT:-2}
+      BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES: ${BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES:-268435456}
+      BIOMNI_EXECUTOR_CPUS: ${BIOMNI_EXECUTOR_CPUS:-2}
+      BIOMNI_EXECUTOR_MEMORY_LIMIT: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
+      BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    volumes:
+      - omics-workspace:/app/workspace
+      - executor-r-state:/var/lib/biomni-executor
+    command:
+      - python
+      - -m
+      - uvicorn
+      - services.executor.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8011"
+      - --timeout-graceful-shutdown
+      - "2"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  executor:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: docker/standalone/Dockerfile.executor
+    cpus: "${BIOMNI_EXECUTOR_CPUS:-2}"
+    mem_limit: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
+    pids_limit: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    environment:
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011
+      BIOMNI_EXECUTOR_STATE_ROOT: /var/lib/biomni-executor/proofs
+      BIOMNI_EXECUTOR_MAX_CONCURRENT: ${BIOMNI_EXECUTOR_MAX_CONCURRENT:-2}
+      BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES: ${BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES:-268435456}
+      BIOMNI_EXECUTOR_CPUS: ${BIOMNI_EXECUTOR_CPUS:-2}
+      BIOMNI_EXECUTOR_MEMORY_LIMIT: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
+      BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    volumes:
+      - omics-workspace:/app/workspace
+      - omics-data:/app/data
+      - executor-state:/var/lib/biomni-executor
+    command:
+      - python
+      - -m
+      - uvicorn
+      - services.executor.app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8010"
+      - --timeout-graceful-shutdown
+      - "2"
+    depends_on:
+      executor-r-base:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  biomni-runtime:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: docker/standalone/Dockerfile.runtime
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      BIOMNI_PATH: /app/data
+      BIOMNI_DATA_PATH: /app/data
+      BIOMNI_LOAD_DATALAKE: ${BIOMNI_LOAD_DATALAKE:-false}
+      BIOMNI_EXECUTOR_URL: http://executor:8010
+      BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
+      BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
+    volumes:
+      - omics-workspace:/app/workspace
+      - omics-data:/app/data
+    depends_on:
+      executor:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 9
+      start_period: 20s
+
+  fusion-api:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: docker/standalone/Dockerfile.fusion-api
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      BIOMNI_RUNTIME_URL: http://biomni-runtime:8001
+      BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: ${BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS:-1200}
+      BIOMNI_FUSION_RUNTIME_MAX_SECONDS: ${BIOMNI_FUSION_RUNTIME_MAX_SECONDS:-1200}
+      BIOMNI_EXECUTOR_URL: http://executor:8010
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_FUSION_DB_PATH: /app/db/omics-assistant.sqlite3
+      BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
+    volumes:
+      - omics-workspace:/app/workspace
+      - omics-db:/app/db
+    ports:
+      - "${BIOMNI_BIND_HOST:-127.0.0.1}:${BIOMNI_DEV_PORT:-18002}:8002"
+    depends_on:
+      biomni-runtime:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=5).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+volumes:
+  omics-workspace:
+  omics-db:
+  omics-data:
+  executor-state:
+  executor-r-state:
