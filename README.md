@@ -1,5 +1,7 @@
 # 组学助手 · Omics Assistant
 
+**中文说明** | [English](README.en.md)
+
 **组学助手（Omics Assistant）** 是一个面向可复现科学计算的智能组学分析工作台。用户直接上传数据文件并用自然语言描述分析需求后，系统会先检查真实数据、仅在影响统计或生物学正确性时发起必要澄清，随后在隔离的 Python / R 执行器中运行分析脚本，并交付报告、图表、可独立复现的代码及完整执行指纹。
 
 > 产品定位：支持多组学与通用数据分析（目前 **bulk RNA-seq** 流程验证最为完整，其他组学与表格数据采用通用执行与结果归档边界）。
@@ -40,7 +42,9 @@ cp -n .env.example .env
 - **本地登录密码**：修改 `BIOMNI_LOCAL_PASSWORD`（无默认后备密码）。
 - **大模型凭据**：配置任意一个可用 provider，例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或 OpenAI 兼容的 `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`。
 
-> **轻量冷启动说明**：默认 `BIOMNI_LOAD_DATALAKE=false`，启动时不下载上游 ~14 GB 数据湖，直接上传你自己的 CSV/TSV/计数矩阵即可使用。如需启用上游全量数据湖，可在 `.env` 中设为 `BIOMNI_LOAD_DATALAKE=true`。
+> **轻量冷启动与可选配置**：
+> - 默认 `BIOMNI_LOAD_DATALAKE=false`，启动时不下载上游 ~14 GB 数据湖，直接上传 CSV/TSV/计数矩阵即可使用（如需启用全量数据湖可设为 `true`）。
+> - 可通过 `BIOMNI_MAX_GENERATE_CALLS=20` 调节单轮最大推理步数，通过 `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics` 切换包含 `DESeq2` / `edgeR` / `limma` 的 Bioconductor R 执行器，并通过 `BIOMNI_MCP_SERVERS` 注册外部 stdio MCP 工具（详见 [`services/mcp_registry.py`](services/mcp_registry.py)）。
 
 ### 2. 构建并启动服务
 
@@ -57,7 +61,7 @@ curl --fail http://127.0.0.1:18002/health
 
 ### 3. 访问与停止
 
-- **浏览器访问**：`http://127.0.0.1:18002/app/`（注册或使用 `.env` 中配置的本地账号登录）。
+- **浏览器访问**：`http://127.0.0.1:18002/app/`（注册或使用 `.env` 中配置的本地账号登录；仓库内自带最小测试数据 [`examples/rna_seq_mini/`](examples/rna_seq_mini/README.md) 可直接上传体验）。
 - **端到端烟测**（可选）：`python3 scripts/smoke_dev_stack.py`
 - **停止服务**：`docker compose down`（持久化数据保存在 Docker 命名卷中；如需清空全部数据可使用 `docker compose down -v`）。
 

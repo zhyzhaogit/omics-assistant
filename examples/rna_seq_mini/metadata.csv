@@ -1,0 +1,7 @@
+sample,condition,batch
+ctrl_1,control,B1
+ctrl_2,control,B2
+ctrl_3,control,B3
+treat_1,treated,B1
+treat_2,treated,B2
+treat_3,treated,B3
