@@ -22,7 +22,15 @@ if TYPE_CHECKING:
     from services.executor.app.stop_proofs import StopProofStore
 
 os.environ.setdefault("MPLBACKEND", "Agg")
-MAX_SESSIONS = 32
+_WORKER_THREAD_DEFAULTS = {
+    "MPLBACKEND": "Agg",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+}
+MAX_SESSIONS = 8
 MAX_CANCEL_OUTCOMES = 256
 WORKER_READY_TIMEOUT_SECONDS = 5
 
@@ -46,10 +54,13 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
                 "LC_ALL",
                 "BIOMNI_TOOLUNIVERSE_COMMAND",
                 "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
+                *_WORKER_THREAD_DEFAULTS,
             }
         }
         os.environ.clear()
         os.environ.update(environment)
+    for key, default in _WORKER_THREAD_DEFAULTS.items():
+        os.environ.setdefault(key, default)
     connection.send({"type": "ready", "pid": os.getpid(), "pgid": os.getpgrp()})
     namespace: dict[str, Any] = {"__name__": "__biomni_session__"}
     while True:

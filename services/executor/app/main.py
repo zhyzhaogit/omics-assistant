@@ -560,6 +560,12 @@ def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[s
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
         "BIOMNI_EXECUTION_WORKSPACE": str(workspace),
+        "MPLBACKEND": os.environ.get("MPLBACKEND", "Agg"),
+        "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS", "1"),
+        "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "1"),
+        "MKL_NUM_THREADS": os.environ.get("MKL_NUM_THREADS", "1"),
+        "NUMEXPR_NUM_THREADS": os.environ.get("NUMEXPR_NUM_THREADS", "1"),
+        "VECLIB_MAXIMUM_THREADS": os.environ.get("VECLIB_MAXIMUM_THREADS", "1"),
     }
     python_path = os.environ.get("PYTHONPATH")
     if python_path:

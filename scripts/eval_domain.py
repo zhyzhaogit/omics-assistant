@@ -23,7 +23,6 @@ Exit codes: 0 = all tasks passed, 1 = failures, 2 = stack unreachable.
 
 from __future__ import annotations
 
-import base64
 import argparse
 import csv
 import io
@@ -31,10 +30,11 @@ import math
 import random
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 
 sys.path.insert(0, ".")
-from scripts.smoke_dev_stack import FusionClient, StackUnavailable  # noqa: E402
+from scripts.smoke_dev_stack import FusionClient, StackUnavailable
 
 BASE_URL = "http://127.0.0.1:18002"
 UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
@@ -149,14 +149,13 @@ def _km_median(times: list[float]) -> float:
     Risk sets use the remaining subjects at each distinct event time; all
     times in this fixture are uncensored events.
     """
-    n = len(times)
     survival = 1.0
-    for time in sorted(set(times)):
-        at_risk = sum(1 for t in times if t >= time)
-        deaths = times.count(time)
+    for event_time in sorted(set(times)):
+        at_risk = sum(1 for t in times if t >= event_time)
+        deaths = times.count(event_time)
         survival *= 1 - deaths / at_risk
         if survival <= 0.5:
-            return time
+            return event_time
     return max(times)
 
 
@@ -457,14 +456,20 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     rows, truth = task["dataset"]()
     files: list[str] = []
     if rows is not None:
-        content = base64.b64encode(to_csv(rows).encode()).decode()
-        up = client.request("POST", f"/chat/sessions/{session_id}/files/upload", {
-            "name": task["filename"], "path": task["filename"], "mime_type": task["mime"],
-            "content_base64": content}, csrf=client.csrf_token())
+        content = to_csv(rows).encode("utf-8")
+        encoded_name = urllib.parse.quote(task["filename"], safe="")
+        up = client.request(
+            "POST",
+            f"/chat/sessions/{session_id}/files/upload?filename={encoded_name}",
+            content,
+            csrf=client.csrf_token(),
+            content_type=task["mime"] or "text/csv",
+        )
         if up.status != 201:
             return TaskResult(task["name"], False, time.time() - started,
                               [Check("upload", False, f"HTTP {up.status}")])
-        files = [task["filename"]]
+        uploaded_path = up.json().get("path") or f"uploads/{task['filename']}"
+        files = [uploaded_path]
 
     prompt = PROMPTS[task["name"]]
     events = client.stream_sse(f"/chat/sessions/{session_id}/messages",

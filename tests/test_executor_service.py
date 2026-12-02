@@ -178,6 +178,33 @@ def test_executor_service_does_not_expose_ambient_secret_environment(monkeypatch
     assert body["stdout"].splitlines() == ["None", "None"]
 
 
+def test_executor_caps_worker_blas_threads_by_default(monkeypatch, tmp_path):
+    from services.executor.app.main import _execution_environment
+
+    for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        monkeypatch.delenv(key, raising=False)
+
+    env = _execution_environment(tmp_path)
+    assert env["MPLBACKEND"] == "Agg"
+    assert env["OPENBLAS_NUM_THREADS"] == "1"
+    assert env["OMP_NUM_THREADS"] == "1"
+
+    workspace = tmp_path / "sess-threads"
+    workspace.mkdir()
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "code": "import os\nprint(os.environ.get('OPENBLAS_NUM_THREADS'), os.environ.get('OMP_NUM_THREADS'), os.environ.get('MPLBACKEND'))",
+            "workspace_path": str(workspace),
+            "timeout_seconds": 5,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["stdout"].strip() == "1 1 Agg"
+
+
 def test_executor_service_truncates_large_stdout_and_stderr(tmp_path):
     workspace = tmp_path / "sess-1"
     workspace.mkdir()
