@@ -20,8 +20,9 @@ _CAPTURED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:
 _WRAPPED_ATTRIBUTE = "_fusion_runtime_provenance_wrapper"
 _POLICY_WRAPPED_ATTRIBUTE = "_fusion_runtime_policy_wrapper"
 # A1.configure's native cap synthesizes a solution without calling the model.
-# Keep that budget unchanged, but never publish its copied observation as final.
-_A1_GENERATION_LIMIT = 10
+# Keep that budget configurable via BIOMNI_MAX_GENERATE_CALLS, and never publish
+# its copied observation as final.
+_DEFAULT_A1_GENERATION_LIMIT = 10
 _RUNTIME_POLICY = """[平台运行边界]
 - 已安装技能是只读文档指导；其中 scripts/references/assets 引用不证明文件或依赖存在。使用前在允许的执行环境中检查，不在宿主机安装软件。
 - 需要数据事实才能判断时先读取数据；如果用户明确禁止新执行或新计算，必须遵守。
@@ -29,8 +30,20 @@ _RUNTIME_POLICY = """[平台运行边界]
 - 不猜测分组、对比方向、配对、批次或重复关系。
 - 统计推断前，根据已核实元数据评估可能影响目标效应的协变量、配对/阻断及技术因素，不是把所有元数据列都加入模型。适用时检查设计的可估计性、混杂及剩余自由度；相关因素应纳入或说明排除依据。完全混杂时，不把无法分离的处理效应当作已证实结论。
 - 报告的设计、对比、调整因素、方法和结果必须与实际执行代码及输出一致；未执行的调整或检查不得宣称已完成。
+- 交付最终报告前，自行核实所引用的输出文件确实已生成且关键数值、分组与图表和实际运行输出一致；若发现遗漏或不一致，先在允许的执行边界内修正后再交付。
 
 """
+
+
+def _generation_limit() -> int:
+    raw = os.getenv("BIOMNI_MAX_GENERATE_CALLS", "").strip()
+    if not raw:
+        return _DEFAULT_A1_GENERATION_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_A1_GENERATION_LIMIT
+    return value if value >= 1 else _DEFAULT_A1_GENERATION_LIMIT
 
 
 class _A1ResponseProtocolError(Exception):
@@ -271,16 +284,19 @@ def instrument_a1_runtime_policy(agent: Any) -> Any:
 
 
 def _guard_a1_completion(stream: Iterator[Any], agent: Any) -> Iterator[Any]:
+    limit = getattr(agent, "max_generate_calls", None)
+    if not isinstance(limit, int) or limit < 1:
+        limit = _generation_limit()
     try:
         for step in stream:
-            if getattr(agent, "_generate_call_count", 0) > _A1_GENERATION_LIMIT:
+            if getattr(agent, "_generate_call_count", 0) > limit:
                 yield {
                     "type": "error",
                     "content": "本轮已达到智能体执行轮次上限，任务尚未完成。已有文件和执行记录已保留，可继续处理。",
                     "metadata": {
                         "error_code": "agent_iteration_limit",
                         "retryable": False,
-                        "limit": _A1_GENERATION_LIMIT,
+                        "limit": limit,
                     },
                 }
                 return

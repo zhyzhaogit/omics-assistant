@@ -508,3 +508,18 @@ def test_runtime_policy_closes_underlying_stream_on_truncation_or_caller_close(e
         assert first == {"output": "first step"}
         stream.close()
     assert closed == [True]
+
+
+def test_runtime_policy_honors_configurable_generation_limit(monkeypatch):
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "15")
+
+    class Agent:
+        def go_stream_events(self, prompt, *, history=None):
+            self._generate_call_count = 14
+            yield {"output": "<solution>Completed within expanded budget.</solution>"}
+
+    agent = instrument_a1_runtime_policy(Agent())
+    steps = list(agent.go_stream_events("request"))
+
+    assert len(steps) == 1
+    assert steps[0]["output"] == "<solution>Completed within expanded budget.</solution>"

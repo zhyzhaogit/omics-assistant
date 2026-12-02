@@ -151,6 +151,18 @@ A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
 )
 
 
+def resolve_max_generate_calls(default: int = 10) -> int:
+    """Read BIOMNI_MAX_GENERATE_CALLS with a positive integer fallback."""
+    raw = os.getenv("BIOMNI_MAX_GENERATE_CALLS", "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 1 else default
+
+
 def filter_library_catalog(catalog: dict[str, str], available_libraries: set[str] | None) -> dict[str, str]:
     """Drop catalog entries the execution environment cannot provide.
 
@@ -1461,13 +1473,15 @@ Each library is listed with its description to help you understand its functiona
         )
 
         # Define the nodes
-        MAX_GENERATE_CALLS = 10  # Force solution after this many generate calls
+        max_generate_calls = getattr(self, "max_generate_calls", None)
+        if not isinstance(max_generate_calls, int) or max_generate_calls < 1:
+            max_generate_calls = resolve_max_generate_calls()
 
         def generate(state: AgentState) -> AgentState:
             self._generate_call_count = getattr(self, "_generate_call_count", 0) + 1
 
             # Force solution if agent has been looping too long
-            if self._generate_call_count > MAX_GENERATE_CALLS:
+            if self._generate_call_count > max_generate_calls:
                 # A run that never executed code on attached files must not end
                 # with a fabricated "results" answer; surface an explicit error.
                 if (

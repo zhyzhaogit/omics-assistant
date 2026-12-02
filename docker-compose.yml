@@ -20,7 +20,7 @@ services:
     <<: *service-common
     build:
       context: .
-      dockerfile: docker/standalone/Dockerfile.executor-r-base
+      dockerfile: ${BIOMNI_EXECUTOR_R_DOCKERFILE:-docker/standalone/Dockerfile.executor-r-base}
     cpus: "${BIOMNI_EXECUTOR_CPUS:-2}"
     mem_limit: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
     pids_limit: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
@@ -108,6 +108,7 @@ services:
       BIOMNI_PATH: /app/data
       BIOMNI_DATA_PATH: /app/data
       BIOMNI_LOAD_DATALAKE: ${BIOMNI_LOAD_DATALAKE:-false}
+      BIOMNI_MAX_GENERATE_CALLS: ${BIOMNI_MAX_GENERATE_CALLS:-20}
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
       BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
