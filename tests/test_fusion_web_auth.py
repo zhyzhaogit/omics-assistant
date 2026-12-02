@@ -14,6 +14,18 @@ def read_frontend(path: str) -> str:
     return (FRONTEND / path).read_text(encoding="utf-8")
 
 
+def read_store_sources() -> str:
+    return "\n".join(
+        read_frontend(p)
+        for p in (
+            "store/storeHelpers.ts",
+            "store/useOmicsStore.ts",
+            "store/slices/artifactSlice.ts",
+            "store/slices/planSlice.ts",
+        )
+    )
+
+
 def test_frontend_auth_mode_routing_contract_is_explicit():
     source = read_frontend_sources()
 
@@ -131,7 +143,7 @@ def test_session_expiration_modal_contract_is_represented():
 
 def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
     client = read_frontend("api/fusionClient.ts")
-    store = read_frontend("store/useOmicsStore.ts")
+    store = read_store_sources()
     provider = read_frontend("components/auth/AuthProvider.tsx")
 
     assert "AbortController" in client
@@ -145,7 +157,7 @@ def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
 
 def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represented():
     provider = read_frontend("components/auth/AuthProvider.tsx")
-    store = read_frontend("store/useOmicsStore.ts")
+    store = read_store_sources()
     client = read_frontend("api/fusionClient.ts")
 
     assert "biomni:auth-restored" in provider
@@ -157,7 +169,7 @@ def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represent
 
 def test_phase_six_artifact_preview_auth_and_missing_file_errors_are_distinct():
     client = read_frontend("api/fusionClient.ts")
-    store = read_frontend("store/useOmicsStore.ts")
+    store = read_store_sources()
 
     assert "ApiStatusError" in client
     assert "status: number" in client

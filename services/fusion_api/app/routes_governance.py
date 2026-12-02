@@ -1,0 +1,247 @@
+"""Governance, scientific report, dossier export, memory, and replay routes."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
+from biomni.report import ScientistSignoff
+from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from services.fusion_api.app.artifact_helpers import (
+    _ensure_workspace_dir,
+    _query_validation_primers,
+    _safe_artifact_file,
+)
+from services.fusion_api.app.governance_pipeline import (
+    current_session_contract,
+    finalize_session_governance,
+)
+from services.fusion_api.app.main_models import AuthenticatedUser, ChatSession, StoredReplay
+from services.fusion_api.app.replay_render import _render_replay_html
+from services.fusion_api.app.run_evidence import build_run_dossier, report_for_run, select_analysis_run
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from services.fusion_api.app.storage import FusionStorage
+
+_logger = logging.getLogger("biomni.fusion")
+
+
+class ScientistSignoffRequest(BaseModel):
+    run_id: str = Field(min_length=1)
+    signer_name: str = Field(min_length=1)
+    signer_role: str = Field(default="Principal Investigator")
+    decision: str = Field(default="APPROVED_FOR_PUBLICATION")
+    review_notes: str = Field(default="")
+
+
+def build_governance_router(
+    *,
+    storage: FusionStorage,
+    workspace_root: Path,
+    current_user: Callable[[], AuthenticatedUser],
+    get_session_or_404: Callable[[FusionStorage, str], ChatSession],
+    replay_snapshot: Callable[[ChatSession, FusionStorage], dict[str, Any]],
+) -> APIRouter:
+    router = APIRouter()
+
+    def analysis_run_or_404(session_id: str, run_id: str | None):
+        try:
+            return select_analysis_run(storage, session_id, run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/chat/sessions/{session_id}/contract")
+    def get_session_contract(session_id: str) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        workspace = workspace_root / (session.workspace_path or session.id)
+        return {"contract": current_session_contract(storage, session, workspace)}
+
+    @router.post("/chat/sessions/{session_id}/contract")
+    def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        if any(
+            key in request
+            for key in (
+                "matrix_file_id",
+                "metadata_file_id",
+                "design_input_hashes",
+                "design_input_paths",
+                "design_confirmed_at",
+                "design_confirmed_by",
+            )
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Confirm input bindings through message design_context, not raw contract replacement.",
+            )
+        storage.save_research_contract(session_id, request)
+        workspace = workspace_root / (session.workspace_path or session.id)
+        return {"contract": current_session_contract(storage, session, workspace)}
+
+    @router.post("/chat/sessions/{session_id}/governance/finalize")
+    def trigger_finalize_governance(session_id: str) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(workspace_root, session.workspace_path or session.id)
+        finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
+        return {"status": "ok", "session_id": session_id}
+
+    @router.get("/chat/sessions/{session_id}/bio/validation-primers")
+    def get_validation_primers(session_id: str, gene: str = "") -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        workspace_dir = _ensure_workspace_dir(workspace_root, session.workspace_path or session.id)
+        return _query_validation_primers(workspace_dir, gene)
+
+    @router.get("/chat/sessions/{session_id}/scientific-report")
+    def get_scientific_report(session_id: str, run_id: str | None = None) -> dict[str, Any]:
+        get_session_or_404(storage, session_id)
+        run = analysis_run_or_404(session_id, run_id)
+        try:
+            return {"report": report_for_run(run)}
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/chat/sessions/{session_id}/export-dossier")
+    def export_research_dossier(session_id: str, run_id: str | None = None) -> Response:
+        session = get_session_or_404(storage, session_id)
+        run = analysis_run_or_404(session_id, run_id)
+        workspace_dir = _safe_artifact_file(workspace_root, session.workspace_path or session.id, ".")
+        try:
+            zip_bytes = build_run_dossier(run, workspace_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        filename = f"omics_assistant_research_dossier_{session_id}_{run.id}.zip"
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
+
+    @router.post("/chat/sessions/{session_id}/signoff")
+    def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        run = analysis_run_or_404(session_id, request.run_id)
+        unsigned_report = run.metadata["governance"]["report"]
+        signoff = ScientistSignoff(
+            session_id=session_id,
+            signer_name=request.signer_name,
+            signer_role=request.signer_role,
+            decision=request.decision,
+            review_notes=request.review_notes,
+            signed_at=datetime.now(UTC).isoformat(),
+        )
+        signoff.signature_hash = signoff.compute_signature_hash(unsigned_report["markdown_content"])
+        signoff_record = {**signoff.to_dict(), "run_id": run.id}
+        try:
+            storage.save_run_snapshot(session_id, run.id, key="signoff", snapshot=signoff_record)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        memory_svc = GovernedMemoryService(storage)
+        evidence = run.metadata["governance"]
+        warnings = []
+        for claim in evidence.get("claims", []):
+            try:
+                memory_svc.distill_from_session(
+                    session_id=session_id,
+                    contract=evidence["contract"],
+                    claim=claim,
+                    signoff=signoff_record,
+                    project_id=session.project_id,
+                )
+            except Exception:
+                _logger.exception("Secondary memory distillation failed for signed run %s", run.id)
+                warnings.append("Signoff saved; a finding could not be added to scientific memory.")
+        signed_run = analysis_run_or_404(session_id, run.id)
+        return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
+
+    @router.get("/chat/sessions/{session_id}/memories")
+    def list_session_memories(session_id: str) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        workspace = workspace_root / (session.workspace_path or session.id)
+        contract = current_session_contract(storage, session, workspace) or {}
+        memory_svc = GovernedMemoryService(storage)
+        memories = memory_svc.recall_memories(
+            MemoryRecallQuery(
+                project_id=session.project_id,
+                session_id=session.id,
+                target_organism=contract.get("organism") or "human",
+                target_assay=contract.get("modality"),
+                target_condition=contract.get("comparison"),
+            )
+        )
+        return {"memories": [m.to_dict() for m in memories]}
+
+    @router.post("/chat/projects/{project_id}/memories")
+    def create_project_memory(project_id: str, memory_data: dict[str, Any]) -> dict[str, Any]:
+        if storage.get_project(project_id) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        memory_svc = GovernedMemoryService(storage)
+        memory = memory_svc.record_memory(
+            statement=memory_data.get("statement", ""),
+            memory_type=memory_data.get("memory_type", "semantic"),
+            source=memory_data.get("source", "user_input"),
+            project_id=project_id,
+            scope=memory_data.get("scope", "project"),
+            organism=memory_data.get("organism"),
+            assay=memory_data.get("assay"),
+            condition=memory_data.get("condition"),
+            generalizable=bool(memory_data.get("generalizable", False)),
+            approved_by=memory_data.get("approved_by"),
+            metadata=memory_data.get("metadata", {}),
+        )
+        return {"status": "ok", "memory": memory.to_dict()}
+
+    @router.post("/chat/memories/{memory_id}/approve")
+    def approve_scientific_memory(memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        approver = payload.get("approved_by", "Dr. Lead Biologist")
+        generalizable = bool(payload.get("generalizable", False))
+        memory_svc = GovernedMemoryService(storage)
+        updated = memory_svc.approve_memory(memory_id, approver, generalizable=generalizable)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Scientific memory not found")
+        return {"status": "ok", "memory": updated.to_dict()}
+
+    @router.post("/chat/sessions/{session_id}/replay", status_code=201)
+    def create_replay(session_id: str) -> dict[str, Any]:
+        session = get_session_or_404(storage, session_id)
+        replay = StoredReplay(
+            id=f"replay-{uuid4().hex}",
+            share_id=f"share-{uuid4().hex}",
+            session_id=session_id,
+            snapshot=replay_snapshot(session, storage),
+        )
+        storage.save_replay_for_user(replay, current_user())
+        return {
+            "id": replay.share_id,
+            "replay_id": replay.id,
+            "session_id": replay.session_id,
+            "created_at": replay.created_at,
+        }
+
+    @router.get("/replay/{share_id}")
+    def get_replay(share_id: str) -> dict[str, Any]:
+        replay = storage.get_replay(share_id)
+        if replay is None:
+            raise HTTPException(status_code=404, detail="Replay not found")
+        return replay.to_dict()
+
+    @router.get("/replay/{share_id}/view", response_class=HTMLResponse)
+    def get_replay_view(share_id: str) -> HTMLResponse:
+        replay = storage.get_replay(share_id)
+        if replay is None:
+            raise HTTPException(status_code=404, detail="Replay not found")
+        return HTMLResponse(_render_replay_html(replay.to_dict()))
+
+    return router

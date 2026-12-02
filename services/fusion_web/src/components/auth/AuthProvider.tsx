@@ -282,8 +282,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const { ready, authMode, user, sessionExpired, forcedLogout, retryAuth } = useAuth();
   const loginRequired = shouldRenderLogin(authMode, user);
   useEffect(() => {
-    if (!ready || !loginRequired || window.location.pathname === '/login') return;
-    window.history.replaceState({}, '', sameOriginLoginUrl());
+    if (!ready) return;
+    if (loginRequired && window.location.pathname !== '/login') {
+      window.history.replaceState({}, '', sameOriginLoginUrl());
+    } else if (!loginRequired && window.location.pathname === '/login') {
+      window.history.replaceState({}, '', currentNext());
+    }
   }, [loginRequired, ready]);
 
   if (!ready) return <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">Loading authentication…</div>;

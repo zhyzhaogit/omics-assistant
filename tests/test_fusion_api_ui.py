@@ -689,9 +689,21 @@ def test_react_app_displays_executor_profiles_from_capabilities():
     assert "r-base" in source
 
 
+def _read_store_sources() -> str:
+    return "\n".join(
+        Path(p).read_text(encoding="utf-8")
+        for p in (
+            "services/fusion_web/src/store/storeHelpers.ts",
+            "services/fusion_web/src/store/useOmicsStore.ts",
+            "services/fusion_web/src/store/slices/artifactSlice.ts",
+            "services/fusion_web/src/store/slices/planSlice.ts",
+        )
+    )
+
+
 def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
     source = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text()
-    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
+    store = _read_store_sources()
     trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text()
 
     assert "function buildConversationTurns" in source
@@ -704,7 +716,7 @@ def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
 
 
 def test_react_live_assistant_messages_include_timestamps_for_chronological_sorting():
-    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
+    store = _read_store_sources()
 
     assert "createdAt: event.timestamp ?? new Date().toISOString()" in store
     assert "createdAt: streamingAssistantCreatedAt" in store
@@ -712,7 +724,7 @@ def test_react_live_assistant_messages_include_timestamps_for_chronological_sort
 
 def test_react_composer_supports_arrow_key_prompt_history():
     source = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text()
-    store = Path("services/fusion_web/src/store/useOmicsStore.ts").read_text()
+    store = _read_store_sources()
 
     assert "composerHistory" in store
     assert "recallPreviousComposerHistory" in store

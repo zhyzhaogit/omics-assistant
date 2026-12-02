@@ -204,7 +204,11 @@ def test_chat_artifacts_runs_events_replay_and_tasks_are_owner_scoped(monkeypatc
 
 
 def test_phase_three_protected_endpoint_bodies_use_owner_scoped_storage_methods():
-    source = Path("services/fusion_api/app/main.py").read_text(encoding="utf-8")
+    app_dir = Path("services/fusion_api/app")
+    source = "\n".join(
+        (app_dir / name).read_text(encoding="utf-8")
+        for name in ("main.py", "routes_projects.py", "routes_governance.py")
+    )
 
     for marker in [
         "storage.add_file_for_user(",

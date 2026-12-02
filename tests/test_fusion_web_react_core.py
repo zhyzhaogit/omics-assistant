@@ -14,6 +14,18 @@ def read(path: str) -> str:
     return (FRONTEND / path).read_text()
 
 
+def read_store_sources() -> str:
+    return "\n".join(
+        read(p)
+        for p in (
+            "src/store/storeHelpers.ts",
+            "src/store/useOmicsStore.ts",
+            "src/store/slices/artifactSlice.ts",
+            "src/store/slices/planSlice.ts",
+        )
+    )
+
+
 def read_ui_sources() -> str:
     paths = [
         "src/App.tsx",
@@ -55,7 +67,7 @@ def test_fusion_web_declares_react_scientific_dashboard_stack():
 
 
 def test_fusion_web_store_models_general_workflow_without_demo_scientific_state():
-    store = read("src/store/useOmicsStore.ts")
+    store = read_store_sources()
 
     assert "export type { TaskStatus } from '../domain/agentEvents'" in store or 'export type { TaskStatus } from "../domain/agentEvents"' in store
     assert "export interface ProjectSummary" in store
@@ -252,7 +264,7 @@ def test_fusion_web_uses_shared_dense_markdown_renderer_for_chat_and_artifacts()
     renderer = renderer_path.read_text(encoding="utf-8")
     chat = read("src/components/workspace/ChatStream.tsx")
     artifacts = read("src/components/artifacts/ArtifactTree.tsx")
-    store = read("src/store/useOmicsStore.ts")
+    store = read_store_sources()
     css = read("src/index.css")
 
     for token in ["ReactMarkdown", "remarkGfm", "components={markdownComponents}", "omics-markdown", "allowElement"]:

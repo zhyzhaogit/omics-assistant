@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import inspect
 import json
 import logging
@@ -8,15 +7,10 @@ import mimetypes
 import os
 import queue
 import re
-import shutil
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from datetime import UTC, datetime
-from html import escape
-from io import StringIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -27,20 +21,33 @@ from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
 from biomni.governance.contract import StudyDesign
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
-from biomni.report import ScientistSignoff
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from services.fusion_api.app.artifact_policy import is_core_dump, is_text_preview, preview_kind
+from services.fusion_api.app.artifact_helpers import (
+    _artifact_preview,
+    _artifact_tree,
+    _cleanup_session_workspace,
+    _ensure_workspace_dir,
+    _file_content_url,
+    _has_analysis_evidence,
+    _is_safe_identifier,
+    _is_safe_relative_path,
+    _reconcile_workspace_artifacts,
+    _safe_artifact_file,
+    _safe_workspace_write_file,
+    _snapshot_run_artifact,
+    _stored_file_preview,
+    _workspace_file_snapshot,
+)
+from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
 from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import build_events_page
 from services.fusion_api.app.governance_pipeline import (
     compute_file_sha256,
-    current_session_contract,
     ensure_session_contract,
     finalize_session_governance,
     persist_session_evidence,
@@ -51,22 +58,24 @@ from services.fusion_api.app.main_models import (
     AuthenticatedUser,
     ChatSession,
     EventRecord,
-    PlanApprovalRecord,
     ProjectRecord,
     RunRecord,
     StoredFile,
     StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
     StoredTrace,
     default_project_id_for_user,
 )
+from services.fusion_api.app.plan_sync import (
+    _active_plan_steps,
+    _apply_plan_event,
+    _plan_to_dict,
+)
 from services.fusion_api.app.projections import build_session_projection
+from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
+from services.fusion_api.app.routes_governance import build_governance_router
+from services.fusion_api.app.routes_projects import build_projects_router
 from services.fusion_api.app.run_evidence import (
-    build_run_dossier,
     latest_analysis_run,
-    report_for_run,
-    select_analysis_run,
 )
 from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
@@ -420,74 +429,14 @@ def create_app(
             executor_environments=_load_executor_environments(executor_environments_factory),
         )
 
-    @app.get("/chat/projects")
-    def list_projects() -> dict[str, Any]:
-        return {"projects": [_project_for_display(project) for project in storage.list_projects_for_user(_current_user())]}
-
-    @app.post("/chat/projects", status_code=201)
-    def create_project(request: CreateProjectRequest) -> dict[str, Any]:
-        project_id = request.project_id or f"project-{uuid4().hex}"
-        if not _is_safe_identifier(project_id):
-            raise HTTPException(status_code=400, detail="Unsafe project id")
-        if storage.get_project(project_id) is not None:
-            raise HTTPException(status_code=409, detail="Project already exists")
-        project = ProjectRecord(
-            id=project_id,
-            title=request.title,
-            description=request.description,
-            owner_user_id=_current_user().id,
+    app.include_router(
+        build_projects_router(
+            storage=storage,
+            current_user=_current_user,
+            project_for_display=_project_for_display,
+            session_summary=_session_summary,
         )
-        storage.save_project(project)
-        return project.to_dict()
-
-    @app.patch("/chat/projects/{project_id}")
-    def update_project(project_id: str, request: UpdateProjectRequest) -> dict[str, Any]:
-        if storage.get_project_for_user(project_id, _current_user()) is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        project = storage.update_project(project_id, title=request.title, description=request.description)
-        if project is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        return project.to_dict()
-
-    @app.delete("/chat/projects/{project_id}", status_code=204)
-    def archive_project(project_id: str) -> Response:
-        if project_id == storage.ensure_default_project(_current_user()).id:
-            raise HTTPException(status_code=400, detail="Default project cannot be archived")
-        if storage.get_project_for_user(project_id, _current_user()) is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        if not storage.archive_project(project_id):
-            raise HTTPException(status_code=404, detail="Project not found")
-        return Response(status_code=204)
-
-    @app.get("/chat/projects/{project_id}/tasks")
-    def list_project_tasks(project_id: str) -> dict[str, Any]:
-        if storage.get_project_for_user(project_id, _current_user()) is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        return {"tasks": [_session_summary(session) for session in storage.list_sessions_for_user(_current_user(), project_id=project_id)]}
-
-    # --- Task Templates ---
-    @app.get("/chat/templates")
-    def list_templates() -> dict[str, Any]:
-        return {"templates": storage.list_templates(owner_user_id=_current_user().id)}
-
-    @app.post("/chat/templates", status_code=201)
-    def create_template(request: CreateTemplateRequest) -> dict[str, Any]:
-        template_id = f"tpl-{uuid4().hex[:12]}"
-        storage.save_template(
-            template_id=template_id,
-            owner_user_id=_current_user().id,
-            title=request.title,
-            description=request.description,
-            prompt=request.prompt,
-            category=request.category,
-        )
-        return {"id": template_id, "title": request.title}
-
-    @app.delete("/chat/templates/{template_id}", status_code=204)
-    def delete_template(template_id: str) -> Response:
-        if not storage.delete_template(template_id, _current_user().id):
-            raise HTTPException(status_code=404, detail="Template not found")
-        return Response(status_code=204)
+    )
 
     @app.get("/chat/sessions")
     def list_sessions() -> dict[str, Any]:
@@ -818,186 +767,15 @@ def create_app(
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
         return {"approval": approval.to_dict(), "event": record.to_dict()}
 
-    @app.get("/chat/sessions/{session_id}/contract")
-    def get_session_contract(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace = artifact_workspace_root / (session.workspace_path or session.id)
-        return {"contract": current_session_contract(storage, session, workspace)}
-
-    @app.post("/chat/sessions/{session_id}/contract")
-    def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        if any(key in request for key in (
-            "matrix_file_id", "metadata_file_id", "design_input_hashes", "design_input_paths",
-            "design_confirmed_at", "design_confirmed_by",
-        )):
-            raise HTTPException(status_code=422, detail="Confirm input bindings through message design_context, not raw contract replacement.")
-        storage.save_research_contract(session_id, request)
-        workspace = artifact_workspace_root / (session.workspace_path or session.id)
-        return {"contract": current_session_contract(storage, session, workspace)}
-
-    @app.post("/chat/sessions/{session_id}/governance/finalize")
-    def trigger_finalize_governance(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
-        return {"status": "ok", "session_id": session_id}
-
-    @app.get("/chat/sessions/{session_id}/bio/validation-primers")
-    def get_validation_primers(session_id: str, gene: str = "") -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
-        return _query_validation_primers(workspace_dir, gene)
-
-    def analysis_run_or_404(session_id: str, run_id: str | None):
-        try:
-            return select_analysis_run(storage, session_id, run_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    @app.get("/chat/sessions/{session_id}/scientific-report")
-    def get_scientific_report(session_id: str, run_id: str | None = None) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
-        run = analysis_run_or_404(session_id, run_id)
-        try:
-            return {"report": report_for_run(run)}
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    @app.get("/chat/sessions/{session_id}/export-dossier")
-    def export_research_dossier(session_id: str, run_id: str | None = None) -> Response:
-        session = _get_session_or_404(storage, session_id)
-        run = analysis_run_or_404(session_id, run_id)
-        workspace_dir = _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, ".")
-        try:
-            zip_bytes = build_run_dossier(run, workspace_dir)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        filename = f"omics_assistant_research_dossier_{session_id}_{run.id}.zip"
-        return Response(
-            content=zip_bytes,
-            media_type="application/zip",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Access-Control-Expose-Headers": "Content-Disposition",
-            },
+    app.include_router(
+        build_governance_router(
+            storage=storage,
+            workspace_root=artifact_workspace_root,
+            current_user=_current_user,
+            get_session_or_404=_get_session_or_404,
+            replay_snapshot=_replay_snapshot,
         )
-
-    @app.post("/chat/sessions/{session_id}/signoff")
-    def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        run = analysis_run_or_404(session_id, request.run_id)
-        unsigned_report = run.metadata["governance"]["report"]
-        signoff = ScientistSignoff(
-            session_id=session_id,
-            signer_name=request.signer_name,
-            signer_role=request.signer_role,
-            decision=request.decision,
-            review_notes=request.review_notes,
-            signed_at=datetime.now(UTC).isoformat(),
-        )
-        signoff.signature_hash = signoff.compute_signature_hash(unsigned_report["markdown_content"])
-        signoff_record = {**signoff.to_dict(), "run_id": run.id}
-        try:
-            storage.save_run_snapshot(session_id, run.id, key="signoff", snapshot=signoff_record)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-        memory_svc = GovernedMemoryService(storage)
-        evidence = run.metadata["governance"]
-        warnings = []
-        for claim in evidence.get("claims", []):
-            try:
-                memory_svc.distill_from_session(
-                    session_id=session_id,
-                    contract=evidence["contract"],
-                    claim=claim,
-                    signoff=signoff_record,
-                    project_id=session.project_id,
-                )
-            except Exception:
-                _logger.exception("Secondary memory distillation failed for signed run %s", run.id)
-                warnings.append("Signoff saved; a finding could not be added to scientific memory.")
-        signed_run = analysis_run_or_404(session_id, run.id)
-        return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
-
-    @app.get("/chat/sessions/{session_id}/memories")
-    def list_session_memories(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        workspace = artifact_workspace_root / (session.workspace_path or session.id)
-        contract = current_session_contract(storage, session, workspace) or {}
-        memory_svc = GovernedMemoryService(storage)
-        memories = memory_svc.recall_memories(
-            MemoryRecallQuery(
-                project_id=session.project_id,
-                session_id=session.id,
-                target_organism=contract.get("organism") or "human",
-                target_assay=contract.get("modality"),
-                target_condition=contract.get("comparison"),
-            )
-        )
-        return {"memories": [m.to_dict() for m in memories]}
-
-    @app.post("/chat/projects/{project_id}/memories")
-    def create_project_memory(project_id: str, memory_data: dict[str, Any]) -> dict[str, Any]:
-        if storage.get_project(project_id) is None:
-            raise HTTPException(status_code=404, detail="Project not found")
-        memory_svc = GovernedMemoryService(storage)
-        memory = memory_svc.record_memory(
-            statement=memory_data.get("statement", ""),
-            memory_type=memory_data.get("memory_type", "semantic"),
-            source=memory_data.get("source", "user_input"),
-            project_id=project_id,
-            scope=memory_data.get("scope", "project"),
-            organism=memory_data.get("organism"),
-            assay=memory_data.get("assay"),
-            condition=memory_data.get("condition"),
-            generalizable=bool(memory_data.get("generalizable", False)),
-            approved_by=memory_data.get("approved_by"),
-            metadata=memory_data.get("metadata", {}),
-        )
-        return {"status": "ok", "memory": memory.to_dict()}
-
-    @app.post("/chat/memories/{memory_id}/approve")
-    def approve_scientific_memory(memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        approver = payload.get("approved_by", "Dr. Lead Biologist")
-        generalizable = bool(payload.get("generalizable", False))
-        memory_svc = GovernedMemoryService(storage)
-        updated = memory_svc.approve_memory(memory_id, approver, generalizable=generalizable)
-        if updated is None:
-            raise HTTPException(status_code=404, detail="Scientific memory not found")
-        return {"status": "ok", "memory": updated.to_dict()}
-
-    @app.post("/chat/sessions/{session_id}/replay", status_code=201)
-    def create_replay(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
-        replay = StoredReplay(
-            id=f"replay-{uuid4().hex}",
-            share_id=f"share-{uuid4().hex}",
-            session_id=session_id,
-            snapshot=_replay_snapshot(session, storage),
-        )
-        storage.save_replay_for_user(replay, _current_user())
-        return {
-            "id": replay.share_id,
-            "replay_id": replay.id,
-            "session_id": replay.session_id,
-            "created_at": replay.created_at,
-        }
-
-    @app.get("/replay/{share_id}")
-    def get_replay(share_id: str) -> dict[str, Any]:
-        replay = storage.get_replay(share_id)
-        if replay is None:
-            raise HTTPException(status_code=404, detail="Replay not found")
-        return replay.to_dict()
-
-    @app.get("/replay/{share_id}/view", response_class=HTMLResponse)
-    def get_replay_view(share_id: str) -> HTMLResponse:
-        replay = storage.get_replay(share_id)
-        if replay is None:
-            raise HTTPException(status_code=404, detail="Replay not found")
-        return HTMLResponse(_render_replay_html(replay.to_dict()))
+    )
 
     @app.post("/chat/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
     def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
@@ -2142,133 +1920,6 @@ def _run_workspace_snapshot(metadata: dict[str, Any] | None) -> dict[str, dict[s
     return snapshot
 
 
-def _workspace_file_snapshot(root: Path, session: ChatSession) -> dict[str, dict[str, int]]:
-    try:
-        workspace = _ensure_workspace_dir(root, session.workspace_path or session.id)
-    except (HTTPException, OSError):
-        return {}
-    if not workspace.is_dir():
-        return {}
-    snapshot: dict[str, dict[str, int]] = {}
-    for path in workspace.rglob("*"):
-        try:
-            if path.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
-                continue
-            if not path.is_file():
-                continue
-            resolved = path.resolve()
-            relative = resolved.relative_to(workspace).as_posix()
-            if resolved.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
-                continue
-            stat = resolved.stat()
-        except (OSError, ValueError):
-            continue
-        snapshot[relative] = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    return snapshot
-
-
-def _reconcile_workspace_artifacts(
-    storage: FusionStorage,
-    session: ChatSession,
-    workspace_root: Path,
-    before: dict[str, dict[str, int]],
-    *,
-    run_id: str | None = None,
-) -> None:
-    current = _workspace_file_snapshot(workspace_root, session)
-    stored_session = storage.get_session(session.id) or session
-    registered_inputs = {stored_file.path for stored_file in stored_session.files}
-    registered_artifacts = {artifact.path for artifact in stored_session.artifacts}
-    changed_paths = [
-        path
-        for path, signature in current.items()
-        if before.get(path) != signature
-        and path not in registered_inputs
-        and path not in registered_artifacts
-    ]
-    for relative_path in sorted(changed_paths):
-        path = _safe_artifact_file(workspace_root, session.workspace_path, relative_path)
-        if not path.is_file() or is_core_dump(path):
-            continue
-        artifact = StoredFile(
-                id=f"artifact-{uuid4().hex}",
-                name=path.name,
-                path=relative_path,
-                mime_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                size_bytes=path.stat().st_size,
-        )
-        if run_id:
-            artifact = _snapshot_run_artifact(workspace_root, session, artifact, run_id)
-            if artifact is None:
-                continue
-        existing = next((item for item in stored_session.artifacts if item.path == artifact.path), None)
-        if existing is not None:
-            continue
-        storage.add_file(session.id, artifact, kind="artifact")
-        if run_id:
-            event = AgentEvent(type="artifact_created", session_id=session.id, run_id=run_id,
-                               metadata={**artifact.to_dict(), "source_path": relative_path})
-            storage.append_next_event(EventRecord(
-                event_id=f"event-{uuid4().hex}", run_id=run_id, session_id=session.id,
-                sequence=0, type=event.type,
-                payload=event.to_dict(), metadata=event.metadata, created_at=event.timestamp,
-            ))
-
-
-def _has_analysis_evidence(storage: FusionStorage, session_id: str, run_id: str) -> bool:
-    """Conversation prose is not proof of analysis; observed execution/outputs are."""
-    events = storage.list_events(session_id, run_id)
-    artifact_ids = {event.payload.get("metadata", {}).get("id") for event in events if event.type == "artifact_created"}
-    session = storage.get_session(session_id)
-    if any(
-        artifact.id in artifact_ids and artifact.sha256 and artifact.path.startswith(f".artifacts/{run_id}/")
-        for artifact in session.artifacts
-    ):
-        return True  # Exact archive bytes are verified in the final publication gate.
-    return any(
-        event.type == "execution_completed"
-        and event.metadata.get("ok") is True
-        and not event.metadata.get("timed_out")
-        and not event.metadata.get("cancelled")
-        and event.metadata.get("exit_code", 0) == 0
-        for event in events
-    )
-
-
-def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFile, run_id: str) -> StoredFile | None:
-    """Freeze downloadable output bytes without changing the agent's working paths."""
-    source_parts = Path(artifact.path).parts
-    if source_parts and source_parts[0] in {".artifacts", ".scratch", ".cache"}:
-        return None
-    source = _safe_artifact_file(root, session.workspace_path or session.id, artifact.path)
-    if not source.is_file() or is_core_dump(source):
-        return None
-    workspace = _safe_artifact_file(root, session.workspace_path or session.id, ".")
-    if source.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
-        return None
-    snapshot_root = _safe_artifact_file(root, session.workspace_path or session.id, f".artifacts/{run_id}")
-    snapshot_root.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=snapshot_root) as staged:
-        shutil.copyfile(source, staged.name)
-        # Validate the frozen bytes too: the working file may change during copy.
-        if is_core_dump(Path(staged.name)):
-            return None
-        digest = compute_file_sha256(Path(staged.name))
-        if not digest:
-            raise OSError("Could not verify artifact snapshot bytes.")
-        snapshot_path = f".artifacts/{run_id}/{digest}/{artifact.path}"
-        destination = _safe_artifact_file(root, session.workspace_path or session.id, snapshot_path)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.exists():
-            shutil.copyfile(staged.name, destination)
-        if compute_file_sha256(destination) != digest:
-            raise OSError("Artifact snapshot bytes no longer match their hash.")
-        artifact.path = snapshot_path
-        artifact.sha256 = digest
-        artifact.size_bytes = destination.stat().st_size
-    return artifact
-
-
 def _replay_snapshot(session: ChatSession, storage: FusionStorage) -> dict[str, Any]:
     runs = storage.list_runs(session.id)
     run_events = storage.list_events(session.id)
@@ -2293,10 +1944,6 @@ def _replay_snapshot(session: ChatSession, storage: FusionStorage) -> dict[str, 
     }
 
 
-def _plan_to_dict(session: ChatSession) -> dict[str, Any]:
-    return {"steps": [step.to_dict() for step in _active_plan_steps(session)]}
-
-
 def _is_internal_runtime_trace(trace: StoredTrace) -> bool:
     metadata = trace.payload.get("metadata") if isinstance(trace.payload, dict) else None
     return trace.type == "trace" and isinstance(metadata, dict) and metadata.get("phase") == "runtime_started"
@@ -2304,159 +1951,6 @@ def _is_internal_runtime_trace(trace: StoredTrace) -> bool:
 
 def _is_lifecycle_noise_event(event: AgentEvent) -> bool:
     return event.type == "trace" and isinstance(event.metadata, dict) and event.metadata.get("phase") == "runtime_started"
-
-
-def _active_plan_steps(session: ChatSession) -> list[StoredPlanStep]:
-    return [step for step in session.plan_steps if step.archived_at is None]
-
-
-def _apply_plan_event(storage: FusionStorage, session_id: str, event: AgentEvent) -> None:
-    if event.type == "todo_write":
-        _apply_todo_write_event(storage, session_id, event)
-        return
-    if event.type == "plan_created":
-        steps = event.metadata.get("steps") if isinstance(event.metadata, dict) else None
-        if not isinstance(steps, list):
-            return
-        storage.replace_plan_steps(session_id, _steps_from_metadata(steps))
-        return
-    if event.type == "plan_step_started":
-        _update_plan_step_from_event(storage, session_id, event, status="running")
-        return
-    if event.type == "plan_step_completed":
-        _update_plan_step_from_event(storage, session_id, event, status="completed")
-        return
-    if event.type == "plan_step_failed":
-        error = event.metadata.get("error") if isinstance(event.metadata, dict) else None
-        _update_plan_step_from_event(storage, session_id, event, status="failed", error=str(error) if error else None)
-        return
-    if event.type == "done":
-        metadata = event.metadata if isinstance(event.metadata, dict) else {}
-        if metadata.get("ok") is True:
-            _complete_run_plan_steps(storage, session_id, event.run_id)
-        return
-    if event.type == "enter_plan_mode":
-        approval = _approval_from_event(session_id, event)
-        if approval is not None:
-            storage.save_plan_approval(approval)
-
-
-def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: AgentEvent) -> None:
-    metadata = event.metadata if isinstance(event.metadata, dict) else {}
-    payload = metadata.get("payload") if isinstance(metadata.get("payload"), dict) else metadata
-    if not isinstance(payload, dict):
-        return
-    if payload.get("mode") == "create":
-        steps = payload.get("steps")
-        if isinstance(steps, list):
-            session = storage.get_session(session_id)
-            if session is None:
-                return
-            run_prefix = _todo_run_prefix(event.run_id)
-            preserved = [step for step in session.plan_steps if not step.id.startswith(run_prefix)]
-            current = _steps_from_todo_payload(steps, event.run_id)
-            combined = [*preserved, *current]
-            for order_index, step in enumerate(combined):
-                step.order_index = order_index
-            storage.replace_plan_steps(session_id, combined)
-        return
-    if payload.get("mode") == "update_step":
-        try:
-            index = int(payload.get("step_num")) - 1
-        except (TypeError, ValueError):
-            return
-        session = storage.get_session(session_id)
-        if session is None or index < 0:
-            return
-        step_id = f"{_todo_run_prefix(event.run_id)}{index + 1}"
-        target = next((step for step in session.plan_steps if step.id == step_id), None)
-        if target is None:
-            return
-        status = _normalize_plan_status(payload.get("status"))
-        error = payload.get("error")
-        storage.update_plan_step(
-            session_id,
-            target.id,
-            status=status,
-            error=str(error) if error else None,
-        )
-
-
-def _steps_from_metadata(steps: list[Any]) -> list[StoredPlanStep]:
-    stored: list[StoredPlanStep] = []
-    for index, step in enumerate(steps):
-        if not isinstance(step, dict):
-            continue
-        step_id = str(step.get("id") or f"step-{index + 1}")
-        title = str(step.get("title") or step_id)
-        status = str(step.get("status") or "pending")
-        stored.append(StoredPlanStep(id=step_id, title=title, status=status, order_index=index))
-    return stored
-
-
-def _todo_run_prefix(run_id: str | None) -> str:
-    return f"todo-{run_id or 'unscoped'}-"
-
-
-def _steps_from_todo_payload(steps: list[Any], run_id: str | None) -> list[StoredPlanStep]:
-    stored: list[StoredPlanStep] = []
-    for index, step in enumerate(steps):
-        if not isinstance(step, dict):
-            continue
-        step_id = f"{_todo_run_prefix(run_id)}{index + 1}"
-        title = str(step.get("title") or step.get("description") or step_id)
-        stored.append(
-            StoredPlanStep(
-                id=step_id,
-                title=title,
-                status=_normalize_plan_status(step.get("status")),
-                order_index=index,
-                error=str(step["error"]) if step.get("error") else None,
-            )
-        )
-    return stored
-
-
-def _normalize_plan_status(value: Any) -> str:
-    status = str(value or "pending")
-    if status == "running":
-        return "in_progress"
-    if status == "error":
-        return "failed"
-    if status in {"pending", "in_progress", "completed", "failed"}:
-        return status
-    return "pending"
-
-
-def _complete_run_plan_steps(storage: FusionStorage, session_id: str, run_id: str | None) -> None:
-    session = storage.get_session(session_id)
-    if session is None:
-        return
-    active_steps = _active_plan_steps(session)
-    scoped_steps = [step for step in active_steps if step.id.startswith(_todo_run_prefix(run_id))]
-    for step in scoped_steps:
-        if step.status in {"running", "in_progress"}:
-            storage.update_plan_step(session_id, step.id, status="completed", error=None)
-
-
-def _approval_from_event(session_id: str, event: AgentEvent) -> PlanApprovalRecord | None:
-    metadata = event.metadata if isinstance(event.metadata, dict) else {}
-    approval_id = metadata.get("approval_id")
-    if not approval_id or not event.run_id:
-        return None
-    steps = metadata.get("steps")
-    plan_id = metadata.get("plan_id")
-    return PlanApprovalRecord(
-        approval_id=str(approval_id),
-        session_id=session_id,
-        run_id=event.run_id,
-        plan_id=str(plan_id) if plan_id else None,
-        status="pending",
-        summary=event.content or "Review the proposed plan before continuing.",
-        steps=steps if isinstance(steps, list) else [],
-        created_at=event.timestamp,
-        updated_at=event.timestamp,
-    )
 
 
 def _append_control_event(
@@ -2485,402 +1979,6 @@ def _has_cancellation_request(storage: FusionStorage, session_id: str, run_id: s
         if event.metadata.get("phase") in {"cancellation_requested", "cancellation_rejected"}
     ]
     return bool(cancellation_phases and cancellation_phases[-1] == "cancellation_requested")
-
-
-def _update_plan_step_from_event(
-    storage: FusionStorage,
-    session_id: str,
-    event: AgentEvent,
-    *,
-    status: str,
-    error: str | None = None,
-) -> None:
-    step_id = event.metadata.get("step_id") if isinstance(event.metadata, dict) else None
-    if not step_id:
-        return
-    storage.update_plan_step(session_id, str(step_id), status=status, error=error)
-
-
-def _render_replay_html(replay: dict[str, Any]) -> str:
-    raw_messages = replay.get("messages")
-    messages = raw_messages if isinstance(raw_messages, list) else []
-    raw_traces = replay.get("traces")
-    traces = raw_traces if isinstance(raw_traces, list) else []
-    raw_plan = replay.get("plan")
-    plan = raw_plan if isinstance(raw_plan, dict) else {}
-    raw_plan_steps = plan.get("steps")
-    plan_steps = raw_plan_steps if isinstance(raw_plan_steps, list) else []
-    raw_files = replay.get("files")
-    files = raw_files if isinstance(raw_files, list) else []
-    raw_artifacts = replay.get("artifacts")
-    artifacts = raw_artifacts if isinstance(raw_artifacts, list) else []
-    return f"""<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Omics Assistant 组学助手 Replay</title>
-    <style>
-      body {{ margin: 0; font-family: "Aptos", "Segoe UI", system-ui, sans-serif; color: #2A241F; background: #F8F3EA; }}
-      main {{ max-width: 1120px; margin: 0 auto; padding: 28px; }}
-      .hero, .panel {{ border: 1px solid rgba(77,59,43,.11); border-radius: 24px; padding: 22px; margin-bottom: 18px; background: rgba(255,250,242,.9); box-shadow: 0 18px 60px rgba(76,55,36,.08); }}
-      h1 {{ margin: 0; font-family: Georgia, serif; font-size: clamp(34px, 6vw, 64px); }}
-      h2 {{ margin: 0 0 12px; color: #4A3526; font-size: .9rem; letter-spacing: .08em; text-transform: uppercase; }}
-      .muted {{ color: #75695F; }}
-      .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }}
-      .item {{ border-radius: 16px; padding: 14px; margin: 10px 0; background: white; overflow-wrap: anywhere; }}
-      .role {{ font-weight: 850; color: #9B5B35; }}
-      pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
-      @media (max-width: 800px) {{ .grid {{ grid-template-columns: 1fr; }} main {{ padding: 14px; }} }}
-    </style>
-  </head>
-  <body>
-    <main>
-      <section class="hero">
-        <div class="muted">Omics Assistant · 组学助手 · replay</div>
-        <h1>Omics Assistant 组学助手 Replay</h1>
-        <p class="muted">Session {escape(str(replay.get("session_id", "")))} · created {escape(str(replay.get("created_at", "")))}</p>
-      </section>
-      <section class="panel">
-        <h2>Messages</h2>
-        {_render_replay_messages(messages)}
-      </section>
-      <section class="panel">
-        <h2>Plan / To-Do</h2>
-        {_render_replay_plan(plan_steps)}
-      </section>
-      <section class="grid">
-        <div class="panel">
-          <h2>Trace stream</h2>
-          {_render_replay_traces(traces)}
-        </div>
-        <div class="panel">
-          <h2>Files and artifacts</h2>
-          {_render_replay_files("Files", files)}
-          {_render_replay_files("Artifacts", artifacts)}
-        </div>
-      </section>
-    </main>
-  </body>
-</html>"""
-
-
-def _render_replay_messages(messages: list[Any]) -> str:
-    if not messages:
-        return '<p class="muted">No messages captured.</p>'
-    return "".join(
-        f"""<article class="item"><div class="role">{escape(str(message.get("role", "message")))}</div><p>{escape(str(message.get("content", "")))}</p></article>"""
-        for message in messages
-        if isinstance(message, dict)
-    )
-
-
-def _render_replay_plan(steps: list[Any]) -> str:
-    if not steps:
-        return '<p class="muted">No plan captured.</p>'
-    items = "".join(
-        f"""<li><strong>{escape(str(step.get("title", "step")))}</strong> · {escape(str(step.get("status", "pending")))}</li>"""
-        for step in steps
-        if isinstance(step, dict)
-    )
-    return f"<ul>{items}</ul>"
-
-
-def _render_replay_traces(traces: list[Any]) -> str:
-    if not traces:
-        return '<p class="muted">No trace events captured.</p>'
-    return "".join(
-        f"""<article class="item"><div class="role">{escape(str(trace.get("type", "trace")))}</div><pre>{escape(json.dumps(trace.get("payload", {}), ensure_ascii=False, indent=2))}</pre></article>"""
-        for trace in traces
-        if isinstance(trace, dict)
-    )
-
-
-def _render_replay_files(title: str, files: list[Any]) -> str:
-    if not files:
-        return f'<p class="muted">{escape(title)}: none.</p>'
-    items = "".join(
-        f"""<li>{escape(str(file.get("name", "file")))} · {escape(str(file.get("path", "")))}</li>"""
-        for file in files
-        if isinstance(file, dict)
-    )
-    return f"<h2>{escape(title)}</h2><ul>{items}</ul>"
-
-
-def _artifact_tree(artifacts: list[StoredFile]) -> list[dict[str, Any]]:
-    root: dict[str, dict[str, Any]] = {}
-    for artifact in artifacts:
-        parts = artifact.path.split("/")
-        current = root
-        path_parts: list[str] = []
-        for directory in parts[:-1]:
-            path_parts.append(directory)
-            current.setdefault(
-                directory,
-                {"type": "directory", "name": directory, "path": "/".join(path_parts), "children": {}},
-            )
-            current = current[directory]["children"]
-        current[parts[-1]] = {
-            "type": "file",
-            "id": artifact.id,
-            "name": artifact.name,
-            "path": artifact.path,
-            "mime_type": artifact.mime_type,
-            "size_bytes": artifact.size_bytes,
-            "created_at": artifact.created_at,
-            "preview_kind": _preview_kind(artifact),
-        }
-    return [_finalize_tree_node(node) for _name, node in sorted(root.items())]
-
-
-def _finalize_tree_node(node: dict[str, Any]) -> dict[str, Any]:
-    if node["type"] == "directory":
-        children = node["children"]
-        return {
-            "type": "directory",
-            "name": node["name"],
-            "path": node["path"],
-            "children": [_finalize_tree_node(child) for _name, child in sorted(children.items())],
-        }
-    return node
-
-
-def _preview_kind(artifact: StoredFile) -> str:
-    return preview_kind(artifact)
-
-
-def _artifact_preview(session_id: str, artifact: StoredFile, path: Path) -> dict[str, Any]:
-    return _stored_file_preview(
-        artifact,
-        path,
-        content_url=_artifact_content_url(session_id, artifact.id),
-    )
-
-
-def _stored_file_preview(artifact: StoredFile, path: Path, *, content_url: str) -> dict[str, Any]:
-    kind = _preview_kind(artifact)
-    if kind == "image":
-        return {
-            "kind": "image",
-            "name": artifact.name,
-            "content_url": content_url,
-        }
-    if kind == "table":
-        delimiter = "\t" if artifact.path.lower().endswith(".tsv") else ","
-        return _table_preview(artifact.name, path, delimiter=delimiter)
-    if kind == "markdown":
-        return _text_preview(artifact.name, path, kind="markdown")
-    if _is_text_preview(artifact):
-        return _text_preview(artifact.name, path)
-    return {
-        "kind": kind,
-        "name": artifact.name,
-        "content_url": content_url,
-    }
-
-
-def _artifact_content_url(session_id: str, artifact_id: str) -> str:
-    return f"/chat/sessions/{session_id}/artifacts/{artifact_id}/content"
-
-
-def _file_content_url(session_id: str, file_id: str) -> str:
-    return f"/chat/sessions/{session_id}/files/{file_id}/content"
-
-
-def _table_preview(name: str, path: Path, *, delimiter: str) -> dict[str, Any]:
-    text, bytes_truncated = _read_preview_text(path)
-    rows = list(csv.reader(StringIO(text), delimiter=delimiter))
-    if not rows:
-        return {"kind": "table", "name": name, "columns": [], "rows": [], "truncated": bytes_truncated}
-    source_columns = rows[0]
-    source_body = rows[1 : MAX_PREVIEW_ROWS + 1]
-    cell_truncated = any(
-        len(cell) > MAX_PREVIEW_CELL_CHARS
-        for row in [source_columns, *source_body]
-        for cell in row
-    )
-    columns_truncated = len(source_columns) > MAX_PREVIEW_COLUMNS or any(
-        len(row) > MAX_PREVIEW_COLUMNS for row in source_body
-    )
-    columns = [cell[:MAX_PREVIEW_CELL_CHARS] for cell in source_columns[:MAX_PREVIEW_COLUMNS]]
-    body = [
-        [cell[:MAX_PREVIEW_CELL_CHARS] for cell in row[:MAX_PREVIEW_COLUMNS]]
-        for row in source_body
-    ]
-    return {
-        "kind": "table",
-        "name": name,
-        "columns": columns,
-        "rows": body,
-        "truncated": (
-            bytes_truncated
-            or len(rows) > MAX_PREVIEW_ROWS + 1
-            or columns_truncated
-            or cell_truncated
-        ),
-    }
-
-
-def _text_preview(name: str, path: Path, *, kind: str = "text") -> dict[str, Any]:
-    content, truncated = _read_preview_text(path)
-    return {"kind": kind, "name": name, "content": content, "truncated": truncated}
-
-
-def _read_preview_text(path: Path) -> tuple[str, bool]:
-    with path.open("rb") as handle:
-        payload = handle.read(MAX_PREVIEW_BYTES + 1)
-    truncated = len(payload) > MAX_PREVIEW_BYTES
-    payload = payload[:MAX_PREVIEW_BYTES]
-    return payload.decode("utf-8", errors="replace"), truncated
-
-
-def _is_text_preview(artifact: StoredFile) -> bool:
-    return is_text_preview(artifact)
-
-
-def _ensure_workspace_dir(root: Path, workspace_path: str) -> Path:
-    try:
-        if not workspace_path or workspace_path in {".", "./"}:
-            raise ValueError("workspace path must not collapse to root")
-        workspace = Path(workspace_path)
-        if not workspace.is_absolute():
-            workspace = root / workspace
-        workspace = workspace.resolve()
-        workspace.relative_to(root)
-        if workspace == root:
-            raise ValueError("workspace path must not resolve to root")
-    except (OSError, ValueError):
-        raise HTTPException(status_code=400, detail="Unsafe workspace path") from None
-    try:
-        workspace.mkdir(parents=True, exist_ok=True)
-    except (FileNotFoundError, PermissionError):
-        if not root.exists():
-            return workspace
-        raise
-    return workspace
-
-
-def _resolved_session_workspace(root: Path, workspace_path: str | None) -> Path | None:
-    """Resolve a session workspace only when it is safely inside the root."""
-    if not workspace_path:
-        return None
-    try:
-        workspace = Path(workspace_path)
-        if not workspace.is_absolute():
-            workspace = root / workspace
-        workspace = workspace.resolve()
-        workspace.relative_to(root)
-        if workspace == root:
-            return None
-    except (OSError, ValueError):
-        return None
-    return workspace
-
-
-def _cleanup_session_workspace(storage: FusionStorage, root: Path, session: ChatSession) -> None:
-    """Remove a deleted session's files without touching shared or unsafe paths."""
-    workspace = _resolved_session_workspace(root, session.workspace_path)
-    if workspace is None:
-        _logger.warning("session workspace cleanup skipped for unsafe path: %s", session.id)
-        return
-
-    # A caller may intentionally reuse a workspace path. Never remove it while
-    # another session still references it, even across users.
-    for remaining in storage.list_sessions():
-        other_workspace = _resolved_session_workspace(root, remaining.workspace_path)
-        if other_workspace == workspace:
-            _logger.warning("session workspace cleanup skipped because it is still referenced: %s", workspace)
-            return
-
-    if not workspace.exists():
-        return
-    try:
-        shutil.rmtree(workspace)
-    except OSError:
-        _logger.exception("failed to remove deleted session workspace: %s", workspace)
-
-
-def _safe_artifact_file(root: Path, workspace_path: str | None, artifact_path: str) -> Path:
-    try:
-        workspace = root if not workspace_path else Path(workspace_path)
-        if not workspace.is_absolute():
-            workspace = root / workspace
-        workspace = workspace.resolve()
-        workspace.relative_to(root)
-        candidate = workspace / artifact_path
-        path = candidate.resolve()
-        path.relative_to(workspace)
-    except (OSError, ValueError):
-        raise HTTPException(status_code=400, detail="Unsafe artifact path") from None
-    return path
-
-
-def _safe_workspace_write_file(root: Path, workspace_path: str | None, relative_path: str) -> Path:
-    try:
-        workspace = root if not workspace_path else Path(workspace_path)
-        if not workspace.is_absolute():
-            workspace = root / workspace
-        workspace = workspace.resolve()
-        workspace.relative_to(root)
-        candidate = workspace / relative_path
-        parent = candidate.parent.resolve()
-        parent.relative_to(workspace)
-        if candidate.is_symlink():
-            raise ValueError("upload target is a symlink")
-    except (OSError, ValueError):
-        raise HTTPException(status_code=400, detail="Unsafe path") from None
-    return candidate
-
-
-def _is_safe_relative_path(path: str) -> bool:
-    if not path or path.startswith("/") or path.startswith("~"):
-        return False
-    parts = path.replace("\\", "/").split("/")
-    return all(part not in {"", ".", ".."} for part in parts)
-
-
-def _is_safe_identifier(value: str) -> bool:
-    return bool(_SAFE_ID_RE.fullmatch(value))
-
-
-def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, Any]:
-    """Return primer results produced inside this session, never global demo values."""
-    candidates = [
-        workspace_dir / "validation_primers.json",
-        workspace_dir / "results" / "validation_primers.json",
-    ]
-    source = next((path for path in candidates if path.is_file()), None)
-    if source is None:
-        return {"query": gene, "status": "NOT_RUN", "source": None, "total": 0, "targets": []}
-
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {
-            "query": gene,
-            "status": "INVALID",
-            "source": str(source.relative_to(workspace_dir)),
-            "total": 0,
-            "targets": [],
-            "error": f"Primer result could not be read: {exc}",
-        }
-
-    raw_targets = payload.get("targets", []) if isinstance(payload, dict) else payload
-    targets = [
-        target
-        for target in raw_targets
-        if isinstance(target, dict) and isinstance(target.get("gene"), str) and target["gene"].strip()
-    ] if isinstance(raw_targets, list) else []
-    clean_gene = gene.strip().upper()
-    if clean_gene:
-        targets = [target for target in targets if target["gene"].strip().upper() == clean_gene]
-    return {
-        "query": gene,
-        "status": "READY",
-        "source": str(source.relative_to(workspace_dir)),
-        "total": len(targets),
-        "targets": targets,
-    }
 
 def _format_sse(event: AgentEvent) -> str:
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"

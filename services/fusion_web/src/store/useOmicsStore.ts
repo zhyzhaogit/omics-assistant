@@ -1,614 +1,69 @@
 import { create } from 'zustand';
-import { getCurrentAuthUserId, localStorageKeyForUser } from '../auth/browserState';
 import type { Locale } from '../i18n';
 import {
   ApiStatusError,
-  type ApiAgentEvent,
-  type ApiCapabilities,
-  type ApiEventRecord,
-  type ApiFile,
-  type ApiMessage,
-  type ApiPlanApproval,
-  type ApiPlanStep,
-  type ApiProject,
-  type ApiRun,
-  type ApiTrace,
-  type ArtifactPreview as ApiArtifactPreview,
   fusionClient,
+  type ApiRun,
   type SessionDetail,
-  type SessionSummary,
 } from '../api/fusionClient';
 import { AuthExpiredError } from '../auth/authClient';
 import {
   type AgentEvent,
-  type ArtifactRecord,
-  type GovernanceState,
-  type ScientistSignoffState,
-  type ScientificReportState,
-  type PlanApprovalState,
-  type PlanApprovalStep,
-  type TaskStatus,
-  type TraceRecord,
   type StudyDesignContext,
-  normalizeTaskStatus,
 } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
-import { dedupeArtifactsByPath, handleArtifactCreated, parseArtifactSnapshotPath } from './reducers/artifactReducer';
-import { handlePlanStepEvent, handleTodoWrite, type PlanStepState } from './reducers/planReducer';
-import { appendTraceFromEvent, handleTraceUpdate } from './reducers/traceReducer';
+import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
+import { handlePlanStepEvent, handleTodoWrite } from './reducers/planReducer';
 import { summarizeTaskTitle } from '../utils/taskTitler';
+import {
+  appendTrace,
+  type Artifact,
+  type ArtifactPreviewState,
+  type ChatMessage,
+  clearActiveProjectId,
+  clearActiveSessionId,
+  defaultProject,
+  mapFileToArtifact,
+  mapMessage,
+  mapPlanStep,
+  mapProject,
+  mapRun,
+  mergeRunSnapshots,
+  type OmicsState,
+  persistActiveProjectId,
+  persistActiveSessionId,
+  persistHasSeenOnboarding,
+  persistLocale,
+  planApprovalFromApi,
+  planApprovalFromDecisionEvent,
+  planApprovalFromEvent,
+  type PlanStep,
+  type ProjectSummary,
+  readInitialActiveSessionId,
+  readStoredActiveProjectId,
+  readStoredActiveSessionId,
+  readStoredHasSeenOnboarding,
+  readStoredLocale,
+  refreshCancelledSession,
+  refreshSessionProjection,
+  restoredRunActivity,
+  type RunSummary,
+  type TaskStatus,
+  type TraceEvent,
+} from './storeHelpers';
+import { createArtifactSlice } from './slices/artifactSlice';
+import { createPlanSlice } from './slices/planSlice';
 
-export type { TaskStatus } from '../domain/agentEvents';
-
-export interface ProjectSummary {
-  id: string;
-  title: string;
-  description?: string;
-}
-
-const defaultProject: ProjectSummary = {
-  id: 'biomni-general-biology',
-  title: '通用生物研究',
-  description: '通用生物医学分析空间',
+export type {
+  Artifact,
+  ArtifactPreviewState,
+  ChatMessage,
+  PlanStep,
+  ProjectSummary,
+  RunSummary,
+  TaskStatus,
+  TraceEvent,
 };
-
-export interface PlanStep extends PlanStepState {}
-
-export interface Artifact extends ArtifactRecord {}
-
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  createdAt?: string;
-  isPending?: boolean;
-  pendingLabel?: string;
-}
-
-export interface TraceEvent extends TraceRecord {}
-
-export interface RunSummary {
-  id: string;
-  status: TaskStatus;
-  rawStatus?: string;
-  startedAt?: string;
-  errorSummary?: string | null;
-}
-
-export interface ArtifactPreviewState {
-  kind: 'empty' | 'table' | 'image' | 'text' | 'markdown' | 'link' | 'json';
-  name?: string;
-  content?: string;
-  contentUrl?: string;
-  columns?: string[];
-  rows?: string[][];
-  truncated?: boolean;
-}
-
-interface OmicsState {
-  activeSessionId: string;
-  activeProjectId: string;
-  locale: Locale;
-  projectTasksExpanded: boolean;
-  projects: ProjectSummary[];
-  cloudFiles: Artifact[];
-  pendingMessageFiles: string[];
-  messages: ChatMessage[];
-  traces: TraceEvent[];
-  planSteps: PlanStep[];
-  artifacts: Artifact[];
-  sessions: SessionSummary[];
-  runs: RunSummary[];
-  capabilities: ApiCapabilities | null;
-  composerDraft: string;
-  composerHistory: string[];
-  composerHistoryCursor: number | null;
-  statusText: string;
-  isLoading: boolean;
-  isStreaming: boolean;
-  activeRunId: string | null;
-  errorMessage: string | null;
-  replayUrl: string | null;
-  isExportingDossier: boolean;
-  artifactPreview: ArtifactPreviewState;
-  planApproval: PlanApprovalState;
-  focusedStepId: string | null;
-  governance: GovernanceState | null;
-  setLocale: (locale: Locale) => void;
-  toggleLocale: () => void;
-  toggleProjectTasksExpanded: () => void;
-  switchProject: (projectId: string) => Promise<void>;
-  createProject: () => Promise<void>;
-  renameProject: (projectId: string, title: string) => Promise<void>;
-  deleteProject: (projectId: string) => Promise<void>;
-  setComposerDraft: (draft: string) => void;
-  recallPreviousComposerHistory: () => void;
-  recallNextComposerHistory: () => void;
-  focusPlanStep: (stepId: string) => void;
-  markRunning: (id: string) => void;
-  hydrateFromApi: () => Promise<void>;
-  startNewSession: () => void;
-  switchSession: (sessionId: string) => Promise<void>;
-  deleteSession: (sessionId: string) => Promise<void>;
-  uploadCloudFiles: (files: File[]) => Promise<void>;
-  submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
-  stopStreaming: () => Promise<void>;
-  createReplayLink: () => Promise<void>;
-  exportDossier: () => Promise<void>;
-  previewCloudFile: (fileId: string) => Promise<void>;
-  previewArtifact: (artifactId: string) => Promise<void>;
-  previewArtifactByName: (filename: string) => Promise<boolean>;
-  clearArtifactPreview: () => void;
-  archivePlanStep: (stepId: string) => Promise<void>;
-  approvePlan: () => Promise<void>;
-  rejectPlan: (reason?: string) => Promise<void>;
-  cancelRun: (runId: string) => Promise<void>;
-  submitScientistSignoff: (payload: {
-    run_id: string;
-    signer_name: string;
-    signer_role?: string;
-    decision?: string;
-    review_notes?: string;
-  }) => Promise<{
-    status: string;
-    signoff: ScientistSignoffState;
-    report: ScientificReportState;
-    warnings?: string[];
-  } | undefined>;
-  hasSeenOnboarding: boolean;
-  dismissOnboarding: () => void;
-}
-
-const ACTIVE_SESSION_KEY = 'activeSessionId';
-const ACTIVE_PROJECT_KEY = 'activeProjectId';
-const LOCALE_KEY = 'locale';
-// Retain the historical key so existing users do not see onboarding again after the rebrand.
-const LEGACY_HAS_SEEN_ONBOARDING_KEY = 'biomni.has_seen_onboarding';
-const DEFAULT_LOCALE: Locale = 'zh';
-
-function readInitialActiveSessionId(): string {
-  const sessionId = readStoredActiveSessionId();
-  return sessionId ?? '';
-}
-
-function userScopedStorageUserId(): string {
-  return getCurrentAuthUserId();
-}
-
-function readStoredActiveSessionId(): string | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const stored = localStorage.getItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()));
-    return stored && stored.trim() ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-
-function readStoredLocale(): Locale {
-  try {
-    if (typeof localStorage === 'undefined') return DEFAULT_LOCALE;
-    const stored = localStorage.getItem(localStorageKeyForUser(LOCALE_KEY, userScopedStorageUserId()));
-    return stored === 'en' || stored === 'zh' ? stored : DEFAULT_LOCALE;
-  } catch {
-    return DEFAULT_LOCALE;
-  }
-}
-
-function persistLocale(locale: Locale): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(LOCALE_KEY, userScopedStorageUserId()), locale);
-  } catch {
-    // localStorage may be blocked in hardened browsers; locale persistence is best-effort.
-  }
-}
-
-function readStoredHasSeenOnboarding(): boolean {
-  try {
-    if (typeof localStorage === 'undefined') return false;
-    return localStorage.getItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-function persistHasSeenOnboarding(seen: boolean): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()), seen ? 'true' : 'false');
-  } catch {
-    // localStorage may be blocked in hardened browsers; onboarding persistence is best-effort.
-  }
-}
-
-function readStoredActiveProjectId(): string | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const stored = localStorage.getItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
-    return stored && stored.trim() ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-function persistActiveSessionId(sessionId: string): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()), sessionId);
-  } catch {
-    // localStorage may be blocked in hardened browsers; session persistence is best-effort.
-  }
-}
-
-function persistActiveProjectId(projectId: string): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()), projectId);
-  } catch {
-    // localStorage may be blocked in hardened browsers; project persistence is best-effort.
-  }
-}
-
-function clearActiveSessionId(): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(localStorageKeyForUser(ACTIVE_SESSION_KEY, userScopedStorageUserId()));
-  } catch {
-    // localStorage may be blocked in hardened browsers; session persistence is best-effort.
-  }
-}
-
-function clearActiveProjectId(): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(localStorageKeyForUser(ACTIVE_PROJECT_KEY, userScopedStorageUserId()));
-  } catch {
-    // localStorage may be blocked in hardened browsers; project persistence is best-effort.
-  }
-}
-
-function asTaskStatus(status: string | undefined): TaskStatus {
-  return normalizeTaskStatus(status);
-}
-
-function formatBytes(sizeBytes: number | undefined): string {
-  const bytes = Number.isFinite(sizeBytes) ? Number(sizeBytes) : 0;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
-
-function formatTime(value: string | undefined): string {
-  if (!value) return 'live';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function artifactType(file: Pick<ApiFile, 'path' | 'mime_type' | 'preview_kind'>): Artifact['type'] {
-  const path = String(file.path ?? '').toLowerCase();
-  const mimeType = String(file.mime_type ?? '').toLowerCase();
-  const previewKind = String(file.preview_kind ?? '').toLowerCase();
-  if (mimeType.startsWith('image/') || previewKind === 'image') return 'image';
-  if (path.endsWith('.ipynb') || previewKind === 'notebook') return 'notebook';
-  return 'data';
-}
-
-function mapFileToArtifact(file: ApiFile): Artifact {
-  return {
-    id: file.id,
-    filename: file.name,
-    size: formatBytes(file.size_bytes),
-    type: artifactType(file),
-    generatedAt: formatTime(file.created_at),
-    path: file.path,
-    mimeType: file.mime_type,
-    sizeBytes: file.size_bytes,
-    previewKind: file.preview_kind,
-    sha256: file.sha256 ?? undefined,
-  };
-}
-
-
-function asApprovalStep(value: unknown, index: number): PlanApprovalStep {
-  const record = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  const id = typeof record.id === 'string' && record.id ? record.id : `approval-step-${index + 1}`;
-  const description = String(record.title ?? record.description ?? id);
-  return {
-    id,
-    description,
-    status: asTaskStatus(typeof record.status === 'string' ? record.status : undefined),
-    error: typeof record.error === 'string' ? record.error : null,
-  };
-}
-
-function planApprovalFromApi(approval: ApiPlanApproval | null | undefined): PlanApprovalState {
-  if (!approval || approval.status === 'idle') return { status: 'idle' };
-  const runId = String(approval.run_id ?? '');
-  const approvalId = typeof approval.approval_id === 'string' ? approval.approval_id : undefined;
-  if (approval.status === 'pending') {
-    if (!approvalId || !runId) return { status: 'idle' };
-    return {
-      status: 'pending',
-      approvalId,
-      runId,
-      planId: typeof approval.plan_id === 'string' ? approval.plan_id : undefined,
-      summary: approval.summary || 'Review the proposed plan before continuing.',
-      steps: Array.isArray(approval.steps) ? approval.steps.map(asApprovalStep) : [],
-      createdAt: approval.created_at,
-    };
-  }
-  if (approval.status === 'approved') return { status: 'approved', approvalId, runId };
-  if (approval.status === 'rejected') return { status: 'rejected', approvalId, runId, reason: approval.reason ?? undefined };
-  return { status: 'idle' };
-}
-
-function planApprovalFromEvent(agentEvent: AgentEvent, fallbackSteps: PlanStep[]): PlanApprovalState {
-  const approvalId = String(agentEvent.metadata?.approval_id ?? agentEvent.run_id ?? Date.now());
-  const runId = String(agentEvent.run_id ?? '');
-  const metadataSteps = Array.isArray(agentEvent.metadata?.steps) ? agentEvent.metadata.steps.map(asApprovalStep) : fallbackSteps;
-  return {
-    status: 'pending',
-    approvalId,
-    runId,
-    planId: typeof agentEvent.metadata?.plan_id === 'string' ? agentEvent.metadata.plan_id : undefined,
-    summary: agentEvent.content ?? 'Review the proposed plan before continuing.',
-    steps: metadataSteps,
-    createdAt: agentEvent.timestamp,
-  };
-}
-
-function planApprovalFromDecisionEvent(agentEvent: AgentEvent, previous: PlanApprovalState): PlanApprovalState {
-  if (agentEvent.type === 'plan_approved') {
-    return {
-      status: 'approved',
-      approvalId: typeof agentEvent.metadata?.approval_id === 'string' ? agentEvent.metadata.approval_id : previous.status !== 'idle' ? previous.approvalId : undefined,
-      runId: String(agentEvent.run_id ?? (previous.status !== 'idle' ? previous.runId : '')),
-    };
-  }
-  if (agentEvent.type === 'plan_rejected') {
-    return {
-      status: 'rejected',
-      approvalId: typeof agentEvent.metadata?.approval_id === 'string' ? agentEvent.metadata.approval_id : previous.status !== 'idle' ? previous.approvalId : undefined,
-      runId: String(agentEvent.run_id ?? (previous.status !== 'idle' ? previous.runId : '')),
-      reason: typeof agentEvent.metadata?.reason === 'string' ? agentEvent.metadata.reason : undefined,
-    };
-  }
-  return previous;
-}
-
-function mapPlanStep(step: ApiPlanStep): PlanStep {
-  return {
-    id: step.id,
-    description: step.title ?? step.id,
-    status: asTaskStatus(step.status),
-    error: step.error ?? null,
-  };
-}
-
-function mapRun(run: ApiRun): RunSummary {
-  return {
-    id: run.id,
-    status: asTaskStatus(run.status),
-    rawStatus: run.status,
-    startedAt: run.started_at,
-    errorSummary: run.error_summary,
-  };
-}
-
-function isTerminalRunStatus(status: string): boolean {
-  return status === 'completed' || status === 'failed' || status === 'cancelled';
-}
-
-function mergeRunSnapshots(listedRuns: ApiRun[], projectedRuns: ApiRun[]): ApiRun[] {
-  const merged = [...listedRuns];
-  const indexById = new Map(merged.map((run, index) => [run.id, index]));
-  for (const projected of projectedRuns) {
-    const index = indexById.get(projected.id);
-    if (index === undefined) {
-      indexById.set(projected.id, merged.length);
-      merged.push(projected);
-      continue;
-    }
-    const listed = merged[index];
-    if (!isTerminalRunStatus(listed.status) && isTerminalRunStatus(projected.status)) {
-      merged[index] = projected;
-    }
-  }
-  return merged;
-}
-
-function restoredRunActivity(runs: ApiRun[], events: ApiEventRecord[] = []) {
-  const activeRun = runs.find((run) => run.status === 'running');
-  if (!activeRun) {
-    return { isStreaming: false, activeRunId: null, statusText: 'Ready' };
-  }
-  let cancellationPending = false;
-  for (const event of events) {
-    if (event.run_id !== activeRun.id) continue;
-    const phase = event.payload?.metadata?.phase ?? event.metadata?.phase;
-    if (phase === 'cancellation_requested') cancellationPending = true;
-    if (phase === 'cancellation_rejected') cancellationPending = false;
-  }
-  return {
-    isStreaming: true,
-    activeRunId: activeRun.id,
-    statusText: cancellationPending ? '正在停止，等待执行结束确认' : '等待运行结束确认',
-  };
-}
-
-function eventTitle(type: string): string {
-  return type
-    .split('_')
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-}
-
-function traceFromEvent(event: ApiAgentEvent, index: number, createdAt?: string): TraceEvent {
-  return handleTraceUpdate(event, index, createdAt);
-}
-
-function mapTrace(trace: ApiTrace, index: number): TraceEvent {
-  const payload = trace.payload ?? { type: trace.type };
-  return traceFromEvent({ ...payload, type: payload.type ?? trace.type }, index, trace.created_at);
-}
-
-function mapEventRecordToTrace(event: ApiEventRecord, index: number): TraceEvent {
-  const payload = event.payload ?? { type: event.type, metadata: event.metadata };
-  return traceFromEvent({ ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id }, index, event.created_at);
-}
-
-function mapMessage(message: ApiMessage, index: number): ChatMessage | null {
-  if (!message || typeof message.content !== 'string') return null;
-  const role = message.role === 'assistant' ? 'assistant' : 'user';
-  return {
-    id: `${role}-${message.created_at ?? index}`,
-    role,
-    content: message.content,
-    createdAt: message.created_at,
-  };
-}
-
-function mapProject(project: ApiProject): ProjectSummary {
-  return {
-    id: project.id,
-    title: project.title,
-    description: project.description ?? undefined,
-  };
-}
-
-function eventRecordTime(event: ApiEventRecord): number {
-  if (!event.created_at) return Number.MAX_SAFE_INTEGER;
-  const parsed = Date.parse(event.created_at);
-  return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
-}
-
-function sortEventRecords(events: ApiEventRecord[]): ApiEventRecord[] {
-  return [...events].sort((left, right) => {
-    const timeDelta = eventRecordTime(left) - eventRecordTime(right);
-    if (timeDelta !== 0) return timeDelta;
-    if (left.run_id !== right.run_id) return left.run_id.localeCompare(right.run_id);
-    return left.sequence - right.sequence;
-  });
-}
-
-async function listAllRunEvents(sessionId: string, runs: ApiRun[]): Promise<ApiEventRecord[]> {
-  if (runs.length === 0) {
-    const page = await fusionClient.listEvents(sessionId, undefined, undefined, 1000);
-    return sortEventRecords(page.events ?? []);
-  }
-  const perRunEvents = await Promise.all(
-    runs.map(async (run) => {
-      const events: ApiEventRecord[] = [];
-      let afterSequence = 0;
-      let page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
-      events.push(...(page.events ?? []));
-      while (page.pagination?.has_more) {
-        const nextAfterSequence = page.pagination.next_after_sequence;
-        if (typeof nextAfterSequence !== 'number' || nextAfterSequence <= afterSequence) break;
-        afterSequence = nextAfterSequence;
-        page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
-        events.push(...(page.events ?? []));
-      }
-      return events;
-    }),
-  );
-  return sortEventRecords(perRunEvents.flat());
-}
-
-function previewToText(preview: unknown): string {
-  if (!preview || typeof preview !== 'object') return 'Preview unavailable.';
-  const record = preview as Record<string, unknown>;
-  if (typeof record.content === 'string') return record.content;
-  if (Array.isArray(record.columns) && Array.isArray(record.rows)) {
-    const columns = record.columns.map((column) => String(column));
-    const rows = record.rows
-      .slice(0, 12)
-      .map((row) => (Array.isArray(row) ? row.map((cell) => String(cell)).join(',') : String(row)));
-    return [columns.join(','), ...rows].join('\n');
-  }
-  if (Array.isArray(record.rows)) return JSON.stringify(record.rows.slice(0, 12), null, 2);
-  if (typeof record.url === 'string') return record.url;
-  return JSON.stringify(record, null, 2);
-}
-
-function previewToState(preview: ApiArtifactPreview): ArtifactPreviewState {
-  const record = preview as Record<string, unknown>;
-  const name = typeof record.name === 'string' ? record.name : undefined;
-  const truncated = record.truncated === true;
-  if (record.kind === 'image' && typeof record.content_url === 'string') {
-    return { kind: 'image', name, contentUrl: record.content_url, truncated };
-  }
-  if (record.kind === 'table' && Array.isArray(record.columns) && Array.isArray(record.rows)) {
-    const columns = record.columns.map((column) => String(column));
-    const rows = record.rows
-      .slice(0, 50)
-      .map((row) => (Array.isArray(row) ? row.map((cell) => String(cell)) : [String(row)]));
-    return { kind: 'table', name, columns, rows, content: previewToText(preview), truncated };
-  }
-  if (record.kind === 'markdown' && typeof record.content === 'string') {
-    return { kind: 'markdown', name, content: record.content, truncated };
-  }
-  if (typeof record.content === 'string') {
-    return { kind: 'text', name, content: record.content, truncated };
-  }
-  if (typeof record.content_url === 'string' || typeof record.url === 'string') {
-    return { kind: 'link', name, contentUrl: String(record.content_url ?? record.url), truncated };
-  }
-  return { kind: 'json', name, content: JSON.stringify(preview, null, 2), truncated };
-}
-
-function appendTrace(state: OmicsState, event: ApiAgentEvent): TraceEvent[] {
-  return appendTraceFromEvent(state.traces, event);
-}
-
-async function refreshSessionProjection(sessionId: string) {
-  const projection = await fusionClient.getProjection(sessionId);
-  const projectedRuns = projection.runs ?? [];
-  const runs = projection.active_run && !projectedRuns.some((run) => run.id === projection.active_run?.id)
-    ? [projection.active_run, ...projectedRuns]
-    : projectedRuns;
-  const [events, planApproval] = await Promise.all([
-    listAllRunEvents(sessionId, runs),
-    projection.plan_approval !== undefined
-      ? Promise.resolve(projection.plan_approval)
-      : fusionClient.getPlanApproval(sessionId),
-  ]);
-  const session = { ...projection.session, messages: projection.messages ?? projection.session.messages };
-  const traces = events.map(mapEventRecordToTrace);
-  const files = projection.files ?? [];
-  const artifacts = projection.artifacts ?? [];
-  const planSteps = projection.plan?.steps ?? [];
-  const governance = projection.governance ?? null;
-  const runActivity = restoredRunActivity(runs, events);
-  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity };
-}
-
-async function refreshCancelledSession(sessionId: string, projectId: string) {
-  const [sessions, runs, artifacts, planSteps] = await Promise.all([
-    fusionClient.listProjectTasks(projectId),
-    fusionClient.listRuns(sessionId),
-    fusionClient.listArtifacts(sessionId),
-    fusionClient.listPlan(sessionId),
-  ]);
-  return { sessions, runs, artifacts, planSteps };
-}
-
-function previewErrorMessage(error: unknown): string {
-  if (error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError')) {
-    return 'Preview requires login.';
-  }
-  if (error instanceof ApiStatusError) {
-    if (error.status === 401) return 'Preview requires login.';
-    if (error.status === 404) {
-      return error.detail.includes('Artifact file not found') ? 'Artifact file missing.' : 'Artifact not found.';
-    }
-    if (error.status === 429) return `Preview rate limited.${error.retryAfter ? ` Retry after ${error.retryAfter}s.` : ''}`;
-  }
-  return 'Preview unavailable.';
-}
 
 let inFlightHydration: Promise<void> | null = null;
 interface InFlightUpload {
@@ -648,7 +103,7 @@ async function waitForUploads(projectId: string, streamGeneration: number): Prom
   }
 }
 
-export const useOmicsStore = create<OmicsState>((set, get) => ({
+export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
   hasSeenOnboarding: readStoredHasSeenOnboarding(),
@@ -835,11 +290,6 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
       const nextCursor = state.composerHistoryCursor + 1;
       return { composerDraft: state.composerHistory[nextCursor], composerHistoryCursor: nextCursor };
     }),
-  focusPlanStep: (focusedStepId) => set({ focusedStepId }),
-  markRunning: (id) =>
-    set((state) => ({
-      planSteps: handlePlanStepEvent(state.planSteps, { type: 'plan_step_started', metadata: { step_id: id } }),
-    })),
   hydrateFromApi: async () => {
     if (inFlightHydration) return inFlightHydration;
     const hydrationGeneration = ++activeHydrationGeneration;
@@ -1463,208 +913,8 @@ export const useOmicsStore = create<OmicsState>((set, get) => ({
       // The stopped stream is already cleared locally; refresh is best-effort.
     }
   },
-  createReplayLink: async () => {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    set({ statusText: 'Creating replay', errorMessage: null });
-    try {
-      const replayUrl = await fusionClient.createReplay(sessionId);
-      set({ replayUrl, statusText: 'Replay ready' });
-    } catch (error) {
-      set({ statusText: 'Replay needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
-  },
-  exportDossier: async () => {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
-    try {
-      await fusionClient.downloadResearchDossier(sessionId, get().governance?.analysis_run_id ?? undefined);
-      set({ isExportingDossier: false, statusText: 'Dossier exported' });
-    } catch (error) {
-      set({
-        isExportingDossier: false,
-        statusText: 'Export needs attention',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
-    }
-  },
-  previewCloudFile: async (fileId) => {
-    const sessionId = get().activeSessionId;
-    const storedFile = get().cloudFiles.find((item) => item.id === fileId);
-    if (!sessionId) {
-      set({
-        artifactPreview: storedFile
-          ? { kind: 'text', name: storedFile.filename, content: `${storedFile.filename}\n${storedFile.size}` }
-          : { kind: 'text', content: 'Preview unavailable.' },
-      });
-      return;
-    }
-    const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', name: storedFile?.filename, content: 'Loading preview…',
-    };
-    set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
-    try {
-      const preview = await fusionClient.previewFile(sessionId, fileId);
-      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
-    } catch (error) {
-      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      const content = previewErrorMessage(error);
-      set({
-        artifactPreview: { kind: 'text', name: storedFile?.filename, content },
-        statusText: 'Preview needs attention',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
-    }
-  },
-  previewArtifact: async (artifactId) => {
-    const sessionId = get().activeSessionId;
-    const artifact = get().artifacts.find((item) => item.id === artifactId);
-    if (!sessionId) {
-      set({
-        artifactPreview: artifact
-          ? { kind: 'text', name: artifact.filename, content: `${artifact.filename}\n${artifact.size} · ${artifact.generatedAt}` }
-          : { kind: 'text', content: 'Preview unavailable.' },
-      });
-      return;
-    }
-    const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', name: artifact?.filename, content: 'Loading preview…',
-    };
-    set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
-    try {
-      const preview = await fusionClient.previewArtifact(sessionId, artifactId);
-      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
-    } catch (error) {
-      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      const content = previewErrorMessage(error);
-      set({
-        artifactPreview: { kind: 'text', name: artifact?.filename, content },
-        statusText: 'Preview needs attention',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
-    }
-  },
-  previewArtifactByName: async (filename: string) => {
-    const reference = filename.trim().replace(/^(\.\/)+/, '');
-    if (!reference) return false;
-    const matches = get().artifacts.filter((item) => {
-      const path = item.path || item.filename;
-      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
-      return path === reference || sourcePath === reference
-        || (!reference.includes('/') && sourcePath.split('/').pop() === reference);
-    });
-    // A source path can have several frozen run versions; never guess which one a message meant.
-    if (matches.length !== 1) return false;
-    await get().previewArtifact(matches[0].id);
-    return true;
-  },
-  clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
-  archivePlanStep: async (stepId) => {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) {
-      set((state) => ({ planSteps: state.planSteps.filter((step) => step.id !== stepId) }));
-      return;
-    }
-    const previousPlanSteps = get().planSteps;
-    set((state) => ({ planSteps: state.planSteps.filter((step) => step.id !== stepId), statusText: 'Archiving task' }));
-    try {
-      await fusionClient.archiveTask(sessionId, stepId);
-      set({ statusText: 'Ready' });
-    } catch (error) {
-      set({ planSteps: previousPlanSteps, statusText: 'Archive needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
-  },
-  approvePlan: async () => {
-    const current = get().planApproval;
-    const sessionId = get().activeSessionId;
-    if (current.status !== 'pending' || !sessionId) return;
-    set({ planApproval: { status: 'approved', approvalId: current.approvalId, runId: current.runId }, statusText: 'Approving plan', errorMessage: null });
-    try {
-      const response = await fusionClient.decidePlanApproval(sessionId, current.runId, current.approvalId, 'approve');
-      set((state) => ({
-        planApproval: planApprovalFromApi(response.approval),
-        traces: response.event ? [...state.traces, mapEventRecordToTrace(response.event, state.traces.length)] : state.traces,
-        statusText: 'Ready',
-      }));
-    } catch (error) {
-      set({ planApproval: current, statusText: 'Plan approval needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
-  },
-  rejectPlan: async (reason) => {
-    const current = get().planApproval;
-    const sessionId = get().activeSessionId;
-    if (current.status !== 'pending' || !sessionId) return;
-    set({ planApproval: { status: 'rejected', approvalId: current.approvalId, runId: current.runId, reason }, statusText: 'Rejecting plan', errorMessage: null });
-    try {
-      const response = await fusionClient.decidePlanApproval(sessionId, current.runId, current.approvalId, 'reject', reason);
-      set((state) => ({
-        planApproval: planApprovalFromApi(response.approval),
-        traces: response.event ? [...state.traces, mapEventRecordToTrace(response.event, state.traces.length)] : state.traces,
-        statusText: 'Ready',
-      }));
-    } catch (error) {
-      set({ planApproval: current, statusText: 'Plan rejection needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
-  },
-  cancelRun: async (runId) => {
-    if (get().isStreaming) {
-      await get().stopStreaming();
-      return;
-    }
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    set({ statusText: 'Cancelling run', errorMessage: null });
-    try {
-      const cancellation = await fusionClient.cancelRun(sessionId, runId);
-      const refreshed = await refreshCancelledSession(sessionId, get().activeProjectId);
-      set({
-        sessions: refreshed.sessions,
-        runs: refreshed.runs.map(mapRun),
-        artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
-        planSteps: refreshed.planSteps.map(mapPlanStep),
-        statusText: cancellation.terminated ? 'Ready' : '正在停止，等待执行结束确认',
-        isStreaming: !cancellation.terminated,
-        activeRunId: cancellation.terminated ? null : runId,
-      });
-    } catch (error) {
-      set({ statusText: 'Cancel needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
-    }
-  },
-  submitScientistSignoff: async (payload) => {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    try {
-      const res = await fusionClient.submitScientistSignoff(sessionId, payload);
-      const responseMatchesRequest = (
-        res.signoff.run_id === payload.run_id
-        && res.report.run_id === payload.run_id
-        && res.signoff.session_id === sessionId
-        && res.report.session_id === sessionId
-      );
-      if (!responseMatchesRequest) {
-        throw new Error('Scientist sign-off response identity mismatch.');
-      }
-      const warnings = res.warnings?.filter((warning) => warning.trim());
-      set((state) => {
-        if (state.activeSessionId !== sessionId) return {};
-        const update: Partial<OmicsState> = {};
-        if (warnings?.length) update.errorMessage = warnings.join('\n');
-        if (state.governance?.analysis_run_id === res.signoff.run_id) {
-          update.governance = { ...state.governance, signoff: res.signoff };
-        }
-        return update;
-      });
-      return res;
-    } catch (error) {
-      set((state) => state.activeSessionId === sessionId
-        ? { errorMessage: error instanceof Error ? error.message : String(error) }
-        : {});
-      throw error;
-    }
-  },
+  ...createArtifactSlice(set, get, api),
+  ...createPlanSlice(set, get, api),
 }));
 
 if (typeof window !== 'undefined') {

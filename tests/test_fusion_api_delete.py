@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import pytest
 from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
-from services.fusion_api.app import main as fusion_main
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord, UserScope
 from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
@@ -155,7 +154,8 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
     cleanup_entered = threading.Event()
     release_cleanup = threading.Event()
     create_requested = threading.Event()
-    original_rmtree = fusion_main.shutil.rmtree
+    import shutil
+    original_rmtree = shutil.rmtree
 
     def paused_rmtree(path, *args, **kwargs):
         if path == workspace:
@@ -169,7 +169,7 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
             "/chat/sessions", json={"session_id": replacement_id, "workspace_path": "shared"},
         )
 
-    monkeypatch.setattr(fusion_main.shutil, "rmtree", paused_rmtree)
+    monkeypatch.setattr(shutil, "rmtree", paused_rmtree)
     with ThreadPoolExecutor(max_workers=2) as pool:
         deleting = pool.submit(client.delete, "/chat/sessions/old-session")
         assert cleanup_entered.wait(timeout=5)

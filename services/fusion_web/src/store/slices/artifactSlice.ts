@@ -1,0 +1,154 @@
+import type { StateCreator } from 'zustand';
+import { fusionClient } from '../../api/fusionClient';
+import { parseArtifactSnapshotPath } from '../reducers/artifactReducer';
+import {
+  type ArtifactPreviewState,
+  type OmicsState,
+  previewErrorMessage,
+  previewToState,
+} from '../storeHelpers';
+
+export type ArtifactSlice = Pick<
+  OmicsState,
+  | 'createReplayLink'
+  | 'exportDossier'
+  | 'previewCloudFile'
+  | 'previewArtifact'
+  | 'previewArtifactByName'
+  | 'clearArtifactPreview'
+  | 'submitScientistSignoff'
+>;
+
+export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice> = (set, get) => ({
+  createReplayLink: async () => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    set({ statusText: 'Creating replay', errorMessage: null });
+    try {
+      const replayUrl = await fusionClient.createReplay(sessionId);
+      set({ replayUrl, statusText: 'Replay ready' });
+    } catch (error) {
+      set({ statusText: 'Replay needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+    }
+  },
+  exportDossier: async () => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
+    try {
+      await fusionClient.downloadResearchDossier(sessionId, get().governance?.analysis_run_id ?? undefined);
+      set({ isExportingDossier: false, statusText: 'Dossier exported' });
+    } catch (error) {
+      set({
+        isExportingDossier: false,
+        statusText: 'Export needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  previewCloudFile: async (fileId) => {
+    const sessionId = get().activeSessionId;
+    const storedFile = get().cloudFiles.find((item) => item.id === fileId);
+    if (!sessionId) {
+      set({
+        artifactPreview: storedFile
+          ? { kind: 'text', name: storedFile.filename, content: `${storedFile.filename}\n${storedFile.size}` }
+          : { kind: 'text', content: 'Preview unavailable.' },
+      });
+      return;
+    }
+    const pendingPreview: ArtifactPreviewState = {
+      kind: 'text', name: storedFile?.filename, content: 'Loading preview…',
+    };
+    set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
+    try {
+      const preview = await fusionClient.previewFile(sessionId, fileId);
+      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
+      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
+    } catch (error) {
+      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
+      const content = previewErrorMessage(error);
+      set({
+        artifactPreview: { kind: 'text', name: storedFile?.filename, content },
+        statusText: 'Preview needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  previewArtifact: async (artifactId) => {
+    const sessionId = get().activeSessionId;
+    const artifact = get().artifacts.find((item) => item.id === artifactId);
+    if (!sessionId) {
+      set({
+        artifactPreview: artifact
+          ? { kind: 'text', name: artifact.filename, content: `${artifact.filename}\n${artifact.size} · ${artifact.generatedAt}` }
+          : { kind: 'text', content: 'Preview unavailable.' },
+      });
+      return;
+    }
+    const pendingPreview: ArtifactPreviewState = {
+      kind: 'text', name: artifact?.filename, content: 'Loading preview…',
+    };
+    set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
+    try {
+      const preview = await fusionClient.previewArtifact(sessionId, artifactId);
+      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
+      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
+    } catch (error) {
+      if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
+      const content = previewErrorMessage(error);
+      set({
+        artifactPreview: { kind: 'text', name: artifact?.filename, content },
+        statusText: 'Preview needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  previewArtifactByName: async (filename: string) => {
+    const reference = filename.trim().replace(/^(\.\/)+/, '');
+    if (!reference) return false;
+    const matches = get().artifacts.filter((item) => {
+      const path = item.path || item.filename;
+      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
+      return path === reference || sourcePath === reference
+        || (!reference.includes('/') && sourcePath.split('/').pop() === reference);
+    });
+    // A source path can have several frozen run versions; never guess which one a message meant.
+    if (matches.length !== 1) return false;
+    await get().previewArtifact(matches[0].id);
+    return true;
+  },
+  clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
+  submitScientistSignoff: async (payload) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    try {
+      const res = await fusionClient.submitScientistSignoff(sessionId, payload);
+      const responseMatchesRequest = (
+        res.signoff.run_id === payload.run_id
+        && res.report.run_id === payload.run_id
+        && res.signoff.session_id === sessionId
+        && res.report.session_id === sessionId
+      );
+      if (!responseMatchesRequest) {
+        throw new Error('Scientist sign-off response identity mismatch.');
+      }
+      const warnings = res.warnings?.filter((warning) => warning.trim());
+      set((state) => {
+        if (state.activeSessionId !== sessionId) return {};
+        const update: Partial<OmicsState> = {};
+        if (warnings?.length) update.errorMessage = warnings.join('\n');
+        if (state.governance?.analysis_run_id === res.signoff.run_id) {
+          update.governance = { ...state.governance, signoff: res.signoff };
+        }
+        return update;
+      });
+      return res;
+    } catch (error) {
+      set((state) => state.activeSessionId === sessionId
+        ? { errorMessage: error instanceof Error ? error.message : String(error) }
+        : {});
+      throw error;
+    }
+  },
+});
