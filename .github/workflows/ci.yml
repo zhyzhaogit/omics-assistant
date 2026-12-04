@@ -25,6 +25,7 @@ jobs:
       - name: Run offline tests
         env:
           BIOMNI_FUSION_DB_PATH: ""
+          PYTHONPATH: ${{ github.workspace }}
         run: pytest -q
 
   web:

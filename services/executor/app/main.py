@@ -567,7 +567,7 @@ def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[s
         "NUMEXPR_NUM_THREADS": os.environ.get("NUMEXPR_NUM_THREADS", "1"),
         "VECLIB_MAXIMUM_THREADS": os.environ.get("VECLIB_MAXIMUM_THREADS", "1"),
     }
-    python_path = os.environ.get("PYTHONPATH")
+    python_path = os.environ.get("PYTHONPATH") or str(Path(__file__).resolve().parents[3])
     if python_path:
         env["PYTHONPATH"] = python_path
     if run_id:

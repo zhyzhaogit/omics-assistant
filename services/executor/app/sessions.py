@@ -11,13 +11,13 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
     from services.executor.app.stop_proofs import StopProofStore
 
@@ -61,6 +61,7 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
         }
         os.environ.clear()
         os.environ.update(environment)
+    os.environ.setdefault("PYTHONPATH", str(Path(__file__).resolve().parents[3]))
     for key, default in _WORKER_THREAD_DEFAULTS.items():
         os.environ.setdefault(key, default)
     connection.send({"type": "ready", "pid": os.getpid(), "pgid": os.getpgrp()})
