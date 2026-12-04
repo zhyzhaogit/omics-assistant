@@ -44,6 +44,7 @@ tmp/
 .vscode/
 *.swp
 *.png
+!docs/assets/*.png
 
 # Documentation output
 docs/_build/

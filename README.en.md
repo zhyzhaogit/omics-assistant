@@ -1,36 +1,51 @@
+<div align="center">
+
 # Omics Assistant · 组学助手
 
 **English** | [中文说明](README.md)
 
-**Omics Assistant** is a reproducible scientific computing workbench for bioinformatics and general tabular data analysis. Upload raw data files and describe your analysis in natural language: the agent inspects your real files first, clarifies only when experimental design or statistical validity depends on it, executes Python / Bash / R code inside isolated containers, and delivers reports, plots, reproducible scripts, and provenance dossiers.
+[![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](docker/standalone/requirements-runtime.txt)
+[![React 19](https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](services/fusion_web/package.json)
+[![Docker Compose](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
-> Scope: supports multi-omics and general tabular analysis (**bulk RNA-seq** currently has the strongest end-to-end validation; other omics and tabular workflows run through the general execution and artifact-reconciliation boundary).
+**A reproducible scientific computing workbench for bioinformatics and tabular data analysis**
+Upload raw data files and describe your analysis in natural language. The agent inspects real files first, clarifies only when experimental design or statistical validity depends on it, runs Python / Bash / R code inside isolated containers, and delivers reports, figures, reproducible scripts, and SHA-256 verified provenance dossiers.
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant workbench running Bulk RNA-seq PyDESeq2 differential expression with live trace, artifact hashes, and volcano plot preview" width="960" />
+</p>
+
+> **Scope**: Supports multi-omics and general tabular analysis (**bulk RNA-seq** currently has the strongest end-to-end validation; other omics and tabular workflows execute through the same isolated runtime and artifact-reconciliation boundary).
 
 ---
 
 ## Architecture
 
-Four decoupled FastAPI/Vite services communicating over HTTP and SSE (`docker-compose.yml`):
+Four decoupled services communicating over HTTP and SSE:
 
-```text
-React 19 / Vite SPA (services/fusion_web/)
-    │  REST + SSE event stream
-    ▼
-Fusion API Control Plane (services/fusion_api/, :8002 -> host 18002)
-    │  auth / sessions / SQLite / artifact hashing / dossier export
-    ▼
-Biomni A1 Runtime (services/biomni_runtime/, :8001)
-    │  task understanding / tool loop / Fusion event adapter
-    ▼
-Python & R Executors (services/executor/, :8010 & :8011)
-       process-group isolation / resource quotas / durable stop proof
+```mermaid
+flowchart TB
+    Web["React 19 / Vite SPA<br/>(services/fusion_web/)"]
+    Api["Fusion API Control Plane<br/>(services/fusion_api/, :8002 -> host 18002)<br/>Auth / SQLite / SSE / Artifact Hashing / ZIP Dossier"]
+    Runtime["Biomni A1 Runtime<br/>(services/biomni_runtime/, :8001)<br/>Task Reasoning / Tool Loop / Event Adapter / MCP Context"]
+    PyExec["Python / Bash Executor<br/>(services/executor/, :8010)<br/>Process-Group Kill / 2C·3G·128PID / Durable Stop Proof"]
+    RExec["R / Bioconductor Executor<br/>(services/executor/, :8011)<br/>Optional DESeq2 / edgeR / limma Image"]
+
+    Web -- "REST + SSE" --> Api
+    Api -- "HTTP Stream" --> Runtime
+    Runtime -- "Isolated Exec API" --> PyExec
+    PyExec -- "Profile Route" --> RExec
 ```
 
 ---
 
 ## Quick Start (Build from Scratch)
 
-No prebuilt private images or 14 GB external data lake are required.
+No prebuilt private images or 14 GB external data lake are required using the root [`docker-compose.yml`](docker-compose.yml).
 
 ### 1. Configure `.env`
 
@@ -42,11 +57,17 @@ Edit `.env` and set at least:
 - **Local password**: set `BIOMNI_LOCAL_PASSWORD` (no fallback password).
 - **LLM credentials**: configure one provider — e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or OpenAI-compatible `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`.
 
-Optional toggles in `.env`:
-- `BIOMNI_LOAD_DATALAKE=false` (default): fast lightweight startup without downloading the ~14 GB upstream Biomni data lake; analyze uploaded files directly.
-- `BIOMNI_MAX_GENERATE_CALLS=20`: configurable LLM turn budget per message (default `20` in `docker-compose.yml`, `10` in unit runtime).
-- `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics`: optional Bioconductor R executor adding `DESeq2`, `edgeR`, `limma`, `ggplot2`, `pheatmap`, and `data.table`.
-- `BIOMNI_MCP_SERVERS`: optional JSON configuration (list or `{name: spec}` map) for external stdio MCP servers validated via [`services/mcp_registry.py`](services/mcp_registry.py).
+<details>
+<summary>Optional toggles (lightweight startup / turn budget / Bioconductor R / MCP servers)</summary>
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BIOMNI_LOAD_DATALAKE` | `false` | Keep `false` for fast cold startup directly on uploaded files; set `true` to load the ~14 GB upstream data lake |
+| `BIOMNI_MAX_GENERATE_CALLS` | `20` | Maximum LLM generation turns per user message (`20` in `docker-compose.yml`, `10` in unit runtime) |
+| `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set to `docker/standalone/Dockerfile.executor-r-omics` for a Bioconductor R image with `DESeq2`, `edgeR`, `limma`, `ggplot2`, and `pheatmap` |
+| `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list, validated and exposed at runtime via [`services/mcp_registry.py`](services/mcp_registry.py) |
+
+</details>
 
 ### 2. Build and Launch
 
@@ -56,12 +77,12 @@ docker compose ps
 curl --fail http://127.0.0.1:18002/health
 ```
 
-### 3. Open and Verify
+### 3. Open and Try the Sample Dataset
 
 - **Web UI**: `http://127.0.0.1:18002/app/`
-- **Sample dataset**: upload [`examples/rna_seq_mini/counts.csv`](examples/rna_seq_mini/counts.csv) and [`examples/rna_seq_mini/metadata.csv`](examples/rna_seq_mini/metadata.csv) (see [`examples/rna_seq_mini/README.md`](examples/rna_seq_mini/README.md)).
+- **Sample dataset**: upload [`examples/rna_seq_mini/counts.csv`](examples/rna_seq_mini/counts.csv) and [`examples/rna_seq_mini/metadata.csv`](examples/rna_seq_mini/metadata.csv) (20 genes × 6 samples; see [`examples/rna_seq_mini/README.md`](examples/rna_seq_mini/README.md)) to reproduce the differential expression and volcano plot flow shown above.
 - **Smoke test**: `python3 scripts/smoke_dev_stack.py`
-- **Stop stack**: `docker compose down` (add `-v` only if you want to remove named volumes).
+- **Stop stack**: `docker compose down` (add `-v` only to wipe persistent volumes).
 
 > Bound to `127.0.0.1:18002` by default (`BIOMNI_BIND_HOST` / `BIOMNI_DEV_PORT`). Intended for single-user or trusted LAN research environments; **do not expose directly to the public internet**.
 
@@ -69,10 +90,23 @@ curl --fail http://127.0.0.1:18002/health
 
 ## Key Capabilities & Boundaries
 
-- **Data-first clarification & statistical honesty**: inspects uploaded files before proposing plans; prompts briefly only when metadata/design clarity affects correctness; degrades honestly to descriptive statistics when conditions and batches are completely confounded instead of fabricating p-values or FDR.
-- **Execution isolation & reliable cancellation**: container-level limits (`2 CPU / 3 GiB / 128 PID`, concurrency limit `2`, pre-run free-disk check); cancellation kills the entire process group and persists a durable stop proof.
-- **Reproducible provenance**: hashes skill selections, environment fingerprints, and generated artifacts; exports sealed run dossiers as ZIP archives.
-- **Boundaries**: SQLite persistence managed with `user_version`; local development with prebuilt images + read-only data lake uses [`deploy/compose.dev.yml`](deploy/compose.dev.yml) (see [`deploy/README.md`](deploy/README.md)).
+- **Data-first clarification & statistical honesty**: inspects uploaded files before proposing plans; prompts briefly only when metadata/design clarity affects validity; degrades honestly to descriptive statistics on completely confounded designs rather than fabricating p-values or FDR.
+- **Execution isolation & reliable cancellation**: container-level resource limits (`2 CPU / 3 GiB / 128 PID`, single-threaded BLAS cap, concurrency limit `2`, pre-run free-disk check); cancellation kills the entire process group and persists a durable stop proof.
+- **Reproducible provenance**: preserves the final runnable script alongside skill/environment hashes and artifact SHA-256 checksums; exports sealed run dossiers as ZIP archives and shareable replay views.
+- **Boundaries**: SQLite persistence managed with `user_version` (not a multi-tenant public SaaS); local development with prebuilt images + read-only data lake uses [`deploy/compose.dev.yml`](deploy/compose.dev.yml) (see [`deploy/README.md`](deploy/README.md)).
+
+---
+
+## Verification & Live Evaluation
+
+See [benchmark-eval-2026-12-02.md](docs/benchmark-eval-2026-12-02.md) for the complete scorecard:
+
+| Check | Command | Observed Result |
+| --- | --- | --- |
+| Standalone stack E2E smoke test (live LLM) | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** (0 skipped) |
+| Domain correctness eval (live LLM + ground truth) | `python3 scripts/eval_domain.py` | **7/7 tasks, 26/26 checks passed** |
+| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, contracts, and MCP registry; green in GitHub Actions CI |
+| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, 30 test files / 288 tests passed, chunk-split Vite build |
 
 ---
 
@@ -84,26 +118,13 @@ curl --fail http://127.0.0.1:18002/health
 | [`services/fusion_api/`](services/fusion_api/) | FastAPI control plane (auth, sessions, SQLite, SSE, artifacts, governance) |
 | [`services/biomni_runtime/`](services/biomni_runtime/) | Biomni A1 runtime wrapper, execution bridge, and provenance guardrails |
 | [`services/executor/`](services/executor/) | Isolated Python / Bash / R execution service with resource limits |
-| [`services/mcp_registry.py`](services/mcp_registry.py) | Generic stdio MCP configuration parser & invocation helper |
+| [`services/mcp_registry.py`](services/mcp_registry.py) | Generic stdio MCP configuration parser, whitelist validation, and runtime invocation helpers |
 | [`biomni/`](biomni/) | Upstream Biomni A1 agent kernel, runtime adapter, contracts, and reporting |
 | [`docker/standalone/`](docker/standalone/) | From-scratch Dockerfiles (including optional `Dockerfile.executor-r-omics`) |
+| [`deploy/`](deploy/) | Local dev Compose setup reusing prebuilt images & read-only data lake (`compose.dev.yml`) |
 | [`examples/rna_seq_mini/`](examples/rna_seq_mini/) | Minimal 20-gene × 6-sample RNA-seq dataset for quick end-to-end verification |
 | [`tests/`](tests/) | Offline Python unit and regression tests |
 | [`docs/`](docs/README.md) | Architecture contracts, evaluation reports, and documentation index |
-
----
-
-## Local Verification (Offline Gate)
-
-```bash
-# Python offline suite (no live LLM or Docker required)
-BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q
-
-# Frontend checks & production bundle
-npm --prefix services/fusion_web run typecheck
-npm --prefix services/fusion_web test
-npm --prefix services/fusion_web run build
-```
 
 ---
 

@@ -1,36 +1,51 @@
+<div align="center">
+
 # 组学助手 · Omics Assistant
 
 **中文说明** | [English](README.en.md)
 
-**组学助手（Omics Assistant）** 是一个面向可复现科学计算的智能组学分析工作台。用户直接上传数据文件并用自然语言描述分析需求后，系统会先检查真实数据、仅在影响统计或生物学正确性时发起必要澄清，随后在隔离的 Python / R 执行器中运行分析脚本，并交付报告、图表、可独立复现的代码及完整执行指纹。
+[![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](docker/standalone/requirements-runtime.txt)
+[![React 19](https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](services/fusion_web/package.json)
+[![Docker Compose](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
-> 产品定位：支持多组学与通用数据分析（目前 **bulk RNA-seq** 流程验证最为完整，其他组学与表格数据采用通用执行与结果归档边界）。
+**面向可复现科学计算的智能组学分析工作台**
+上传真实数据文件并用自然语言描述分析需求，智能体先检查数据、仅在影响统计或生物学正确性时澄清，在隔离的 Python / R 容器中执行计算，并交付报告、图表、可复现脚本与产物 SHA-256 指纹。
+
+</div>
+
+<p align="center">
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant 工作台界面：Bulk RNA-seq PyDESeq2 分析轨迹、产物哈希与火山图预览" width="960" />
+</p>
+
+> **产品定位**：支持多组学与通用表格数据分析（目前 **bulk RNA-seq** 流程端到端验证最为完整；其他组学与表格数据通过通用隔离执行与产物对账边界交付）。
 
 ---
 
 ## 系统架构
 
-四层解耦服务链，全部通过标准 HTTP / SSE 通信：
+四层解耦服务链，通过标准 HTTP / SSE 与受控隔离边界通信：
 
-```text
-React 19 / Vite SPA (services/fusion_web/)
-    │  REST + SSE 实时事件流
-    ▼
-Fusion API Control Plane (services/fusion_api/, :8002 → 宿主 18002)
-    │  会话管理 / 认证 / SQLite 持久化 / 产物哈希对账 / 卷宗归档
-    ▼
-Biomni A1 Runtime (services/biomni_runtime/, :8001)
-    │  任务理解 / 工具调用 / 协议映射 (biomni/agent/runtime_adapter.py)
-    ▼
-Executor & R-base Executor (services/executor/, :8010 & :8011)
-       进程组隔离执行 / 资源配额限制 / 持久化停止证明
+```mermaid
+flowchart TB
+    Web["React 19 / Vite SPA<br/>(services/fusion_web/)"]
+    Api["Fusion API Control Plane<br/>(services/fusion_api/, :8002 -> host 18002)<br/>Auth / SQLite / SSE / 产物哈希对账 / 卷宗 ZIP"]
+    Runtime["Biomni A1 Runtime<br/>(services/biomni_runtime/, :8001)<br/>任务理解 / 工具循环 / 协议映射 / MCP 注入"]
+    PyExec["Python / Bash Executor<br/>(services/executor/, :8010)<br/>进程组强杀 / 2C·3G·128PID / 持久停止证明"]
+    RExec["R / Bioconductor Executor<br/>(services/executor/, :8011)<br/>可选 DESeq2 / edgeR / limma 镜像"]
+
+    Web -- "REST + SSE" --> Api
+    Api -- "HTTP Stream" --> Runtime
+    Runtime -- "Isolated Exec API" --> PyExec
+    PyExec -- "Profile Route" --> RExec
 ```
 
 ---
 
-## 快速启动（从零构建，开箱即用）
+## 三步快速启动（从零构建，开箱即用）
 
-仓库根目录提供了可直接从零构建的 [`docker-compose.yml`](docker-compose.yml)（无需预构建私有镜像或 14 GB 外部数据湖）。
+仓库根目录提供了可直接从零构建的 [`docker-compose.yml`](docker-compose.yml)（无需预构建私有镜像或下载 ~14 GB 外部数据湖）。
 
 ### 1. 准备环境变量
 
@@ -40,44 +55,58 @@ cp -n .env.example .env
 
 编辑 `.env`，至少配置以下两项：
 - **本地登录密码**：修改 `BIOMNI_LOCAL_PASSWORD`（无默认后备密码）。
-- **大模型凭据**：配置任意一个可用 provider，例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或 OpenAI 兼容的 `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`。
+- **大模型凭据**：配置任意可用 Provider，例如 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或 OpenAI 兼容的 `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`。
 
-> **轻量冷启动与可选配置**：
-> - 默认 `BIOMNI_LOAD_DATALAKE=false`，启动时不下载上游 ~14 GB 数据湖，直接上传 CSV/TSV/计数矩阵即可使用（如需启用全量数据湖可设为 `true`）。
-> - 可通过 `BIOMNI_MAX_GENERATE_CALLS=20` 调节单轮最大推理步数，通过 `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics` 切换包含 `DESeq2` / `edgeR` / `limma` 的 Bioconductor R 执行器，并通过 `BIOMNI_MCP_SERVERS` 注册外部 stdio MCP 工具（详见 [`services/mcp_registry.py`](services/mcp_registry.py)）。
+<details>
+<summary>常用可选配置（轻量启动 / 推理预算 / Bioconductor R / 外部 MCP 服务）</summary>
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `BIOMNI_LOAD_DATALAKE` | `false` | 保持 `false` 可秒级冷启动并直接分析上传文件；设为 `true` 将在启动时加载上游 ~14 GB 数据湖 |
+| `BIOMNI_MAX_GENERATE_CALLS` | `20` | 单轮对话最大模型生成轮次限制（`docker-compose.yml` 默认 `20`，单测默认 `10`） |
+| `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | 设为 `docker/standalone/Dockerfile.executor-r-omics` 可启用含 `DESeq2`、`edgeR`、`limma`、`ggplot2`、`pheatmap` 的 Bioconductor R 执行器 |
+| `BIOMNI_MCP_SERVERS` | 空 | 管理员配置的外部 stdio MCP 服务 JSON 列表（通过 [`services/mcp_registry.py`](services/mcp_registry.py) 白名单校验并自动注入运行时提示） |
+
+</details>
 
 ### 2. 构建并启动服务
 
 ```bash
 docker compose up --build -d
-```
-
-首次构建会自动编译前端静态资源（多阶段 Node 构建）以及后端与 Python/R 隔离执行器镜像。检查服务状态与健康检查：
-
-```bash
 docker compose ps
 curl --fail http://127.0.0.1:18002/health
 ```
 
-### 3. 访问与停止
+### 3. 打开工作台并试跑示例数据
 
-- **浏览器访问**：`http://127.0.0.1:18002/app/`（注册或使用 `.env` 中配置的本地账号登录；仓库内自带最小测试数据 [`examples/rna_seq_mini/`](examples/rna_seq_mini/README.md) 可直接上传体验）。
-- **端到端烟测**（可选）：`python3 scripts/smoke_dev_stack.py`
-- **停止服务**：`docker compose down`（持久化数据保存在 Docker 命名卷中；如需清空全部数据可使用 `docker compose down -v`）。
+- **Web 界面**：访问 `http://127.0.0.1:18002/app/`（注册或使用 `.env` 本地账号登录）。
+- **示例数据体验**：上传 [`examples/rna_seq_mini/counts.csv`](examples/rna_seq_mini/counts.csv) 与 [`examples/rna_seq_mini/metadata.csv`](examples/rna_seq_mini/metadata.csv)（20 基因 × 6 样本，见 [`examples/rna_seq_mini/README.md`](examples/rna_seq_mini/README.md)），即可一键复现上图差异表达与火山图分析。
+- **全栈烟测**：`python3 scripts/smoke_dev_stack.py`
+- **停止服务**：`docker compose down`（持久化数据保存在 Docker 命名卷；加 `-v` 可清空卷数据）。
 
-> 本项目默认绑定 `127.0.0.1:18002`（可通过 `.env` 中的 `BIOMNI_BIND_HOST` 与 `BIOMNI_DEV_PORT` 调整）。当前定位为单用户/可信局域网研究工作台，**请勿直接暴露至公网**。
+> 默认绑定 `127.0.0.1:18002`（可通过 `BIOMNI_BIND_HOST` 与 `BIOMNI_DEV_PORT` 调整）。当前定位为单用户/可信局域网研究工作台，**请勿直接暴露至公网**。
 
 ---
 
 ## 核心特性与工程边界
 
-- **自然交互与拒绝猜测**：无需强制填写繁琐的分组表单；智能体先读取输入文件，遇到缺失分组或关键混杂时给出简洁追问，并在完全混杂时诚实降级为描述性统计，不伪造调整后的 p 值或 FDR。
-- **执行隔离与可靠取消**：Executor 默认配置容器级资源限制（**2 CPU / 3 GiB / 128 PID**、并发上限 2、磁盘余量预检），取消或超时会强杀整个进程组并持久化停止证明（Durable Stop Proof）。
-- **可追溯与可复现**：每次运行记录技能选择哈希、环境指纹与实际产物内容哈希；已封存报告固定绑定具体运行 ID，支持导出校验通过的分析卷宗 ZIP。
-- **当前成熟度边界**：
-  - 属于可运行的开发/研究工作台，不是已通过多租户安全审计的公网 SaaS 平台。
-  - 持久化存储使用 SQLite 原生 `user_version` 管理 schema。
-  - 若使用本机预构建镜像与 14 GB 只读数据湖进行日常开发，请使用 [`deploy/compose.dev.yml`](deploy/compose.dev.yml)（详见 [`deploy/README.md`](deploy/README.md)）。
+- **数据先检与统计诚实**：先读取真实输入文件再决定是否澄清；混杂设计时诚实降级为描述性统计，不跳过代码执行编造结果，不伪造调整后 p 值或 FDR。
+- **隔离执行与可靠取消**：Executor 强制容器配额（**2 CPU / 3 GiB / 128 PID**、单线程 BLAS 限制、并发上限 2、磁盘预检），取消或超时会强杀整棵进程组并落盘持久停止证明（Durable Stop Proof）。
+- **全链路可追溯交付**：自动保存最终可重运行脚本、记录技能与环境指纹及产物 SHA-256 哈希，支持一键导出校验通过的分析卷宗 ZIP 与只读复现链接。
+- **已知边界**：持久化使用 SQLite 原生 `user_version` 管理 schema，尚未定位为多租户公网 SaaS；本地复用预构建镜像与只读数据湖的开发编排请使用 [`deploy/compose.dev.yml`](deploy/compose.dev.yml)（详见 [`deploy/README.md`](deploy/README.md)）。
+
+---
+
+## 评测与质量门禁
+
+详细实测记录见 [端到端烟测与领域评测报告](docs/benchmark-eval-2026-12-02.md)：
+
+| 验证维度 | 命令 / 脚本 | 实测结果 |
+| --- | --- | --- |
+| 独立构建栈端到端烟测（真实 LLM） | `python3 scripts/smoke_dev_stack.py` | **12/12 通过**（0 跳过） |
+| 领域正确性评测（真实 LLM + 真值校验） | `python3 scripts/eval_domain.py` | **7/7 任务、26/26 校验项全部通过** |
+| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 契约与 MCP 回归，CI 全绿 |
+| 前端类型检查、单测与生产分包构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | 类型检查通过，30 文件 / 288 用例全部通过，Vite 分包构建无 >500 kB 告警 |
 
 ---
 
@@ -89,25 +118,13 @@ curl --fail http://127.0.0.1:18002/health
 | [`services/fusion_api/`](services/fusion_api/) | FastAPI 控制面（认证、会话、SQLite、SSE、产物对账与报告导出） |
 | [`services/biomni_runtime/`](services/biomni_runtime/) | Biomni A1 运行时包装、执行桥接与运行溯源 |
 | [`services/executor/`](services/executor/) | Python / Bash / R 隔离执行服务与资源配额保护 |
+| [`services/mcp_registry.py`](services/mcp_registry.py) | 通用 stdio MCP 服务器配置解析、白名单校验与运行时调用辅助 |
 | [`biomni/`](biomni/) | 上游 Biomni A1 智能体内核、适配层、治理契约与报告模块 |
-| [`docker/standalone/`](docker/standalone/) | 面向外部用户的从零构建 Dockerfile 与依赖清单 |
-| [`deploy/`](deploy/) | 本机复用预构建镜像与数据湖的开发编排（`compose.dev.yml`） |
-| [`tests/`](tests/) | 离线 Python 单元测试与回归套件 |
-| [`docs/`](docs/README.md) | 架构契约、验收报告索引与历史调研归档 |
-
----
-
-## 本地测试（离线门禁）
-
-```bash
-# Python 离线测试（不依赖真实模型与 Docker）
-BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q
-
-# 前端测试、类型检查与构建
-npm --prefix services/fusion_web test
-npm --prefix services/fusion_web run typecheck
-npm --prefix services/fusion_web run build
-```
+| [`docker/standalone/`](docker/standalone/) | 面向外部用户的从零构建 Dockerfile（含可选 `Dockerfile.executor-r-omics`） |
+| [`deploy/`](deploy/) | 本机复用预构建镜像与只读数据湖的开发编排（`compose.dev.yml`） |
+| [`examples/rna_seq_mini/`](examples/rna_seq_mini/) | 开箱即用的 20 基因 × 6 样本 Bulk RNA-seq 最小演示数据集 |
+| [`tests/`](tests/) | 离线单元测试与回归套件 |
+| [`docs/`](docs/README.md) | 架构契约、评测报告、验收记录与历史调研归档 |
 
 ---
 
