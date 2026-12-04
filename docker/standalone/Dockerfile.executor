@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/omics-assistant
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash curl procps \
+    && apt-get install -y --no-install-recommends bash curl procps libxrender1 libxext6 libexpat1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/standalone/requirements-executor.txt /tmp/requirements-executor.txt

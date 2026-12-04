@@ -130,16 +130,20 @@ async def call_registered_mcp_tool(
     from mcp.client.stdio import stdio_client
 
     wrapper = Path(__file__).with_name("tooluniverse_provider.py")
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    py_bin_dir = str(Path(sys.executable).resolve().parent)
     with (
         tempfile.TemporaryDirectory(prefix=f"biomni-mcp-{spec.name}-") as directory,
         open(os.devnull, "w", encoding="utf-8") as log,
     ):
         environment = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": f"{py_bin_dir}:/usr/local/bin:/usr/bin:/bin",
+            "PYTHONPATH": os.environ.get("PYTHONPATH") or repo_root,
             "HOME": directory,
             "TMPDIR": directory,
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
+            "MPLBACKEND": "Agg",
         }
         params = StdioServerParameters(
             command=os.path.abspath(sys.executable),
