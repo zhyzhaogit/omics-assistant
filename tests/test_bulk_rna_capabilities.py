@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
-
 from biomni.capability.bulk_rna import (
-    DESEQ2_CAPABILITY_SPEC,
-    EDGER_CAPABILITY_SPEC,
-    DUAL_CONSENSUS_CAPABILITY_SPEC,
     DualEngineConsensusArbitration,
     EdgeRCapability,
     PyDESeq2Capability,
@@ -28,11 +25,11 @@ def synthetic_rna_data():
 
     # Base counts ~ 500
     base_counts = np.random.negative_binomial(n=10, p=0.02, size=(len(genes), len(samples)))
-    
+
     # Plant 4 strong upregulated genes
     for idx in [0, 1, 2, 3]:
         base_counts[idx, 3:] = base_counts[idx, 3:] * 8 + 100
-        
+
     # Plant 2 strong downregulated genes
     for idx in [4, 5]:
         base_counts[idx, :3] = base_counts[idx, :3] * 8 + 100
@@ -51,6 +48,8 @@ def docker_runner():
     runner = DockerRunner(default_image="local/biomni-executor:latest")
     if not runner.is_available():
         pytest.skip("Docker daemon not available")
+    if not runner._get_image_id(runner.default_image):
+        pytest.skip(f"Docker image {runner.default_image} is not present locally")
     return runner
 
 
@@ -182,7 +181,7 @@ def test_dual_engine_direction_conflict_arbitration(synthetic_rna_data, docker_r
         # Re-run arbitration logic with the tampered engine file
         df_deseq2 = pd.read_csv(Path(tmp_dir) / "de_results.csv").set_index("gene")
         df_edger = pd.read_csv(edger_csv).set_index("gene")
-        common_genes = sorted(list(set(df_deseq2.index) & set(df_edger.index)))
+        common_genes = sorted(set(df_deseq2.index) & set(df_edger.index))
         d_sub = df_deseq2.loc[common_genes]
         e_sub = df_edger.loc[common_genes]
 

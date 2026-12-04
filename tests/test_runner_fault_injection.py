@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-import pytest
 
-from biomni.runner import DockerRunner, LocalRunner, JobSpec, get_runner
+import pytest
+from biomni.runner import DockerRunner, JobSpec, LocalRunner, get_runner
 
 
 @pytest.fixture
@@ -22,6 +22,8 @@ def docker_runner():
     runner = DockerRunner(default_image="local/biomni-executor:latest")
     if not runner.is_available():
         pytest.skip("Docker is not available in test environment")
+    if not runner._get_image_id(runner.default_image):
+        pytest.skip(f"Docker image {runner.default_image} is not present locally")
     return runner
 
 
@@ -61,7 +63,7 @@ def test_docker_runner_normal_execution(docker_runner):
 
 def test_fault_injection_timeout(docker_runner):
     """Fault injection: Script hangs/exceeds timeout_seconds.
-    
+
     Verifies container is forcibly killed, timed_out=True, error_type='timeout'.
     """
     spec = JobSpec(
@@ -78,7 +80,7 @@ def test_fault_injection_timeout(docker_runner):
 
 def test_fault_injection_oom(docker_runner):
     """Fault injection: Python script allocates memory exceeding container quota.
-    
+
     Verifies kernel OOM / exit code 137 is caught, oom_killed=True, error_type='oom'.
     """
     # Allocate 100MB in a 32MB constrained container
@@ -103,7 +105,7 @@ for _ in range(500):
 
 def test_fault_injection_readonly_input_violation(docker_runner):
     """Fault injection: Container attempts to write to a read-only input mount.
-    
+
     Verifies input data integrity is strictly guarded by read-only mount (:ro).
     """
     with tempfile.TemporaryDirectory() as temp_input_dir:
@@ -138,7 +140,7 @@ except OSError as e:
 
 def test_fault_injection_input_corrupted(docker_runner):
     """Fault injection: Script encounters malformed/corrupted data files.
-    
+
     Verifies clean failure reporting with non-zero exit code and structured error.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -168,7 +170,7 @@ if df.shape[1] < 5:
 
 def test_fault_injection_tool_failure_and_recovery(docker_runner):
     """Fault injection: A job fails with syntax/tool error, runner recovers on next job.
-    
+
     Verifies that state isolation prevents container crash from corrupting the runner.
     """
     # 1. First job fails with syntax error / missing tool
