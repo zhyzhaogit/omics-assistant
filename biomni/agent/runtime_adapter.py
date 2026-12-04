@@ -600,11 +600,15 @@ class BiomniRuntimeAdapter:
                     yield artifact_event
                 if ok:
                     self.failure_tracker.reset(scope=self.session_id)
+                done_metadata: dict[str, Any] = {"ok": ok}
+                run_usage = getattr(self.a1, "_last_run_usage", None)
+                if isinstance(run_usage, dict) and run_usage:
+                    done_metadata["usage"] = dict(run_usage)
                 yield AgentEvent(
                     type="done",
                     session_id=self.session_id,
                     run_id=self.run_id,
-                    metadata={"ok": ok},
+                    metadata=done_metadata,
                 )
 
     def _stream_a1_steps(self, message: str, history: list[dict[str, str]] | None = None) -> Iterator[Any]:

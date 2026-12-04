@@ -239,6 +239,9 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
             generator_closed = False
             model_loop_finished = False
             execution = ExecutionLedger(run_id)
+            execution_count = 0
+            execution_failures = 0
+            self_heal_recovered = False
             tracker: RunProvenanceTracker | None = None
 
             def retain_unresolved_execution(adapter: Any) -> AgentEvent:
@@ -310,6 +313,14 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                 ):
                     error_code = str(event.metadata.get("error_code") or "")
                     execution.observe(event)
+                    if event.type == "execution_completed":
+                        execution_count += 1
+                        exec_exit = event.metadata.get("exit_code")
+                        exec_failed = event.metadata.get("ok") is False or (isinstance(exec_exit, int) and exec_exit != 0)
+                        if exec_failed:
+                            execution_failures += 1
+                        elif execution_failures > 0:
+                            self_heal_recovered = True
                     if event.type in {
                         "tool_call_started",
                         "tool_result",
@@ -369,8 +380,16 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     if event.type == "done" and not provenance_emitted:
                         yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
                         provenance_emitted = True
-                    if event.type == "done" and event.metadata.get("ok") is not False and not execution.permits_success():
-                        event.metadata = {**event.metadata, "ok": False}
+                    if event.type == "done":
+                        telemetry_meta = {
+                            **event.metadata,
+                            "execution_count": execution_count,
+                            "execution_failures": execution_failures,
+                            "self_heal_recovered": self_heal_recovered,
+                        }
+                        if event.metadata.get("ok") is not False and not execution.permits_success():
+                            telemetry_meta["ok"] = False
+                        event.metadata = telemetry_meta
                     if (
                         event.type == "done"
                         and pending_final is not None

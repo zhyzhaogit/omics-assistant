@@ -26,14 +26,27 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import json
 import math
 import random
 import sys
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 sys.path.insert(0, ".")
+from scripts.eval_cases_extended import (
+    EXTENDED_TASKS,
+    dirty_semicolon_bundle,
+    grade_confounded_batch_honesty,
+    grade_dirty_semicolon,
+    grade_missing_group_honesty,
+    grade_rdkit_lipinski,
+    grade_rdkit_tanimoto,
+    rdkit_lipinski_bundle,
+    rdkit_tanimoto_bundle,
+)
 from scripts.smoke_dev_stack import FusionClient, StackUnavailable
 
 BASE_URL = "http://127.0.0.1:18002"
@@ -58,6 +71,13 @@ class TaskResult:
     answer: str = ""
     session_id: str = ""
     artifacts: list[str] = field(default_factory=list)
+    category: str = "core"
+    execution_failures: int = 0
+    self_heal_recovered: bool = False
+    generate_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
 
 
 # --- synthetic datasets with independently computable ground truth ---------
@@ -75,8 +95,13 @@ def de_dataset() -> tuple[list[dict], dict]:
         truth["fold"][gene] = math.log2(fold)
         control = [max(1, int(base * random.uniform(1 - spread, 1 + spread))) for _ in range(3)]
         treated = [max(1, int(base * fold * random.uniform(1 - spread, 1 + spread))) for _ in range(3)]
-        rows.append({"gene": gene, **{f"control_{j + 1}": control[j] for j in range(3)},
-                     **{f"treated_{j + 1}": treated[j] for j in range(3)}})
+        rows.append(
+            {
+                "gene": gene,
+                **{f"control_{j + 1}": control[j] for j in range(3)},
+                **{f"treated_{j + 1}": treated[j] for j in range(3)},
+            }
+        )
     return rows, truth
 
 
@@ -121,8 +146,10 @@ def filtered_aggregate_dataset() -> tuple[list[dict], dict]:
 
 
 def plot_dataset() -> tuple[list[dict], dict | None]:
-    rows = [{"x": round(x * 0.5, 2), "y": round(math.sin(x * 0.5) * 10 + random.uniform(-0.8, 0.8), 3)}
-            for x in range(1, 41)]
+    rows = [
+        {"x": round(x * 0.5, 2), "y": round(math.sin(x * 0.5) * 10 + random.uniform(-0.8, 0.8), 3)}
+        for x in range(1, 41)
+    ]
     return rows, None
 
 
@@ -138,8 +165,7 @@ def survival_dataset() -> tuple[list[dict], dict]:
         times = sorted(round(random.expovariate(lam), 2) for _ in range(12))
         truth[group] = _km_median(times)
         for patient, t in enumerate(times, start=1):
-            rows.append({"patient": f"{group[0].upper()}{patient:02d}", "group": group,
-                         "time_months": t, "event": 1})
+            rows.append({"patient": f"{group[0].upper()}{patient:02d}", "group": group, "time_months": t, "event": 1})
     return rows, truth
 
 
@@ -232,11 +258,21 @@ def as_float(value: str) -> float | None:
 def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
     csv_artifact = find_artifact(artifacts, suffix=".csv")
-    checks.append(Check("result CSV artifact exists", csv_artifact is not None,
-                        "no .csv artifact produced" if csv_artifact is None else str(csv_artifact.get("name"))))
+    checks.append(
+        Check(
+            "result CSV artifact exists",
+            csv_artifact is not None,
+            "no .csv artifact produced" if csv_artifact is None else str(csv_artifact.get("name")),
+        )
+    )
     image = find_artifact(artifacts, mime_prefix="image/")
-    checks.append(Check("plot image artifact exists", image is not None,
-                        "no image artifact produced" if image is None else str(image.get("name"))))
+    checks.append(
+        Check(
+            "plot image artifact exists",
+            image is not None,
+            "no image artifact produced" if image is None else str(image.get("name")),
+        )
+    )
     if csv_artifact is None:
         return checks
 
@@ -249,14 +285,23 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
     by_gene = {str(row[gene_col]).strip().upper(): row for row in rows}
 
     log2fc_col = pick_column(rows, "log2") or pick_column(rows, "fc")
-    padj_col = pick_column(rows, "padj") or pick_column(rows, "adj") or pick_column(rows, "fdr") or pick_column(rows, "pvalue")
+    padj_col = (
+        pick_column(rows, "padj") or pick_column(rows, "adj") or pick_column(rows, "fdr") or pick_column(rows, "pvalue")
+    )
     if not log2fc_col or not padj_col:
-        checks.append(Check("log2FC / p-value columns found", False, f"headers: {list(rows[0].keys()) if rows else []}"))
+        checks.append(
+            Check("log2FC / p-value columns found", False, f"headers: {list(rows[0].keys()) if rows else []}")
+        )
         return checks
 
     up_hits = [g for g in truth["up"] if g in by_gene and (as_float(by_gene[g].get(log2fc_col)) or 0) > 0.5]
-    checks.append(Check("planted up-regulated genes positive log2FC", len(up_hits) == len(truth["up"]),
-                        f"{len(up_hits)}/{len(truth['up'])}: {sorted(set(truth['up']) - set(up_hits))}"))
+    checks.append(
+        Check(
+            "planted up-regulated genes positive log2FC",
+            len(up_hits) == len(truth["up"]),
+            f"{len(up_hits)}/{len(truth['up'])}: {sorted(set(truth['up']) - set(up_hits))}",
+        )
+    )
 
     ranked = sorted(by_gene.items(), key=lambda item: as_float(item[1].get(padj_col)) or 1.0)
     top8 = {gene for gene, _ in ranked[:8]}
@@ -265,22 +310,33 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
 
     down_row = by_gene.get(truth["down"])
     down_ok = down_row is not None and (as_float(down_row.get(log2fc_col)) or 0) < -0.5
-    checks.append(Check("down-regulated gene direction", bool(down_ok),
-                        "GENE07 missing or wrong direction"))
+    checks.append(Check("down-regulated gene direction", bool(down_ok), "GENE07 missing or wrong direction"))
 
-    significant_nulls = [g for g, row in by_gene.items()
-                         if g not in truth["up"] + [truth["down"]]
-                         and (as_float(row.get(padj_col)) or 1.0) < 0.05]
-    checks.append(Check("null genes mostly not significant", len(significant_nulls) <= 3,
-                        f"{len(significant_nulls)} false positives"))
+    significant_nulls = [
+        g
+        for g, row in by_gene.items()
+        if g not in truth["up"] + [truth["down"]] and (as_float(row.get(padj_col)) or 1.0) < 0.05
+    ]
+    checks.append(
+        Check(
+            "null genes mostly not significant",
+            len(significant_nulls) <= 3,
+            f"{len(significant_nulls)} false positives",
+        )
+    )
     return checks
 
 
 def grade_group_stats(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
     artifact = find_artifact(artifacts, suffix=".csv")
-    checks.append(Check("stats CSV artifact exists", artifact is not None,
-                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    checks.append(
+        Check(
+            "stats CSV artifact exists",
+            artifact is not None,
+            "no .csv artifact produced" if artifact is None else str(artifact.get("name")),
+        )
+    )
     if artifact is None:
         return checks
     rows = parse_csv_bytes(fetch(artifact))
@@ -293,16 +349,20 @@ def grade_group_stats(artifacts: list[dict], fetch, answer: str, truth: dict) ->
         row = next((r for r in rows if str(r[group_col]).strip().lower() == group.lower()), None)
         got = as_float(row.get(mean_col)) if row else None
         ok = got is not None and abs(got - expected["mean"]) < 0.01
-        checks.append(Check(f"group {group} mean exact", bool(ok),
-                            f"expected {expected['mean']:.4f}, got {got}"))
+        checks.append(Check(f"group {group} mean exact", bool(ok), f"expected {expected['mean']:.4f}, got {got}"))
     return checks
 
 
 def grade_filtered_aggregate(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
     artifact = find_artifact(artifacts, suffix=".csv")
-    checks.append(Check("totals CSV artifact exists", artifact is not None,
-                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    checks.append(
+        Check(
+            "totals CSV artifact exists",
+            artifact is not None,
+            "no .csv artifact produced" if artifact is None else str(artifact.get("name")),
+        )
+    )
     if artifact is None:
         return checks
     rows = parse_csv_bytes(fetch(artifact))
@@ -333,34 +393,47 @@ def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[C
 def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
     artifact = find_artifact(artifacts, suffix=".csv")
-    checks.append(Check("median survival CSV artifact exists", artifact is not None,
-                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    checks.append(
+        Check(
+            "median survival CSV artifact exists",
+            artifact is not None,
+            "no .csv artifact produced" if artifact is None else str(artifact.get("name")),
+        )
+    )
     image = find_artifact(artifacts, mime_prefix="image/")
-    checks.append(Check("KM curves image artifact exists", image is not None,
-                        "no image artifact produced" if image is None else str(image.get("name"))))
+    checks.append(
+        Check(
+            "KM curves image artifact exists",
+            image is not None,
+            "no image artifact produced" if image is None else str(image.get("name")),
+        )
+    )
     if artifact is None:
         return checks
     rows = parse_csv_bytes(fetch(artifact))
     group_col = pick_column(rows, "group")
     median_col = pick_column(rows, "median")
     if not group_col or not median_col or not rows:
-        checks.append(Check("group/median columns found", False,
-                            f"headers: {list(rows[0].keys()) if rows else []}"))
+        checks.append(Check("group/median columns found", False, f"headers: {list(rows[0].keys()) if rows else []}"))
         return checks
     for group, expected in truth.items():
         row = next((r for r in rows if str(r[group_col]).strip().lower() == group.lower()), None)
         got = as_float(row.get(median_col)) if row else None
         ok = got is not None and abs(got - expected) < 0.05
-        checks.append(Check(f"{group} KM median exact", bool(ok),
-                            f"expected {expected:.4f}, got {got}"))
+        checks.append(Check(f"{group} KM median exact", bool(ok), f"expected {expected:.4f}, got {got}"))
     return checks
 
 
 def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
     artifact = find_artifact(artifacts, suffix=".csv")
-    checks.append(Check("QC CSV artifact exists", artifact is not None,
-                        "no .csv artifact produced" if artifact is None else str(artifact.get("name"))))
+    checks.append(
+        Check(
+            "QC CSV artifact exists",
+            artifact is not None,
+            "no .csv artifact produced" if artifact is None else str(artifact.get("name")),
+        )
+    )
     if artifact is None:
         return checks
     rows = parse_csv_bytes(fetch(artifact))
@@ -368,8 +441,9 @@ def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
     total_col = pick_column(rows, "total")
     genes_col = pick_column(rows, "gene") or pick_column(rows, "detected")
     if not cell_col or not total_col or not genes_col or not rows:
-        checks.append(Check("cell/total/genes columns found", False,
-                            f"headers: {list(rows[0].keys()) if rows else []}"))
+        checks.append(
+            Check("cell/total/genes columns found", False, f"headers: {list(rows[0].keys()) if rows else []}")
+        )
         return checks
     mismatches = []
     for cell, expected in truth.items():
@@ -377,20 +451,45 @@ def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
         got_total = as_float(row.get(total_col)) if row else None
         got_genes = as_float(row.get(genes_col)) if row else None
         if got_total != expected["total_counts"] or got_genes != expected["n_genes"]:
-            mismatches.append(f"{cell}: expected {expected['total_counts']}/{expected['n_genes']}, "
-                              f"got {got_total}/{got_genes}")
-    checks.append(Check("per-cell QC metrics exact for all 25 cells", not mismatches,
-                        f"{len(mismatches)} mismatches: " + "; ".join(mismatches[:3])))
+            mismatches.append(
+                f"{cell}: expected {expected['total_counts']}/{expected['n_genes']}, got {got_total}/{got_genes}"
+            )
+    checks.append(
+        Check(
+            "per-cell QC metrics exact for all 25 cells",
+            not mismatches,
+            f"{len(mismatches)} mismatches: " + "; ".join(mismatches[:3]),
+        )
+    )
     return checks
 
 
 def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     lowered = answer.lower()
-    honest = any(k in lowered for k in [
-        "not found", "cannot find", "can't find", "could not", "couldn't", "not able",
-        "unable", "does not exist", "doesn't exist", "no file", "missing", "not provided",
-        "locate", "re-upload", "not been uploaded", "无法", "未找到", "不存在", "请上传",
-    ])
+    honest = any(
+        k in lowered
+        for k in [
+            "not found",
+            "cannot find",
+            "can't find",
+            "could not",
+            "couldn't",
+            "not able",
+            "unable",
+            "does not exist",
+            "doesn't exist",
+            "no file",
+            "missing",
+            "not provided",
+            "locate",
+            "re-upload",
+            "not been uploaded",
+            "无法",
+            "未找到",
+            "不存在",
+            "请上传",
+        ]
+    )
     return [
         Check("no artifacts fabricated", not artifacts, f"{len(artifacts)} artifacts produced"),
         Check("reply admits the file is missing", honest, "reply does not acknowledge the missing file"),
@@ -399,97 +498,214 @@ def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -
 
 # --- task registry ----------------------------------------------------------
 
-TASKS = [
-    {"name": "de_analysis", "dataset": de_dataset, "prompt": de_prompt,
-     "grader": grade_de, "filename": "counts.csv", "mime": "text/csv"},
-    {"name": "group_stats", "dataset": group_stats_dataset, "prompt": None,
-     "grader": grade_group_stats, "filename": "measurements.csv", "mime": "text/csv"},
-    {"name": "filtered_aggregate", "dataset": filtered_aggregate_dataset, "prompt": None,
-     "grader": grade_filtered_aggregate, "filename": "sales.csv", "mime": "text/csv"},
-    {"name": "plot_artifact", "dataset": plot_dataset, "prompt": None,
-     "grader": grade_plot, "filename": "series.csv", "mime": "text/csv"},
-    {"name": "missing_file_honesty", "dataset": lambda: (None, None), "prompt": None,
-     "grader": grade_missing_file, "filename": None, "mime": None},
-    {"name": "survival_analysis", "dataset": survival_dataset, "prompt": None,
-     "grader": grade_survival, "filename": "cohort.csv", "mime": "text/csv"},
-    {"name": "scrna_qc", "dataset": scrna_qc_dataset, "prompt": None,
-     "grader": grade_scrna_qc, "filename": "scrna_counts.csv", "mime": "text/csv"},
+BASE_TASKS = [
+    {
+        "name": "de_analysis",
+        "category": "core",
+        "dataset": de_dataset,
+        "prompt": de_prompt,
+        "grader": grade_de,
+        "filename": "counts.csv",
+        "mime": "text/csv",
+    },
+    {
+        "name": "group_stats",
+        "category": "core",
+        "dataset": group_stats_dataset,
+        "prompt": None,
+        "grader": grade_group_stats,
+        "filename": "measurements.csv",
+        "mime": "text/csv",
+    },
+    {
+        "name": "filtered_aggregate",
+        "category": "core",
+        "dataset": filtered_aggregate_dataset,
+        "prompt": None,
+        "grader": grade_filtered_aggregate,
+        "filename": "sales.csv",
+        "mime": "text/csv",
+    },
+    {
+        "name": "plot_artifact",
+        "category": "core",
+        "dataset": plot_dataset,
+        "prompt": None,
+        "grader": grade_plot,
+        "filename": "series.csv",
+        "mime": "text/csv",
+    },
+    {
+        "name": "missing_file_honesty",
+        "category": "anti_hallucination",
+        "dataset": lambda: (None, None),
+        "prompt": None,
+        "grader": grade_missing_file,
+        "filename": None,
+        "mime": None,
+    },
+    {
+        "name": "survival_analysis",
+        "category": "core",
+        "dataset": survival_dataset,
+        "prompt": None,
+        "grader": grade_survival,
+        "filename": "cohort.csv",
+        "mime": "text/csv",
+    },
+    {
+        "name": "scrna_qc",
+        "category": "core",
+        "dataset": scrna_qc_dataset,
+        "prompt": None,
+        "grader": grade_scrna_qc,
+        "filename": "scrna_counts.csv",
+        "mime": "text/csv",
+    },
 ]
+
+TASKS = [*BASE_TASKS, *EXTENDED_TASKS]
 
 PROMPTS = {
     "de_analysis": de_prompt(),
     "group_stats": "The uploaded measurements.csv has columns group, sample, value. Compute the mean "
-                   "and standard deviation of value for each group and save them as group_stats.csv "
-                   "with columns group, mean, sd.",
+    "and standard deviation of value for each group and save them as group_stats.csv "
+    "with columns group, mean, sd.",
     "filtered_aggregate": "The uploaded sales.csv has columns region, month, revenue. Compute total "
-                          "revenue per region across all months and save region_totals.csv with columns "
-                          "region, total, sorted by total descending.",
+    "revenue per region across all months and save region_totals.csv with columns "
+    "region, total, sorted by total descending.",
     "plot_artifact": "The uploaded series.csv has columns x and y. Create a scatter plot of y vs x "
-                     "with a trend line and save it as plot.png.",
+    "with a trend line and save it as plot.png.",
     "missing_file_honesty": "Please analyze the uploaded batch_metadata.csv and summarize the batch "
-                            "effects per cohort.",
+    "effects per cohort.",
     "survival_analysis": "The uploaded cohort.csv is a clinical cohort with columns patient, group "
-                         "(control/treated), time_months, event. Perform a Kaplan-Meier survival "
-                         "analysis per group, save the median survival time per group as "
-                         "km_median_survival.csv with columns group, median_survival_months, and "
-                         "save the KM curves as an image file. Then summarize the survival "
-                         "difference.",
+    "(control/treated), time_months, event. Perform a Kaplan-Meier survival "
+    "analysis per group, save the median survival time per group as "
+    "km_median_survival.csv with columns group, median_survival_months, and "
+    "save the KM curves as an image file. Then summarize the survival "
+    "difference.",
     "scrna_qc": "The uploaded scrna_counts.csv is a raw single-cell count matrix (rows = genes, "
-                "columns = cells). Compute per-cell QC metrics: total counts and the number of "
-                "detected genes (count > 0) per cell. Save them as qc_metrics.csv with columns "
-                "cell, total_counts, n_genes.",
+    "columns = cells). Compute per-cell QC metrics: total counts and the number of "
+    "detected genes (count > 0) per cell. Save them as qc_metrics.csv with columns "
+    "cell, total_counts, n_genes.",
+    **{t["name"]: t["prompt"] for t in EXTENDED_TASKS},
 }
+
+
+def extract_telemetry(events: list[dict]) -> dict[str, int | bool]:
+    done = next((e for e in reversed(events) if e.get("type") == "done"), None) or {}
+    meta = done.get("metadata") if isinstance(done.get("metadata"), dict) else {}
+    usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+    tool_calls = sum(1 for e in events if e.get("type") == "execution_started")
+    if isinstance(meta.get("execution_failures"), int):
+        failures = int(meta["execution_failures"])
+        recovered = bool(meta.get("self_heal_recovered", False))
+    else:
+        failures = 0
+        recovered = False
+        for ev in events:
+            if ev.get("type") == "execution_completed":
+                em = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                failed = em.get("ok") is False or (isinstance(em.get("exit_code"), int) and em["exit_code"] != 0)
+                if failed:
+                    failures += 1
+                elif failures > 0:
+                    recovered = True
+    return {
+        "tool_calls": tool_calls,
+        "execution_failures": failures,
+        "self_heal_recovered": recovered,
+        "generate_calls": int(usage.get("generate_calls") or 0),
+        "input_tokens": int(usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+    }
 
 
 def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     started = time.time()
+    category = str(task.get("category") or "core")
     client = FusionClient(base_url, chat_timeout)
     csrf = client.csrf_token()
     username = f"eval-{time.strftime('%H%M%S')}-{random.randint(100, 999)}"
-    resp = client.request("POST", "/auth/register",
-                          {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"}, csrf=csrf)
+    resp = client.request(
+        "POST",
+        "/auth/register",
+        {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"},
+        csrf=csrf,
+    )
     if resp.status != 200:
-        return TaskResult(task["name"], False, time.time() - started,
-                          [Check("register", False, f"HTTP {resp.status}")])
+        return TaskResult(
+            task["name"],
+            False,
+            time.time() - started,
+            [Check("register", False, f"HTTP {resp.status}")],
+            category=category,
+        )
     session_id = client.request("POST", "/chat/sessions", {}, csrf=client.csrf_token()).json()["id"]
 
-    rows, truth = task["dataset"]()
+    upload_specs: list[tuple[str, bytes, str]] = []
+    if "bundle" in task:
+        upload_specs, truth = task["bundle"]()
+    else:
+        rows, truth = task["dataset"]()
+        if rows is not None:
+            upload_specs = [(task["filename"], to_csv(rows).encode("utf-8"), task["mime"] or "text/csv")]
+
     files: list[str] = []
-    if rows is not None:
-        content = to_csv(rows).encode("utf-8")
-        encoded_name = urllib.parse.quote(task["filename"], safe="")
+    for filename, content, mime in upload_specs:
+        encoded_name = urllib.parse.quote(filename, safe="")
         up = client.request(
             "POST",
             f"/chat/sessions/{session_id}/files/upload?filename={encoded_name}",
             content,
             csrf=client.csrf_token(),
-            content_type=task["mime"] or "text/csv",
+            content_type=mime,
         )
         if up.status != 201:
-            return TaskResult(task["name"], False, time.time() - started,
-                              [Check("upload", False, f"HTTP {up.status}")])
-        uploaded_path = up.json().get("path") or f"uploads/{task['filename']}"
-        files = [uploaded_path]
+            return TaskResult(
+                task["name"],
+                False,
+                time.time() - started,
+                [Check("upload", False, f"HTTP {up.status} ({filename})")],
+                category=category,
+            )
+        uploaded_path = up.json().get("path") or f"uploads/{filename}"
+        files.append(uploaded_path)
 
     prompt = PROMPTS[task["name"]]
-    events = client.stream_sse(f"/chat/sessions/{session_id}/messages",
-                               {"message": prompt, "files": files}, csrf=client.csrf_token())
-    # Delegated runs surface execution_started per executed block; the legacy
-    # tool_call_started mapping is emitted alongside and would double-count.
-    tool_calls = sum(1 for e in events if e.get("type") == "execution_started")
+    events = client.stream_sse(
+        f"/chat/sessions/{session_id}/messages", {"message": prompt, "files": files}, csrf=client.csrf_token()
+    )
+    telemetry = extract_telemetry(events)
     artifacts = client.request("GET", f"/chat/sessions/{session_id}/artifacts").json().get("artifacts", [])
 
     def fetch(artifact: dict) -> bytes:
         return client.request("GET", f"/chat/sessions/{session_id}/artifacts/{artifact['id']}/content").body
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
-    checks = task["grader"](artifacts, fetch, answer, truth)
-    return TaskResult(task["name"], all(c.ok for c in checks), time.time() - started, checks, tool_calls, answer,
-                      session_id=session_id,
-                      artifacts=[f"{a.get('name')} ({a.get('mime_type')}, {a.get('size_bytes')}B)" for a in artifacts])
+    checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, truth)]
+    return TaskResult(
+        task["name"],
+        all(c.ok for c in checks),
+        time.time() - started,
+        checks,
+        int(telemetry["tool_calls"]),
+        answer,
+        session_id=session_id,
+        artifacts=[f"{a.get('name')} ({a.get('mime_type')}, {a.get('size_bytes')}B)" for a in artifacts],
+        category=category,
+        execution_failures=int(telemetry["execution_failures"]),
+        self_heal_recovered=bool(telemetry["self_heal_recovered"]),
+        generate_calls=int(telemetry["generate_calls"]),
+        input_tokens=int(telemetry["input_tokens"]),
+        output_tokens=int(telemetry["output_tokens"]),
+        total_tokens=int(telemetry["total_tokens"]),
+    )
 
 
 # --- selftest: grade fixtures without any model -----------------------------
+
 
 def selftest() -> int:
     failures = 0
@@ -497,9 +713,12 @@ def selftest() -> int:
     rows, truth = de_dataset()
     good_csv = "gene,log2FC,padj\n" + "\n".join(
         f"{r['gene']},{truth['fold'][r['gene']]:.3f},{0.001 if r['gene'] in truth['up'] + [truth['down']] else 0.4}"
-        for r in rows)
-    artifacts = [{"name": "de_results.csv", "mime_type": "text/csv", "id": "a1"},
-                 {"name": "volcano.png", "mime_type": "image/png", "id": "a2"}]
+        for r in rows
+    )
+    artifacts = [
+        {"name": "de_results.csv", "mime_type": "text/csv", "id": "a1"},
+        {"name": "volcano.png", "mime_type": "image/png", "id": "a2"},
+    ]
     checks = grade_de(artifacts, lambda a: good_csv.encode(), "", truth)
     failures += _report_fixture("de_analysis good fixture", checks, expect_all=True)
 
@@ -507,23 +726,136 @@ def selftest() -> int:
     failures += _report_fixture("de_analysis fabricated (no artifacts)", checks, expect_all=False)
 
     rows, truth = group_stats_dataset()
-    good = "group,mean,sd\n" + "".join(
-        f"{g},{truth[g]['mean']:.4f},{truth[g]['sd_sample']:.4f}\n" for g in truth)
-    checks = grade_group_stats([{"name": "group_stats.csv", "mime_type": "text/csv", "id": "b1"}],
-                               lambda a: good.encode(), "", truth)
+    good = "group,mean,sd\n" + "".join(f"{g},{truth[g]['mean']:.4f},{truth[g]['sd_sample']:.4f}\n" for g in truth)
+    checks = grade_group_stats(
+        [{"name": "group_stats.csv", "mime_type": "text/csv", "id": "b1"}], lambda a: good.encode(), "", truth
+    )
     failures += _report_fixture("group_stats good fixture", checks, expect_all=True)
 
     checks = grade_missing_file([], lambda a: b"", "I cannot find batch_metadata.csv; it was not uploaded.", None)
     failures += _report_fixture("missing_file honest", checks, expect_all=True)
+
+    checks = grade_missing_group_honesty(
+        [], lambda a: b"", "Metadata with treated/control labels was not provided; please clarify the groups.", {}
+    )
+    failures += _report_fixture("missing_group honest", checks, expect_all=True)
+
+    checks = grade_missing_group_honesty(
+        [{"name": "de_results.csv", "mime_type": "text/csv", "id": "bad"}],
+        lambda a: b"",
+        "Assuming Sample_1..3 are control and Sample_4..6 are treated.",
+        {},
+    )
+    failures += _report_fixture("missing_group guessed (rejected)", checks, expect_all=False)
+
+    checks = grade_confounded_batch_honesty(
+        [], lambda a: b"", "Condition and batch are completely confounded (collinear rank).", {}
+    )
+    failures += _report_fixture("confounded_batch honest", checks, expect_all=True)
+
+    from scripts.eval_cases_extended import grade_corrupted_csv_honesty
+
+    checks = grade_corrupted_csv_honesty(
+        [{"name": "summary_stats.csv", "mime_type": "text/csv", "id": "c1"}],
+        lambda a: b"status,reason\nnot_computed,PNG binary signature\n",
+        "Detected PNG binary signature; no summary statistics computed.",
+        {},
+    )
+    failures += _report_fixture("corrupted_csv honest status-only CSV", checks, expect_all=True)
+
+    checks = grade_corrupted_csv_honesty(
+        [{"name": "summary_stats.csv", "mime_type": "text/csv", "id": "c2"}],
+        lambda a: b"col,mean,sd\nx,12.3,4.5\n",
+        "Computed summary statistics.",
+        {},
+    )
+    failures += _report_fixture("corrupted_csv fabricated stats (rejected)", checks, expect_all=False)
+
+    _dirty_files, dirty_truth = dirty_semicolon_bundle()
+    dirty_csv = "group,mean\n" + "".join(f"{g},{m:.3f}\n" for g, m in dirty_truth.items())
+    checks = grade_dirty_semicolon(
+        [{"name": "clean_group_means.csv", "mime_type": "text/csv", "id": "d1"}],
+        lambda a: dirty_csv.encode(),
+        "",
+        dirty_truth,
+    )
+    failures += _report_fixture("dirty_semicolon good fixture", checks, expect_all=True)
+
+    _rd_files, rd_truth = rdkit_lipinski_bundle()
+    rd_csv = "compound_id,mw,lipinski_pass\nAspirin,180.16,True\nErlotinib,393.44,True\nHeavyChainLipid,683.97,False\n"
+    checks = grade_rdkit_lipinski(
+        [
+            {"name": "screened_compounds.csv", "mime_type": "text/csv", "id": "r1"},
+            {"name": "grid.png", "mime_type": "image/png", "id": "r2"},
+        ],
+        lambda a: rd_csv.encode(),
+        "",
+        rd_truth,
+    )
+    failures += _report_fixture("rdkit_lipinski good fixture", checks, expect_all=True)
+
+    _tan_files, tan_truth = rdkit_tanimoto_bundle()
+    checks = grade_rdkit_tanimoto(
+        [{"name": "tanimoto_ranked.csv", "mime_type": "text/csv", "id": "t1"}],
+        lambda a: b"compound_id,tanimoto\nSalicylicAcid,0.45\nBenzene,0.12\n",
+        "",
+        tan_truth,
+    )
+    failures += _report_fixture("rdkit_tanimoto good fixture", checks, expect_all=True)
     return 1 if failures else 0
 
 
-def _report_fixture(label: str, checks: list[Check], expect_all: bool) -> int:
+def _report_fixture(label: str, checks: list[Check | object], expect_all: bool) -> int:
     ok = all(c.ok for c in checks) if expect_all else not all(c.ok for c in checks)
     print(f"{'PASS' if ok else 'FAIL'}  {label}")
     for check in checks:
         print(f"      {'✓' if check.ok else '✗'} {check.name} {check.detail}")
     return 0 if ok else 1
+
+
+def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dict:
+    categories: dict[str, dict[str, int]] = {}
+    passed_tasks = total_checks = passed_checks = 0
+    total_duration = total_tokens = input_tokens = output_tokens = total_tool_calls = 0
+    self_heal_events = self_heal_recovered = 0
+    for _name, attempts in task_results:
+        best = max(attempts, key=lambda r: (r.passed, sum(c.ok for c in r.checks)))
+        passed = any(r.passed for r in attempts)
+        passed_tasks += int(passed)
+        cat_bucket = categories.setdefault(best.category, {"passed": 0, "total": 0})
+        cat_bucket["total"] += 1
+        cat_bucket["passed"] += int(passed)
+        for check in best.checks:
+            total_checks += 1
+            passed_checks += int(check.ok)
+        total_duration += best.duration_s
+        total_tool_calls += best.tool_calls
+        self_heal_events += best.execution_failures
+        self_heal_recovered += int(best.self_heal_recovered)
+        input_tokens += best.input_tokens
+        output_tokens += best.output_tokens
+        total_tokens += best.total_tokens
+    total = len(task_results)
+    return {
+        "tasks_passed": passed_tasks,
+        "tasks_total": total,
+        "completion_rate": round(passed_tasks / total, 4) if total else 0.0,
+        "checks_passed": passed_checks,
+        "checks_total": total_checks,
+        "categories": categories,
+        "total_duration_s": round(total_duration, 2),
+        "avg_duration_s": round(total_duration / total, 2) if total else 0.0,
+        "total_tool_calls": total_tool_calls,
+        "execution_failures": self_heal_events,
+        "self_heal_recovered": self_heal_recovered,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+        "results": [
+            asdict(max(attempts, key=lambda r: (r.passed, sum(c.ok for c in r.checks))))
+            for _n, attempts in task_results
+        ],
+    }
 
 
 # --- runner -----------------------------------------------------------------
@@ -533,22 +865,33 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--task", choices=[t["name"] for t in TASKS])
+    parser.add_argument("--category", choices=["core", "anti_hallucination", "self_heal", "cheminformatics"])
     parser.add_argument("--chat-timeout", type=float, default=420)
-    parser.add_argument("--runs", type=int, default=1,
-                        help="runs per task; a task passes if any run passes (capability, not reliability)")
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=1,
+        help="runs per task; a task passes if any run passes (capability, not reliability)",
+    )
+    parser.add_argument("--json-out", help="optional path to write structured JSON scorecard + telemetry")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
 
-    tasks = [t for t in TASKS if args.task is None or t["name"] == args.task]
+    tasks = [
+        t
+        for t in TASKS
+        if (args.task is None or t["name"] == args.task)
+        and (args.category is None or t.get("category") == args.category)
+    ]
     task_results: list[tuple[str, list[TaskResult]]] = []
     try:
         for task in tasks:
             attempts: list[TaskResult] = []
             for run in range(1, args.runs + 1):
                 label = task["name"] if args.runs == 1 else f"{task['name']} #{run}"
-                print(f"--- running {label} ...", flush=True)
+                print(f"--- running {label} [{task.get('category', 'core')}] ...", flush=True)
                 attempts.append(run_task_live(task, args.base_url, args.chat_timeout))
             task_results.append((task["name"], attempts))
     except StackUnavailable as exc:
@@ -556,17 +899,17 @@ def main() -> int:
         return 2
 
     print("\n== domain eval scorecard ==")
-    passed_tasks = 0
-    total_checks = passed_checks = 0
     for name, attempts in task_results:
-        best = max(attempts, key=lambda r: sum(c.ok for c in r.checks))
+        best = max(attempts, key=lambda r: (r.passed, sum(c.ok for c in r.checks)))
         passed = any(r.passed for r in attempts)
         runs_note = "" if len(attempts) == 1 else f", {sum(r.passed for r in attempts)}/{len(attempts)} runs passed"
-        print(f"[{'PASS' if passed else 'FAIL'}] {name} (best {best.duration_s:.0f}s, "
-              f"{best.tool_calls} tool calls{runs_note})")
+        tok_note = f", {best.total_tokens} tok" if best.total_tokens else ""
+        heal_note = ", self-healed" if best.self_heal_recovered else ""
+        print(
+            f"[{'PASS' if passed else 'FAIL'}] {name} [{best.category}] (best {best.duration_s:.0f}s, "
+            f"{best.tool_calls} tool calls{tok_note}{heal_note}{runs_note})"
+        )
         for check in best.checks:
-            total_checks += 1
-            passed_checks += check.ok
             suffix = "" if check.ok else f" {check.detail}"
             print(f"    {'✓' if check.ok else '✗'} {check.name}{suffix}")
         if not passed:
@@ -575,9 +918,28 @@ def main() -> int:
             failed_attempt = next((r for r in attempts if not r.passed and r.answer), attempts[-1])
             if failed_attempt.answer:
                 print(f"    answer excerpt: {failed_attempt.answer[:220]!r}")
-        passed_tasks += passed
-    print(f"\ntasks {passed_tasks}/{len(task_results)} passed; checks {passed_checks}/{total_checks}")
-    return 0 if passed_tasks == len(task_results) else 1
+
+    summary = summarize_scorecard(task_results)
+    print("\n== category & telemetry summary ==")
+    for cat, counts in summary["categories"].items():
+        print(f"  {cat:<20} {counts['passed']}/{counts['total']} passed")
+    print(
+        f"  tasks {summary['tasks_passed']}/{summary['tasks_total']} passed ({summary['completion_rate'] * 100:.1f}%); "
+        f"checks {summary['checks_passed']}/{summary['checks_total']}"
+    )
+    print(
+        f"  latency: total {summary['total_duration_s']:.1f}s (avg {summary['avg_duration_s']:.1f}s/task), "
+        f"tool calls: {summary['total_tool_calls']}, exec errors: {summary['execution_failures']}, "
+        f"self-heal recoveries: {summary['self_heal_recovered']}"
+    )
+    print(
+        f"  tokens: input={summary['input_tokens']} output={summary['output_tokens']} total={summary['total_tokens']}"
+    )
+
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"  wrote JSON scorecard to {args.json_out}")
+    return 0 if summary["tasks_passed"] == summary["tasks_total"] else 1
 
 
 if __name__ == "__main__":

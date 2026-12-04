@@ -1072,3 +1072,36 @@ def test_final_failure_explanation_after_receipt_is_preserved():
     assert "no results were produced" in response.text
     assert response.text.index("event: execution_completed") < response.text.index("event: final_answer")
     assert '"ok": false' in response.text.split("event: done", 1)[1]
+
+
+def test_done_event_carries_execution_self_heal_and_usage_telemetry():
+    import json
+
+    class Adapter:
+        def stream_message(self, message, *, files=None):
+            yield AgentEvent(type="execution_started", metadata={"action_id": "a1"})
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={"action_id": "a1", "run_id": "run", "exit_code": 1, "timed_out": False, "cancelled": False, "ok": False},
+            )
+            yield AgentEvent(type="execution_started", metadata={"action_id": "a2"})
+            yield AgentEvent(
+                type="execution_completed",
+                metadata={"action_id": "a2", "run_id": "run", "exit_code": 0, "timed_out": False, "cancelled": False, "ok": True},
+            )
+            yield AgentEvent(type="final_answer", content="Recovered and completed.")
+            yield AgentEvent(
+                type="done",
+                metadata={"ok": True, "usage": {"generate_calls": 2, "input_tokens": 120, "output_tokens": 45, "total_tokens": 165}},
+            )
+
+    client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
+    client.post("/sessions", json={"session_id": "telemetry"})
+    response = client.post("/sessions/telemetry/messages/stream", json={"message": "analyze", "run_id": "run"})
+    done_line = [line for line in response.text.splitlines() if line.startswith("data: ") and '"type": "done"' in line][-1]
+    done_payload = json.loads(done_line[len("data: "):])
+    assert done_payload["metadata"]["ok"] is True
+    assert done_payload["metadata"]["execution_count"] == 2
+    assert done_payload["metadata"]["execution_failures"] == 1
+    assert done_payload["metadata"]["self_heal_recovered"] is True
+    assert done_payload["metadata"]["usage"]["total_tokens"] == 165

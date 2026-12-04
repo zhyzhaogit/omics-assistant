@@ -1529,6 +1529,7 @@ Each library is listed with its description to help you understand its functiona
 
             messages = [SystemMessage(content=system_prompt)] + state["messages"]
             response = self.llm.invoke(messages)
+            self._accumulate_run_usage(response)
 
             msg = normalize_a1_model_response_content(response.content)
             self._todo_plan_state = reduce_todo_plan_state(
@@ -1681,6 +1682,32 @@ Each library is listed with its description to help you understand its functiona
 
         return selected_resources_names
 
+    def _reset_run_usage(self) -> None:
+        self._last_run_usage = {
+            "generate_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+        }
+
+    def _accumulate_run_usage(self, response: Any) -> None:
+        usage = getattr(self, "_last_run_usage", None)
+        if not isinstance(usage, dict):
+            self._reset_run_usage()
+            usage = self._last_run_usage
+        usage["generate_calls"] += 1
+        meta = getattr(response, "usage_metadata", None)
+        if not isinstance(meta, dict):
+            resp_meta = getattr(response, "response_metadata", None)
+            meta = resp_meta.get("token_usage") if isinstance(resp_meta, dict) else None
+        if isinstance(meta, dict):
+            prompt_tokens = int(meta.get("input_tokens") or meta.get("prompt_tokens") or 0)
+            completion_tokens = int(meta.get("output_tokens") or meta.get("completion_tokens") or 0)
+            total_tokens = int(meta.get("total_tokens") or (prompt_tokens + completion_tokens))
+            usage["input_tokens"] += max(0, prompt_tokens)
+            usage["output_tokens"] += max(0, completion_tokens)
+            usage["total_tokens"] += max(0, total_tokens)
+
     def go(self, prompt, *, history: list[dict[str, str]] | None = None):
         """Execute the agent with the given prompt.
 
@@ -1694,6 +1721,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_mandates = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
+        self._reset_run_usage()
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1738,6 +1766,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_mandates = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
+        self._reset_run_usage()
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)
@@ -1783,6 +1812,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_rounds = 0
         self._execution_mandates = 0
         self._generate_call_count = 0
+        self._reset_run_usage()
 
         if self.use_tool_retriever:
             selected_resources_names = self._prepare_resources_for_retrieval(prompt)

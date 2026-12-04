@@ -294,6 +294,30 @@ def test_mcp_registry_prompt_note_reflects_configured_servers(monkeypatch):
     assert "search_papers" in with_mcp
 
 
+def test_a1_accumulates_usage_and_runtime_adapter_forwards_to_done():
+    from types import SimpleNamespace
+
+    from biomni.agent.a1 import A1
+
+    agent = A1.__new__(A1)
+    agent._reset_run_usage()
+    agent._accumulate_run_usage(SimpleNamespace(usage_metadata={"input_tokens": 100, "output_tokens": 25, "total_tokens": 125}))
+    agent._accumulate_run_usage(SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 80, "completion_tokens": 20}}))
+    assert agent._last_run_usage == {
+        "generate_calls": 2,
+        "input_tokens": 180,
+        "output_tokens": 45,
+        "total_tokens": 225,
+    }
+
+    fake = FakeA1RecordsPrompt()
+    fake._last_run_usage = dict(agent._last_run_usage)
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake, session_id="sess-usage")
+    events = list(adapter.stream_message("仅讨论分析方法，不运行代码。"))
+    assert events[-1].type == "done"
+    assert events[-1].metadata["usage"]["total_tokens"] == 225
+
+
 @pytest.mark.parametrize("branch", ["attached", "inventory", "explicit_code_discussion"])
 def test_fusion_does_not_force_execution_from_files_or_natural_language_hints(tmp_path, branch):
     (tmp_path / "results").mkdir()
