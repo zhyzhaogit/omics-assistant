@@ -161,3 +161,40 @@ async def call_registered_mcp_tool(
                     "protocol_version": initialized.protocolVersion,
                     "result": dumped,
                 }
+
+
+def list_registered_mcp_servers() -> list[dict[str, Any]]:
+    """Return public metadata for configured MCP servers."""
+    return [spec.public_dict() for spec in load_mcp_registry_from_env().values()]
+
+
+def call_mcp_tool(
+    server_name: str,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Synchronously invoke a configured stdio MCP tool inside Python execution."""
+    registry = load_mcp_registry_from_env()
+    spec = registry.get(server_name)
+    if spec is None:
+        available = ", ".join(sorted(registry)) or "none"
+        raise KeyError(f"Unknown MCP server {server_name!r} (configured: {available})")
+    return asyncio.run(call_registered_mcp_tool(spec, tool_name, arguments))
+
+
+def describe_mcp_registry_for_prompt() -> str:
+    """Summarize administrator-configured MCP servers for runtime prompts."""
+    registry = load_mcp_registry_from_env()
+    if not registry:
+        return ""
+    lines = []
+    for spec in registry.values():
+        tools_text = ", ".join(spec.allowed_tools) if spec.allowed_tools else "any"
+        desc = f" — {spec.description}" if spec.description else ""
+        lines.append(f"`{spec.name}` (tools: {tools_text}{desc})")
+    return (
+        "- 【已注册 MCP 工具服务】：管理员已配置外部 stdio MCP 服务："
+        + "; ".join(lines)
+        + "。Python 执行器中可通过 `from services.mcp_registry import call_mcp_tool, list_registered_mcp_servers` 调用，"
+        "不能替代对用户本地输入文件的直接读取与验证。\n\n"
+    )

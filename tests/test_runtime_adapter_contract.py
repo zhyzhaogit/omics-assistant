@@ -276,6 +276,24 @@ def test_tooluniverse_prompt_note_requires_administrator_enablement(monkeypatch)
     assert "不接受文件、矩阵、URL 或任意工具名" in enabled
 
 
+def test_mcp_registry_prompt_note_reflects_configured_servers(monkeypatch):
+    from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+
+    monkeypatch.delenv("BIOMNI_MCP_SERVERS", raising=False)
+    monkeypatch.delenv("BIOMNI_MCP_CONFIG_PATH", raising=False)
+    plain = reinforce_explicit_execution_request("用 Python 分析 counts.csv")
+    assert "已注册 MCP 工具服务" not in plain
+
+    monkeypatch.setenv(
+        "BIOMNI_MCP_SERVERS",
+        '[{"name": "pubmed", "command": ["python3", "pubmed.py"], "allowed_tools": ["search_papers"]}]',
+    )
+    with_mcp = reinforce_explicit_execution_request("用 Python 分析 counts.csv")
+    assert "已注册 MCP 工具服务" in with_mcp
+    assert "pubmed" in with_mcp
+    assert "search_papers" in with_mcp
+
+
 @pytest.mark.parametrize("branch", ["attached", "inventory", "explicit_code_discussion"])
 def test_fusion_does_not_force_execution_from_files_or_natural_language_hints(tmp_path, branch):
     (tmp_path / "results").mkdir()

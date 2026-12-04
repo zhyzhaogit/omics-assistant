@@ -1,5 +1,12 @@
 import pytest
-from services.mcp_registry import McpServerSpec, load_mcp_registry_from_env, parse_mcp_servers_config
+from services.mcp_registry import (
+    McpServerSpec,
+    call_mcp_tool,
+    describe_mcp_registry_for_prompt,
+    list_registered_mcp_servers,
+    load_mcp_registry_from_env,
+    parse_mcp_servers_config,
+)
 
 
 def test_parse_mcp_servers_config_validates_and_normalizes_specs():
@@ -54,3 +61,28 @@ def test_load_mcp_registry_from_env_supports_file_path(tmp_path, monkeypatch):
 
     assert set(registry) == {"kegg"}
     assert registry["kegg"].allows_tool("any_tool") is True
+
+
+def test_mcp_runtime_helpers_list_describe_and_enforce_whitelist(monkeypatch):
+    monkeypatch.delenv("BIOMNI_MCP_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("BIOMNI_MCP_SERVERS", raising=False)
+    assert list_registered_mcp_servers() == []
+    assert describe_mcp_registry_for_prompt() == ""
+
+    monkeypatch.setenv(
+        "BIOMNI_MCP_SERVERS",
+        '[{"name": "ensembl", "command": ["python3", "-m", "ensembl_mcp"], "allowed_tools": ["lookup_gene"], "description": "Gene annotation"}]',
+    )
+    listed = list_registered_mcp_servers()
+    assert len(listed) == 1
+    assert listed[0]["name"] == "ensembl"
+
+    prompt_note = describe_mcp_registry_for_prompt()
+    assert "ensembl" in prompt_note
+    assert "lookup_gene" in prompt_note
+    assert "from services.mcp_registry import call_mcp_tool" in prompt_note
+
+    with pytest.raises(KeyError, match="Unknown MCP server"):
+        call_mcp_tool("missing", "lookup_gene")
+    with pytest.raises(PermissionError, match="not allowed"):
+        call_mcp_tool("ensembl", "forbidden_tool")

@@ -54,6 +54,8 @@ def _worker(connection, identity: tuple[int, int] | None = None) -> None:
                 "LC_ALL",
                 "BIOMNI_TOOLUNIVERSE_COMMAND",
                 "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
+                "BIOMNI_MCP_SERVERS",
+                "BIOMNI_MCP_CONFIG_PATH",
                 *_WORKER_THREAD_DEFAULTS,
             }
         }

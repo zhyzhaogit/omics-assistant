@@ -71,6 +71,7 @@ services:
       BIOMNI_EXECUTOR_CPUS: ${BIOMNI_EXECUTOR_CPUS:-2}
       BIOMNI_EXECUTOR_MEMORY_LIMIT: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+      BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
     volumes:
       - omics-workspace:/app/workspace
       - omics-data:/app/data
@@ -112,6 +113,7 @@ services:
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
       BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
     volumes:
       - omics-workspace:/app/workspace

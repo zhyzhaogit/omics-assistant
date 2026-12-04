@@ -574,7 +574,12 @@ def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[s
         env["BIOMNI_RUN_ID"] = run_id
     # Optional public-science provider configuration is administrator-owned.
     # It is copied only when explicitly set; user code never supplies it.
-    for key in ("BIOMNI_TOOLUNIVERSE_COMMAND", "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS"):
+    for key in (
+        "BIOMNI_TOOLUNIVERSE_COMMAND",
+        "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
+        "BIOMNI_MCP_SERVERS",
+        "BIOMNI_MCP_CONFIG_PATH",
+    ):
         value = os.environ.get(key)
         if value:
             env[key] = value

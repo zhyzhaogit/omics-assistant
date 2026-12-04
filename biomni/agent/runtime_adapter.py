@@ -140,6 +140,9 @@ def reinforce_explicit_execution_request(message: str) -> str:
             "不接受文件、矩阵、URL 或任意工具名。返回 `protocol_ok` 只代表 MCP 协议调用成功，"
             "不是科学语义验证，也不能替代本地分析。\n\n"
         )
+    from services.mcp_registry import describe_mcp_registry_for_prompt
+
+    mcp_note = describe_mcp_registry_for_prompt()
     return (
         "[可用工具说明与分析规范]\n"
         "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器；工具可用不代表本轮必须执行。\n"
@@ -147,6 +150,7 @@ def reinforce_explicit_execution_request(message: str) -> str:
         "如果用户只讨论、规划、澄清或明确禁止执行，应直接回答，不要重复已有分析。"
         "未验证且不能执行的事实应说明未知，不得编造。\n"
         f"{tooluniverse_note}"
+        f"{mcp_note}"
         "- 【执行与自愈】：需要执行时输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
         "- 【可复现交付】：计算任务完成后保存最终成功版本的可重运行脚本，并简要说明必要参数与环境；不要把失败尝试拼成所谓复现脚本。\n\n"
         f"{message}"
