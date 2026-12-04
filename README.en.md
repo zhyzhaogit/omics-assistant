@@ -65,7 +65,7 @@ Edit `.env` and set at least:
 | `BIOMNI_LOAD_DATALAKE` | `false` | Keep `false` for fast cold startup directly on uploaded files; set `true` to load the ~14 GB upstream data lake |
 | `BIOMNI_MAX_GENERATE_CALLS` | `20` | Maximum LLM generation turns per user message (`20` in `docker-compose.yml`, `10` in unit runtime) |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set to `docker/standalone/Dockerfile.executor-r-omics` for a Bioconductor R image with `DESeq2`, `edgeR`, `limma`, `ggplot2`, and `pheatmap` |
-| `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list, validated and exposed at runtime via [`services/mcp_registry.py`](services/mcp_registry.py) |
+| `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list (e.g. built-in ChEMBL/PubChem + RDKit server [`services/chem_mcp.py`](services/chem_mcp.py)), validated and exposed via [`services/mcp_registry.py`](services/mcp_registry.py) |
 
 </details>
 
@@ -99,13 +99,13 @@ curl --fail http://127.0.0.1:18002/health
 
 ## Verification & Live Evaluation
 
-See [benchmark-eval-2026-12-02.md](docs/benchmark-eval-2026-12-02.md) for the complete scorecard:
+See [benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) and [benchmark-eval-2026-12-02.md](docs/benchmark-eval-2026-12-02.md) for full scorecards:
 
 | Check | Command | Observed Result |
 | --- | --- | --- |
 | Standalone stack E2E smoke test (live LLM) | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** (0 skipped) |
-| Domain correctness eval (live LLM + ground truth) | `python3 scripts/eval_domain.py` | **7/7 tasks, 26/26 checks passed** |
-| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, contracts, and MCP registry; green in GitHub Actions CI |
+| 22-task Agent Eval suite (core / traps / self-heal / RDKit) | `python3 scripts/eval_domain.py` | **21/22 (95.5%)** full run (`corrupted_csv` honest refusal re-verified **1/1** after grader alignment), Core **9/9**, Self-Heal **3/3**, RDKit Pharma **3/3**, token & retry telemetry |
+| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, contracts, RDKit, and MCP registry; green in GitHub Actions CI |
 | Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, 30 test files / 288 tests passed, chunk-split Vite build |
 
 ---
@@ -119,6 +119,7 @@ See [benchmark-eval-2026-12-02.md](docs/benchmark-eval-2026-12-02.md) for the co
 | [`services/biomni_runtime/`](services/biomni_runtime/) | Biomni A1 runtime wrapper, execution bridge, and provenance guardrails |
 | [`services/executor/`](services/executor/) | Isolated Python / Bash / R execution service with resource limits |
 | [`services/mcp_registry.py`](services/mcp_registry.py) | Generic stdio MCP configuration parser, whitelist validation, and runtime invocation helpers |
+| [`services/chem_mcp.py`](services/chem_mcp.py) | RDKit drug-likeness (Lipinski / QED / TPSA / Morgan Tanimoto / 2D grids) and ChEMBL/PubChem MCP server |
 | [`biomni/`](biomni/) | Upstream Biomni A1 agent kernel, runtime adapter, contracts, and reporting |
 | [`docker/standalone/`](docker/standalone/) | From-scratch Dockerfiles (including optional `Dockerfile.executor-r-omics`) |
 | [`deploy/`](deploy/) | Local dev Compose setup reusing prebuilt images & read-only data lake (`compose.dev.yml`) |

@@ -11,7 +11,8 @@
 
 ## 验收与工程记录（2026-10 ~ 2026-12）
 
-- [端到端烟测与 7 项领域评测报告（2026-12-02）](benchmark-eval-2026-12-02.md) — 独立构建栈 `smoke_dev_stack.py`（12/12）与 `eval_domain.py`（7/7 任务、26/26 校验项）实测记录
+- [22 项领域评测与 RDKit + ChEMBL/PubChem MCP 验证报告（2026-12-05）](benchmark-eval-2026-12-05.md) — 核心组学、防幻觉边界、自愈恢复与 AI 制药（RDKit/ChEMBL/PubChem）22 题 Eval Scorecard 与 Token/时延遥测
+- [端到端烟测与 7 项领域评测报告（2026-12-02）](benchmark-eval-2026-12-02.md) — 独立构建栈 `smoke_dev_stack.py`（12/12）与初版 `eval_domain.py`（7/7）实测记录
 - [核心用户流程增量验收](core-journey-acceptance-2026-10-20.md)
 - [科学设计与交付一致性验证](scientific-design-followup-2026-10-20.md)
 - [报告协议故障隔离与公式顺序诊断](report-protocol-followup-2026-10-20.md)

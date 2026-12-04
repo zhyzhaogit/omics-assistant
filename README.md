@@ -65,7 +65,7 @@ cp -n .env.example .env
 | `BIOMNI_LOAD_DATALAKE` | `false` | 保持 `false` 可秒级冷启动并直接分析上传文件；设为 `true` 将在启动时加载上游 ~14 GB 数据湖 |
 | `BIOMNI_MAX_GENERATE_CALLS` | `20` | 单轮对话最大模型生成轮次限制（`docker-compose.yml` 默认 `20`，单测默认 `10`） |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | 设为 `docker/standalone/Dockerfile.executor-r-omics` 可启用含 `DESeq2`、`edgeR`、`limma`、`ggplot2`、`pheatmap` 的 Bioconductor R 执行器 |
-| `BIOMNI_MCP_SERVERS` | 空 | 管理员配置的外部 stdio MCP 服务 JSON 列表（通过 [`services/mcp_registry.py`](services/mcp_registry.py) 白名单校验并自动注入运行时提示） |
+| `BIOMNI_MCP_SERVERS` | 空 | 管理员配置的外部 stdio MCP 服务 JSON 列表（如内置 ChEMBL/PubChem + RDKit 药化服务 [`services/chem_mcp.py`](services/chem_mcp.py)），通过 [`services/mcp_registry.py`](services/mcp_registry.py) 白名单校验并自动注入运行时 |
 
 </details>
 
@@ -99,13 +99,13 @@ curl --fail http://127.0.0.1:18002/health
 
 ## 评测与质量门禁
 
-详细实测记录见 [端到端烟测与领域评测报告](docs/benchmark-eval-2026-12-02.md)：
+详细实测记录见 [22 项领域评测与 RDKit/MCP 验证报告（2026-12-05）](docs/benchmark-eval-2026-12-05.md) 与 [端到端烟测报告（2026-12-02）](docs/benchmark-eval-2026-12-02.md)：
 
 | 验证维度 | 命令 / 脚本 | 实测结果 |
 | --- | --- | --- |
 | 独立构建栈端到端烟测（真实 LLM） | `python3 scripts/smoke_dev_stack.py` | **12/12 通过**（0 跳过） |
-| 领域正确性评测（真实 LLM + 真值校验） | `python3 scripts/eval_domain.py` | **7/7 任务、26/26 校验项全部通过** |
-| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 契约与 MCP 回归，CI 全绿 |
+| 22 项自动化 Eval 评测（核心组学 / 防幻觉 / 自愈 / RDKit） | `python3 scripts/eval_domain.py` | 全量运行 **21/22（95.5%）**（`corrupted_csv` 拒绝伪造状态 CSV 修正评分器复跑 **1/1** 通过），核心 **9/9**、自愈 **3/3**、RDKit 药化 **3/3**、Token/自愈全遥测 |
+| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 契约与 RDKit+MCP 回归，CI 全绿 |
 | 前端类型检查、单测与生产分包构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | 类型检查通过，30 文件 / 288 用例全部通过，Vite 分包构建无 >500 kB 告警 |
 
 ---
@@ -119,6 +119,7 @@ curl --fail http://127.0.0.1:18002/health
 | [`services/biomni_runtime/`](services/biomni_runtime/) | Biomni A1 运行时包装、执行桥接与运行溯源 |
 | [`services/executor/`](services/executor/) | Python / Bash / R 隔离执行服务与资源配额保护 |
 | [`services/mcp_registry.py`](services/mcp_registry.py) | 通用 stdio MCP 服务器配置解析、白名单校验与运行时调用辅助 |
+| [`services/chem_mcp.py`](services/chem_mcp.py) | RDKit 成药性筛选（Lipinski / QED / TPSA / Morgan Tanimoto / 2D 结构出图）与 ChEMBL/PubChem MCP 服务 |
 | [`biomni/`](biomni/) | 上游 Biomni A1 智能体内核、适配层、治理契约与报告模块 |
 | [`docker/standalone/`](docker/standalone/) | 面向外部用户的从零构建 Dockerfile（含可选 `Dockerfile.executor-r-omics`） |
 | [`deploy/`](deploy/) | 本机复用预构建镜像与只读数据湖的开发编排（`compose.dev.yml`） |
