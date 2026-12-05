@@ -165,4 +165,19 @@ describe('modality-neutral composer actions', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止当前运行' }));
     expect(stopStreaming).toHaveBeenCalledOnce();
   });
+
+  it('shows immediate stopping state and disables Stop button while waiting for cancellation', () => {
+    useOmicsStore.setState({
+      isStreaming: true,
+      statusText: '正在停止，等待执行结束确认',
+    });
+    render(<InputConsole />);
+
+    const stopBtn = screen.getByRole('button', { name: '停止当前运行' });
+    expect(stopBtn).toBeDisabled();
+    expect(stopBtn).toHaveTextContent('正在停止…');
+    expect(screen.getByTestId('composer-stopping-notice')).toHaveTextContent(
+      '正在安全终止运行并重置执行环境…',
+    );
+  });
 });

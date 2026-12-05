@@ -12,7 +12,7 @@ describe('OnboardingGuide', () => {
     });
   });
 
-  it('renders quick start header and 4 templates when messages are empty', () => {
+  it('renders quick start header and 6 templates when messages are empty', () => {
     render(<OnboardingGuide />);
     expect(screen.getByTestId('onboarding-guide')).toBeInTheDocument();
     expect(screen.getByText('快速开始')).toBeInTheDocument();
@@ -20,6 +20,8 @@ describe('OnboardingGuide', () => {
     expect(screen.getByText('单细胞 RNA-seq 聚类 (Scanpy)')).toBeInTheDocument();
     expect(screen.getByText('临床队列生存分析 (Kaplan-Meier)')).toBeInTheDocument();
     expect(screen.getByText('CRISPR 靶点与引物设计')).toBeInTheDocument();
+    expect(screen.getByText('AI 制药：RDKit 成药性与靶点筛选')).toBeInTheDocument();
+    expect(screen.getByText('实验设计与数据质量核对')).toBeInTheDocument();
   });
 
   it('does not render when there are existing messages in session', () => {
@@ -46,6 +48,8 @@ describe('OnboardingGuide', () => {
     render(<OnboardingGuide />);
     expect(screen.getByText('Quick Start')).toBeInTheDocument();
     expect(screen.getByText('Bulk RNA-seq DE Analysis (DESeq2)')).toBeInTheDocument();
+    expect(screen.getByText('AI Pharma: RDKit & ChEMBL Screening')).toBeInTheDocument();
+    expect(screen.getByText('Study Design & Data Quality Audit')).toBeInTheDocument();
   });
 
   it('dismisses guide and sets hasSeenOnboarding when close button is clicked', () => {

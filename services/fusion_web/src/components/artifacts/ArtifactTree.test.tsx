@@ -75,15 +75,51 @@ describe('ArtifactTree action isolation', () => {
 });
 
 describe('ArtifactTree core result actions', () => {
-  it('keeps replay access without rendering the retired dossier export control', () => {
+  it('keeps replay access without rendering the retired dossier export control and disables ZIP export when empty', () => {
     useOmicsStore.setState({
+      activeSessionId: 'session-actions',
       artifacts: [],
       replayUrl: null,
+      isExportingDossier: false,
     });
 
     render(<ArtifactTree />);
     expect(screen.getByRole('button', { name: '复现' })).toBeInTheDocument();
     expect(screen.queryByText('导出卷宗')).not.toBeInTheDocument();
+    expect(screen.getByTestId('export-dossier-button')).toBeDisabled();
+    expect(screen.getByTestId('export-dossier-button')).toHaveTextContent('打包归档');
+  });
+
+  it('triggers dossier ZIP export when artifacts are present', async () => {
+    const originalExport = useOmicsStore.getState().exportDossier;
+    const exportDossier = vi.fn().mockResolvedValue(undefined);
+    const digest = 'c'.repeat(64);
+    const artifacts = handleArtifactCreated([], {
+      type: 'artifact_created',
+      run_id: 'run-export',
+      metadata: {
+        id: 'artifact-export',
+        name: 'de.csv',
+        path: `.artifacts/run-export/${digest}/results/de.csv`,
+        sha256: digest,
+      },
+    });
+    useOmicsStore.setState({
+      activeSessionId: 'session-export',
+      artifacts,
+      isExportingDossier: false,
+      exportDossier,
+    });
+
+    try {
+      render(<ArtifactTree />);
+      const button = screen.getByTestId('export-dossier-button');
+      expect(button).toBeEnabled();
+      await userEvent.setup().click(button);
+      expect(exportDossier).toHaveBeenCalledOnce();
+    } finally {
+      useOmicsStore.setState({ exportDossier: originalExport });
+    }
   });
 
   it('keeps a clear partial-preview warning in volcano mode', async () => {

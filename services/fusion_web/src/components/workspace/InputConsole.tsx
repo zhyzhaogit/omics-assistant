@@ -32,6 +32,8 @@ export function InputConsole() {
     (state) => state.composerHistoryCursor !== null,
   );
   const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const statusText = useOmicsStore((state) => state.statusText);
+  const isStopping = isStreaming && statusText.startsWith("正在停止");
   const messages = useOmicsStore((state) => state.messages);
   function handleActionChipClick(prompt: string) {
     historyBrowsingRef.current = false;
@@ -220,25 +222,38 @@ export function InputConsole() {
               <Paperclip className="h-4 w-4" />
             </Button>
           </div>
-          {isStreaming ? (
-            <Button
-              type="button"
-              aria-label={t("cancelCurrentRunAria")}
-              className="h-8 rounded-lg !border-rose-600 !bg-rose-600 px-3.5 text-xs !text-white hover:!bg-rose-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 shadow-xs transition-colors"
-              onClick={() => void stopStreaming()}
-            >
-              <Square className="h-3 w-3 fill-current" />
-              <span className="ml-1.5 font-medium">{t("stop")}</span>
-            </Button>
-          ) : (
-            <Button
-              type="submit"
-              className="h-8 rounded-lg !border-slate-900 !bg-slate-900 px-3.5 text-xs !text-white hover:!bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span className="ml-1">{t("send")}</span>
-            </Button>
-          )}
+          <div className="flex items-center gap-2">
+            {isStopping ? (
+              <span
+                data-testid="composer-stopping-notice"
+                className="text-[11px] font-medium text-amber-700"
+              >
+                {t("stoppingStatusNotice")}
+              </span>
+            ) : null}
+            {isStreaming ? (
+              <Button
+                type="button"
+                aria-label={t("cancelCurrentRunAria")}
+                disabled={isStopping}
+                className="h-8 rounded-lg !border-rose-600 !bg-rose-600 px-3.5 text-xs !text-white hover:!bg-rose-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 shadow-xs transition-colors disabled:opacity-75 disabled:cursor-wait"
+                onClick={() => void stopStreaming()}
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span className="ml-1.5 font-medium">
+                  {isStopping ? t("stopping") : t("stop")}
+                </span>
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                className="h-8 rounded-lg !border-slate-900 !bg-slate-900 px-3.5 text-xs !text-white hover:!bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span className="ml-1">{t("send")}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </form>

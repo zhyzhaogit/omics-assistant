@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  Archive,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -66,18 +67,20 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
             {sourcePath}
           </p>
         )}
-        <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-[11px] text-slate-400">
           <span>{artifact.size}</span>
           <span>·</span>
           <span>{artifact.generatedAt}</span>
           {snapshot && (
-            <span title={snapshot.runId}>· run:{snapshot.runId.slice(0, 12)}</span>
+            <span className="whitespace-nowrap shrink-0" title={snapshot.runId}>
+              · run:{snapshot.runId.slice(0, 12)}
+            </span>
           )}
           {artifact.sha256 && (
             <span
               title={`SHA-256: ${artifact.sha256}`}
               data-testid="artifact-sha256"
-              className="inline-flex items-center rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600 border border-slate-200"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600 border border-slate-200"
             >
               sha256:{artifact.sha256.slice(0, 7)}
             </span>
@@ -85,7 +88,7 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
         </div>
       </div>
       <div
-        className="flex opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
+        className="flex shrink-0 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
         onClick={(event) => event.stopPropagation()}
       >
         <Button
@@ -535,9 +538,12 @@ export function ArtifactPreviewPanel({
 }
 export function ArtifactTree() {
   const { t } = useI18n();
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const replayUrl = useOmicsStore((state) => state.replayUrl);
+  const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const createReplayLink = useOmicsStore((state) => state.createReplayLink);
+  const exportDossier = useOmicsStore((state) => state.exportDossier);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async (url: string) => {
@@ -550,11 +556,25 @@ export function ArtifactTree() {
     }
   };
 
+  const canExportDossier = Boolean(activeSessionId) && artifacts.length > 0 && !isExportingDossier;
+
   return (
     <section id="artifact-tree" className="shrink-0 p-4">
-      <div className="mb-2 flex items-center justify-between">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[16px] font-semibold text-slate-900">{t("results")}</h2>
         <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            data-testid="export-dossier-button"
+            aria-label={t("exportDossierAria")}
+            title={t("exportDossierTooltip")}
+            disabled={!canExportDossier}
+            className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
+            onClick={() => void exportDossier()}
+          >
+            <Archive className="h-3.5 w-3.5 text-slate-500" />
+            <span>{isExportingDossier ? t("exportingDossier") : t("exportDossier")}</span>
+          </Button>
           <Button
             type="button"
             aria-label="复现"
@@ -573,7 +593,7 @@ export function ArtifactTree() {
             {t("resultsEmpty")}
           </p>
         ) : (
-          <ul className="space-y-0.5 pl-3">
+          <ul className="space-y-0.5 pl-0 pr-1">
             {artifacts.map((artifact) => (
               <ArtifactRow key={artifact.id} artifact={artifact} />
             ))}

@@ -859,6 +859,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         set({ statusText: '等待运行标识', errorMessage: '尚未获取运行标识，请稍后重试停止。' });
         return;
       }
+      set({ statusText: '正在停止，等待执行结束确认', errorMessage: null });
       const cancellation = await fusionClient.cancelRun(sessionId, runId);
       if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
       if (!cancellation.terminated) {
