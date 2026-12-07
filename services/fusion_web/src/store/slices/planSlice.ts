@@ -76,8 +76,9 @@ export const createPlanSlice: StateCreator<OmicsState, [], [], PlanSlice> = (set
     }
   },
   cancelRun: async (runId) => {
-    if (get().isStreaming) {
-      await get().stopStreaming();
+    const current = get();
+    if (current.isStreaming && (!current.activeRunId || current.activeRunId === runId)) {
+      await current.stopStreaming();
       return;
     }
     const sessionId = get().activeSessionId;

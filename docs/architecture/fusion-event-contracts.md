@@ -109,6 +109,31 @@ The artifact watchdog discovers files written under the allowed workspace root w
 
 Unknown events are persisted as trace-compatible records and surfaced as non-fatal trace warnings. They must not crash the React UI or interrupt SSE parsing unless the stream itself fails.
 
+## Background Run Lifecycle, Disconnect vs Cancel, and Resumable SSE
+
+Run execution is decoupled from HTTP SSE connection lifetime:
+
+- `POST /api/v1/sessions/{session_id}/messages` starts run execution in a detached background task managed by the Fusion API process and subscribes the HTTP response to that run's ordered persisted event log.
+- **Per-session serialization & cross-session concurrency**: At most one active (`running`) run is permitted per session (concurrent submissions to the same session fail with `409 Conflict`). Runs in different sessions may execute concurrently in the background, subject to existing downstream executor limits.
+- **Disconnect (`disconnect`)**: Closing or aborting an SSE HTTP connection (`POST .../messages` or `GET .../runs/{run_id}/stream`, e.g., browser reload, network drop, or switching sessions) **only unsubscribes that HTTP reader**. It MUST NOT cancel the run, kill the executor process, or reset executor namespace state. The background run continues to completion and persists all events, messages, artifacts, and governance snapshots.
+- **Cancel (`cancel`)**: Only an explicit `POST /api/v1/sessions/{session_id}/runs/{run_id}/cancel` (or unrecoverable runtime/executor failure/timeout or API restart reconciliation) initiates run cancellation, process-group termination in the executor, and Durable Stop Proof recording (`run_cancelled` event with `accepted`/`terminated`/`namespace_reset` receipt).
+
+### SSE Frame Format & Resumable Run Stream
+
+Both `POST /api/v1/sessions/{session_id}/messages` and `GET /api/v1/sessions/{session_id}/runs/{run_id}/stream` emit identical SSE frames from the persisted per-run ordered event log:
+
+```text
+id: <sequence>
+event: <event.type>
+data: <AgentEvent JSON>
+
+```
+
+`GET /api/v1/sessions/{session_id}/runs/{run_id}/stream` supports resuming a run stream without duplicates or missed events:
+
+- **Cursor parameters**: accepts optional query parameter `after_sequence` (non-negative integer, default `0`) and/or standard HTTP header `Last-Event-ID` (non-negative integer). When both are supplied, the effective cursor is `max(after_sequence, Last-Event-ID)`. Invalid values return `400 Bad Request`.
+- **Replay + live tail**: emits every persisted event for `run_id` with `sequence > cursor` in strictly increasing sequence order, then seamlessly tails live events as they are persisted until the run finishes (`completed`, `failed`, or `cancelled`, or worker exit on pending unconfirmed cancellation). If the run is already finished when the client connects, all remaining events with `sequence > cursor` are replayed and the stream closes cleanly.
+
 ## REST / SSE API v1 Namespace & Unified Error Envelope
 
 All control-plane API endpoints are served under `/api/v1/`:
@@ -116,8 +141,8 @@ All control-plane API endpoints are served under `/api/v1/`:
 - Auth: `/api/v1/auth/{config,me,session,csrf,login,register,logout,logout-all}`
 - Capabilities: `/api/v1/capabilities`
 - Projects & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/memories`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
-- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
-- Governance & Replay: `/api/v1/sessions/{session_id}/{contract,governance/finalize,bio/validation-primers,scientific-report,export-dossier,signoff,memories,replay}`, `/api/v1/memories/{memory_id}/approve`, `/api/v1/replays/{share_id}`
+- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
+- Governance & Replay: `/api/v1/sessions/{session_id}/{contract,governance/finalize,bio/validation-primers,scientific-report,export-dossier,signoff,memories,replay}` (`POST .../replay` returns authoritative `view_url: "/replay/{share_id}/view"`), `/api/v1/memories/{memory_id}/approve`, `/api/v1/replays/{share_id}`
 - Health & SPA Shell (unversioned): `/health`, `/`, `/app`, `/app/{path:path}`, `/login`, `/login/{path:path}`, `/replay/{share_id}/view`, `/favicon.ico`
 
 Every 4xx/5xx API error response returns a structured JSON envelope:

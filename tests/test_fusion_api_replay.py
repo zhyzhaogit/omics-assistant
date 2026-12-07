@@ -61,6 +61,7 @@ def test_fusion_api_creates_replay_snapshot_with_session_activity(tmp_path):
     assert created["id"].startswith("share-")
     assert created["replay_id"].startswith("replay-")
     assert created["session_id"] == "sess-replay"
+    assert created["view_url"] == f"/replay/{created['id']}/view"
 
     replay = client.get(f"/api/v1/replays/{created['id']}").json()
     assert replay["id"] == created["id"]

@@ -117,3 +117,103 @@ describe('FusionClient scientific report transport', () => {
     );
   });
 });
+
+describe('FusionClient.createReplay', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('prefers authoritative view_url returned by the backend', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: 'share-abc',
+      view_url: '/replay/share-abc/view',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const url = await new FusionClient('http://example.test').createReplay('session-1');
+
+    expect(url).toBe('/replay/share-abc/view');
+  });
+
+  it('falls back to /replay/{shareId}/view when view_url is omitted', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: 'share/with space',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const url = await new FusionClient('http://example.test').createReplay('session-1');
+
+    expect(url).toBe('/replay/share%2Fwith%20space/view');
+  });
+
+  it('throws when both view_url and id are missing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(new FusionClient('http://example.test').createReplay('session-1'))
+      .rejects.toThrow('missing share id');
+  });
+});
+
+describe('FusionClient.streamRunEvents', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('connects to /runs/{runId}/stream with after_sequence and Last-Event-ID and parses SSE id as sequence', async () => {
+    const sseBody = [
+      'id: 4\nevent: trace\ndata: {"type":"trace","run_id":"run-1","content":"step 4"}\n\n',
+      'id: 5\nevent: final_answer\ndata: {"type":"final_answer","run_id":"run-1","content":"done"}\n\n',
+    ].join('');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const onOpen = vi.fn();
+    const events: unknown[] = [];
+
+    await new FusionClient('http://example.test').streamRunEvents('session-1', 'run-1', 3, {
+      onOpen,
+      onEvent: (event) => events.push(event),
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [requestUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(requestUrl).toBe('http://example.test/api/v1/sessions/session-1/runs/run-1/stream?after_sequence=3');
+    expect(init.method).toBe('GET');
+    expect(headers.get('Accept')).toBe('text/event-stream');
+    expect(headers.get('Last-Event-ID')).toBe('3');
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(events).toEqual([
+      { type: 'trace', run_id: 'run-1', content: 'step 4', sequence: 4 },
+      { type: 'final_answer', run_id: 'run-1', content: 'done', sequence: 5 },
+    ]);
+  });
+
+  it('omits Last-Event-ID when afterSequence is 0 and disconnects cleanly via disconnectActiveStream', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new FusionClient('http://example.test');
+    const streamPromise = client.streamRunEvents('session-1', 'run-1', 0, { onEvent: vi.fn() });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get('Last-Event-ID')).toBeNull();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    client.disconnectActiveStream();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    await expect(streamPromise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

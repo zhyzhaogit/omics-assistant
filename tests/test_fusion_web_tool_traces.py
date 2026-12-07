@@ -56,8 +56,10 @@ def test_python_r_bash_tool_invocations_render_language_titles_and_group_io_deta
 def test_assistant_delta_stream_keeps_single_visible_assistant_message_until_final_answer():
     store = read("store/useOmicsStore.ts")
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
+    handler_body = store.split("function createStreamEventHandler(", 1)[1].split("async function reconcileRunState(", 1)[0]
 
-    assert "assistantContent += content" in submit_body
-    assert "last?.id === 'streaming-assistant'" in submit_body
-    assert "isPending: false" in submit_body
-    assert "state.messages.filter((candidate) => candidate.id !== 'streaming-assistant')" in submit_body
+    assert "createStreamEventHandler(" in submit_body
+    assert "assistantContent += content" in handler_body
+    assert "last?.id === 'streaming-assistant'" in handler_body
+    assert "isPending: false" in handler_body
+    assert "state.messages.filter((candidate) => candidate.id !== 'streaming-assistant')" in handler_body

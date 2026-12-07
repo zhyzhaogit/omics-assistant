@@ -12,7 +12,7 @@ import {
   registerUser,
 } from '../../auth/authClient';
 import { clearSensitiveUserScopedStorage, setCurrentAuthUserId } from '../../auth/browserState';
-import { abortActiveFusionStream } from '../../api/fusionClient';
+import { disconnectActiveFusionStream } from '../../api/fusionClient';
 
 interface AuthContextValue {
   authMode: AuthMode;
@@ -105,7 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setChannel(authChannel);
     authChannel?.addEventListener('message', (event) => {
       if (event.data?.type === 'LOGOUT') {
-        abortActiveFusionStream();
+        disconnectActiveFusionStream();
         setForcedLogout(true);
         setUser(null);
         setSessionExpired(false);
@@ -151,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const userId = user?.id;
-    abortActiveFusionStream();
+    disconnectActiveFusionStream();
     await logoutRequest().catch(() => undefined);
     if (userId) clearSensitiveUserScopedStorage(userId);
     broadcastLogout(channel);

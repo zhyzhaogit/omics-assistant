@@ -25,6 +25,7 @@ export interface AgentEvent {
   type: string;
   session_id?: string;
   run_id?: string;
+  sequence?: number;
   content?: string | null;
   metadata?: Record<string, unknown> | null;
   timestamp?: string;
@@ -292,6 +293,7 @@ export function normalizeAgentEvent(value: unknown): AgentEvent {
     type: typeof record.type === 'string' && record.type ? record.type : 'trace',
     session_id: typeof record.session_id === 'string' ? record.session_id : undefined,
     run_id: typeof record.run_id === 'string' ? record.run_id : undefined,
+    sequence: typeof record.sequence === 'number' && Number.isInteger(record.sequence) && record.sequence >= 0 ? record.sequence : undefined,
     content: typeof record.content === 'string' ? record.content : record.content === null ? null : undefined,
     metadata,
     timestamp: typeof record.timestamp === 'string' ? record.timestamp : undefined,

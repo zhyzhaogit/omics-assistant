@@ -307,21 +307,22 @@ class MemoryFusionStorage(FusionStorage):
             run.metadata[key] = canonical_snapshot
 
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
-        events = [
-            event
-            for event in self.events
-            if event.session_id == session_id and (run_id is None or event.run_id == run_id)
-        ]
-        if run_id is not None:
-            return sorted(events, key=lambda event: event.sequence)
-        return sorted(
-            events,
-            key=lambda event: (
-                self.runs[event.run_id].started_at if event.run_id in self.runs else event.created_at,
-                event.run_id,
-                event.sequence,
-            ),
-        )
+        with self._run_lock:
+            events = [
+                event
+                for event in self.events
+                if event.session_id == session_id and (run_id is None or event.run_id == run_id)
+            ]
+            if run_id is not None:
+                return sorted(events, key=lambda event: event.sequence)
+            return sorted(
+                events,
+                key=lambda event: (
+                    self.runs[event.run_id].started_at if event.run_id in self.runs else event.created_at,
+                    event.run_id,
+                    event.sequence,
+                ),
+            )
 
     def list_events_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None

@@ -81,6 +81,7 @@ from services.fusion_api.app.routers.sessions import build_sessions_router
 from services.fusion_api.app.run_evidence import (
     latest_analysis_run,
 )
+from services.fusion_api.app.run_manager import RunManager
 from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG
@@ -202,6 +203,8 @@ def create_app(
         raise RuntimeError("BIOMNI_FUSION_DB_PATH is required; set BIOMNI_ALLOW_MEMORY_STORAGE only for tests")
     app.state.fusion_storage = storage
     app.state.storage = storage
+    run_manager = RunManager()
+    app.state.run_manager = run_manager
     artifact_workspace_root = Path(
         workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/app/workspace")
     ).resolve()
@@ -300,6 +303,7 @@ def create_app(
             )
             _append_control_event(storage, session.id, run.id, event)
             storage.add_trace(session.id, StoredTrace(type=event.type, payload=event.to_dict()))
+            run_manager.notify(run.id)
 
     def request_interrupted_run_cancellation(session_id: str, run_id: str, reason: str, source: str) -> None:
         # Persist intent before contacting services: another restart must not
@@ -404,6 +408,7 @@ def create_app(
     app.include_router(
         build_runs_router(
             storage=storage,
+            run_manager=run_manager,
             artifact_workspace_root=artifact_workspace_root,
             runtime_budget_seconds=runtime_budget_seconds,
             heartbeat_seconds=heartbeat_seconds,
@@ -776,8 +781,9 @@ def _stream_with_runtime_heartbeats(
     run_id: str,
     heartbeat_seconds: float,
     max_seconds: float = 600.0,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[AgentEvent]:
-    if heartbeat_seconds <= 0 and max_seconds <= 0:
+    if heartbeat_seconds <= 0 and max_seconds <= 0 and cancel_event is None:
         yield from events
         return
 
@@ -800,9 +806,12 @@ def _stream_with_runtime_heartbeats(
     thread.start()
     started_at = time.monotonic()
     last_event_at = started_at
+    next_heartbeat_at = started_at + heartbeat_seconds if heartbeat_seconds > 0 else float("inf")
 
     try:
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             now = time.monotonic()
             if max_seconds > 0 and now - started_at >= max_seconds:
                 yield from _runtime_stream_timeout_events(
@@ -812,12 +821,16 @@ def _stream_with_runtime_heartbeats(
                     max_seconds=max_seconds,
                 )
                 return
-            timeout = heartbeat_seconds if heartbeat_seconds > 0 else 0.25
+            timeout = max(0.001, next_heartbeat_at - now) if heartbeat_seconds > 0 else 0.25
             if max_seconds > 0:
                 timeout = max(0.001, min(timeout, max_seconds - (now - started_at)))
+            if cancel_event is not None:
+                timeout = min(timeout, 0.05)
             try:
                 item = event_queue.get(timeout=timeout)
             except queue.Empty:
+                if cancel_event is not None and cancel_event.is_set():
+                    return
                 now = time.monotonic()
                 if max_seconds > 0 and now - started_at >= max_seconds:
                     yield from _runtime_stream_timeout_events(
@@ -827,8 +840,9 @@ def _stream_with_runtime_heartbeats(
                         max_seconds=max_seconds,
                     )
                     return
-                if heartbeat_seconds <= 0:
+                if heartbeat_seconds <= 0 or now < next_heartbeat_at:
                     continue
+                next_heartbeat_at = now + heartbeat_seconds
                 yield AgentEvent(
                     type="trace",
                     session_id=session_id,
@@ -848,6 +862,8 @@ def _stream_with_runtime_heartbeats(
             if isinstance(item, BaseException):
                 raise item
             last_event_at = time.monotonic()
+            if heartbeat_seconds > 0:
+                next_heartbeat_at = last_event_at + heartbeat_seconds
             yield item
     finally:
         stopped.set()

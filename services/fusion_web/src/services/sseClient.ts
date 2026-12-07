@@ -26,7 +26,7 @@ export function parseSseChunk(buffer: string, onMessage: (message: SseMessage) =
   return remainder;
 }
 
-export async function streamSseResponse<T extends { type?: string; metadata?: Record<string, unknown> | null }>(
+export async function streamSseResponse<T extends { type?: string; sequence?: number; metadata?: Record<string, unknown> | null }>(
   response: Response,
   onEvent: (event: T) => void,
   signal?: AbortSignal,
@@ -35,23 +35,44 @@ export async function streamSseResponse<T extends { type?: string; metadata?: Re
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      void reader.cancel().catch(() => undefined);
+      throw new DOMException('SSE stream aborted', 'AbortError');
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
   const onMessage = (message: SseMessage) => {
     try {
       const parsed = JSON.parse(message.data) as T;
       if (message.event && !parsed.type) parsed.type = message.event;
+      if (message.id && typeof parsed.sequence !== 'number') {
+        const parsedSeq = Number(message.id);
+        if (Number.isInteger(parsedSeq) && parsedSeq >= 0) {
+          parsed.sequence = parsedSeq;
+        }
+      }
       onEvent(parsed);
     } catch (error) {
       onEvent({ type: 'malformed_sse_json', metadata: { error: error instanceof Error ? error.message : String(error), raw: message.data } } as unknown as T);
     }
   };
 
-  while (true) {
-    if (signal?.aborted) throw new DOMException('SSE stream aborted', 'AbortError');
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    buffer = parseSseChunk(buffer, onMessage);
+  try {
+    while (true) {
+      if (signal?.aborted) throw new DOMException('SSE stream aborted', 'AbortError');
+      const { done, value } = await reader.read();
+      if (signal?.aborted) throw new DOMException('SSE stream aborted', 'AbortError');
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = parseSseChunk(buffer, onMessage);
+    }
+    buffer += decoder.decode();
+    parseSseChunk(`${buffer}\n\n`, onMessage);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
-  buffer += decoder.decode();
-  parseSseChunk(`${buffer}\n\n`, onMessage);
 }

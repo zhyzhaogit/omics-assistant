@@ -248,10 +248,21 @@ def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, m
 
 @pytest.mark.anyio
 async def test_disconnected_pending_cancel_is_reconciled_after_runtime_finishes(tmp_path):
+    import asyncio
+    import threading
+
     from services.fusion_api.app.main import ChatMessageRequest
+
+    entered = threading.Event()
+    release = threading.Event()
 
     class PendingRuntime(Runtime):
         terminated = False
+
+        def stream_message(self, session_id, message, **kwargs):
+            entered.set()
+            release.wait(timeout=2)
+            yield from super().stream_message(session_id, message, **kwargs)
 
         def cancel_run(self, session_id, run_id):
             return {"accepted": True, "terminated": self.terminated, "namespace_reset": self.terminated}
@@ -260,10 +271,26 @@ async def test_disconnected_pending_cancel_is_reconciled_after_runtime_finishes(
     app = create_app(runtime_client_factory=lambda: runtime, workspace_root=str(tmp_path))
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-disconnect-pending"})
-    route = next(route for r in app.routes for route in (getattr(getattr(r, "original_router", None), "routes", None) or [r]) if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages")
-    response = route.endpoint("sess-disconnect-pending", ChatMessageRequest(message="inspect"))
+    route = next(
+        route
+        for r in app.routes
+        for route in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+        if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages"
+    )
+    response = await route.endpoint("sess-disconnect-pending", ChatMessageRequest(message="inspect"))
     await anext(response.body_iterator)
+    assert entered.wait(timeout=2)
+    run = app.state.storage.list_runs("sess-disconnect-pending")[0]
+    # Explicit cancel returns accepted=True, terminated=False while client disconnects.
+    cancel_response = client.post(f"/api/v1/sessions/sess-disconnect-pending/runs/{run.id}/cancel")
+    assert cancel_response.status_code == 202
+    assert cancel_response.json()["terminated"] is False
     await response.body_iterator.aclose()
+    release.set()
+    for _ in range(100):
+        if not app.state.run_manager.is_active(run.id):
+            break
+        await asyncio.sleep(0.02)
     run = app.state.storage.list_runs("sess-disconnect-pending")[0]
     assert run.status == "running"
     runtime.terminated = True

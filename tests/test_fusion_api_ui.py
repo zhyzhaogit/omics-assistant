@@ -111,7 +111,7 @@ def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
 def test_react_live_assistant_messages_include_timestamps_for_chronological_sorting():
     store = _read_store_sources()
 
-    assert "createdAt: event.timestamp ?? new Date().toISOString()" in store
+    assert "createdAt: agentEvent.timestamp ?? new Date().toISOString()" in store
     assert "createdAt: streamingAssistantCreatedAt" in store
 
 

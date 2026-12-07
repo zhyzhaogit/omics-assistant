@@ -142,9 +142,16 @@ export interface ApiAgentEvent {
   type: string;
   session_id?: string;
   run_id?: string;
+  sequence?: number;
   content?: string | null;
   metadata?: Record<string, unknown> | null;
   timestamp?: string;
+}
+
+export interface RunStreamCallbacks {
+  onEvent: (event: ApiAgentEvent) => void;
+  onOpen?: () => void;
+  signal?: AbortSignal;
 }
 
 export interface ExecutorLanguageCapability {
@@ -260,7 +267,7 @@ export interface ValidationPrimersResponse {
   targets: ValidationPrimerTarget[];
 }
 
-export function abortActiveFusionStream(): void {
+export function disconnectActiveFusionStream(): void {
   activeStreamController?.abort();
   activeStreamController = null;
 }
@@ -555,9 +562,11 @@ export class FusionClient {
       'Replay create',
     );
     const payload = await readJson(response);
+    const viewUrl = typeof payload.view_url === 'string' ? payload.view_url.trim() : '';
+    if (viewUrl) return viewUrl;
     const shareId = String(payload.id ?? '');
     if (!shareId) throw new Error('Replay create failed: missing share id');
-    return `/api/v1/replays/${encodePathPart(shareId)}/view`;
+    return `/replay/${encodePathPart(shareId)}/view`;
   }
 
   async getScientificReport(sessionId: string, runId?: string): Promise<ScientificReportState> {
@@ -636,7 +645,7 @@ export class FusionClient {
     const controller = signal ? null : new AbortController();
     const streamSignal = signal ?? controller?.signal;
     if (controller) {
-      abortActiveFusionStream();
+      disconnectActiveFusionStream();
       activeStreamController = controller;
     }
     const response = await requireOk(
@@ -659,8 +668,45 @@ export class FusionClient {
     }
   }
 
-  abortActiveStream(): void {
-    abortActiveFusionStream();
+  async streamRunEvents(
+    sessionId: string,
+    runId: string,
+    afterSequence: number,
+    callbacks: RunStreamCallbacks,
+  ): Promise<void> {
+    const safeAfterSequence = Number.isFinite(afterSequence) && afterSequence > 0 ? Math.floor(afterSequence) : 0;
+    const controller = callbacks.signal ? null : new AbortController();
+    const streamSignal = callbacks.signal ?? controller?.signal;
+    if (controller) {
+      disconnectActiveFusionStream();
+      activeStreamController = controller;
+    }
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (safeAfterSequence > 0) {
+      headers['Last-Event-ID'] = String(safeAfterSequence);
+    }
+    const params = new URLSearchParams({ after_sequence: String(safeAfterSequence) });
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/stream?${params.toString()}`),
+        {
+          method: 'GET',
+          headers,
+          signal: streamSignal,
+        },
+      ),
+      'Run SSE stream',
+    );
+    callbacks.onOpen?.();
+    try {
+      await streamSseResponse<ApiAgentEvent>(response, callbacks.onEvent, streamSignal);
+    } finally {
+      if (controller && activeStreamController === controller) activeStreamController = null;
+    }
+  }
+
+  disconnectActiveStream(): void {
+    disconnectActiveFusionStream();
   }
 }
 

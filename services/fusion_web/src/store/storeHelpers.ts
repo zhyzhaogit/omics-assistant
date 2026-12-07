@@ -103,6 +103,7 @@ export interface OmicsState {
   isLoading: boolean;
   isStreaming: boolean;
   activeRunId: string | null;
+  lastSequenceByRun: Record<string, number>;
   errorMessage: string | null;
   replayUrl: string | null;
   isExportingDossier: boolean;
@@ -132,6 +133,7 @@ export interface OmicsState {
   removePendingMessageFile: (path: string) => void;
   clearErrorMessage: () => void;
   submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
+  disconnectActiveStream: () => void;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
   exportDossier: () => Promise<void>;
@@ -400,6 +402,37 @@ export function isTerminalRunStatus(status: string): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
+export function extractEventSequence(event: ApiAgentEvent): number | null {
+  if (typeof event.sequence === 'number' && Number.isInteger(event.sequence) && event.sequence >= 0) {
+    return event.sequence;
+  }
+  const metaSeq = event.metadata?.sequence;
+  if (typeof metaSeq === 'number' && Number.isInteger(metaSeq) && metaSeq >= 0) {
+    return metaSeq;
+  }
+  return null;
+}
+
+export function buildLatestSequenceByRun(
+  events: ApiEventRecord[],
+  projected?: Record<string, number>,
+): Record<string, number> {
+  const latest: Record<string, number> = {};
+  if (projected) {
+    for (const [runId, seq] of Object.entries(projected)) {
+      if (typeof seq === 'number' && Number.isFinite(seq) && seq >= 0) {
+        latest[runId] = Math.floor(seq);
+      }
+    }
+  }
+  for (const event of events) {
+    if (typeof event.sequence === 'number' && Number.isFinite(event.sequence) && event.sequence >= 0) {
+      latest[event.run_id] = Math.max(latest[event.run_id] ?? 0, Math.floor(event.sequence));
+    }
+  }
+  return latest;
+}
+
 export function mergeRunSnapshots(listedRuns: ApiRun[], projectedRuns: ApiRun[]): ApiRun[] {
   const merged = [...listedRuns];
   const indexById = new Map(merged.map((run, index) => [run.id, index]));
@@ -418,10 +451,14 @@ export function mergeRunSnapshots(listedRuns: ApiRun[], projectedRuns: ApiRun[])
   return merged;
 }
 
-export function restoredRunActivity(runs: ApiRun[], events: ApiEventRecord[] = []) {
-  const activeRun = runs.find((run) => run.status === 'running');
+export function restoredRunActivity(
+  runs: ApiRun[],
+  events: ApiEventRecord[] = [],
+  options: { attachingStream?: boolean } = {},
+) {
+  const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
   if (!activeRun) {
-    return { isStreaming: false, activeRunId: null, statusText: 'Ready' };
+    return { isStreaming: false, activeRunId: null, statusText: 'Ready', cancellationPending: false };
   }
   let cancellationPending = false;
   for (const event of events) {
@@ -433,7 +470,12 @@ export function restoredRunActivity(runs: ApiRun[], events: ApiEventRecord[] = [
   return {
     isStreaming: true,
     activeRunId: activeRun.id,
-    statusText: cancellationPending ? '正在停止，等待执行结束确认' : '等待运行结束确认',
+    statusText: cancellationPending
+      ? '正在停止，等待执行结束确认'
+      : options.attachingStream
+        ? 'Streaming'
+        : '等待运行结束确认',
+    cancellationPending,
   };
 }
 
@@ -580,8 +622,9 @@ export async function refreshSessionProjection(sessionId: string) {
   const artifacts = projection.artifacts ?? [];
   const planSteps = projection.plan?.steps ?? [];
   const governance = projection.governance ?? null;
-  const runActivity = restoredRunActivity(runs, events);
-  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity };
+  const runActivity = restoredRunActivity(runs, events, { attachingStream: true });
+  const latestSequenceByRun = buildLatestSequenceByRun(events, projection.events?.latest_sequence_by_run);
+  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity, latestSequenceByRun };
 }
 
 export async function refreshCancelledSession(sessionId: string, projectId: string) {

@@ -259,11 +259,13 @@ def test_react_store_resets_new_task_but_preserves_activity_until_session_projec
     new_session_body = store.split("startNewSession: () => {", 1)[1].split("switchSession:", 1)[0]
     switch_body = store.split("switchSession: async (sessionId) => {", 1)[1].split("deleteSession:", 1)[0]
 
-    assert "fusionClient.abortActiveStream()" in new_session_body
+    assert "get().disconnectActiveStream()" in new_session_body
     assert "isStreaming: false" in new_session_body
     assert "activeRunId: null" in new_session_body
-    assert "fusionClient.abortActiveStream()" in switch_body
-    assert "...runActivity" in switch_body
+    assert "get().disconnectActiveStream()" in switch_body
+    assert "isStreaming: runActivity.isStreaming" in switch_body
+    assert "activeRunId: runActivity.activeRunId" in switch_body
+    assert "attachToActiveRun(" in switch_body
     assert "isStreaming: current.isStreaming" in switch_body
     assert "activeRunId: current.activeRunId" in switch_body
     assert "isStreaming: false" not in switch_body
@@ -336,7 +338,8 @@ def test_react_streaming_assistant_placeholder_renders_before_first_token_delta(
     assert "messages: [...state.messages, userMessage, streamingPlaceholder]" in submit_body
     assert "isPending: true" in submit_body
     assert "pendingLabel: '正在生成回答…'" in submit_body
-    assert "isPending: false" in submit_body
+    assert "isPending: false" in store
+    assert "createStreamEventHandler(" in submit_body
     assert 't("generatingResponse")' in chat
     assert "animate-pulse" in chat
 

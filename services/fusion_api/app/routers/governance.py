@@ -1,6 +1,6 @@
-from __future__ import annotations
 """Governance, scientific report, dossier export, memory, and replay routes."""
 
+from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
@@ -227,6 +227,7 @@ def build_governance_router(
             "id": replay.share_id,
             "replay_id": replay.id,
             "session_id": replay.session_id,
+            "view_url": f"/replay/{replay.share_id}/view",
             "created_at": replay.created_at,
         }
 

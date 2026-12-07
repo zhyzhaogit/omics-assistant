@@ -3,6 +3,7 @@ import type { Locale } from '../i18n';
 import {
   ApiStatusError,
   fusionClient,
+  type ApiAgentEvent,
   type ApiRun,
   type SessionDetail,
 } from '../api/fusionClient';
@@ -23,6 +24,8 @@ import {
   clearActiveProjectId,
   clearActiveSessionId,
   defaultProject,
+  extractEventSequence,
+  isTerminalRunStatus,
   mapFileToArtifact,
   mapMessage,
   mapPlanStep,
@@ -103,6 +106,273 @@ async function waitForUploads(projectId: string, streamGeneration: number): Prom
   }
 }
 
+type StoreGet = () => OmicsState;
+type StoreSet = (
+  partial: Partial<OmicsState> | ((state: OmicsState) => Partial<OmicsState>),
+) => void;
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === 'AbortError') ||
+    (error instanceof DOMException && error.name === 'AbortError')
+  );
+}
+
+function finalizeStreamingAssistant(messages: ChatMessage[]): ChatMessage[] {
+  const next = [...messages];
+  const last = next[next.length - 1];
+  if (last?.id === 'streaming-assistant') {
+    if (last.content.trim()) {
+      next[next.length - 1] = {
+        ...last,
+        isPending: false,
+        pendingLabel: undefined,
+      };
+    } else {
+      next.pop();
+    }
+  }
+  return next;
+}
+
+function mergeLatestSequences(
+  current: Record<string, number>,
+  incoming?: Record<string, number>,
+): Record<string, number> {
+  if (!incoming) return current;
+  let changed = false;
+  const merged = { ...current };
+  for (const [runId, seq] of Object.entries(incoming)) {
+    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) continue;
+    const floored = Math.floor(seq);
+    if (floored > (merged[runId] ?? 0)) {
+      merged[runId] = floored;
+      changed = true;
+    }
+  }
+  return changed ? merged : current;
+}
+
+function createStreamEventHandler(
+  sessionId: string,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+  onAccepted?: () => void,
+): (event: ApiAgentEvent) => void {
+  let assistantContent = '';
+  let accepted = false;
+  return (event) => {
+    if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+    const eventRunId = event.run_id ?? get().activeRunId ?? undefined;
+    const eventSeq = extractEventSequence(event);
+    if (eventRunId && eventSeq !== null) {
+      const currentLast = get().lastSequenceByRun[eventRunId] ?? 0;
+      if (eventSeq <= currentLast) return;
+      set((state) => ({
+        lastSequenceByRun: {
+          ...state.lastSequenceByRun,
+          [eventRunId]: Math.max(state.lastSequenceByRun[eventRunId] ?? 0, eventSeq),
+        },
+      }));
+    }
+    if (!accepted) {
+      accepted = true;
+      onAccepted?.();
+    }
+    if (event.run_id && get().activeRunId !== event.run_id) {
+      set({ activeRunId: event.run_id });
+    }
+    routeAgentEvent(event as AgentEvent, {
+      onAssistantDelta: (content, agentEvent) => {
+        const streamingAssistantCreatedAt = agentEvent.timestamp ?? new Date().toISOString();
+        assistantContent += content;
+        set((state) => {
+          const messages = [...state.messages];
+          const last = messages[messages.length - 1];
+          if (last?.id === 'streaming-assistant') {
+            messages[messages.length - 1] = {
+              ...last,
+              content: assistantContent,
+              createdAt: last.createdAt ?? streamingAssistantCreatedAt,
+              isPending: false,
+              pendingLabel: undefined,
+            };
+          } else {
+            messages.push({
+              id: 'streaming-assistant',
+              role: 'assistant',
+              content: assistantContent,
+              createdAt: streamingAssistantCreatedAt,
+              isPending: false,
+            });
+          }
+          return { messages };
+        });
+      },
+      onFinalAnswer: (content, agentEvent) => {
+        if (!content) return;
+        assistantContent = content;
+        set((state) => ({
+          messages: [
+            ...state.messages.filter((candidate) => candidate.id !== 'streaming-assistant'),
+            { id: `assistant-${Date.now()}`, role: 'assistant', content, createdAt: agentEvent.timestamp ?? new Date().toISOString() },
+          ],
+        }));
+      },
+      onArtifactCreated: (agentEvent) => set((state) => ({ artifacts: handleArtifactCreated(state.artifacts, agentEvent) })),
+      onPlanEvent: (agentEvent) => set((state) => ({ planSteps: handlePlanStepEvent(state.planSteps, agentEvent) })),
+      onPlanApprovalPending: (agentEvent) => set((state) => ({ planApproval: planApprovalFromEvent(agentEvent, state.planSteps) })),
+      onPlanApprovalExit: () => set({ planApproval: { status: 'idle' } }),
+      onPlanApprovalDecision: (agentEvent) => set((state) => ({ planApproval: planApprovalFromDecisionEvent(agentEvent, state.planApproval) })),
+      onTrace: (agentEvent) => set((state) => {
+        const metadata = agentEvent.metadata ?? {};
+        const isHeartbeat = metadata.phase === 'runtime_heartbeat';
+        const elapsedSeconds = Number(metadata.elapsed_seconds);
+        const messages = isHeartbeat && Number.isFinite(elapsedSeconds)
+          ? state.messages.map((candidate) => (
+              candidate.id === 'streaming-assistant' && candidate.isPending
+                ? { ...candidate, pendingLabel: `分析仍在进行 · ${Math.round(elapsedSeconds)} 秒` }
+                : candidate
+            ))
+          : state.messages;
+        const resetId = `namespace-reset-${agentEvent.run_id}`;
+        const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
+        return {
+          traces: appendTrace(state, agentEvent),
+          messages: showReset ? [...messages, {
+            id: resetId, role: 'assistant' as const,
+            content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+          }] : messages,
+          ...(metadata.phase === 'cancellation_requested' ? { statusText: '正在停止，等待执行结束确认' } : {}),
+          ...(agentEvent.type === 'error' ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' } : {}),
+        };
+      }),
+    });
+  };
+}
+
+async function reconcileRunState(
+  sessionId: string,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+  options: { syncMessages?: boolean; streamError?: unknown } = {},
+): Promise<void> {
+  if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+  const [sessions, runRefresh, artifacts, planSteps, projection] = await Promise.all([
+    fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
+    fusionClient.listRuns(sessionId)
+      .then((runs) => ({ confirmed: true, runs }))
+      .catch(() => ({ confirmed: false, runs: [] as ApiRun[] })),
+    fusionClient.listArtifacts(sessionId).catch(() => []),
+    fusionClient.listPlan(sessionId).catch(() => []),
+    fusionClient.getProjection(sessionId).catch(() => null),
+  ]);
+  if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+  const projectedRuns = projection
+    ? (projection.active_run && !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
+        ? [projection.active_run, ...(projection.runs ?? [])]
+        : (projection.runs ?? []))
+    : [];
+  const projectionHasRunState = projection !== null
+    && (projection.runs !== undefined || projection.active_run !== undefined);
+  const runStateConfirmed = runRefresh.confirmed || projectionHasRunState;
+  const runs = runRefresh.confirmed ? mergeRunSnapshots(runRefresh.runs, projectedRuns) : projectedRuns;
+  const liveArtifacts = get().artifacts;
+  const livePlanSteps = get().planSteps;
+  const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
+  const refreshedActivity = restoredRunActivity(runs);
+  const currentRunState = get();
+  const cancellationStillPending = refreshedActivity.isStreaming
+    && refreshedActivity.activeRunId === currentRunState.activeRunId
+    && currentRunState.statusText === '正在停止，等待执行结束确认';
+  const runActivity = runStateConfirmed
+    ? {
+        isStreaming: refreshedActivity.isStreaming,
+        activeRunId: refreshedActivity.activeRunId,
+        statusText: cancellationStillPending ? '正在停止，等待执行结束确认' : refreshedActivity.statusText,
+      }
+    : {
+        isStreaming: currentRunState.isStreaming,
+        activeRunId: currentRunState.activeRunId,
+        statusText: currentRunState.isStreaming
+          ? (currentRunState.statusText === '正在停止，等待执行结束确认'
+              ? currentRunState.statusText
+              : '等待运行结束确认')
+          : currentRunState.statusText,
+      };
+  const failedRun = runs.find((run) => run.id === (currentRunState.activeRunId ?? runActivity.activeRunId) && run.status === 'failed');
+  let nextMessages: ChatMessage[] | undefined;
+  if (options.syncMessages && !runActivity.isStreaming) {
+    const localCleaned = finalizeStreamingAssistant(currentRunState.messages);
+    const projectedMessages = (projection?.messages ?? [])
+      .map(mapMessage)
+      .filter((message): message is ChatMessage => message !== null);
+    if (
+      projectedMessages.length > 0
+      && (projectedMessages.length >= localCleaned.length
+        || projectedMessages[projectedMessages.length - 1]?.role === 'assistant')
+    ) {
+      const localResetNotices = localCleaned.filter(
+        (message) => message.id.startsWith('namespace-reset-')
+          && !projectedMessages.some((candidate) => candidate.content === message.content),
+      );
+      nextMessages = [...projectedMessages, ...localResetNotices];
+    } else {
+      nextMessages = localCleaned;
+    }
+  }
+  const streamErrorMessage = options.streamError && runActivity.isStreaming
+    ? (options.streamError instanceof Error ? options.streamError.message : String(options.streamError))
+    : undefined;
+  set({
+    sessions,
+    runs: runs.map(mapRun),
+    artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
+    planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
+    governance: projection?.governance ?? currentRunState.governance,
+    lastSequenceByRun: mergeLatestSequences(currentRunState.lastSequenceByRun, projection?.events?.latest_sequence_by_run),
+    ...runActivity,
+    ...(nextMessages ? { messages: nextMessages } : {}),
+    ...(failedRun?.error_summary
+      ? { errorMessage: failedRun.error_summary }
+      : streamErrorMessage
+        ? { errorMessage: streamErrorMessage }
+        : {}),
+  });
+}
+
+async function attachToActiveRun(
+  sessionId: string,
+  runId: string,
+  afterSequence: number,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+): Promise<void> {
+  const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set);
+  try {
+    await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
+      onOpen: () => {
+        if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+        if (get().statusText !== '正在停止，等待执行结束确认') {
+          set({ statusText: 'Streaming' });
+        }
+      },
+      onEvent,
+    });
+    await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
+  } catch (error) {
+    if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+    if (isAbortError(error)) return;
+    await reconcileRunState(sessionId, streamGeneration, get, set, {
+      syncMessages: true,
+      streamError: error,
+    });
+  }
+}
+
 export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
@@ -126,6 +396,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   isLoading: false,
   isStreaming: false,
   activeRunId: null,
+  lastSequenceByRun: {},
   errorMessage: null,
   replayUrl: null,
   isExportingDossier: false,
@@ -147,14 +418,14 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
     return { locale };
   }),
   toggleProjectTasksExpanded: () => set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
+  disconnectActiveStream: () => {
+    activeStreamGeneration += 1;
+    fusionClient.disconnectActiveStream();
+  },
   switchProject: async (projectId) => {
     activeHydrationGeneration += 1;
     const sessionLoadGeneration = ++activeSessionLoadGeneration;
-    activeStreamGeneration += 1;
-    const current = get();
-    if (current.isStreaming) {
-      fusionClient.abortActiveStream();
-    }
+    get().disconnectActiveStream();
     set({ isLoading: true, statusText: 'Loading project tasks', errorMessage: null });
     try {
       const sessions = await fusionClient.listProjectTasks(projectId);
@@ -176,6 +447,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         composerHistoryCursor: null,
         isStreaming: false,
         activeRunId: null,
+        lastSequenceByRun: {},
         isLoading: false,
         statusText: 'Ready',
         replayUrl: null,
@@ -192,11 +464,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   createProject: async () => {
     activeHydrationGeneration += 1;
     activeSessionLoadGeneration += 1;
-    activeStreamGeneration += 1;
-    const current = get();
-    if (current.isStreaming) {
-      fusionClient.abortActiveStream();
-    }
+    get().disconnectActiveStream();
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
     try {
       const project = mapProject(await fusionClient.createProject(get().locale === 'zh' ? '新建组学助手项目' : 'New Omics Assistant Project'));
@@ -219,6 +487,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         composerHistoryCursor: null,
         isStreaming: false,
         activeRunId: null,
+        lastSequenceByRun: {},
         isLoading: false,
         statusText: 'Ready',
         replayUrl: null,
@@ -328,8 +597,21 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
             const prefetched = await prefetchSessionPromise;
             if (hydrationGeneration !== activeHydrationGeneration) return;
             if (prefetched) {
-              const { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity } = prefetched;
+              const {
+                session,
+                traces,
+                files,
+                artifacts,
+                planSteps,
+                runs,
+                planApproval,
+                governance,
+                runActivity,
+                latestSequenceByRun,
+              } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
+              const streamGeneration = ++activeStreamGeneration;
+              fusionClient.disconnectActiveStream();
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
               set({
@@ -347,13 +629,26 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
                 planSteps: planSteps.map(mapPlanStep),
                 runs: runs.map(mapRun),
                 isLoading: false,
-                ...runActivity,
+                isStreaming: runActivity.isStreaming,
+                activeRunId: runActivity.activeRunId,
+                statusText: runActivity.statusText,
+                lastSequenceByRun: latestSequenceByRun,
                 replayUrl: null,
                 artifactPreview: { kind: 'empty' },
                 focusedStepId: null,
                 planApproval: planApprovalFromApi(planApproval),
                 governance: governance ?? null,
               });
+              if (runActivity.isStreaming && runActivity.activeRunId) {
+                void attachToActiveRun(
+                  session.id,
+                  runActivity.activeRunId,
+                  latestSequenceByRun[runActivity.activeRunId] ?? 0,
+                  streamGeneration,
+                  get,
+                  set,
+                );
+              }
               return;
             }
           }
@@ -377,6 +672,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
             isLoading: false,
             isStreaming: false,
             activeRunId: null,
+            lastSequenceByRun: {},
             statusText: 'Ready',
             replayUrl: null,
             artifactPreview: { kind: 'empty' },
@@ -396,11 +692,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   startNewSession: () => {
     activeHydrationGeneration += 1;
     activeSessionLoadGeneration += 1;
-    activeStreamGeneration += 1;
-    const current = get();
-    if (current.isStreaming) {
-      fusionClient.abortActiveStream();
-    }
+    get().disconnectActiveStream();
     clearActiveSessionId();
     set({
       activeSessionId: '',
@@ -416,6 +708,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       isLoading: false,
       isStreaming: false,
       activeRunId: null,
+      lastSequenceByRun: {},
       statusText: 'Ready',
       errorMessage: null,
       replayUrl: null,
@@ -427,15 +720,24 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   switchSession: async (sessionId) => {
     activeHydrationGeneration += 1;
     const sessionLoadGeneration = ++activeSessionLoadGeneration;
-    activeStreamGeneration += 1;
     const current = get();
     const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
-    if (current.isStreaming) {
-      fusionClient.abortActiveStream();
-    }
+    get().disconnectActiveStream();
+    const streamGeneration = activeStreamGeneration;
     set({ isLoading: true, statusText: 'Loading session', errorMessage: null });
     try {
-      const { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity } = await refreshSessionProjection(sessionId);
+      const {
+        session,
+        traces,
+        files,
+        artifacts,
+        planSteps,
+        runs,
+        planApproval,
+        governance,
+        runActivity,
+        latestSequenceByRun,
+      } = await refreshSessionProjection(sessionId);
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
@@ -450,7 +752,10 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         planSteps: planSteps.map(mapPlanStep),
         runs: runs.map(mapRun),
         isLoading: false,
-        ...runActivity,
+        isStreaming: runActivity.isStreaming,
+        activeRunId: runActivity.activeRunId,
+        statusText: runActivity.statusText,
+        lastSequenceByRun: latestSequenceByRun,
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
         focusedStepId: null,
@@ -458,6 +763,16 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         governance: governance ?? null,
       });
       persistActiveSessionId(session.id);
+      if (runActivity.isStreaming && runActivity.activeRunId) {
+        void attachToActiveRun(
+          session.id,
+          runActivity.activeRunId,
+          latestSequenceByRun[runActivity.activeRunId] ?? 0,
+          streamGeneration,
+          get,
+          set,
+        );
+      }
     } catch (error) {
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       set({
@@ -687,130 +1002,16 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
           planApproval: { status: 'idle' },
         });
       }
-      let assistantContent = '';
-      let accepted = false;
+      const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
       await fusionClient.streamMessage(
         sessionId,
         trimmed,
         messageFiles,
-        (event) => {
-          if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-          if (!accepted) {
-            accepted = true;
-            onAccepted?.();
-          }
-          if (event.run_id && get().activeRunId !== event.run_id) {
-            set({ activeRunId: event.run_id });
-          }
-          routeAgentEvent(event as AgentEvent, {
-            onAssistantDelta: (content, event) => {
-              const streamingAssistantCreatedAt = event.timestamp ?? new Date().toISOString();
-              assistantContent += content;
-              set((state) => {
-                const messages = [...state.messages];
-                const last = messages[messages.length - 1];
-                if (last?.id === 'streaming-assistant') {
-                  messages[messages.length - 1] = { ...last, content: assistantContent, createdAt: last.createdAt ?? streamingAssistantCreatedAt, isPending: false, pendingLabel: undefined };
-                } else {
-                  messages.push({ id: 'streaming-assistant', role: 'assistant', content: assistantContent, createdAt: streamingAssistantCreatedAt, isPending: false });
-                }
-                return { messages };
-              });
-            },
-            onFinalAnswer: (content, event) => {
-              if (!content) return;
-              assistantContent = content;
-              set((state) => ({
-                messages: [
-                  ...state.messages.filter((candidate) => candidate.id !== 'streaming-assistant'),
-                  { id: `assistant-${Date.now()}`, role: 'assistant', content, createdAt: event.timestamp ?? new Date().toISOString() },
-                ],
-              }));
-            },
-            onArtifactCreated: (agentEvent) => set((state) => ({ artifacts: handleArtifactCreated(state.artifacts, agentEvent) })),
-            onPlanEvent: (agentEvent) => set((state) => ({ planSteps: handlePlanStepEvent(state.planSteps, agentEvent) })),
-            onPlanApprovalPending: (agentEvent) => set((state) => ({ planApproval: planApprovalFromEvent(agentEvent, state.planSteps) })),
-            onPlanApprovalExit: () => set({ planApproval: { status: 'idle' } }),
-            onPlanApprovalDecision: (agentEvent) => set((state) => ({ planApproval: planApprovalFromDecisionEvent(agentEvent, state.planApproval) })),
-            onTrace: (agentEvent) => set((state) => {
-              const metadata = agentEvent.metadata ?? {};
-              const isHeartbeat = metadata.phase === 'runtime_heartbeat';
-              const elapsedSeconds = Number(metadata.elapsed_seconds);
-              const messages = isHeartbeat && Number.isFinite(elapsedSeconds)
-                ? state.messages.map((candidate) => (
-                    candidate.id === 'streaming-assistant' && candidate.isPending
-                      ? { ...candidate, pendingLabel: `分析仍在进行 · ${Math.round(elapsedSeconds)} 秒` }
-                      : candidate
-                  ))
-                : state.messages;
-              const resetId = `namespace-reset-${agentEvent.run_id}`;
-              const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
-              return {
-                traces: appendTrace(state, agentEvent),
-                messages: showReset ? [...messages, {
-                  id: resetId, role: 'assistant' as const,
-                  content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
-                }] : messages,
-                ...(agentEvent.type === 'error' ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' } : {}),
-              };
-            }),
-          });
-        },
+        onEvent,
         undefined,
         designContext,
       );
-      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-      const [sessions, runRefresh, artifacts, planSteps, projection] = await Promise.all([
-        fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
-        fusionClient.listRuns(sessionId)
-          .then((runs) => ({ confirmed: true, runs }))
-          .catch(() => ({ confirmed: false, runs: [] as ApiRun[] })),
-        fusionClient.listArtifacts(sessionId).catch(() => []),
-        fusionClient.listPlan(sessionId).catch(() => []),
-        fusionClient.getProjection(sessionId).catch(() => null),
-      ]);
-      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-      const projectedRuns = projection
-        ? (projection.active_run && !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
-            ? [projection.active_run, ...(projection.runs ?? [])]
-            : (projection.runs ?? []))
-        : [];
-      const projectionHasRunState = projection !== null
-        && (projection.runs !== undefined || projection.active_run !== undefined);
-      const runStateConfirmed = runRefresh.confirmed || projectionHasRunState;
-      const runs = runRefresh.confirmed ? mergeRunSnapshots(runRefresh.runs, projectedRuns) : projectedRuns;
-      const liveArtifacts = get().artifacts;
-      const livePlanSteps = get().planSteps;
-      const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
-      const refreshedActivity = restoredRunActivity(runs);
-      const currentRunState = get();
-      const cancellationStillPending = refreshedActivity.isStreaming
-        && refreshedActivity.activeRunId === currentRunState.activeRunId
-        && currentRunState.statusText === '正在停止，等待执行结束确认';
-      const runActivity = runStateConfirmed
-        ? {
-            ...refreshedActivity,
-            ...(cancellationStillPending ? { statusText: '正在停止，等待执行结束确认' } : {}),
-          }
-        : {
-            isStreaming: currentRunState.isStreaming,
-            activeRunId: currentRunState.activeRunId,
-            statusText: currentRunState.isStreaming
-              ? (currentRunState.statusText === '正在停止，等待执行结束确认'
-                  ? currentRunState.statusText
-                  : '等待运行结束确认')
-              : currentRunState.statusText,
-          };
-      const failedRun = runs.find((run) => run.id === get().activeRunId && run.status === 'failed');
-      set({
-        sessions,
-        runs: runs.map(mapRun),
-        artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
-        planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
-        governance: projection?.governance ?? get().governance,
-        ...runActivity,
-        ...(failedRun?.error_summary ? { errorMessage: failedRun.error_summary } : {}),
-      });
+      await reconcileRunState(sessionId, streamGeneration, get, set);
     } catch (error) {
       if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
       const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
@@ -829,37 +1030,20 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         });
         throw error;
       }
-      const isAbort =
-        (error instanceof Error && error.name === 'AbortError') ||
-        (error instanceof DOMException && error.name === 'AbortError');
+      const isAbort = isAbortError(error);
       const unconfirmedRunId = get().activeRunId;
       if (unconfirmedRunId) {
         const unconfirmedStatus = get().statusText === '正在停止，等待执行结束确认'
           ? '正在停止，等待执行结束确认'
           : '等待运行结束确认';
         if (isAbort) {
-          set((state) => {
-            const messages = [...state.messages];
-            const last = messages[messages.length - 1];
-            if (last?.id === 'streaming-assistant') {
-              if (last.content.trim()) {
-                messages[messages.length - 1] = {
-                  ...last,
-                  isPending: false,
-                  pendingLabel: undefined,
-                };
-              } else {
-                messages.pop();
-              }
-            }
-            return {
-              messages,
-              isStreaming: true,
-              activeRunId: unconfirmedRunId,
-              statusText: unconfirmedStatus,
-              errorMessage: null,
-            };
-          });
+          set((state) => ({
+            messages: finalizeStreamingAssistant(state.messages),
+            isStreaming: true,
+            activeRunId: unconfirmedRunId,
+            statusText: unconfirmedStatus,
+            errorMessage: null,
+          }));
         } else {
           set((state) => ({
             traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
@@ -872,28 +1056,13 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         return;
       }
       if (isAbort) {
-        set((state) => {
-          const messages = [...state.messages];
-          const last = messages[messages.length - 1];
-          if (last?.id === 'streaming-assistant') {
-            if (last.content.trim()) {
-              messages[messages.length - 1] = {
-                ...last,
-                isPending: false,
-                pendingLabel: undefined,
-              };
-            } else {
-              messages.pop();
-            }
-          }
-          return {
-            messages,
-            isStreaming: false,
-            activeRunId: null,
-            statusText: 'Ready',
-            errorMessage: null,
-          };
-        });
+        set((state) => ({
+          messages: finalizeStreamingAssistant(state.messages),
+          isStreaming: false,
+          activeRunId: null,
+          statusText: 'Ready',
+          errorMessage: null,
+        }));
         return;
       }
       const authExpired = error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
@@ -918,7 +1087,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
     let namespaceReset = false;
     try {
       if (sessionId && !runId) {
-        runId = (await fusionClient.listRuns(sessionId)).find((run) => run.status === 'running')?.id ?? null;
+        runId = (await fusionClient.listRuns(sessionId)).find((run) => !isTerminalRunStatus(run.status))?.id ?? null;
       }
       if (!sessionId || !runId) {
         set({ statusText: '等待运行标识', errorMessage: '尚未获取运行标识，请稍后重试停止。' });
@@ -937,26 +1106,15 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       set({ statusText: '停止未确认', errorMessage: error instanceof Error ? error.message : String(error) });
       return;
     }
-    activeStreamGeneration += 1;
-    fusionClient.abortActiveStream();
+    get().disconnectActiveStream();
 
     set((curr) => {
-      const messages = [...curr.messages];
-      const last = messages[messages.length - 1];
-      if (last?.id === 'streaming-assistant') {
-        if (last.content.trim()) {
-          messages[messages.length - 1] = {
-            ...last,
-            isPending: false,
-            pendingLabel: undefined,
-          };
-        } else {
-          messages.pop();
-        }
-      }
+      const messages = finalizeStreamingAssistant(curr.messages);
+      const resetId = `namespace-reset-${runId}`;
+      const showReset = namespaceReset && !messages.some((message) => message.id === resetId);
       return {
-        messages: namespaceReset ? [...messages, {
-          id: `namespace-reset-${runId}`, role: 'assistant' as const,
+        messages: showReset ? [...messages, {
+          id: resetId, role: 'assistant' as const,
           content: '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
         }] : messages,
         isStreaming: false,

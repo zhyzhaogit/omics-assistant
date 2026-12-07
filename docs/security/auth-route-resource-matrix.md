@@ -46,6 +46,7 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/api/v1/sessions/{session_id}/runs` | public/global | protected | owner-scoped run list | not required | Derives from session. |
 | POST | `/api/v1/sessions/{session_id}/runs/{run_id}/cancel` | public/global mutation | protected | owner-scoped run cancel | CSRF required | Run must belong to session and user. |
 | GET | `/api/v1/sessions/{session_id}/runs/{run_id}` | public/global | protected | owner-scoped run read | not required | Cross-user run returns 404. |
+| GET | `/api/v1/sessions/{session_id}/runs/{run_id}/stream` | public/global SSE | protected | owner-scoped resumable run SSE stream | not required | Cross-user run returns 404; replays events with `sequence > cursor` and tails live until run completion. |
 | GET | `/api/v1/sessions/{session_id}/plan-approval` | public/global | protected | owner-scoped plan approval read | not required | Derives from session/run. |
 | POST | `/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval` | public/global mutation | protected | owner-scoped plan approval write | CSRF required | Run must belong to current user. |
 | GET | `/api/v1/sessions/{session_id}/contract` | public/global | protected | owner-scoped contract read | not required | Reads research contract. |

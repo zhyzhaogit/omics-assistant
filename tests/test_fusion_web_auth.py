@@ -150,10 +150,10 @@ def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
     provider = read_frontend("components/auth/AuthProvider.tsx")
 
     assert "AbortController" in client
-    assert "abortActiveFusionStream" in client
+    assert "disconnectActiveFusionStream" in client
     assert "signal" in client
     assert "streamSseResponse<ApiAgentEvent>(response, onEvent, streamSignal)" in client
-    assert "abortActiveFusionStream()" in provider
+    assert "disconnectActiveFusionStream()" in provider
     assert "error instanceof AuthExpiredError" in store or "error.name === 'AuthExpiredError'" in store
     assert "composerDraft: authExpired ? trimmed" in store
 

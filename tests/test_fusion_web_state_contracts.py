@@ -75,12 +75,14 @@ def test_artifact_projection_deduplicates_live_and_reloaded_results_by_path():
 def test_react_stream_preserves_live_orchestrator_plan_and_artifacts_when_projection_lags():
     store = read_store_sources()
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
+    reconcile_body = store.split("async function reconcileRunState(", 1)[1].split("async function attachToActiveRun(", 1)[0]
 
-    assert "const livePlanSteps = get().planSteps" in submit_body
-    assert "const liveArtifacts = get().artifacts" in submit_body
-    assert "const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact))" in submit_body
-    assert "artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts" in submit_body
-    assert "planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps" in submit_body
+    assert "reconcileRunState(" in submit_body
+    assert "const livePlanSteps = get().planSteps" in reconcile_body
+    assert "const liveArtifacts = get().artifacts" in reconcile_body
+    assert "const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact))" in reconcile_body
+    assert "artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts" in reconcile_body
+    assert "planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps" in reconcile_body
 
 
 def test_plan_reducer_completes_lingering_in_progress_steps_on_successful_done():
