@@ -13,8 +13,10 @@ import json
 import math
 import os
 import re
+import signal
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +33,33 @@ class _MissingTool(Exception):
 
 def _encoded(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def _reap_provider_pgid(pgid_file: str) -> None:
+    """Force-terminate the provider's isolated process group on teardown.
+
+    mcp's stdio_client does not shield its finally cleanup from asyncio task
+    cancellation, so anyio.Process.aclose() can fall back to single-PID SIGKILL
+    on the wrapper before the wrapper's SIGTERM handler can kill child's group.
+    """
+    try:
+        with open(pgid_file, encoding="utf-8") as handle:
+            pgid = int(handle.read().strip())
+    except (OSError, ValueError):
+        return
+    if pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        time.sleep(0.01)
 
 
 async def _call_mcp(command: tuple[str, ...], arguments: dict, *, timeout_seconds: float) -> tuple[dict, dict]:
@@ -54,29 +83,35 @@ async def _call_mcp(command: tuple[str, ...], arguments: dict, *, timeout_second
         # wrapper adds parent-death signalling so Executor cancellation still
         # reaps that otherwise independent process group.
         wrapper = os.path.join(os.path.dirname(__file__), "tooluniverse_provider.py")
+        pgid_file = os.path.join(directory, ".provider.pgid")
         params = StdioServerParameters(
             command=os.path.abspath(sys.executable),
-            args=[wrapper, command[0], *command[1:]],
+            args=[wrapper, "--pgid-file", pgid_file, command[0], *command[1:]],
             env=environment,
             cwd=directory,
         )
-        async with asyncio.timeout(timeout_seconds), stdio_client(params, errlog=log) as (reader, writer):
-            async with ClientSession(reader, writer) as session:
-                initialized = await session.initialize()
-                handshake = {
-                    "server_reported": initialized.serverInfo.model_dump(mode="json", by_alias=True, exclude_none=True),
-                    "protocol_version": initialized.protocolVersion,
-                }
-                cursor = None
-                while True:
-                    page = await session.list_tools(cursor=cursor)
-                    if any(tool.name == TOOL for tool in page.tools):
-                        break
-                    cursor = page.nextCursor
-                    if not cursor:
-                        raise _MissingTool
-                result = await session.call_tool(TOOL, arguments)
-                return handshake, result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        try:
+            async with asyncio.timeout(timeout_seconds), stdio_client(params, errlog=log) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    initialized = await session.initialize()
+                    handshake = {
+                        "server_reported": initialized.serverInfo.model_dump(
+                            mode="json", by_alias=True, exclude_none=True
+                        ),
+                        "protocol_version": initialized.protocolVersion,
+                    }
+                    cursor = None
+                    while True:
+                        page = await session.list_tools(cursor=cursor)
+                        if any(tool.name == TOOL for tool in page.tools):
+                            break
+                        cursor = page.nextCursor
+                        if not cursor:
+                            raise _MissingTool
+                    result = await session.call_tool(TOOL, arguments)
+                    return handshake, result.model_dump(mode="json", by_alias=True, exclude_none=True)
+        finally:
+            _reap_provider_pgid(pgid_file)
 
 
 def _has_tool_error(response: dict) -> bool:
@@ -150,7 +185,12 @@ async def query_protein_function(
         return {**evidence, "status": "timeout", "error_code": "provider_timeout"}
     except Exception:
         # Provider/transport exceptions and logs can contain secrets or paths.
-        # asyncio.CancelledError is a BaseException and intentionally propagates.
+        # asyncio.CancelledError is a BaseException and intentionally propagates;
+        # also propagate if cancellation is active and anyio/MCP surfaced a
+        # transport exception during teardown first.
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError from None
         return {**evidence, "status": "unavailable", "error_code": "provider_unavailable"}
     evidence.update(handshake)
     encoded = _encoded(response)

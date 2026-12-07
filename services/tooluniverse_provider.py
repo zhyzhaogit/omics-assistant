@@ -24,8 +24,23 @@ def _set_parent_death_signal(signum: int = signal.SIGTERM) -> None:
         return
 
 
+def _write_pgid_file(pgid_file: str, pgid: int) -> None:
+    tmp_path = f"{pgid_file}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            handle.write(f"{pgid}\n")
+        os.replace(tmp_path, pgid_file)
+    except OSError:
+        pass
+
+
 def main() -> int:
-    if len(sys.argv) < 2 or any("\0" in arg for arg in sys.argv[1:]):
+    args = sys.argv[1:]
+    pgid_file: str | None = None
+    if len(args) >= 2 and args[0] == "--pgid-file":
+        pgid_file = args[1]
+        args = args[2:]
+    if not args or any("\0" in arg for arg in args):
         return 2
     child: subprocess.Popen[bytes] | None = None
     parent_dead = False
@@ -47,7 +62,7 @@ def main() -> int:
         return 143
     try:
         child = subprocess.Popen(
-            sys.argv[1:],
+            args,
             stdin=sys.stdin.buffer,
             stdout=sys.stdout.buffer,
             stderr=sys.stderr.buffer,
@@ -55,6 +70,12 @@ def main() -> int:
         )
     except OSError:
         return 127
+    if pgid_file is not None:
+        _write_pgid_file(pgid_file, child.pid)
+    if parent_dead:
+        terminate_child(signal.SIGTERM, None)
+        child.wait()
+        return 143
     try:
         return child.wait()
     finally:
