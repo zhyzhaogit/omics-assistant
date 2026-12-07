@@ -1,0 +1,417 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import AbstractContextManager, nullcontext
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from services.fusion_api.app.main_models import (
+    DEFAULT_DISABLED_USER_ID,
+    DEFAULT_PROJECT_DESCRIPTION,
+    DEFAULT_PROJECT_ID,
+    DEFAULT_PROJECT_TITLE,
+    AuthenticatedUser,
+    ChatSession,
+    EventRecord,
+    PlanApprovalRecord,
+    ProjectRecord,
+    RunRecord,
+    StoredFile,
+    StoredMessage,
+    StoredPlanStep,
+    StoredReplay,
+    StoredTrace,
+    UserScope,
+    UserSessionRecord,
+    _now,
+    default_project_id_for_user,
+)
+from services.fusion_api.app.db.base import (
+    _canonical_run_snapshot,
+    _event_record_from_row,
+    _plan_approval_from_row,
+    _run_record_from_row,
+    _user_id_from_scope,
+    _validate_run_snapshot_write,
+)
+
+
+class RunRepoMixin:
+    def create_run(self, run: RunRecord) -> None:
+        with self._connection_context() as conn, conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (run.session_id,)).fetchone()
+            if session is None:
+                raise ValueError("session does not exist")
+            run.owner_user_id = session["owner_user_id"]
+            inserted = conn.execute(
+                """
+                INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ? AND status = 'running')
+                """,
+                (
+                    run.id,
+                    run.session_id,
+                    run.owner_user_id,
+                    run.status,
+                    run.started_at,
+                    run.ended_at,
+                    run.error_summary,
+                    json.dumps(run.metadata, ensure_ascii=False),
+                    run.session_id,
+                ),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("session already has an active run")
+            self._touch(conn, run.session_id)
+
+    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
+        ended_at = _now()
+        with self._connection_context() as conn:
+            result = conn.execute(
+                """
+                UPDATE runs
+                SET status = ?, ended_at = ?, error_summary = ?
+                WHERE id = ? AND session_id = ? AND status != 'cancelled'
+                """,
+                (status, ended_at, error_summary, run_id, session_id),
+            )
+            if result.rowcount != 1:
+                existing = conn.execute("SELECT 1 FROM runs WHERE id = ? AND session_id = ?", (run_id, session_id)).fetchone()
+                if existing is None:
+                    raise ValueError("run does not belong to session")
+                return
+            self._touch(conn, session_id)
+
+    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
+        ended_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'cancelled', ended_at = ?, error_summary = ?
+                    WHERE id = ? AND session_id = ? AND status = 'running'
+                    """,
+                    (ended_at, error_summary, run_id, session_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                conn.execute(
+                    """
+                    UPDATE plan_approvals
+                    SET status = 'cancelled', reason = ?, updated_at = ?, decided_at = ?
+                    WHERE session_id = ? AND run_id = ? AND status = 'pending'
+                    """,
+                    (error_summary, ended_at, ended_at, session_id, run_id),
+                )
+                self._touch(conn, session_id)
+                row = conn.execute(
+                    """
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    FROM runs
+                    WHERE session_id = ? AND id = ?
+                    """,
+                    (session_id, run_id),
+                ).fetchone()
+                return _run_record_from_row(row) if row is not None else None
+
+    def append_event(self, event: EventRecord) -> None:
+        self._write_event(event, assign_sequence=False)
+
+    def append_next_event(self, event: EventRecord) -> EventRecord:
+        self._write_event(event, assign_sequence=True)
+        return event
+
+    def _write_event(self, event: EventRecord, *, assign_sequence: bool) -> None:
+        with self._event_lock:
+            with self._connection_context() as conn:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    run = conn.execute(
+                        "SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)
+                    ).fetchone()
+                    if run is None:
+                        raise ValueError("run does not exist")
+                    if run["session_id"] != event.session_id:
+                        raise ValueError("event session does not match run")
+                    event.owner_user_id = run["owner_user_id"]
+                    expected = conn.execute(
+                        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
+                        (event.run_id,),
+                    ).fetchone()[0]
+                    if assign_sequence:
+                        event.sequence = expected
+                    if event.sequence != expected:
+                        raise ValueError(f"event sequence must be {expected}")
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                event.event_id,
+                                event.run_id,
+                                event.session_id,
+                                event.owner_user_id,
+                                event.sequence,
+                                event.type,
+                                json.dumps(event.payload, ensure_ascii=False),
+                                event.error_summary,
+                                json.dumps(event.metadata, ensure_ascii=False),
+                                event.created_at,
+                            ),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError("event_id or sequence already exists") from exc
+                    self._touch(conn, event.session_id)
+
+    def list_runs(self, session_id: str) -> list[RunRecord]:
+        with self._connection_context() as conn:
+            return [
+                _run_record_from_row(row)
+                for row in conn.execute(
+                    """
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    FROM runs
+                    WHERE session_id = ?
+                    ORDER BY started_at, id
+                    """,
+                    (session_id,),
+                )
+            ]
+
+    def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                FROM runs
+                WHERE session_id = ? AND id = ?
+                """,
+                (session_id, run_id),
+            ).fetchone()
+            return _run_record_from_row(row) if row is not None else None
+
+    def get_run_for_user(
+        self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> RunRecord | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                FROM runs
+                WHERE session_id = ? AND id = ? AND owner_user_id = ?
+                """,
+                (session_id, run_id, owner_user_id),
+            ).fetchone()
+            return _run_record_from_row(row) if row is not None else None
+
+    def save_run_snapshot(self, session_id: str, run_id: str, *, key: str, snapshot: dict[str, Any]) -> None:
+        canonical_snapshot = _canonical_run_snapshot(key, snapshot, session_id=session_id, run_id=run_id)
+        with self._connection_context() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT session_id, status, metadata FROM runs WHERE id = ?",
+                    (run_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("run does not exist")
+                if row["session_id"] != session_id:
+                    raise ValueError("run does not belong to session")
+                metadata = json.loads(row["metadata"])
+                _validate_run_snapshot_write(row["status"], metadata, key)
+                metadata[key] = canonical_snapshot
+                conn.execute(
+                    "UPDATE runs SET metadata = ? WHERE id = ? AND session_id = ?",
+                    (json.dumps(metadata, ensure_ascii=False, allow_nan=False), run_id, session_id),
+                )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
+        query = """
+            SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
+            FROM events
+            WHERE session_id = ?
+        """
+        params: list[str] = [session_id]
+        if run_id is not None:
+            query += " AND run_id = ?"
+            params.append(run_id)
+            query += " ORDER BY sequence"
+        else:
+            query = """
+                SELECT events.event_id, events.run_id, events.session_id, events.owner_user_id, events.sequence, events.type,
+                       events.payload, events.error_summary, events.metadata, events.created_at
+                FROM events
+                JOIN runs ON runs.id = events.run_id
+                WHERE events.session_id = ?
+                ORDER BY runs.started_at, events.run_id, events.sequence
+            """
+        with self._connection_context() as conn:
+            return [_event_record_from_row(row) for row in conn.execute(query, params)]
+
+    def list_events_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+    ) -> list[EventRecord]:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return []
+        return self.list_events(session_id, run_id=run_id)
+
+    def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
+        with self._connection_context() as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO plan_approvals(
+                        approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(approval_id) DO UPDATE SET
+                        status = excluded.status,
+                        summary = excluded.summary,
+                        steps = excluded.steps,
+                        reason = excluded.reason,
+                        updated_at = excluded.updated_at,
+                        decided_at = excluded.decided_at
+                    """,
+                    (
+                        approval.approval_id,
+                        approval.session_id,
+                        approval.run_id,
+                        approval.plan_id,
+                        approval.status,
+                        approval.summary,
+                        json.dumps(approval.steps, ensure_ascii=False),
+                        approval.reason,
+                        approval.created_at,
+                        approval.updated_at,
+                        approval.decided_at,
+                    ),
+                )
+                self._touch(conn, approval.session_id)
+
+    def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                """
+                SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                FROM plan_approvals
+                WHERE session_id = ?
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            return _plan_approval_from_row(row) if row is not None else None
+
+    def decide_plan_approval(
+        self,
+        session_id: str,
+        approval_id: str,
+        *,
+        status: str,
+        reason: str | None = None,
+    ) -> PlanApprovalRecord | None:
+        decided_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE plan_approvals
+                    SET status = ?, reason = ?, updated_at = ?, decided_at = ?
+                    WHERE session_id = ? AND approval_id = ? AND status = 'pending'
+                    """,
+                    (status, reason, decided_at, decided_at, session_id, approval_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                self._touch(conn, session_id)
+                row = conn.execute(
+                    """
+                    SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                    FROM plan_approvals
+                    WHERE session_id = ? AND approval_id = ?
+                    """,
+                    (session_id, approval_id),
+                ).fetchone()
+                return _plan_approval_from_row(row) if row is not None else None
+
+    def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None:
+        with self._connection_context() as conn:
+            conn.execute("DELETE FROM plan_steps WHERE session_id = ?", (session_id,))
+            conn.executemany(
+                """
+                INSERT INTO plan_steps(
+                    session_id, id, title, status, error, order_index, created_at, updated_at, completed_at, archived_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        session_id,
+                        step.id,
+                        step.title,
+                        step.status,
+                        step.error,
+                        step.order_index,
+                        step.created_at,
+                        step.updated_at,
+                        step.completed_at,
+                        step.archived_at,
+                    )
+                    for step in steps
+                ],
+            )
+            self._touch(conn, session_id)
+
+    def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None:
+        updated_at = _now()
+        completed_at = updated_at if status in {"completed", "failed"} else None
+        with self._connection_context() as conn:
+            conn.execute(
+                """
+                UPDATE plan_steps
+                SET status = ?, error = ?, updated_at = ?, completed_at = COALESCE(?, completed_at)
+                WHERE session_id = ? AND id = ? AND archived_at IS NULL
+                """,
+                (status, error, updated_at, completed_at, session_id, step_id),
+            )
+            self._touch(conn, session_id)
+
+    def archive_task(self, session_id: str, task_id: str) -> bool:
+        archived_at = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE plan_steps
+                    SET archived_at = ?, updated_at = ?
+                    WHERE session_id = ? AND id = ? AND archived_at IS NULL
+                    """,
+                    (archived_at, archived_at, session_id, task_id),
+                )
+                if result.rowcount != 1:
+                    return False
+                self._touch(conn, session_id)
+                return True
+
+    def archive_task_for_user(
+        self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return False
+        return self.archive_task(session_id, task_id)
+

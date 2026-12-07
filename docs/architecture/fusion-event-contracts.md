@@ -108,3 +108,27 @@ The artifact watchdog discovers files written under the allowed workspace root w
 ## Unknown event policy
 
 Unknown events are persisted as trace-compatible records and surfaced as non-fatal trace warnings. They must not crash the React UI or interrupt SSE parsing unless the stream itself fails.
+
+## REST / SSE API v1 Namespace & Unified Error Envelope
+
+All control-plane API endpoints are served under `/api/v1/`:
+
+- Auth: `/api/v1/auth/{config,me,session,csrf,login,register,logout,logout-all}`
+- Capabilities: `/api/v1/capabilities`
+- Projects & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/memories`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
+- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
+- Governance & Replay: `/api/v1/sessions/{session_id}/{contract,governance/finalize,bio/validation-primers,scientific-report,export-dossier,signoff,memories,replay}`, `/api/v1/memories/{memory_id}/approve`, `/api/v1/replays/{share_id}`
+- Health & SPA Shell (unversioned): `/health`, `/`, `/app`, `/app/{path:path}`, `/login`, `/login/{path:path}`, `/replay/{share_id}/view`, `/favicon.ico`
+
+Every 4xx/5xx API error response returns a structured JSON envelope:
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Human-readable error summary",
+    "details": []
+  },
+  "detail": "Human-readable error summary"
+}
+```

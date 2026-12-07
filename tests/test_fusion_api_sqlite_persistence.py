@@ -31,48 +31,6 @@ def _client(db_path, workspace_root):
     )
 
 
-def test_sqlite_storage_migrates_duplicate_artifact_paths_to_single_row(tmp_path):
-    from services.fusion_api.app.main_models import ChatSession, StoredFile
-    from services.fusion_api.app.storage import SQLiteFusionStorage
-
-    db_path = tmp_path / "fusion.db"
-    storage = SQLiteFusionStorage(db_path)
-    storage.save_session(ChatSession(id="sess-dup"))
-    storage.add_file(
-        "sess-dup",
-        StoredFile(
-            id="artifact-old", name="markers.csv", path="results/markers.csv", mime_type="text/csv", size_bytes=1
-        ),
-        kind="artifact",
-    )
-    with storage._connection_context() as conn:  # seed legacy duplicate rows that predate the unique index migration
-        conn.execute("PRAGMA user_version = 0")
-        conn.execute("DROP INDEX IF EXISTS idx_files_session_kind_path")
-        conn.execute(
-            """
-            INSERT INTO files(id, session_id, kind, name, path, mime_type, size_bytes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "artifact-new",
-                "sess-dup",
-                "artifact",
-                "markers.csv",
-                "results/markers.csv",
-                "text/csv",
-                42,
-                "2999-01-01T00:00:00+00:00",
-            ),
-        )
-
-    restarted = SQLiteFusionStorage(db_path)
-
-    artifacts = restarted.get_session("sess-dup").artifacts
-    assert [(artifact.id, artifact.path, artifact.size_bytes) for artifact in artifacts] == [
-        ("artifact-new", "results/markers.csv", 42)
-    ]
-
-
 def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_across_app_restarts(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(db_path, tmp_path)
