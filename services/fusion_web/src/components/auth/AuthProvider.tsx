@@ -219,23 +219,45 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
   };
 
   return (
-    <div className={modal ? 'rounded-lg border border-slate-200 bg-white p-5' : 'flex min-h-screen items-center justify-center bg-slate-50 p-6'}>
-      <div className="w-full max-w-sm space-y-4 rounded-lg border border-slate-200 bg-white p-6 text-slate-900">
-        <div>
-          <h1 className="text-lg font-semibold">组学助手登录</h1>
-          <p className="mt-1 text-sm text-slate-500">请输入凭据以继续，或使用企业 SSO。</p>
+    <div className={modal ? 'rounded-xl border border-[#E6E4DD] bg-white p-5' : 'flex min-h-screen items-center justify-center bg-[#F8F7F4] p-6'}>
+      <div className="w-full max-w-sm space-y-5 rounded-2xl border border-[#E6E4DD] bg-white p-7 text-slate-900 shadow-sm">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-slate-900 text-emerald-400 shadow-xs">
+              <svg viewBox="0 0 24 24" className="h-5 w-5" role="img" aria-hidden="true">
+                <path
+                  d="M7 5c4.8 0 9 3.8 9 8.5 0 3.1-2.3 5.5-5.2 5.5-2.5 0-4.3-1.7-4.3-4 0-2 1.5-3.4 3.4-3.4h4.8"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M17 19c-4.8 0-9-3.8-9-8.5C8 7.4 10.3 5 13.2 5c2.5 0 4.3 1.7 4.3 4 0 2-1.5 3.4-3.4 3.4H9.3"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+            <div>
+              <h1 className="text-[17px] font-semibold tracking-tight text-slate-900">组学助手登录</h1>
+              <p className="mt-0.5 text-[12px] text-slate-500">Omics Assistant · 科研分析工作台</p>
+            </div>
+          </div>
         </div>
         {authMode === 'oidc-placeholder' ? (
-          <button type="button" className="w-full rounded-md bg-slate-700 px-3 py-2 text-sm font-medium text-white" onClick={oidcLogin}>
+          <button type="button" className="w-full rounded-lg bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800" onClick={oidcLogin}>
             通过 SSO / 身份提供商登录
           </button>
         ) : (
-          <form className="space-y-3" onSubmit={submit}>
+          <form className="space-y-3.5" onSubmit={submit}>
             {isRegisterMode && (
-              <label className="block text-sm font-medium text-slate-700">
+              <label className="block text-[13px] font-medium text-slate-700">
                 显示名称
                 <input
-                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                  className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                   value={displayName}
                   onChange={(event) => setDisplayName(event.target.value)}
                   autoComplete="name"
@@ -243,38 +265,46 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
                 />
               </label>
             )}
-            <label className="block text-sm font-medium text-slate-700">
+            <label className="block text-[13px] font-medium text-slate-700">
               用户名或邮箱
               <input
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                 value={username}
                 onChange={(event) => setUsername(event.target.value)}
                 autoComplete="username"
               />
             </label>
-            <label className="block text-sm font-medium text-slate-700">
+            <label className="block text-[13px] font-medium text-slate-700">
               密码
               <input
                 type="password"
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900"
+                className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 autoComplete={isRegisterMode ? 'new-password' : 'current-password'}
               />
             </label>
-            {error ? <p className="text-sm text-red-700">{error}</p> : null}
-            {isLocked ? <p className="text-sm text-red-700">尝试次数过多，请在 {retryAfter} 秒后重试</p> : null}
+            {error ? (
+              <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12.5px] leading-snug text-rose-800">
+                {error}
+              </p>
+            ) : null}
+            {isLocked ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900">
+                尝试次数过多，请在 {retryAfter} 秒后重试
+              </p>
+            ) : null}
             <button
               type="submit"
               disabled={submitting || isLocked}
-              className="w-full rounded-md bg-slate-700 px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="w-full rounded-lg bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {submitting ? (isRegisterMode ? '注册中…' : '登录中…') : (isRegisterMode ? '注册' : '登录')}
             </button>
             {config?.registration_enabled && authMode === 'local' && (
               <button
                 type="button"
-                className="w-full text-center text-sm text-slate-500 hover:text-slate-700"
+                className="w-full text-center text-[13px] text-slate-500 transition hover:text-emerald-700"
                 onClick={() => { setIsRegisterMode(!isRegisterMode); setError(null); }}
               >
                 {isRegisterMode ? '已有账号？去登录' : '没有账号？去注册'}
@@ -282,7 +312,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
             )}
           </form>
         )}
-        {config?.mode === 'local' ? <p className="text-xs text-slate-500">安全提示：失败原因会统一显示，防止账号枚举。</p> : null}
+        {config?.mode === 'local' ? <p className="text-[11.5px] text-slate-400">安全提示：失败原因会统一显示，防止账号枚举。</p> : null}
       </div>
     </div>
   );

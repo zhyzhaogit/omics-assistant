@@ -140,7 +140,7 @@ export function OnboardingGuide() {
         </button>
       </div>
 
-      <div className="grid gap-2.5 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-2">
         {TEMPLATES.map((template) => {
           const Icon = template.icon;
           return (
@@ -148,19 +148,19 @@ export function OnboardingGuide() {
               key={template.id}
               type="button"
               onClick={() => handleSelectTemplate(template)}
-              className="group relative flex flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-3.5 text-left shadow-xs transition hover:border-slate-300 hover:bg-slate-50/80 hover:shadow-sm"
+              className="group relative flex flex-col justify-between rounded-xl border border-[#E6E4DD] bg-white p-4 text-left shadow-2xs transition hover:border-emerald-600/45 hover:bg-white hover:shadow-md"
             >
               <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-700 transition group-hover:bg-slate-900 group-hover:text-white">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#F4F3EE] text-slate-700 transition group-hover:bg-emerald-700 group-hover:text-white">
                     <Icon className="h-3.5 w-3.5" />
                   </div>
-                  <span className="flex items-center gap-0.5 text-[11px] font-medium text-slate-400 group-hover:text-slate-700 transition">
+                  <span className="flex items-center gap-0.5 text-[11px] font-medium text-slate-400 group-hover:text-emerald-700 transition">
                     <span>{t('useTemplate')}</span>
                     <ArrowUpRight className="h-3 w-3" />
                   </span>
                 </div>
-                <h3 className="text-[13px] font-semibold text-slate-900">
+                <h3 className="text-[13.5px] font-semibold text-slate-900">
                   {t(template.titleKey)}
                 </h3>
                 <p className="mt-1 text-[12px] leading-relaxed text-slate-500">

@@ -1,5 +1,6 @@
-import { Activity } from "lucide-react";
+import { Activity, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 import { summarizeTaskTitle } from "../../utils/taskTitler";
 
@@ -32,13 +33,29 @@ export function WorkspaceHeader() {
   const messages = useOmicsStore((state) => state.messages);
   const sessions = useOmicsStore((state) => state.sessions);
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const leftSidebarCollapsed = useUiStore((state) => state.leftSidebarCollapsed);
+  const toggleLeftSidebar = useUiStore((state) => state.toggleLeftSidebar);
   const title = deriveWorkspaceTitle(messages, sessions, activeSessionId, t("untitledTask"));
 
   return (
-    <header className="border-b border-slate-200/80 bg-white/90 backdrop-blur-xs px-6 py-3 transition-colors">
+    <header className="border-b border-[#E6E4DD] bg-white/90 backdrop-blur-xs px-5 py-3 transition-colors">
       <div className="flex w-full items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            data-testid="toggle-sidebar-button"
+            aria-label={t("toggleSidebar")}
+            title={t("toggleSidebar")}
+            onClick={toggleLeftSidebar}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-stone-100 hover:text-slate-900"
+          >
+            {leftSidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 ring-1 ring-emerald-700/15">
             <Activity className="h-4 w-4" />
           </div>
           <div className="min-w-0">
@@ -49,7 +66,7 @@ export function WorkspaceHeader() {
               {title}
             </h2>
             {errorMessage ? (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-red-600">
+              <p className="mt-0.5 truncate font-mono text-[11px] text-rose-700">
                 {errorMessage}
               </p>
             ) : null}

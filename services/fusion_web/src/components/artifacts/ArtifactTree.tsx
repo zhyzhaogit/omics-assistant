@@ -28,6 +28,7 @@ import {
   type ArtifactPreviewState,
   useOmicsStore,
 } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
@@ -544,16 +545,23 @@ export function ArtifactTree() {
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const createReplayLink = useOmicsStore((state) => state.createReplayLink);
   const exportDossier = useOmicsStore((state) => state.exportDossier);
+  const pushToast = useUiStore((state) => state.pushToast);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
+      pushToast(t("toastReplayCopied"), "success");
       setTimeout(() => setCopied(false), 2000);
     } catch {
       // ignore
     }
+  };
+
+  const handleExportDossier = async () => {
+    await exportDossier();
+    pushToast(t("toastDossierExported"), "success");
   };
 
   const canExportDossier = Boolean(activeSessionId) && artifacts.length > 0 && !isExportingDossier;
@@ -570,7 +578,7 @@ export function ArtifactTree() {
             title={t("exportDossierTooltip")}
             disabled={!canExportDossier}
             className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
-            onClick={() => void exportDossier()}
+            onClick={() => void handleExportDossier()}
           >
             <Archive className="h-3.5 w-3.5 text-slate-500" />
             <span>{isExportingDossier ? t("exportingDossier") : t("exportDossier")}</span>
