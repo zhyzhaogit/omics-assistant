@@ -1,6 +1,6 @@
 
 import pytest
-from services.executor.app.smoke import ExecutorSmokeFailure, run_executor_smoke, run_executor_stream_smoke
+from scripts.smoke.executor_smoke import ExecutorSmokeFailure, run_executor_smoke, run_executor_stream_smoke
 
 
 def test_executor_smoke_runs_python_bash_timeout_and_workspace_guard(tmp_path):
@@ -210,7 +210,7 @@ def test_r_base_executor_smoke_runs_base_r_profile(tmp_path):
             }
         raise AssertionError(f"unexpected request: {method} {path} {body}")
 
-    from services.executor.app.smoke import run_r_base_executor_smoke
+    from scripts.smoke.executor_smoke import run_r_base_executor_smoke
 
     result = run_r_base_executor_smoke(
         base_url="http://r-base.test",
@@ -256,7 +256,7 @@ def test_executor_smoke_suite_can_include_r_base_runner(tmp_path):
             return 200, {"language": "r", "stdout": "3.141593 \n", "stderr": "", "exit_code": 0, "timed_out": False}
         raise AssertionError(f"unexpected r request: {method} {path} {body}")
 
-    from services.executor.app.smoke import run_executor_smoke_suite
+    from scripts.smoke.executor_smoke import run_executor_smoke_suite
 
     result = run_executor_smoke_suite(
         executor_base_url="http://executor.test",

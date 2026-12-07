@@ -1,4 +1,4 @@
-from services.fusion_api.app.smoke_artifact import FusionArtifactSmokeFailure, run_fusion_artifact_smoke
+from scripts.smoke.fusion_artifact import FusionArtifactSmokeFailure, run_fusion_artifact_smoke
 
 ARTIFACT_SSE = (
     "event: artifact_created\n"

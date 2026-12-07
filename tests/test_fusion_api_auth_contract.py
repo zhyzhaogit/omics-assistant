@@ -23,14 +23,10 @@ AUTH_ENDPOINTS = {
 
 STATIC_OR_APP_SHELL_ROUTES = {
     ("GET", "/"),
-    ("GET", "/legacy"),
-    ("GET", "/legacy/"),
     ("GET", "/app"),
     ("GET", "/app/{path:path}"),
     ("GET", "/login"),
     ("GET", "/login/{path:path}"),
-    ("GET", "/ui/fusion.js"),
-    ("GET", "/ui/fusion.css"),
     ("GET", "/favicon.ico"),
 }
 

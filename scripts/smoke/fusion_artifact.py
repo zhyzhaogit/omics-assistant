@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from services.fusion_api.app.smoke_sse import _parse_sse_payloads
-from services.fusion_api.app.smoke_upload import DEFAULT_BASE_URL, DEFAULT_WORKSPACE_ROOT
+from scripts.smoke.fusion_sse import _parse_sse_payloads
+from scripts.smoke.fusion_upload import DEFAULT_BASE_URL, DEFAULT_WORKSPACE_ROOT
 
 DEFAULT_ARTIFACT_MESSAGE = "A marker table already exists at results/markers.csv. Return only that artifact path."
 

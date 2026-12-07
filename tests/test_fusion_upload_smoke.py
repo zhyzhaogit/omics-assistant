@@ -1,5 +1,5 @@
 import pytest
-from services.fusion_api.app.smoke_upload import SmokeFailure, run_upload_smoke
+from scripts.smoke.fusion_upload import SmokeFailure, run_upload_smoke
 
 
 def test_fusion_upload_smoke_exercises_real_session_upload_and_duplicate_flow(tmp_path):

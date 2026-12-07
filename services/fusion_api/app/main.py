@@ -79,7 +79,7 @@ from services.fusion_api.app.run_evidence import (
 )
 from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
-from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_CSS, FUSION_UI_HTML, FUSION_UI_JS
+from services.fusion_api.app.ui import FUSION_FAVICON_SVG
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _NEGATED_KEYWORD_SEGMENT_RE = re.compile(
@@ -367,15 +367,6 @@ def create_app(
     def fusion_root() -> RedirectResponse:
         return RedirectResponse(url="/app", status_code=307)
 
-    @app.get("/legacy", response_class=HTMLResponse)
-    @app.get("/legacy/", response_class=HTMLResponse, include_in_schema=False)
-    def fusion_legacy_ui() -> HTMLResponse:
-        return HTMLResponse(FUSION_UI_HTML)
-
-    @app.get("/legacy", response_class=HTMLResponse)
-    def legacy_fusion_ui() -> HTMLResponse:
-        return HTMLResponse(FUSION_UI_HTML)
-
     @app.get("/app", response_class=HTMLResponse)
     def fusion_react_app() -> Response:
         return _react_index_response(fusion_web_dist)
@@ -391,14 +382,6 @@ def create_app(
     @app.get("/login/{path:path}", response_class=HTMLResponse)
     def fusion_login_app_fallback(path: str) -> Response:
         return _react_index_response(fusion_web_dist)
-
-    @app.get("/ui/fusion.js")
-    def fusion_ui_js() -> Response:
-        return Response(FUSION_UI_JS, media_type="text/javascript")
-
-    @app.get("/ui/fusion.css")
-    def fusion_ui_css() -> Response:
-        return Response(FUSION_UI_CSS, media_type="text/css")
 
     @app.get("/favicon.ico")
     def fusion_favicon() -> Response:

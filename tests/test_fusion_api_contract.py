@@ -95,7 +95,7 @@ def test_capabilities_route_is_browser_safe_and_hides_internal_executor_url(monk
     assert body["limits"]["event_page_max"] == 1000
 
 
-def test_legacy_and_react_shadow_routes_coexist(tmp_path):
+def test_react_app_and_static_asset_routes_work(tmp_path):
     dist = tmp_path / "dist"
     assets = dist / "assets"
     assets.mkdir(parents=True)
@@ -104,12 +104,9 @@ def test_legacy_and_react_shadow_routes_coexist(tmp_path):
 
     client = _client(fusion_web_dist_path=str(dist))
 
-    legacy = client.get("/legacy")
     app = client.get("/app")
     asset = client.get("/assets/app.js")
 
-    assert legacy.status_code == 200
-    assert "Omics Assistant 组学助手" in legacy.text
     assert app.status_code == 200
     assert '<div id="root"></div>' in app.text
     assert asset.status_code == 200

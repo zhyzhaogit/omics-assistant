@@ -1,4 +1,4 @@
-from services.fusion_api.app.smoke_sse import FusionSseSmokeFailure, run_fusion_sse_smoke
+from scripts.smoke.fusion_sse import FusionSseSmokeFailure, run_fusion_sse_smoke
 
 
 def test_fusion_sse_smoke_creates_session_streams_and_checks_traces():

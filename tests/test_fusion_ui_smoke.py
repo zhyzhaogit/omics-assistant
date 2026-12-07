@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from services.fusion_api.app.smoke_ui import (
+from scripts.smoke.fusion_ui import (
     FusionUiSmokeFailure,
     FusionUiSmokeResult,
     run_fusion_ui_smoke,
@@ -213,7 +213,7 @@ def test_fusion_ui_smoke_requires_composer_action_on_react_app_route(tmp_path):
 
 
 def test_react_ui_smoke_validates_structured_artifact_preview_selector():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
     assert ".artifact-preview-table" in react_driver
@@ -221,7 +221,7 @@ def test_react_ui_smoke_validates_structured_artifact_preview_selector():
 
 
 def test_react_ui_smoke_waits_for_structured_artifact_preview_components():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
     assert 'artifact-preview-table' in source
     assert 'artifact-preview-image' in source
@@ -231,7 +231,7 @@ def test_react_ui_smoke_waits_for_structured_artifact_preview_components():
 
 
 def test_react_ui_smoke_does_not_depend_on_fixed_marker_filename():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
     assert 'page.get_by_text("markers.csv")' not in react_driver
@@ -272,7 +272,7 @@ def test_react_ui_smoke_requires_refresh_restore_for_session_state(tmp_path):
 
 
 def test_react_ui_smoke_targets_omics_assistant_logo_not_cancer_heading():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
     assert 'aria-label={`${productName} logo`}' in Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
@@ -282,14 +282,14 @@ def test_react_ui_smoke_targets_omics_assistant_logo_not_cancer_heading():
 
 
 def test_react_ui_smoke_initializes_refresh_restore_without_artifact_branch():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("with sync_playwright()", 1)[0]
 
     assert "refresh_restored = True" in react_driver
 
 
 def test_react_ui_smoke_does_not_block_on_live_assistant_completion():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
     assert "wait_for_function" not in react_driver
@@ -297,7 +297,7 @@ def test_react_ui_smoke_does_not_block_on_live_assistant_completion():
 
 
 def test_react_ui_smoke_retries_artifact_preview_button_after_async_artifact_render():
-    source = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
     artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
 

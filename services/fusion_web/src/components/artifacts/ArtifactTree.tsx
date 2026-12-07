@@ -32,8 +32,8 @@ import { useI18n } from "../../i18n";
 import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
-import { VolcanoPlotStudio } from "../bio/VolcanoPlotStudio";
-import { EnrichmentDotplotStudio } from "../bio/EnrichmentDotplotStudio";
+import { VolcanoPlotStudio } from "../charts/VolcanoPlotStudio";
+import { EnrichmentDotplotStudio } from "../charts/EnrichmentDotplotStudio";
 function ArtifactIcon({ artifact }: { artifact: Artifact }) {
   if (artifact.type === "image")
     return <Image className="h-3.5 w-3.5 text-slate-500" />;

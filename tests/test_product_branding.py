@@ -5,7 +5,7 @@ from services.biomni_runtime.app.main import create_app as create_runtime_app
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import _render_replay_html, create_app as create_fusion_app
 from services.fusion_api.app.main_models import ProjectRecord
-from services.fusion_api.app.ui import FUSION_FAVICON_SVG, FUSION_UI_HTML
+from services.fusion_api.app.ui import FUSION_FAVICON_SVG
 
 
 def test_service_metadata_uses_omics_assistant_product_brand(tmp_path):
@@ -26,20 +26,13 @@ def test_service_metadata_uses_omics_assistant_product_brand(tmp_path):
         assert client.get("/health").json() == {"status": "ok", "service": "omics-assistant-executor"}
 
 
-def test_legacy_and_replay_surfaces_use_omics_assistant_product_brand(tmp_path):
-    app = create_fusion_app(
-        storage_path=str(tmp_path / "fusion.sqlite3"),
-        workspace_root=str(tmp_path / "workspace"),
-    )
-    legacy_html = TestClient(app).get("/legacy").text
+def test_replay_and_favicon_surfaces_use_omics_assistant_product_brand(tmp_path):
     replay_html = _render_replay_html({"session_id": "session-1"})
 
-    for rendered in (legacy_html, replay_html, FUSION_FAVICON_SVG):
+    for rendered in (replay_html, FUSION_FAVICON_SVG):
         assert "Omics Assistant" in rendered
         assert "组学助手" in rendered
         assert "Biomni" not in rendered
-
-    assert "Omics Assistant" in FUSION_UI_HTML
 
 
 def test_capability_service_labels_use_omics_assistant_product_brand(tmp_path):

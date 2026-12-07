@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from services.fusion_api.app.smoke_upload import DEFAULT_BASE_URL
+from scripts.smoke.fusion_upload import DEFAULT_BASE_URL
 
 DEFAULT_MESSAGE = "Fusion SSE smoke: respond with a short health check."
 

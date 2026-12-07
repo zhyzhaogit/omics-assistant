@@ -71,7 +71,7 @@ def test_react_composer_attach_button_opens_file_picker_and_uploads_pending_file
 
 def test_react_browser_smoke_targets_sidebar_cloud_upload_input_unambiguously():
     left_nav = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    smoke_ui = Path("services/fusion_api/app/smoke_ui.py").read_text(encoding="utf-8")
+    smoke_ui = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
     assert 'id="file-upload-input"' in left_nav
     assert 'page.locator("#file-upload-input").set_input_files' in smoke_ui

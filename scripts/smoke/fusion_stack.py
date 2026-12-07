@@ -8,15 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from services.executor.app.smoke import DEFAULT_BASE_URL as DEFAULT_EXECUTOR_URL
-from services.executor.app.smoke import run_executor_smoke
-from services.executor.app.smoke import run_executor_stream_smoke
-from services.executor.app.smoke import run_r_base_executor_smoke
-from services.fusion_api.app.smoke_artifact import run_fusion_artifact_smoke
-from services.fusion_api.app.smoke_sse import run_fusion_sse_smoke
-from services.fusion_api.app.smoke_ui import run_fusion_ui_smoke
-from services.fusion_api.app.smoke_upload import DEFAULT_BASE_URL as DEFAULT_FUSION_URL
-from services.fusion_api.app.smoke_upload import DEFAULT_WORKSPACE_ROOT, run_upload_smoke
+from scripts.smoke.executor_smoke import DEFAULT_BASE_URL as DEFAULT_EXECUTOR_URL
+from scripts.smoke.executor_smoke import run_executor_smoke
+from scripts.smoke.executor_smoke import run_executor_stream_smoke
+from scripts.smoke.executor_smoke import run_r_base_executor_smoke
+from scripts.smoke.fusion_artifact import run_fusion_artifact_smoke
+from scripts.smoke.fusion_sse import run_fusion_sse_smoke
+from scripts.smoke.fusion_ui import run_fusion_ui_smoke
+from scripts.smoke.fusion_upload import DEFAULT_BASE_URL as DEFAULT_FUSION_URL
+from scripts.smoke.fusion_upload import DEFAULT_WORKSPACE_ROOT, run_upload_smoke
 
 
 @dataclass(frozen=True, slots=True)

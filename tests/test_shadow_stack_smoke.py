@@ -1,5 +1,5 @@
 from pathlib import Path
-from services.fusion_api.app.smoke_stack import ShadowStackSmokeResult, run_shadow_stack_smoke
+from scripts.smoke.fusion_stack import ShadowStackSmokeResult, run_shadow_stack_smoke
 
 
 def test_shadow_stack_smoke_runs_fusion_upload_and_executor_smokes(tmp_path):
@@ -227,7 +227,7 @@ def test_shadow_stack_smoke_full_product_preset_runs_all_product_smokes(tmp_path
 
 
 def test_shadow_stack_smoke_cli_exposes_full_product_preset():
-    source = Path('services/fusion_api/app/smoke_stack.py').read_text(encoding='utf-8')
+    source = Path('scripts/smoke/fusion_stack.py').read_text(encoding='utf-8')
 
     assert '--full-product' in source
     assert '--include-executor-stream' in source

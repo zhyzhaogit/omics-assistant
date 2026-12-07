@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from services.fusion_api.app.smoke_artifact import DEFAULT_ARTIFACT_MESSAGE
-from services.fusion_api.app.smoke_upload import DEFAULT_BASE_URL, DEFAULT_WORKSPACE_ROOT
+from scripts.smoke.fusion_artifact import DEFAULT_ARTIFACT_MESSAGE
+from scripts.smoke.fusion_upload import DEFAULT_BASE_URL, DEFAULT_WORKSPACE_ROOT
 
 DEFAULT_UI_UPLOAD_BYTES = b"gene,count\nA,1\n"
 

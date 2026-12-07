@@ -1,4 +1,4 @@
-import type { GenePoint } from '../components/bio/VolcanoPlotStudio';
+import type { GenePoint } from '../components/charts/VolcanoPlotStudio';
 
 export function isDegTable(columns: string[]): boolean {
   if (!columns || columns.length < 2) return false;
