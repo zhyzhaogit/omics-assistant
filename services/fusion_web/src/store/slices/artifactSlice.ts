@@ -58,18 +58,18 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       return;
     }
     const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', name: storedFile?.filename, content: 'Loading preview…',
+      kind: 'text', artifactId: fileId, name: storedFile?.filename, content: 'Loading preview…',
     };
     set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
     try {
       const preview = await fusionClient.previewFile(sessionId, fileId);
       if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
+      set({ artifactPreview: { ...previewToState(preview), artifactId: fileId }, statusText: 'Ready' });
     } catch (error) {
       if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
       const content = previewErrorMessage(error);
       set({
-        artifactPreview: { kind: 'text', name: storedFile?.filename, content },
+        artifactPreview: { kind: 'text', artifactId: fileId, name: storedFile?.filename, content },
         statusText: 'Preview needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       });
@@ -87,18 +87,18 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       return;
     }
     const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', name: artifact?.filename, content: 'Loading preview…',
+      kind: 'text', artifactId, name: artifact?.filename, content: 'Loading preview…',
     };
     set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
     try {
       const preview = await fusionClient.previewArtifact(sessionId, artifactId);
       if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
-      set({ artifactPreview: previewToState(preview), statusText: 'Ready' });
+      set({ artifactPreview: { ...previewToState(preview), artifactId }, statusText: 'Ready' });
     } catch (error) {
       if (get().activeSessionId !== sessionId || get().artifactPreview !== pendingPreview) return;
       const content = previewErrorMessage(error);
       set({
-        artifactPreview: { kind: 'text', name: artifact?.filename, content },
+        artifactPreview: { kind: 'text', artifactId, name: artifact?.filename, content },
         statusText: 'Preview needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       });

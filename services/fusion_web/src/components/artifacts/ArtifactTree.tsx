@@ -35,12 +35,36 @@ import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
 import { VolcanoPlotStudio } from "../charts/VolcanoPlotStudio";
 import { EnrichmentDotplotStudio } from "../charts/EnrichmentDotplotStudio";
-function ArtifactIcon({ artifact }: { artifact: Artifact }) {
+function formatTableCell(cell: string): string {
+  const trimmed = cell.trim();
+  if (!trimmed || !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    return cell;
+  }
+  const hasLongDecimal = /\.\d{5,}/.test(trimmed);
+  const hasLongExp = /[eE]/.test(trimmed) && /\.\d{4,}[eE]/.test(trimmed);
+  if (!hasLongDecimal && !hasLongExp) {
+    return cell;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return cell;
+  const abs = Math.abs(num);
+  if (abs === 0) return "0";
+  if (abs < 0.001 || abs >= 1e6) {
+    return num.toExponential(2);
+  }
+  if (abs >= 100) {
+    return num.toFixed(2);
+  }
+  return num.toFixed(3);
+}
+
+function ArtifactIcon({ artifact, active }: { artifact: Artifact; active?: boolean }) {
+  const tone = active ? "text-emerald-700" : "text-slate-500";
   if (artifact.type === "image")
-    return <Image className="h-3.5 w-3.5 text-slate-500" />;
+    return <Image className={`h-3.5 w-3.5 ${tone}`} />;
   if (artifact.type === "notebook")
-    return <NotebookTabs className="h-3.5 w-3.5 text-slate-500" />;
-  return <Database className="h-3.5 w-3.5 text-slate-500" />;
+    return <NotebookTabs className={`h-3.5 w-3.5 ${tone}`} />;
+  return <Database className={`h-3.5 w-3.5 ${tone}`} />;
 }
 function ArtifactRow({
   artifact,
@@ -52,6 +76,12 @@ function ArtifactRow({
   const { t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
+  const artifactPreview = useOmicsStore((state) => state.artifactPreview);
+  const isSelected =
+    artifactPreview.kind !== "empty" &&
+    (artifactPreview.artifactId
+      ? artifactPreview.artifactId === artifact.id
+      : artifactPreview.name === artifact.filename);
   const snapshot = parseArtifactSnapshotPath(artifact.path || "");
   const sourcePath = snapshot?.sourcePath ?? artifact.path;
   const href =
@@ -68,15 +98,30 @@ function ArtifactRow({
   return (
     <li
       data-testid="artifact-row"
+      data-active={isSelected ? "true" : undefined}
       title={provenanceTooltip || undefined}
       onClick={() => void previewArtifact(artifact.id)}
-      className="group flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-stone-100/80 cursor-pointer"
+      className={`group flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors cursor-pointer ${
+        isSelected
+          ? "bg-emerald-50/75 ring-1 ring-emerald-500/30"
+          : "hover:bg-stone-100/80"
+      }`}
     >
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#E6E4DD] bg-[#FAF9F6]">
-        <ArtifactIcon artifact={artifact} />
+      <div
+        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
+          isSelected
+            ? "border-emerald-200 bg-white"
+            : "border-[#E6E4DD] bg-[#FAF9F6]"
+        }`}
+      >
+        <ArtifactIcon artifact={artifact} active={isSelected} />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium text-slate-800">
+        <p
+          className={`truncate text-[13px] font-medium ${
+            isSelected ? "text-emerald-950" : "text-slate-800"
+          }`}
+        >
           {artifact.filename}
         </p>
         {disambiguate && sourcePath ? (
@@ -299,7 +344,9 @@ function TableArtifactPreview({
 
   return (
     <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
-      {name ? <p className="px-1 text-xs text-slate-600 break-all">当前文件：{name}</p> : null}
+      {!expanded && name ? (
+        <p className="px-1 text-xs text-slate-600 break-all">当前文件：{name}</p>
+      ) : null}
       <div className="flex items-center justify-between gap-2 px-1">
         {isDeg && (
           <div className="flex items-center gap-1 rounded-md bg-slate-100 p-0.5 text-xs">
@@ -390,19 +437,24 @@ function TableArtifactPreview({
           </thead>
           <tbody>
             {filteredRows.map((row, rowIndex) => (
-              <tr key={`${rowIndex}-${row.join("|")}`} className="odd:bg-white hover:bg-slate-100/50">
-                {row.map((cell, cellIndex) => (
-                  <td
-                    key={`${cellIndex}-${cell}`}
-                    className="border-b border-slate-100 px-2.5 py-1"
-                  >
-                    {filterQuery.trim() && cell.toLowerCase().includes(filterQuery.toLowerCase()) ? (
-                      <mark className="bg-amber-100 text-amber-900 rounded-xs px-0.5">{cell}</mark>
-                    ) : (
-                      cell
-                    )}
-                  </td>
-                ))}
+              <tr key={`${rowIndex}-${row.join("|")}`} className="odd:bg-white hover:bg-[#FAF9F6]">
+                {row.map((cell, cellIndex) => {
+                  const displayCell = formatTableCell(cell);
+                  const isFormatted = displayCell !== cell;
+                  return (
+                    <td
+                      key={`${cellIndex}-${cell}`}
+                      title={isFormatted ? cell : undefined}
+                      className="border-b border-[#F1EFE9] px-2.5 py-1.5 whitespace-nowrap tabular-nums"
+                    >
+                      {filterQuery.trim() && cell.toLowerCase().includes(filterQuery.toLowerCase()) ? (
+                        <mark className="bg-amber-100 text-amber-900 rounded-xs px-0.5">{displayCell}</mark>
+                      ) : (
+                        displayCell
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -432,38 +484,27 @@ function ImageArtifactPreview({
   return (
     <>
       <div
-        className={`group relative rounded-md border border-slate-200 bg-slate-50 p-2 ${
+        className={`group relative rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] p-3 ${
           expanded ? "flex h-full flex-col items-center justify-center overflow-auto" : ""
         }`}
       >
         <img
-          className={`artifact-preview-image w-full rounded object-contain cursor-zoom-in transition hover:opacity-95 ${
-            expanded ? "max-h-[calc(100%-36px)]" : "max-h-40"
+          className={`artifact-preview-image w-full rounded-lg bg-white object-contain cursor-zoom-in transition hover:opacity-95 ${
+            expanded ? "max-h-full" : "max-h-40"
           }`}
           src={contentUrl}
           alt={name ?? t("artifactPreviewAlt")}
           onClick={() => setLightboxOpen(true)}
         />
         {expanded ? (
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-xs hover:bg-slate-50 transition"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-              <span>{t("zoomImage")}</span>
-            </button>
-            <a
-              href={contentUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-xs hover:bg-slate-50 transition"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>{t("openInNewTab")}</span>
-            </a>
-          </div>
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(true)}
+            className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-full border border-[#E6E4DD] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-sm backdrop-blur-xs opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white hover:text-slate-950"
+          >
+            <Maximize2 className="h-3 w-3" />
+            <span>{t("zoomImage")}</span>
+          </button>
         ) : null}
       </div>
 

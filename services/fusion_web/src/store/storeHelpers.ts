@@ -72,6 +72,7 @@ export interface RunSummary {
 
 export interface ArtifactPreviewState {
   kind: 'empty' | 'table' | 'image' | 'text' | 'markdown' | 'link' | 'json';
+  artifactId?: string;
   name?: string;
   content?: string;
   contentUrl?: string;

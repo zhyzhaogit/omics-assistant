@@ -110,11 +110,31 @@ function Dashboard() {
   const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
   const artifactPreview = useOmicsStore((state) => state.artifactPreview);
   const leftSidebarCollapsed = useUiStore((state) => state.leftSidebarCollapsed);
+  const setLeftSidebarCollapsed = useUiStore((state) => state.setLeftSidebarCollapsed);
   const { user } = useAuth();
+  const prevPreviewOpenRef = useRef(false);
+  const autoCollapsedByPreviewRef = useRef(false);
 
   useEffect(() => {
     if (user) void hydrateFromApi();
   }, [hydrateFromApi, user?.id]);
+
+  // Auto-collapse left navigation when the 4th preview pane opens so chat & preview stay spacious.
+  const isPreviewOpen = artifactPreview.kind !== 'empty';
+  useEffect(() => {
+    if (isPreviewOpen && !prevPreviewOpenRef.current) {
+      if (!useUiStore.getState().leftSidebarCollapsed) {
+        autoCollapsedByPreviewRef.current = true;
+        setLeftSidebarCollapsed(true);
+      }
+    } else if (!isPreviewOpen && prevPreviewOpenRef.current) {
+      if (autoCollapsedByPreviewRef.current) {
+        autoCollapsedByPreviewRef.current = false;
+        setLeftSidebarCollapsed(false);
+      }
+    }
+    prevPreviewOpenRef.current = isPreviewOpen;
+  }, [isPreviewOpen, setLeftSidebarCollapsed]);
 
   return (
     <>

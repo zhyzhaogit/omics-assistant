@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BarChart2,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Dna,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Sparkles,
   User,
 } from "lucide-react";
@@ -495,6 +498,7 @@ export function ChatStream() {
   const isLoading = useOmicsStore((state) => state.isLoading);
   const sessions = useOmicsStore((state) => state.sessions);
   const hasSeenOnboarding = useOmicsStore((state) => state.hasSeenOnboarding);
+  const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),
@@ -593,17 +597,56 @@ export function ChatStream() {
           ) : (
             <div
               data-testid="empty-workspace-state"
-              className="my-auto flex flex-col items-center justify-center py-20 text-center"
+              className="my-auto flex flex-col items-center justify-center py-14 px-4 text-center"
             >
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-white p-3 shadow-xs ring-1 ring-slate-900/5 text-slate-400">
-                <Sparkles className="h-6 w-6 text-emerald-600" />
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-[#E6E4DD] bg-white shadow-2xs">
+                <Sparkles className="h-5 w-5 text-emerald-700" />
               </div>
-              <h3 className="text-sm font-semibold text-slate-800">
+              <h3 className="text-[15px] font-semibold tracking-tight text-slate-900">
                 {t("emptySessionTitle")}
               </h3>
-              <p className="mt-1 max-w-sm text-xs text-slate-500 leading-relaxed">
+              <p className="mt-1 max-w-md text-[13px] text-slate-500 leading-relaxed">
                 {t("emptySessionSubtitle")}
               </p>
+              <div className="mt-6 grid w-full max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+                {[
+                  {
+                    icon: FileSpreadsheet,
+                    title: t("starterQcTitle"),
+                    desc: t("starterQcDesc"),
+                    prompt: t("starterQcPrompt"),
+                  },
+                  {
+                    icon: Dna,
+                    title: t("starterDegTitle"),
+                    desc: t("starterDegDesc"),
+                    prompt: t("starterDegPrompt"),
+                  },
+                  {
+                    icon: BarChart2,
+                    title: t("starterPlotTitle"),
+                    desc: t("starterPlotDesc"),
+                    prompt: t("starterPlotPrompt"),
+                  },
+                ].map(({ icon: Icon, title, desc, prompt }) => (
+                  <button
+                    key={title}
+                    type="button"
+                    onClick={() => setComposerDraft(prompt)}
+                    className="group flex flex-col items-start rounded-xl border border-[#E6E4DD] bg-white p-3.5 text-left shadow-2xs transition hover:border-emerald-600/40 hover:bg-[#FAF9F6] cursor-pointer"
+                  >
+                    <div className="mb-2 flex h-7 w-7 items-center justify-center rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] text-slate-600 transition group-hover:border-emerald-200 group-hover:bg-emerald-50 group-hover:text-emerald-700">
+                      <Icon className="h-3.5 w-3.5" />
+                    </div>
+                    <span className="text-[13px] font-medium text-slate-800 group-hover:text-slate-950">
+                      {title}
+                    </span>
+                    <span className="mt-1 text-[11.5px] leading-relaxed text-slate-500">
+                      {desc}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )
         ) : null}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Maximize2, Minimize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ExternalLink, Maximize2, Minimize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "../ui/button";
 import { ArtifactPreviewPanel } from "./ArtifactTree";
 import { useOmicsStore } from "../../store/useOmicsStore";
@@ -75,11 +75,23 @@ export function ArtifactPreviewPane() {
               ) : null}
             </div>
           ) : null}
+          {isImage && artifactPreview.contentUrl ? (
+            <a
+              href={artifactPreview.contentUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t("openInNewTab")}
+              title={t("openInNewTab")}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          ) : null}
           <Button
             type="button"
             aria-label={isFullscreen ? t("exitFullscreen") : t("fullscreen")}
             title={isFullscreen ? t("exitFullscreen") : t("fullscreen")}
-            className="h-7 w-7 px-0 text-slate-500 hover:text-slate-800"
+            className="h-7 w-7 !p-0 text-slate-500 hover:text-slate-800"
             onClick={() => setIsFullscreen((v) => !v)}
           >
             {isFullscreen ? (
@@ -91,7 +103,7 @@ export function ArtifactPreviewPane() {
           <Button
             type="button"
             aria-label={t("closePreviewAria")}
-            className="h-7 w-7 px-0 text-slate-500 hover:text-slate-800"
+            className="h-7 w-7 !p-0 text-slate-500 hover:text-slate-800"
             onClick={() => {
               setIsFullscreen(false);
               clearArtifactPreview();

@@ -1,13 +1,22 @@
 import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef } from "react";
-import { Paperclip, Send, Square, Sparkles } from "lucide-react";
+import {
+  FileSearch,
+  MessageSquare,
+  PackageCheck,
+  Paperclip,
+  SearchCheck,
+  Send,
+  Sparkles,
+  Square,
+} from "lucide-react";
 import { Button } from "../ui/button";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 
 const ACTION_CHIPS = [
-  { icon: "🔎", label: "reviewResultsAction", prompt: "reviewResultsPrompt" },
-  { icon: "📦", label: "organizeDeliveryAction", prompt: "organizeDeliveryPrompt" },
-  { icon: "💬", label: "discussNextStepsAction", prompt: "discussNextStepsPrompt" },
+  { Icon: SearchCheck, label: "reviewResultsAction", prompt: "reviewResultsPrompt" },
+  { Icon: PackageCheck, label: "organizeDeliveryAction", prompt: "organizeDeliveryPrompt" },
+  { Icon: MessageSquare, label: "discussNextStepsAction", prompt: "discussNextStepsPrompt" },
 ] as const;
 
 export function InputConsole() {
@@ -138,15 +147,16 @@ export function InputConsole() {
       {/* Quick Start Onboarding Chips for empty session */}
       {messages.length === 0 && !isStreaming && (
         <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[12px]">
-          <span className="text-slate-500 font-medium flex items-center gap-1 shrink-0 select-none text-xs">
-            <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+          <span className="text-slate-400 font-medium flex items-center gap-1 shrink-0 select-none text-[11px]">
+            <Sparkles className="h-3 w-3 text-emerald-600" />
             {t("inputQuickStart")}
           </span>
           <button
             type="button"
             onClick={() => handleActionChipClick(t("inputCheckPrompt"))}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition cursor-pointer shadow-2xs active:scale-95"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:border-emerald-600/40 hover:bg-emerald-50/60 hover:text-emerald-900 transition cursor-pointer active:scale-95"
           >
+            <FileSearch className="h-3.5 w-3.5 text-slate-500" />
             <span>{t("inputCheckAction")}</span>
           </button>
         </div>
@@ -156,18 +166,18 @@ export function InputConsole() {
       {messages.length > 0 && !isStreaming && (
         <div className="mb-2.5 flex flex-wrap items-center gap-1.5 overflow-x-auto text-[11.5px]">
           <span className="text-slate-400 text-[11px] mr-0.5 flex items-center gap-1 shrink-0 font-medium select-none">
-            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+            <Sparkles className="h-3 w-3 text-emerald-600" />
             {t("inputContinueActions")}
           </span>
-          {ACTION_CHIPS.map((chip) => (
+          {ACTION_CHIPS.map(({ Icon, label, prompt }) => (
             <button
-              key={chip.label}
+              key={label}
               type="button"
-              onClick={() => handleActionChipClick(t(chip.prompt))}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50/90 px-2.5 py-1 text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 transition cursor-pointer shadow-2xs active:scale-95"
+              onClick={() => handleActionChipClick(t(prompt))}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2.5 py-1 text-slate-700 hover:border-emerald-600/40 hover:bg-emerald-50/60 hover:text-emerald-900 transition cursor-pointer active:scale-95"
             >
-              <span aria-hidden="true">{chip.icon}</span>
-              <span className="font-medium">{t(chip.label)}</span>
+              <Icon className="h-3 w-3 text-slate-500" aria-hidden="true" />
+              <span className="font-medium">{t(label)}</span>
             </button>
           ))}
         </div>
