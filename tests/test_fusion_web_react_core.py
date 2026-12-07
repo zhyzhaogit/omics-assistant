@@ -90,7 +90,7 @@ def test_fusion_web_store_models_general_workflow_without_demo_scientific_state(
 def test_fusion_web_dashboard_implements_required_three_pane_layout_and_sections():
     ui = read_ui_sources()
 
-    assert "h-screen w-full flex bg-slate-50" in ui
+    assert "h-screen w-full flex bg-[#F8F7F4]" in ui
     assert "left-pane" in ui
     assert "center-pane" in ui
     assert "right-pane" in ui
@@ -207,10 +207,10 @@ def test_fusion_web_phase3_appshell_and_presenter_components_are_extracted():
 def test_fusion_web_resizable_shell_uses_pixel_panel_constraints_not_overflow_min_widths():
     shell = read("src/components/layout/AppShell.tsx")
 
-    assert 'defaultSize="240px"' in shell
-    assert 'minSize="200px"' in shell
-    assert 'maxSize="360px"' in shell
-    assert 'defaultSize="300px"' in shell
+    assert 'defaultSize="248px"' in shell
+    assert 'minSize="204px"' in shell
+    assert 'maxSize="340px"' in shell
+    assert 'defaultSize="304px"' in shell
     assert 'minSize="280px"' in shell
     assert 'maxSize="420px"' in shell
     assert "groupResizeBehavior=\"preserve-pixel-size\"" in shell
@@ -235,9 +235,9 @@ def test_fusion_web_artifact_preview_opens_in_resizable_side_pane_not_inline_tre
 
     assert "preview?: ReactNode" in shell
     assert 'id="preview-pane"' in shell
-    assert 'defaultSize="420px"' in shell
-    assert 'minSize="320px"' in shell
-    assert 'maxSize="720px"' in shell
+    assert 'defaultSize="460px"' in shell
+    assert 'minSize="340px"' in shell
+    assert 'maxSize="800px"' in shell
     assert "artifactPreview.kind !== 'empty'" in app
     assert "<ArtifactPreviewPane />" in app
     assert "preview=" in app

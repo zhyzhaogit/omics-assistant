@@ -124,7 +124,6 @@ def build_runs_router(
     _plan_to_dict = main_helpers["_plan_to_dict"]
     _safe_artifact_file = main_helpers["_safe_artifact_file"]
     _sanitize_runtime_event = main_helpers["_sanitize_runtime_event"]
-    _snapshot_run_artifact = main_helpers["_snapshot_run_artifact"]
     _stream_runtime_events_with_recovery = main_helpers["_stream_runtime_events_with_recovery"]
     _stream_with_runtime_heartbeats = main_helpers["_stream_with_runtime_heartbeats"]
     _title_from_message = main_helpers["_title_from_message"]
@@ -182,7 +181,7 @@ def build_runs_router(
             raise HTTPException(status_code=503, detail="Runtime did not confirm cancellation; the run remains active.")
         if acknowledgement["terminated"]:
             run = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.") or run
-            _reconcile_workspace_artifacts(
+            main_helpers["_reconcile_workspace_artifacts"](
                 storage, session, artifact_workspace_root, _run_workspace_snapshot(run.metadata), run_id=run_id,
             )
             event = AgentEvent(
@@ -304,7 +303,7 @@ def build_runs_router(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
-            contract = ensure_session_contract(
+            contract = main_helpers["ensure_session_contract"](
                 storage, session, request.message, confirmed_design=confirmed_design,
             )
             if not session.messages and not session.title:
@@ -336,7 +335,7 @@ def build_runs_router(
                 prepared_hashes = (confirmed_design or {}).get("design_input_hashes", {})
                 validation_inputs = request_inputs or list(session.files)
                 input_hashes = {
-                    item.id: prepared_hashes.get(item.id) or compute_file_sha256(
+                    item.id: prepared_hashes.get(item.id) or main_helpers["compute_file_sha256"](
                         _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
                     )
                     for item in validation_inputs
@@ -402,7 +401,7 @@ def build_runs_router(
                             for item in validation_inputs
                         ],
                     }
-                admission = finalize_session_governance(
+                admission = main_helpers["finalize_session_governance"](
                     storage,
                     session_id,
                     workspace_dir=workspace,
@@ -416,7 +415,7 @@ def build_runs_router(
                 for item in session.files:
                     digest = input_hashes.get(item.id)
                     if digest is None:
-                        digest = compute_file_sha256(
+                        digest = main_helpers["compute_file_sha256"](
                             _safe_artifact_file(
                                 artifact_workspace_root,
                                 session.workspace_path or session.id,
@@ -646,7 +645,7 @@ def build_runs_router(
                             yield _format_sse(unsafe)
                             continue
                         source_path = artifact.path
-                        artifact = _snapshot_run_artifact(artifact_workspace_root, session, artifact, run_id)
+                        artifact = main_helpers["_snapshot_run_artifact"](artifact_workspace_root, session, artifact, run_id)
                         if artifact is None:
                             # Reconciliation can register an early announcement once the bytes exist.
                             continue
@@ -770,7 +769,7 @@ def build_runs_router(
                     assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
                     if assistant_content:
                         storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
-                    _reconcile_workspace_artifacts(storage, session, artifact_workspace_root, workspace_before, run_id=run_id)
+                    main_helpers["_reconcile_workspace_artifacts"](storage, session, artifact_workspace_root, workspace_before, run_id=run_id)
                     cancellation_rejected = bool(
                         final_cancellation_ack is not None
                         and not final_cancellation_ack["accepted"]
@@ -783,7 +782,7 @@ def build_runs_router(
                             session_id,
                             run_id,
                         ):
-                            evidence = finalize_session_governance(
+                            evidence = main_helpers["finalize_session_governance"](
                                 storage,
                                 session_id,
                                 workspace_dir=workspace_dir,

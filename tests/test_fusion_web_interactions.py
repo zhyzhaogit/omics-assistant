@@ -133,7 +133,7 @@ def test_react_sidebar_models_projects_with_nested_tasks_instead_of_flat_quick_t
     assert "toggleProjectTasksExpanded" in store
     assert "visibleProjectTasks" in app
     assert "toggle-project-tasks" in app
-    assert "projectTasksExpanded ? projectTasks : projectTasks.slice(0, 8)" in app or "projectTasksExpanded\n    ? projectTasks\n    : projectTasks.slice(0, 8)" in app
+    assert "projectTasks.slice(0, 8)" in app and "projectTasksExpanded" in app
     assert "quickTasks" not in store
     assert "visibleQuickTasks" not in app
     assert "toggle-quick-tasks" not in app

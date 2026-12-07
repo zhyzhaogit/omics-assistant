@@ -260,7 +260,7 @@ async def test_disconnected_pending_cancel_is_reconciled_after_runtime_finishes(
     app = create_app(runtime_client_factory=lambda: runtime, workspace_root=str(tmp_path))
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-disconnect-pending"})
-    route = next(route for route in app.routes if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages")
+    route = next(route for r in app.routes for route in (getattr(getattr(r, "original_router", None), "routes", None) or [r]) if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages")
     response = route.endpoint("sess-disconnect-pending", ChatMessageRequest(message="inspect"))
     await anext(response.body_iterator)
     await response.body_iterator.aclose()

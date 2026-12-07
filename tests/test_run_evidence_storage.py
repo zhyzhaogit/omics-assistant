@@ -5,7 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-import services.fusion_api.app.storage as storage_module
+import services.fusion_api.app.db.memory_storage as storage_module
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
 from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
 
