@@ -132,11 +132,13 @@ def test_fusion_web_uses_required_component_stack_for_chat_traces_and_markdown()
 
 def test_fusion_web_right_panel_linear_tasks_and_artifact_actions():
     app = read_ui_sources()
+    plan_list = read("src/components/plan/PlanList.tsx")
 
     assert "Loader2" in app
     assert "CheckCircle2" in app
     assert "Circle" in app
-    assert "line-through" in app
+    assert "line-through" not in plan_list
+    assert "text-slate-400" in plan_list
     assert 't("preview")' in app
     assert 't("download")' in app
     assert "Eye" in app

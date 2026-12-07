@@ -37,14 +37,14 @@ function PlanRow({ step }: { step: PlanStep }) {
     void archivePlanStep(step.id);
   }
   return (
-    <li className="group flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100">
-      <span className="mt-0.5 flex h-4 w-4 items-center justify-center rounded-[4px] border border-slate-300 bg-white">
+    <li className="group flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-stone-100/70">
+      <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
         <TaskStatusIcon status={step.status} />
       </span>
       <button
         type="button"
         aria-label={t("focusTaskAria", { title: step.description })}
-        className={`min-w-0 flex-1 text-left leading-5 ${completed ? "text-slate-400 line-through" : "text-slate-700"}`}
+        className={`min-w-0 flex-1 text-left text-[13px] leading-5 ${completed ? "text-slate-400" : "text-slate-700 font-medium"}`}
         title={step.error ?? undefined}
         onClick={() => focusPlanStep(step.id)}
       >

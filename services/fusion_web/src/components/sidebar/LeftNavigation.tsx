@@ -1,5 +1,18 @@
-import { useRef, type ChangeEvent } from "react";
-import { Activity, FileText, Pencil, Search, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  FolderKanban,
+  Globe,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { Separator } from "../ui/separator";
@@ -92,9 +105,38 @@ export function LeftNavigation() {
   const setSessionSearchQuery = useUiStore((state) => state.setSessionSearchQuery);
   const pushToast = useUiStore((state) => state.pushToast);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [cloudExpanded, setCloudExpanded] = useState(true);
+
+  useEffect(() => {
+    setProjectMenuOpen(false);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    function handleOutsideClick(event: MouseEvent) {
+      if (switcherRef.current && !switcherRef.current.contains(event.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setProjectMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [projectMenuOpen]);
+
   function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     if (files.length > 0) {
+      setCloudExpanded(true);
       void uploadCloudFiles(files).then(() => {
         pushToast(t("toastUploaded", { count: files.length }), "success");
       });
@@ -127,6 +169,8 @@ export function LeftNavigation() {
       return;
     void deleteSession(sessionId);
   }
+  const activeProject =
+    projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
   const normalizedQuery = sessionSearchQuery.trim().toLowerCase();
   const projectTasks: SidebarTask[] = normalizedQuery
     ? sessions.filter((task) =>
@@ -142,91 +186,150 @@ export function LeftNavigation() {
   );
   return (
     <aside className="flex h-full flex-col bg-[#F4F3EE] text-[14px] text-slate-600">
-      <div className="px-3.5 py-3.5">
+      <div className="px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <OmicsAssistantLogo />
           <button
             type="button"
             aria-label={t("languageToggleAria")}
-            className="shrink-0 rounded-md border border-[#E6E4DD] bg-white px-2 py-1 text-[11px] font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-stone-50"
+            title={locale === "zh" ? t("switchToEnglish") : t("switchToChinese")}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/90 hover:text-slate-700"
             onClick={toggleLocale}
           >
-            {locale === "zh" ? t("switchToEnglish") : t("switchToChinese")}
+            <Globe className="h-4 w-4" />
           </button>
         </div>
-      </div>
-      <Separator />
-      <ScrollArea className="flex-1 px-2 py-2">
-        <section>
-          <div className="mb-2 flex items-center justify-between px-1">
-            <h2 className="font-medium text-slate-900">{t("projects")}</h2>
-            <Button
-              type="button"
-              aria-label={t("newProjectAria")}
-              className="h-7 px-2 text-[11px]"
-              onClick={() => void createProject()}
-            >
-              {t("newProject")}
-            </Button>
+
+        {/* Workspace / Project Switcher */}
+        <div ref={switcherRef} className="relative mt-3">
+          <div className="mb-1 flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              {t("projects")}
+            </span>
           </div>
-          <ul className="space-y-0.5">
-            {projects.map((project) => (
-              <li key={project.id}>
-                <div
-                  className={`group flex items-center gap-1 rounded-md px-2 py-1.5 ${project.id === activeProjectId ? "bg-slate-100" : "hover:bg-slate-100"}`}
-                >
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    onClick={() => void switchProject(project.id)}
-                  >
-                    <Activity className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-slate-800">{project.title}</p>
-                      {project.description ? (
-                        <p className="truncate text-[12px] text-slate-500">
-                          {project.description}
-                        </p>
+          <button
+            type="button"
+            data-testid="workspace-switcher-trigger"
+            aria-expanded={projectMenuOpen}
+            onClick={() => setProjectMenuOpen((open) => !open)}
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#E6E4DD] bg-white px-2.5 py-2 text-left shadow-2xs transition hover:border-[#D6D3CB]"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#F4F3EE] text-slate-600">
+                <FolderKanban className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-medium text-slate-800">
+                  {activeProject?.title ?? t("projects")}
+                </p>
+                {activeProject?.description ? (
+                  <p className="truncate text-[11px] text-slate-400">
+                    {activeProject.description}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                projectMenuOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {projectMenuOpen ? (
+            <div
+              data-testid="workspace-switcher-menu"
+              className="absolute left-0 right-0 z-30 mt-1.5 rounded-xl border border-[#E6E4DD] bg-white p-1.5 shadow-lg"
+            >
+              <ul className="max-h-56 space-y-0.5 overflow-auto">
+                {projects.map((project) => (
+                  <li key={project.id}>
+                    <div
+                      className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 ${
+                        project.id === activeProjectId
+                          ? "bg-[#F4F3EE]"
+                          : "hover:bg-[#FAF9F6]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        onClick={() => void switchProject(project.id)}
+                      >
+                        <Check
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            project.id === activeProjectId
+                              ? "text-emerald-600 opacity-100"
+                              : "opacity-0"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13px] font-medium text-slate-800">
+                            {project.title}
+                          </p>
+                          {project.description ? (
+                            <p className="truncate text-[11px] text-slate-400">
+                              {project.description}
+                            </p>
+                          ) : null}
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        aria-label={t("renameProjectAria", { title: project.title })}
+                        title={t("renameProjectAria", { title: project.title })}
+                        className="h-6 w-6 shrink-0 !p-0 text-slate-500 hover:text-slate-900"
+                        onClick={() =>
+                          handleRenameProject(project.id, project.title)
+                        }
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                      {project.id !== "biomni-general-biology" ? (
+                        <Button
+                          type="button"
+                          aria-label={t("deleteProjectAria", { title: project.title })}
+                          className="h-6 w-6 shrink-0 !p-0 opacity-0 group-hover:opacity-100"
+                          onClick={() =>
+                            handleDeleteProject(project.id, project.title)
+                          }
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
                       ) : null}
                     </div>
-                  </button>
-                  <Button
-                    type="button"
-                    aria-label={t("renameProjectAria", { title: project.title })}
-                    title={t("renameProjectAria", { title: project.title })}
-                    className="h-6 w-6 px-0 text-slate-500 hover:text-slate-900"
-                    onClick={() =>
-                      handleRenameProject(project.id, project.title)
-                    }
-                  >
-                    <Pencil className="h-3 w-3" />
-                  </Button>
-                  {project.id !== "biomni-general-biology" ? (
-                    <Button
-                      type="button"
-                      aria-label={t("deleteProjectAria", { title: project.title })}
-                      className="h-6 w-6 px-0 opacity-0 group-hover:opacity-100"
-                      onClick={() =>
-                        handleDeleteProject(project.id, project.title)
-                      }
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <Separator className="my-3" />
+                  </li>
+                ))}
+              </ul>
+              <Separator className="my-1.5" />
+              <Button
+                type="button"
+                aria-label={t("newProjectAria")}
+                className="flex h-8 w-full items-center justify-center gap-1.5 text-[12px]"
+                onClick={() => void createProject()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("newProject")}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <Separator />
+
+      {/* Primary Scrollable Body: Tasks */}
+      <ScrollArea className="flex-1 px-2.5 py-2.5">
         <section>
           <div className="mb-2 flex items-center justify-between px-1">
-            <h2 className="font-medium text-slate-900">{t("tasks")}</h2>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500">
+                {t("tasks")}
+              </h2>
               <button
                 id="toggle-project-tasks"
                 type="button"
-                className="font-mono text-[12px] text-slate-500 hover:text-slate-700"
+                className="rounded-full bg-[#E9E7DF] px-1.5 py-0.2 font-mono text-[11px] text-slate-600 transition hover:bg-[#DFDDD3]"
                 aria-expanded={projectTasksExpanded}
                 onClick={toggleProjectTasksExpanded}
               >
@@ -236,14 +339,15 @@ export function LeftNavigation() {
                     ? t("moreTasks", { count: hiddenProjectTaskCount })
                     : projectTasks.length}
               </button>
-              <Button
-                type="button"
-                className="h-7 px-2 text-[11px]"
-                onClick={startNewSession}
-              >
-                {t("newTask")}
-              </Button>
             </div>
+            <Button
+              type="button"
+              className="h-7 gap-1 px-2 text-[11px]"
+              onClick={startNewSession}
+            >
+              <Plus className="h-3 w-3" />
+              {t("newTask")}
+            </Button>
           </div>
           {sessions.length > 0 ? (
             <div className="relative mb-2 px-0.5">
@@ -270,91 +374,125 @@ export function LeftNavigation() {
           ) : null}
           <ul className="space-y-0.5">
             {visibleProjectTasks.length === 0 ? (
-              <li className="rounded-md px-2 py-2 text-[12px] text-slate-500">
+              <li className="rounded-lg px-2 py-2.5 text-[12px] text-slate-400">
                 {normalizedQuery ? t("noMatchingTasks") : t("noPlanTasks")}
               </li>
             ) : null}
-            {visibleProjectTasks.map((task) => (
-              <li
-                key={task.id}
-                className="group flex items-center gap-1 rounded-md px-2 py-1.5 hover:bg-slate-100"
-              >
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 text-left"
-                  onClick={() => void switchSession(task.id)}
+            {visibleProjectTasks.map((task) => {
+              const isActive = activeSessionId === task.id;
+              return (
+                <li
+                  key={task.id}
+                  className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                    isActive
+                      ? "bg-white shadow-2xs ring-1 ring-[#E6E4DD]"
+                      : "hover:bg-[#EAE8E1]/70"
+                  }`}
                 >
-                  <p className="truncate text-slate-700">
-                    {formatSidebarTaskTitle(task)}
-                  </p>
-                  <p className="font-mono text-[12px] text-slate-500">
-                    {formatTaskMeta(task, locale, t)}
-                  </p>
-                </button>
-                {activeSessionId === task.id ? (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-green-700"
-                    aria-label={t("activeSession")}
-                  />
-                ) : null}
-                <Button
-                  type="button"
-                  aria-label={t("deleteTaskAria", { title: formatSidebarTaskTitle(task) })}
-                  className="h-6 w-6 px-0 opacity-0 group-hover:opacity-100"
-                  onClick={() => handleDeleteSession(task.id)}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </section>
-        <Separator className="my-3" />
-        <section>
-          <div className="mb-2 flex items-center justify-between px-1">
-            <h2 className="font-medium text-slate-900">{t("cloud")}</h2>
-            <Button
-              type="button"
-              className="h-7 px-2 text-[11px]"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {t("upload")}
-            </Button>
-            <input
-              id="file-upload-input"
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={handleUpload}
-            />
-          </div>
-          <ul className="space-y-0.5">
-            {cloudFiles.map((file) => (
-              <li
-                key={file.id}
-                className="rounded-md hover:bg-slate-100"
-              >
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
-                  aria-label={t("previewArtifactAria", { title: file.filename })}
-                  title={t("previewArtifactAria", { title: file.filename })}
-                  onClick={() => void previewCloudFile(file.id)}
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-slate-700">{file.filename}</p>
-                    <p className="font-mono text-[11px] text-slate-400">
-                      {file.size}
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-left"
+                    onClick={() => void switchSession(task.id)}
+                  >
+                    <p
+                      className={`truncate text-[13px] ${
+                        isActive ? "font-medium text-slate-900" : "text-slate-700"
+                      }`}
+                    >
+                      {formatSidebarTaskTitle(task)}
                     </p>
-                  </div>
-                </button>
-              </li>
-            ))}
+                    <p className="font-mono text-[11px] text-slate-400">
+                      {formatTaskMeta(task, locale, t)}
+                    </p>
+                  </button>
+                  {isActive ? (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
+                      aria-label={t("activeSession")}
+                    />
+                  ) : null}
+                  <Button
+                    type="button"
+                    aria-label={t("deleteTaskAria", { title: formatSidebarTaskTitle(task) })}
+                    className="h-6 w-6 px-0 opacity-0 group-hover:opacity-100"
+                    onClick={() => handleDeleteSession(task.id)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </li>
+              );
+            })}
           </ul>
         </section>
       </ScrollArea>
+
+      {/* Collapsible Cloud Files Section */}
+      <div className="border-t border-[#E6E4DD] px-2.5 py-2">
+        <div className="flex items-center justify-between px-1">
+          <button
+            type="button"
+            onClick={() => setCloudExpanded((open) => !open)}
+            className="flex items-center gap-1 text-[12px] font-semibold uppercase tracking-wider text-slate-500 transition hover:text-slate-800"
+          >
+            {cloudExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+            )}
+            <span>{t("cloud")}</span>
+            {cloudFiles.length > 0 ? (
+              <span className="ml-0.5 rounded-full bg-[#E9E7DF] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-600">
+                {cloudFiles.length}
+              </span>
+            ) : null}
+          </button>
+          <Button
+            type="button"
+            className="h-7 gap-1 px-2 text-[11px]"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="h-3 w-3" />
+            {t("upload")}
+          </Button>
+          <input
+            id="file-upload-input"
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={handleUpload}
+          />
+        </div>
+        {cloudExpanded && cloudFiles.length > 0 ? (
+          <ScrollArea className="mt-1.5 max-h-36">
+            <ul className="space-y-0.5">
+              {cloudFiles.map((file) => (
+                <li
+                  key={file.id}
+                  className="rounded-lg transition-colors hover:bg-[#EAE8E1]/70"
+                >
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+                    aria-label={t("previewArtifactAria", { title: file.filename })}
+                    title={t("previewArtifactAria", { title: file.filename })}
+                    onClick={() => void previewCloudFile(file.id)}
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[12.5px] text-slate-700">{file.filename}</p>
+                      <p className="font-mono text-[10.5px] text-slate-400">
+                        {file.size}
+                      </p>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </ScrollArea>
+        ) : null}
+      </div>
+
       <UserFooter />
     </aside>
   );

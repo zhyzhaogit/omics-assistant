@@ -147,30 +147,30 @@ describe('ChatStream Timeline Interleaving', () => {
         { stepId: 'todo-1', rawContent: '# Step 1: code here' },
         planSteps
       );
-      expect(title).toBe('🔢 生成模拟 Bulk RNA-seq 表达矩阵');
+      expect(title).toBe('生成模拟 Bulk RNA-seq 表达矩阵');
     });
 
     it('extracts leading code comment when no plan step matches', () => {
       const code = '# 1. 模拟 1000 个基因在 6 个样本中的 Count 表达矩阵\nimport numpy as np';
       const title = deriveActionTitle({ rawContent: code });
-      expect(title).toBe('🔢 1. 模拟 1000 个基因在 6 个样本中的 Count 表达矩阵');
+      expect(title).toBe('1. 模拟 1000 个基因在 6 个样本中的 Count 表达矩阵');
     });
 
     it('identifies PyDESeq2 differential expression via bioinformatics heuristics', () => {
       const code = 'from pydeseq2.dds import DeseqDataSet\nfrom pydeseq2.ds import DeseqStats\ndds = DeseqDataSet(...)';
       const title = deriveActionTitle({ rawContent: code });
-      expect(title).toBe('🧬 差异表达分析：运行 PyDESeq2 负二项模型拟合');
+      expect(title).toBe('差异表达分析：运行 PyDESeq2 负二项模型拟合');
     });
 
     it('identifies Volcano plot via bioinformatics heuristics', () => {
       const code = 'import matplotlib.pyplot as plt\nplt.scatter(log2fc, -np.log10(pvalue))\nplt.savefig("volcano_plot.png")';
       const title = deriveActionTitle({ rawContent: code });
-      expect(title).toBe('📊 绘制差异表达火山图 (Volcano Plot)');
+      expect(title).toBe('绘制差异表达火山图 (Volcano Plot)');
     });
 
     it('falls back cleanly to tool language without technical protocol terms', () => {
       const title = deriveActionTitle({ toolName: 'execute_python' });
-      expect(title).toBe('🐍 Python 数据计算与建模');
+      expect(title).toBe('Python 数据计算与建模');
     });
   });
 

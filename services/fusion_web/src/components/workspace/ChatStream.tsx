@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles, User } from "lucide-react";
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
+  Eye,
+  EyeOff,
+  Sparkles,
+  User,
+} from "lucide-react";
 import { Accordion } from "../ui/accordion";
 import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
@@ -132,44 +140,33 @@ function extractLeadingCommentTitle(code: string): string | null {
 function detectBioinformaticsHeuristics(code: string): string | null {
   const lower = code.toLowerCase();
   if (lower.includes("pydeseq2") || lower.includes("deseqdataset") || lower.includes("deseqstats")) {
-    return "🧬 差异表达分析：运行 PyDESeq2 负二项模型拟合";
+    return "差异表达分析：运行 PyDESeq2 负二项模型拟合";
   }
   if (lower.includes("deseq2") || lower.includes("deseq(")) {
-    return "🧬 差异表达分析：运行 DESeq2 广义线性模型";
+    return "差异表达分析：运行 DESeq2 广义线性模型";
   }
   if (lower.includes("volcano") || (lower.includes("log2foldchange") && lower.includes("pvalue") && lower.includes("scatter"))) {
-    return "📊 绘制差异表达火山图 (Volcano Plot)";
+    return "绘制差异表达火山图 (Volcano Plot)";
   }
   if (lower.includes("clustermap") || (lower.includes("heatmap") && lower.includes("seaborn"))) {
-    return "📊 绘制基因表达聚类热图 (Heatmap)";
+    return "绘制基因表达聚类热图 (Heatmap)";
   }
   if (lower.includes("scanpy") || lower.includes("sc.pp.") || lower.includes("anndata")) {
-    return "🔬 单细胞转录组数据处理 (Scanpy)";
+    return "单细胞转录组数据处理 (Scanpy)";
   }
   if (lower.includes("gsea") || lower.includes("enrichr") || lower.includes("clusterprofiler")) {
-    return "🧪 基因功能与通路富集分析 (GSEA / ORA)";
+    return "基因功能与通路富集分析 (GSEA / ORA)";
   }
   if (lower.includes("negative_binomial") || (lower.includes("np.random") && lower.includes("count"))) {
-    return "🔢 构建 Bulk RNA-seq 模拟表达量矩阵与样本元数据";
+    return "构建 Bulk RNA-seq 模拟表达量矩阵与样本元数据";
   }
   if (lower.includes("fastqc") || lower.includes("trimmomatic") || lower.includes("hisat2")) {
-    return "⚙️ 生信高通量测序质控与序列比对";
+    return "生信高通量测序质控与序列比对";
   }
   if (lower.includes("to_csv") || lower.includes("read_csv") || lower.includes("dataframe")) {
-    return "📁 数据处理与表格解析导出";
+    return "数据处理与表格解析导出";
   }
   return null;
-}
-
-function getBioIconForText(text: string): string {
-  const lower = text.toLowerCase();
-  if (lower.includes("矩阵") || lower.includes("count") || lower.includes("模拟") || lower.includes("数据")) return "🔢";
-  if (lower.includes("差异") || lower.includes("deg") || lower.includes("deseq") || lower.includes("rna")) return "🧬";
-  if (lower.includes("火山") || lower.includes("热图") || lower.includes("图") || lower.includes("plot") || lower.includes("可视化")) return "📊";
-  if (lower.includes("单细胞") || lower.includes("scanpy") || lower.includes("cell")) return "🔬";
-  if (lower.includes("富集") || lower.includes("pathway") || lower.includes("kegg") || lower.includes("go")) return "🧪";
-  if (lower.includes("报告") || lower.includes("总结") || lower.includes("结论")) return "📋";
-  return "⚡";
 }
 
 export function deriveActionTitle(
@@ -191,8 +188,7 @@ export function deriveActionTitle(
     if (matched) {
       const desc = (matched.description || matched.title || "").trim();
       if (desc) {
-        const icon = getBioIconForText(desc);
-        return `${icon} ${desc}`;
+        return desc;
       }
     }
   }
@@ -202,8 +198,7 @@ export function deriveActionTitle(
   if (code) {
     const commentTitle = extractLeadingCommentTitle(code);
     if (commentTitle) {
-      const icon = getBioIconForText(commentTitle);
-      return `${icon} ${commentTitle}`;
+      return commentTitle;
     }
   }
 
@@ -218,16 +213,16 @@ export function deriveActionTitle(
   // 4. Clean fallback by tool / language
   const lang = (trace.metadata?.language as string) || (trace.toolName ? TOOL_LANGUAGE_LABELS[trace.toolName] : "");
   if (lang?.toLowerCase().includes("python") || trace.toolName?.includes("python")) {
-    return "🐍 Python 数据计算与建模";
+    return "Python 数据计算与建模";
   }
   if (lang?.toLowerCase().includes("r") || trace.toolName?.includes("r")) {
-    return "📈 R 统计建模与生物信息分析";
+    return "R 统计建模与生物信息分析";
   }
   if (lang?.toLowerCase().includes("bash") || trace.toolName?.includes("bash")) {
-    return "💻 执行系统环境与数据处理脚本";
+    return "执行系统环境与数据处理脚本";
   }
   if (trace.toolName) {
-    return `⚡ 执行 ${trace.toolName} 任务`;
+    return `执行 ${trace.toolName} 任务`;
   }
   return trace.title || "⚡ 执行分析任务";
 }
@@ -533,48 +528,49 @@ export function ChatStream() {
     <ScrollArea className="flex-1 px-4 py-4 md:px-6">
       <div className="w-full space-y-6">
         {visibleTraceCount > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/95 backdrop-blur-xs px-3.5 py-2 text-[13px] text-slate-600 shadow-2xs">
-            <div className="flex items-center gap-1.5 font-medium text-slate-700">
+          <div className="flex items-center justify-end">
+            <div className="inline-flex items-center gap-1 rounded-full border border-[#E6E4DD] bg-white/90 px-2 py-1 text-[12px] text-slate-600 shadow-2xs">
               <button
                 type="button"
                 aria-label={showTraces ? t("hideTraces") : t("showTraces")}
-                className="font-medium text-slate-700 hover:text-slate-950 transition-colors cursor-pointer"
+                title={showTraces ? t("hideTraces") : t("showTraces")}
+                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-medium text-slate-700 transition-colors hover:bg-[#F4F3EE] hover:text-slate-950 cursor-pointer"
                 onClick={() => setShowTraces((value) => !value)}
               >
-                {showTraces ? t("hideTraces") : `${t("showTraces")} (${visibleTraceCount})`}
+                {showTraces ? <EyeOff className="h-3.5 w-3.5 text-slate-500" /> : <Eye className="h-3.5 w-3.5 text-slate-500" />}
+                <span>{showTraces ? t("hideTraces") : t("showTraces")}</span>
+                <span className="rounded-full bg-[#F4F3EE] px-1.5 py-0 font-mono text-[11px] text-slate-500">
+                  {visibleTraceCount}
+                </span>
               </button>
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">
-                {visibleTraceCount}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
+              <span className="h-3.5 w-px bg-[#E6E4DD]" aria-hidden="true" />
               <button
                 type="button"
                 aria-label={t("copyTraces")}
-                className="font-medium text-slate-600 hover:text-slate-950 transition-colors cursor-pointer"
+                title={t("copyTraces")}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F4F3EE] hover:text-slate-900 cursor-pointer"
                 onClick={copyTraces}
               >
-                {t("copyTraces")}
+                <Copy className="h-3.5 w-3.5" />
               </button>
-              <span className="text-slate-300">/</span>
               <button
                 type="button"
                 aria-label={t("expandAll")}
-                className="font-medium text-slate-600 hover:text-slate-950 transition-colors cursor-pointer"
+                title={t("expandAll")}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F4F3EE] hover:text-slate-900 cursor-pointer"
                 onClick={() => setExpandedTraceIds(traceIds)}
               >
-                {t("expandAll")}
+                <ChevronsUpDown className="h-3.5 w-3.5" />
               </button>
-              <span className="text-slate-300">/</span>
               <button
                 type="button"
                 aria-label={t("collapseAll")}
-                className="font-medium text-slate-600 hover:text-slate-950 transition-colors cursor-pointer"
+                title={t("collapseAll")}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F4F3EE] hover:text-slate-900 cursor-pointer"
                 onClick={() => setExpandedTraceIds([])}
               >
-                {t("collapseAll")}
+                <ChevronsDownUp className="h-3.5 w-3.5" />
               </button>
-              <span className="font-mono text-[11px] text-slate-400">({t("defaultCollapsed")})</span>
             </div>
           </div>
         ) : null}
@@ -615,16 +611,14 @@ export function ChatStream() {
           {turns.map((turn) => (
             <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
-                <article className="border-l-3 border-emerald-600 bg-slate-50/80 pl-3.5 pr-4 py-2.5 rounded-r-xl shadow-2xs hover:bg-slate-100/70 transition-colors">
-                  <div className="mb-1 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-200 text-slate-700">
-                        <User className="h-3 w-3" />
-                      </div>
-                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                        {t("user")}
-                      </span>
+                <article className="rounded-2xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3 shadow-2xs">
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
+                      <User className="h-3 w-3" />
                     </div>
+                    <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                      {t("user")}
+                    </span>
                   </div>
                   <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-emerald-100">
                     {turn.user.content}
@@ -652,8 +646,8 @@ export function ChatStream() {
                   }
 
                   return (
-                    <article key={item.id} className="rounded-xl border border-slate-200/70 bg-white p-5 shadow-2xs">
-                      <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
+                    <article key={item.id} className="rounded-2xl border border-[#E6E4DD] bg-white p-5 shadow-2xs">
+                      <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
                         <div className="flex items-center gap-2">
                           <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
                             <Sparkles className="h-3 w-3" />

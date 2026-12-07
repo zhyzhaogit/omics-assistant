@@ -34,7 +34,7 @@ def test_tool_loop_traces_are_meaningful_by_default_and_runtime_noise_is_hidden(
     assert "visibleInTimeline: isTimelineTraceEvent(normalized)" in reducer
     assert "traces.filter((trace) => trace.visibleInTimeline !== false)" in chat
     assert "useState(false)" in chat
-    assert "defaultCollapsed" in chat
+    assert "useState<string[]>([])" in chat
 
 
 def test_python_r_bash_tool_invocations_render_language_titles_and_group_io_details():

@@ -13,16 +13,22 @@ import {
   Terminal,
   Copy,
   Check,
+  Dna,
+  BarChart2,
+  Microscope,
+  FlaskConical,
+  FileSpreadsheet,
+  Table2,
 } from "lucide-react";
 import type { TaskStatus } from "../../store/useOmicsStore";
 import { ArtifactFilePill } from "../markdown/MarkdownRenderer";
 import { useI18n } from "../../i18n";
 
 export const statusTone: Record<TaskStatus, string> = {
-  pending: "border-slate-300 text-slate-700",
-  in_progress: "border-blue-600 text-blue-700",
-  completed: "border-emerald-600 text-emerald-700",
-  failed: "border-rose-600 text-rose-700",
+  pending: "border-l-slate-300 text-slate-700",
+  in_progress: "border-l-blue-500 text-blue-700",
+  completed: "border-l-emerald-500 text-emerald-700",
+  failed: "border-l-rose-500 text-rose-700",
 };
 
 export interface TracePanelRecord {
@@ -58,6 +64,30 @@ function StatusIcon({ status }: { status: TaskStatus }) {
     return <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />;
   }
   return <Circle className="h-4 w-4 text-slate-400 shrink-0" />;
+}
+
+function CategoryIcon({ trace }: { trace: TracePanelRecord }) {
+  const lower = `${trace.title} ${trace.toolName ?? ""}`.toLowerCase();
+  const iconClass = "h-3.5 w-3.5 shrink-0 text-slate-400";
+  if (lower.includes("差异") || lower.includes("deg") || lower.includes("deseq") || lower.includes("rna")) {
+    return <Dna className={iconClass} />;
+  }
+  if (lower.includes("火山") || lower.includes("热图") || lower.includes("图") || lower.includes("plot") || lower.includes("可视化")) {
+    return <BarChart2 className={iconClass} />;
+  }
+  if (lower.includes("单细胞") || lower.includes("scanpy") || lower.includes("cell")) {
+    return <Microscope className={iconClass} />;
+  }
+  if (lower.includes("富集") || lower.includes("pathway") || lower.includes("kegg") || lower.includes("go")) {
+    return <FlaskConical className={iconClass} />;
+  }
+  if (lower.includes("表格") || lower.includes("csv") || lower.includes("tsv") || lower.includes("解析")) {
+    return <FileSpreadsheet className={iconClass} />;
+  }
+  if (lower.includes("矩阵") || lower.includes("count") || lower.includes("模拟")) {
+    return <Table2 className={iconClass} />;
+  }
+  return <Terminal className={iconClass} />;
 }
 
 function getDisplayLanguage(trace: TracePanelRecord): string | null {
@@ -102,23 +132,24 @@ export function TracePanel({
       ref={setRef}
       value={trace.id}
       data-step-id={trace.stepId}
-      className={`${statusTone[trace.status]} border-l-2 bg-white/80 rounded-r-md border border-slate-200/80 mb-2 shadow-2xs ${
-        focused ? "ring-2 ring-blue-500/50" : ""
+      className={`rounded-xl border border-[#E6E4DD] border-l-2 ${statusTone[trace.status]} bg-white mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
+        focused ? "ring-2 ring-emerald-500/40" : ""
       }`}
     >
-      <AccordionTrigger className="hover:no-underline py-2.5 px-3 hover:bg-slate-50/80 transition-colors">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+      <AccordionTrigger className="hover:no-underline py-2.5 px-3.5 hover:bg-[#FAF9F6] rounded-xl transition-colors">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <StatusIcon status={trace.status} />
+          <CategoryIcon trace={trace} />
           <span className="truncate font-medium text-[13px] text-slate-800">
             {trace.title}
           </span>
           {displayLanguage ? (
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 uppercase border border-slate-200/80 shrink-0">
+            <span className="rounded-md bg-[#F4F3EE] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 uppercase border border-[#E6E4DD] shrink-0">
               {displayLanguage}
             </span>
           ) : null}
           {trace.codeLineCount && trace.codeLineCount > 0 ? (
-            <span className="hidden sm:inline-block rounded bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-500 border border-slate-200/60 shrink-0">
+            <span className="hidden sm:inline-block rounded-md bg-[#FAF9F6] px-1.5 py-0.5 font-mono text-[11px] text-slate-500 border border-[#E6E4DD]/80 shrink-0">
               {t("codeLines", { count: trace.codeLineCount })}
             </span>
           ) : null}

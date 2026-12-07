@@ -42,7 +42,13 @@ function ArtifactIcon({ artifact }: { artifact: Artifact }) {
     return <NotebookTabs className="h-3.5 w-3.5 text-slate-500" />;
   return <Database className="h-3.5 w-3.5 text-slate-500" />;
 }
-function ArtifactRow({ artifact }: { artifact: Artifact }) {
+function ArtifactRow({
+  artifact,
+  disambiguate,
+}: {
+  artifact: Artifact;
+  disambiguate: boolean;
+}) {
   const { t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
@@ -52,36 +58,49 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
     artifact.id.startsWith("artifact-") && activeSessionId
       ? `/api/v1/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
       : undefined;
+  const provenanceTooltip = [
+    sourcePath ? `Path: ${sourcePath}` : null,
+    snapshot ? `Run: ${snapshot.runId}` : null,
+    artifact.sha256 ? `SHA-256: ${artifact.sha256}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
     <li
       data-testid="artifact-row"
+      title={provenanceTooltip || undefined}
       onClick={() => void previewArtifact(artifact.id)}
-      className="group flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-100 cursor-pointer"
+      className="group flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-stone-100/80 cursor-pointer"
     >
-      <ArtifactIcon artifact={artifact} />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#E6E4DD] bg-[#FAF9F6]">
+        <ArtifactIcon artifact={artifact} />
+      </div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] text-slate-700">
+        <p className="truncate text-[13px] font-medium text-slate-800">
           {artifact.filename}
         </p>
-        {sourcePath && (
-          <p className="truncate text-[11px] text-slate-500" title={sourcePath}>
+        {disambiguate && sourcePath ? (
+          <p className="truncate font-mono text-[11px] text-slate-500" title={sourcePath}>
             {sourcePath}
           </p>
-        )}
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-[11px] text-slate-400">
+        ) : null}
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-400">
           <span>{artifact.size}</span>
           <span>·</span>
           <span>{artifact.generatedAt}</span>
-          {snapshot && (
-            <span className="whitespace-nowrap shrink-0" title={snapshot.runId}>
-              · run:{snapshot.runId.slice(0, 12)}
+          {disambiguate && snapshot ? (
+            <span
+              title={snapshot.runId}
+              className="rounded bg-[#F4F3EE] px-1 py-0.2 font-mono text-[10px] text-slate-500"
+            >
+              {snapshot.runId.slice(0, 12)}
             </span>
-          )}
+          ) : null}
           {artifact.sha256 && (
             <span
               title={`SHA-256: ${artifact.sha256}`}
               data-testid="artifact-sha256"
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-600 border border-slate-200"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[#F4F3EE] px-1 py-0.2 font-mono text-[10px] text-slate-500 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
             >
               sha256:{artifact.sha256.slice(0, 7)}
             </span>
@@ -89,7 +108,7 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
         </div>
       </div>
       <div
-        className="flex shrink-0 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"
+        className="flex shrink-0 items-center gap-0.5 opacity-60 transition group-hover:opacity-100 group-focus-within:opacity-100"
         onClick={(event) => event.stopPropagation()}
       >
         <Button
@@ -602,9 +621,19 @@ export function ArtifactTree() {
           </p>
         ) : (
           <ul className="space-y-0.5 pl-0 pr-1">
-            {artifacts.map((artifact) => (
-              <ArtifactRow key={artifact.id} artifact={artifact} />
-            ))}
+            {(() => {
+              const counts = new Map<string, number>();
+              for (const item of artifacts) {
+                counts.set(item.filename, (counts.get(item.filename) ?? 0) + 1);
+              }
+              return artifacts.map((artifact) => (
+                <ArtifactRow
+                  key={artifact.id}
+                  artifact={artifact}
+                  disambiguate={(counts.get(artifact.filename) ?? 0) > 1}
+                />
+              ));
+            })()}
           </ul>
         )}
         {replayUrl ? (

@@ -12,7 +12,7 @@ export const AccordionItem = forwardRef<
   return (
     <AccordionPrimitive.Item
       ref={ref}
-      className={`border-l-2 border-slate-700 pl-3 ${className}`}
+      className={`border-l-2 ${className}`}
       {...props}
     />
   );

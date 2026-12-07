@@ -87,12 +87,12 @@ export function ArtifactFilePill({
         data-testid="artifact-file-pill"
         data-filename={filename}
         onClick={handleClick}
-        className="inline-flex items-center gap-1 px-2 py-0.5 my-0.5 mx-0.5 rounded text-blue-700 bg-blue-50/90 border border-blue-200/90 hover:bg-blue-100 hover:text-blue-900 hover:border-blue-400 font-medium text-[12px] transition-colors cursor-pointer shadow-2xs align-baseline group select-none"
+        className="inline-flex items-center gap-1 px-1.5 py-0 mx-0.5 rounded-md text-emerald-900 bg-emerald-50/75 border border-emerald-700/20 hover:bg-emerald-100/80 hover:border-emerald-700/35 font-medium text-[12px] leading-[1.4] transition-colors cursor-pointer align-baseline group select-none"
         title={t("previewArtifactTooltip")}
         aria-label={`预览产物 ${filename}`}
       >
-        <Icon className="h-3 w-3 flex-shrink-0 text-blue-600 group-hover:text-blue-800" />
-        <span className="font-mono text-[12px] underline decoration-blue-300 underline-offset-2 group-hover:decoration-blue-700">
+        <Icon className="h-3 w-3 flex-shrink-0 text-emerald-700/80 group-hover:text-emerald-900" />
+        <span className="font-mono text-[12px] leading-[1.4]">
           {filename}
         </span>
       </button>
@@ -388,7 +388,7 @@ export function MarkdownRenderer({
           }
           return (
             <code
-              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[12px] text-slate-800 border border-slate-200/60"
+              className="rounded-md bg-[#F3F2EC] px-1.5 py-0 font-mono text-[12px] leading-[1.4] text-slate-800 border border-[#E6E4DD] align-baseline"
               {...props}
             >
               {children}
