@@ -144,8 +144,11 @@ from services.fusion_api.app.schemas import (
     CreateChatSessionRequest,
     CreateProjectRequest,
     CreateTemplateRequest,
+    ExecutorEnvironmentsFactory,
     FileMetadataRequest,
+    OrchestratorToolsFactory,
     PlanApprovalDecisionRequest,
+    RuntimeClientFactory,
     ScientistSignoffRequest,
     UpdateProjectRequest,
 )
