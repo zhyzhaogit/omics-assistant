@@ -86,6 +86,7 @@ from services.fusion_api.app.schemas import (
     CreateChatSessionRequest,
     FileMetadataRequest,
     PlanApprovalDecisionRequest,
+    UpdateChatSessionRequest,
 )
 
 _logger = logging.getLogger("biomni.fusion")
@@ -165,6 +166,16 @@ def build_sessions_router(
     def get_session(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         return session.to_dict()
+
+    @router.patch("/api/v1/sessions/{session_id}")
+    def update_session(session_id: str, request: UpdateChatSessionRequest) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        clean_title = request.title.strip()
+        if not clean_title:
+            raise HTTPException(status_code=400, detail="Session title cannot be empty")
+        storage.update_session_title(session.id, clean_title)
+        updated = _get_session_or_404(storage, session_id)
+        return _session_summary(updated)
 
     @router.delete("/api/v1/sessions/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:

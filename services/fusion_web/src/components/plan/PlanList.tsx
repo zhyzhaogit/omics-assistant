@@ -8,6 +8,7 @@ import {
   useOmicsStore,
 } from "../../store/useOmicsStore";
 import { planStepRunId } from "../../store/reducers/planReducer";
+import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 
 interface PlanGroup {
@@ -32,9 +33,17 @@ function PlanRow({ step }: { step: PlanStep }) {
   const completed = step.status === "completed";
   const archivePlanStep = useOmicsStore((state) => state.archivePlanStep);
   const focusPlanStep = useOmicsStore((state) => state.focusPlanStep);
+  const openDialog = useUiStore((state) => state.openDialog);
   function handleArchivePlanStep() {
-    if (!window.confirm(t("archiveTaskConfirm", { title: step.description }))) return;
-    void archivePlanStep(step.id);
+    openDialog({
+      kind: "confirm",
+      title: t("archiveTaskAria", { title: step.description }),
+      message: t("archiveTaskConfirm", { title: step.description }),
+      destructive: true,
+      onConfirm: () => {
+        void archivePlanStep(step.id);
+      },
+    });
   }
   return (
     <li className="group flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-stone-100/70">

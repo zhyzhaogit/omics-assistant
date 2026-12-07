@@ -1,0 +1,28 @@
+# Production HTTPS overlay for docker-compose.yml.
+# Usage:
+#   BIOMNI_PUBLIC_DOMAIN=omics.example.com \
+#     docker compose -f docker-compose.yml -f deploy/compose.prod-tls.yml up -d
+services:
+  fusion-api:
+    environment:
+      BIOMNI_COOKIE_SECURE: "true"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      fusion-api:
+        condition: service_healthy
+    environment:
+      BIOMNI_PUBLIC_DOMAIN: ${BIOMNI_PUBLIC_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

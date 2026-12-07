@@ -125,8 +125,12 @@ export interface OmicsState {
   hydrateFromApi: () => Promise<void>;
   startNewSession: () => void;
   switchSession: (sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   uploadCloudFiles: (files: File[]) => Promise<void>;
+  deleteCloudFile: (fileId: string) => Promise<void>;
+  removePendingMessageFile: (path: string) => void;
+  clearErrorMessage: () => void;
   submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;

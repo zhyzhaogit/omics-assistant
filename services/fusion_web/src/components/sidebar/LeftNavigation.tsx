@@ -98,16 +98,21 @@ export function LeftNavigation() {
   const sessions = useOmicsStore((state) => state.sessions);
   const switchSession = useOmicsStore((state) => state.switchSession);
   const startNewSession = useOmicsStore((state) => state.startNewSession);
+  const renameSession = useOmicsStore((state) => state.renameSession);
   const deleteSession = useOmicsStore((state) => state.deleteSession);
   const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
+  const deleteCloudFile = useOmicsStore((state) => state.deleteCloudFile);
   const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
   const sessionSearchQuery = useUiStore((state) => state.sessionSearchQuery);
   const setSessionSearchQuery = useUiStore((state) => state.setSessionSearchQuery);
   const pushToast = useUiStore((state) => state.pushToast);
+  const openDialog = useUiStore((state) => state.openDialog);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [cloudExpanded, setCloudExpanded] = useState(true);
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingSessionTitle, setEditingSessionTitle] = useState("");
 
   useEffect(() => {
     setProjectMenuOpen(false);
@@ -144,30 +149,66 @@ export function LeftNavigation() {
     event.target.value = "";
   }
   function handleRenameProject(projectId: string, currentTitle: string) {
-    const title = window.prompt(t("renameProjectPrompt"), currentTitle);
-    if (title === null || title.trim() === currentTitle.trim()) return;
-    void renameProject(projectId, title);
+    setProjectMenuOpen(false);
+    openDialog({
+      kind: "prompt",
+      title: t("renameProjectPrompt"),
+      defaultValue: currentTitle,
+      confirmLabel: t("save"),
+      onConfirm: (nextTitle) => {
+        if (!nextTitle || nextTitle.trim() === currentTitle.trim()) return;
+        void renameProject(projectId, nextTitle);
+      },
+    });
   }
   function handleDeleteProject(projectId: string, title: string) {
-    if (
-      !window.confirm(
-        t("deleteProjectConfirm", { title }),
-      )
-    )
-      return;
-    void deleteProject(projectId);
+    setProjectMenuOpen(false);
+    openDialog({
+      kind: "confirm",
+      title: t("deleteProjectAria", { title }),
+      message: t("deleteProjectConfirm", { title }),
+      destructive: true,
+      onConfirm: () => {
+        void deleteProject(projectId);
+      },
+    });
   }
   function handleDeleteSession(sessionId: string) {
     const title = formatSidebarTaskTitle(
       projectTasks.find((task) => task.id === sessionId) ?? { id: sessionId },
     );
-    if (
-      !window.confirm(
-        t("deleteTaskConfirm", { title }),
-      )
-    )
-      return;
-    void deleteSession(sessionId);
+    openDialog({
+      kind: "confirm",
+      title: t("deleteTaskAria", { title }),
+      message: t("deleteTaskConfirm", { title }),
+      destructive: true,
+      onConfirm: () => {
+        void deleteSession(sessionId);
+      },
+    });
+  }
+  function handleStartRenameSession(task: SidebarTask) {
+    setEditingSessionId(task.id);
+    setEditingSessionTitle(formatSidebarTaskTitle(task));
+  }
+  function handleCommitRenameSession(sessionId: string) {
+    const trimmed = editingSessionTitle.trim();
+    setEditingSessionId(null);
+    if (!trimmed) return;
+    void renameSession(sessionId, trimmed);
+  }
+  function handleDeleteFile(fileId: string, filename: string) {
+    openDialog({
+      kind: "confirm",
+      title: t("deleteFileAria", { title: filename }),
+      message: t("deleteFileConfirm", { title: filename }),
+      destructive: true,
+      onConfirm: () => {
+        void deleteCloudFile(fileId).then(() => {
+          pushToast(t("toastFileDeleted", { title: filename }), "info");
+        });
+      },
+    });
   }
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
@@ -380,6 +421,8 @@ export function LeftNavigation() {
             ) : null}
             {visibleProjectTasks.map((task) => {
               const isActive = activeSessionId === task.id;
+              const isEditing = editingSessionId === task.id;
+              const displayTitle = formatSidebarTaskTitle(task);
               return (
                 <li
                   key={task.id}
@@ -389,36 +432,68 @@ export function LeftNavigation() {
                       : "hover:bg-[#EAE8E1]/70"
                   }`}
                 >
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 text-left"
-                    onClick={() => void switchSession(task.id)}
-                  >
-                    <p
-                      className={`truncate text-[13px] ${
-                        isActive ? "font-medium text-slate-900" : "text-slate-700"
-                      }`}
-                    >
-                      {formatSidebarTaskTitle(task)}
-                    </p>
-                    <p className="font-mono text-[11px] text-slate-400">
-                      {formatTaskMeta(task, locale, t)}
-                    </p>
-                  </button>
-                  {isActive ? (
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
-                      aria-label={t("activeSession")}
+                  {isEditing ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      data-testid="inline-session-rename-input"
+                      value={editingSessionTitle}
+                      onChange={(event) => setEditingSessionTitle(event.target.value)}
+                      onBlur={() => handleCommitRenameSession(task.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleCommitRenameSession(task.id);
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          setEditingSessionId(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-md border border-emerald-600/60 bg-white px-2 py-1 text-[13px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                     />
-                  ) : null}
-                  <Button
-                    type="button"
-                    aria-label={t("deleteTaskAria", { title: formatSidebarTaskTitle(task) })}
-                    className="h-6 w-6 px-0 opacity-0 group-hover:opacity-100"
-                    onClick={() => handleDeleteSession(task.id)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => void switchSession(task.id)}
+                      >
+                        <p
+                          className={`truncate text-[13px] ${
+                            isActive ? "font-medium text-slate-900" : "text-slate-700"
+                          }`}
+                        >
+                          {displayTitle}
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-400">
+                          {formatTaskMeta(task, locale, t)}
+                        </p>
+                      </button>
+                      {isActive ? (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
+                          aria-label={t("activeSession")}
+                        />
+                      ) : null}
+                      <Button
+                        type="button"
+                        aria-label={t("renameTaskAria", { title: displayTitle })}
+                        title={t("renameTaskAria", { title: displayTitle })}
+                        className="h-6 w-6 shrink-0 !p-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                        onClick={() => handleStartRenameSession(task)}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        type="button"
+                        aria-label={t("deleteTaskAria", { title: displayTitle })}
+                        className="h-6 w-6 shrink-0 !p-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                        onClick={() => handleDeleteSession(task.id)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </>
+                  )}
                 </li>
               );
             })}
@@ -469,11 +544,11 @@ export function LeftNavigation() {
               {cloudFiles.map((file) => (
                 <li
                   key={file.id}
-                  className="rounded-lg transition-colors hover:bg-[#EAE8E1]/70"
+                  className="group flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-[#EAE8E1]/70"
                 >
                   <button
                     type="button"
-                    className="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
                     aria-label={t("previewArtifactAria", { title: file.filename })}
                     title={t("previewArtifactAria", { title: file.filename })}
                     onClick={() => void previewCloudFile(file.id)}
@@ -486,6 +561,15 @@ export function LeftNavigation() {
                       </p>
                     </div>
                   </button>
+                  <Button
+                    type="button"
+                    aria-label={t("deleteFileAria", { title: file.filename })}
+                    title={t("deleteFileAria", { title: file.filename })}
+                    className="h-6 w-6 shrink-0 !p-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                    onClick={() => handleDeleteFile(file.id, file.filename)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
                 </li>
               ))}
             </ul>

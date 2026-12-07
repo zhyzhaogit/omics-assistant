@@ -8,25 +8,46 @@ export interface ToastItem {
   variant: ToastVariant;
 }
 
+export interface DialogRequest {
+  kind: 'confirm' | 'prompt';
+  title: string;
+  message?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  destructive?: boolean;
+  onConfirm: (value?: string) => void;
+}
+
 interface UiStoreState {
   leftSidebarCollapsed: boolean;
+  rightSidebarCollapsed: boolean;
   sessionSearchQuery: string;
   toasts: ToastItem[];
+  dialog: DialogRequest | null;
   toggleLeftSidebar: () => void;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
+  toggleRightSidebar: () => void;
+  setRightSidebarCollapsed: (collapsed: boolean) => void;
   setSessionSearchQuery: (query: string) => void;
   pushToast: (message: string, variant?: ToastVariant) => void;
   dismissToast: (id: string) => void;
+  openDialog: (dialog: DialogRequest) => void;
+  closeDialog: () => void;
 }
 
 let toastSeq = 0;
 
 export const useUiStore = create<UiStoreState>((set) => ({
   leftSidebarCollapsed: false,
+  rightSidebarCollapsed: false,
   sessionSearchQuery: '',
   toasts: [],
+  dialog: null,
   toggleLeftSidebar: () => set((state) => ({ leftSidebarCollapsed: !state.leftSidebarCollapsed })),
   setLeftSidebarCollapsed: (collapsed) => set({ leftSidebarCollapsed: collapsed }),
+  toggleRightSidebar: () => set((state) => ({ rightSidebarCollapsed: !state.rightSidebarCollapsed })),
+  setRightSidebarCollapsed: (collapsed) => set({ rightSidebarCollapsed: collapsed }),
   setSessionSearchQuery: (query) => set({ sessionSearchQuery: query }),
   pushToast: (message, variant = 'info') => {
     const id = `toast-${Date.now()}-${++toastSeq}`;
@@ -40,4 +61,6 @@ export const useUiStore = create<UiStoreState>((set) => ({
     }
   },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+  openDialog: (dialog) => set({ dialog }),
+  closeDialog: () => set({ dialog: null }),
 }));

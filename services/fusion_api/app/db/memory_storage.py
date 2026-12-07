@@ -188,6 +188,20 @@ class MemoryFusionStorage(FusionStorage):
             raise ValueError("session does not belong to user")
         self.add_file(session_id, file, kind=kind)
 
+    def delete_file_for_user(
+        self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> StoredFile | None:
+        session = self.get_session_for_user(session_id, user_scope)
+        if session is None:
+            return None
+        actual = self.sessions[session_id]
+        for index, item in enumerate(actual.files):
+            if item.id == file_id:
+                removed = actual.files.pop(index)
+                actual.updated_at = _now()
+                return deepcopy(removed)
+        return None
+
     def create_run(self, run: RunRecord) -> None:
         with self._run_lock:
             if run.session_id not in self.sessions:

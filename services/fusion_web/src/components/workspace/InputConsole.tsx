@@ -8,6 +8,7 @@ import {
   Send,
   Sparkles,
   Square,
+  X,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { useOmicsStore } from "../../store/useOmicsStore";
@@ -26,6 +27,7 @@ export function InputConsole() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draft = useOmicsStore((state) => state.composerDraft);
   const pendingAttachments = useOmicsStore((state) => state.pendingMessageFiles);
+  const removePendingMessageFile = useOmicsStore((state) => state.removePendingMessageFile);
   const setDraft = useOmicsStore((state) => state.setComposerDraft);
   const submitMessage = useOmicsStore((state) => state.submitMessage);
   const stopStreaming = useOmicsStore((state) => state.stopStreaming);
@@ -198,10 +200,20 @@ export function InputConsole() {
             {pendingAttachments.map((attachment) => (
               <span
                 key={attachment}
-                className="max-w-[220px] truncate rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600"
+                className="inline-flex max-w-[240px] items-center gap-1 rounded-md border border-[#E6E4DD] bg-[#FAF9F6] pl-2 pr-1 py-0.5 font-mono text-[11px] text-slate-600"
                 title={attachment}
               >
-                {attachment}
+                <span className="truncate">{attachment}</span>
+                <button
+                  type="button"
+                  data-testid="remove-pending-attachment"
+                  aria-label={t("removeAttachmentAria", { name: attachment })}
+                  title={t("removeAttachmentAria", { name: attachment })}
+                  onClick={() => removePendingMessageFile(attachment)}
+                  className="rounded p-0.5 text-slate-400 transition hover:bg-stone-200/70 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
               </span>
             ))}
           </div>

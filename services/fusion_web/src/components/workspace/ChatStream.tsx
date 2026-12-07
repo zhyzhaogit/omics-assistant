@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   BarChart2,
+  Check,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
@@ -17,6 +19,7 @@ import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
 import { TracePanel, type TracePanelRecord } from "../traces/TracePanel";
 import { useOmicsStore, type PlanStep } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
 import { type I18nKey, useI18n } from "../../i18n";
 
 type ChatMessageView = {
@@ -499,7 +502,11 @@ export function ChatStream() {
   const sessions = useOmicsStore((state) => state.sessions);
   const hasSeenOnboarding = useOmicsStore((state) => state.hasSeenOnboarding);
   const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const pushToast = useUiStore((state) => state.pushToast);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),
     [messages, traces, planSteps, t]
@@ -507,6 +514,8 @@ export function ChatStream() {
   const [showTraces, setShowTraces] = useState(true);
   const [_autoExpanded, _setAutoExpanded] = useState(false);
   const [expandedTraceIds, setExpandedTraceIds] = useState<string[]>([]);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const visibleTraceCount = turns.reduce((count, turn) => count + turn.traces.length, 0);
   const traceIds = turns.flatMap((turn) => turn.traces.map((trace) => trace.id));
 
@@ -528,8 +537,55 @@ export function ChatStream() {
     });
   }, [focusedStepId, showTraces, turns]);
 
+  const handleScroll = useCallback(() => {
+    const el = scrollViewportRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 96;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom && el.scrollHeight > el.clientHeight + 120);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = scrollViewportRef.current;
+    if (!el) return;
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (smooth && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  const latestMessageLength = messages.length > 0 ? messages[messages.length - 1]?.content.length ?? 0 : 0;
+  useEffect(() => {
+    if (turns.length === 0) {
+      setShowScrollToBottom(false);
+      return;
+    }
+    if (isNearBottomRef.current) {
+      scrollToBottom(false);
+    }
+  }, [turns.length, messages.length, latestMessageLength, isStreaming, scrollToBottom]);
+
+  async function copyAssistantMessage(messageId: string, content: string) {
+    if (!content.trim() || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMessageId(messageId);
+      pushToast(t("responseCopied"), "success");
+      window.setTimeout(() => {
+        setCopiedMessageId((current) => (current === messageId ? null : current));
+      }, 2000);
+    } catch {
+      // ignore clipboard denial
+    }
+  }
+
   return (
-    <ScrollArea className="flex-1 px-4 py-4 md:px-6">
+    <div className="relative flex min-h-0 flex-1 flex-col">
+    <ScrollArea ref={scrollViewportRef} onScroll={handleScroll} className="flex-1 px-4 py-4 md:px-6">
       <div className="w-full space-y-6">
         {visibleTraceCount > 0 ? (
           <div className="flex items-center justify-end">
@@ -699,6 +755,28 @@ export function ChatStream() {
                             {t("assistant")}
                           </span>
                         </div>
+                        {!item.message.isPending && item.message.content.trim() ? (
+                          <button
+                            type="button"
+                            data-testid="copy-assistant-message"
+                            aria-label={t("copyResponse")}
+                            title={t("copyResponse")}
+                            onClick={() => void copyAssistantMessage(item.id, item.message.content)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-[#F4F3EE] hover:text-slate-700 cursor-pointer"
+                          >
+                            {copiedMessageId === item.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600" />
+                                <span className="text-emerald-700">{t("copied")}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>{t("copyResponse")}</span>
+                              </>
+                            )}
+                          </button>
+                        ) : null}
                       </div>
                       {item.message.isPending && !item.message.content ? (
                         <div
@@ -725,5 +803,18 @@ export function ChatStream() {
         </Accordion>
       </div>
     </ScrollArea>
+    {showScrollToBottom ? (
+      <button
+        type="button"
+        data-testid="scroll-to-bottom-button"
+        aria-label={t("scrollToBottom")}
+        onClick={() => scrollToBottom(true)}
+        className="absolute bottom-4 right-6 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-white/95 px-3 py-1.5 text-[12px] font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-slate-300 hover:bg-white hover:text-slate-950 cursor-pointer"
+      >
+        <ArrowDown className="h-3.5 w-3.5 text-emerald-600" />
+        <span>{t("scrollToBottom")}</span>
+      </button>
+    ) : null}
+    </div>
   );
 }

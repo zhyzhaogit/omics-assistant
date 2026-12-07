@@ -469,6 +469,32 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       });
     }
   },
+  renameSession: async (sessionId, title) => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    const previousSessions = get().sessions;
+    set({
+      sessions: previousSessions.map((session) =>
+        session.id === sessionId ? { ...session, title: cleanTitle } : session,
+      ),
+      errorMessage: null,
+    });
+    try {
+      const updated = await fusionClient.updateSession(sessionId, cleanTitle);
+      set((state) => ({
+        sessions: state.sessions.map((session) =>
+          session.id === sessionId ? { ...session, ...updated } : session,
+        ),
+        statusText: 'Ready',
+      }));
+    } catch (error) {
+      set({
+        sessions: previousSessions,
+        statusText: 'Session rename needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
   deleteSession: async (sessionId) => {
     const previous = get();
     set({ sessions: previous.sessions.filter((session) => session.id !== sessionId), statusText: 'Deleting session' });
@@ -524,9 +550,16 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
           && get().activeProjectId === projectId
           && get().activeSessionId === sessionId
         ) {
+          const uploadedIds = new Set(uploaded.map((file) => file.id));
+          const uploadedPathSet = new Set(uploadedPaths);
           set((state) => ({
-            cloudFiles: [...state.cloudFiles, ...uploaded],
-            pendingMessageFiles: [...state.pendingMessageFiles, ...uploadedPaths],
+            cloudFiles: [
+              ...state.cloudFiles.filter(
+                (file) => !uploadedIds.has(file.id) && !uploadedPathSet.has(file.path ?? file.filename),
+              ),
+              ...uploaded,
+            ],
+            pendingMessageFiles: [...state.pendingMessageFiles, ...uploadedPaths.filter((p) => !state.pendingMessageFiles.includes(p))],
             sessions,
             isLoading: false,
             statusText: 'Ready',
@@ -552,6 +585,38 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       inFlightUploads.delete(upload);
     }
   },
+  deleteCloudFile: async (fileId) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    const previousFiles = get().cloudFiles;
+    const target = previousFiles.find((file) => file.id === fileId);
+    const targetPath = target?.path ?? target?.filename;
+    set((state) => ({
+      cloudFiles: state.cloudFiles.filter((file) => file.id !== fileId),
+      pendingMessageFiles: targetPath
+        ? state.pendingMessageFiles.filter((path) => path !== targetPath)
+        : state.pendingMessageFiles,
+      artifactPreview:
+        state.artifactPreview.artifactId === fileId ? { kind: 'empty' } : state.artifactPreview,
+      errorMessage: null,
+    }));
+    try {
+      await fusionClient.deleteFile(sessionId, fileId);
+      set({ statusText: 'Ready' });
+    } catch (error) {
+      set({
+        cloudFiles: previousFiles,
+        statusText: 'File delete needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+  removePendingMessageFile: (path) => {
+    set((state) => ({
+      pendingMessageFiles: state.pendingMessageFiles.filter((item) => item !== path),
+    }));
+  },
+  clearErrorMessage: () => set({ errorMessage: null }),
   submitMessage: async (message, designContext, onAccepted) => {
     const trimmed = message.trim();
     if (!trimmed) return;

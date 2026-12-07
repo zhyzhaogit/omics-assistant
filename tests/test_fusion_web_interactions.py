@@ -225,8 +225,9 @@ def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback(
     assert "Project archive needs attention" in store
     assert 't("renameProjectPrompt")' in app
     assert 't("deleteProjectConfirm"' in app
-    assert "window.prompt" in app
-    assert "window.confirm" in app
+    assert "openDialog" in app
+    assert "window.prompt" not in app
+    assert "window.confirm" not in app
 
 
 def test_react_sidebar_keeps_project_rename_visible_and_uploaded_files_previewable():

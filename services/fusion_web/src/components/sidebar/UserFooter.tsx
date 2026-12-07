@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { User, Settings, LogOut, RotateCcw, MoreVertical, ShieldCheck } from "lucide-react";
 import { useAuth } from "../auth/AuthProvider";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 import { UserAccountModal } from "./UserAccountModal";
 
@@ -9,6 +10,7 @@ export function UserFooter() {
   const { user, authMode, logout } = useAuth();
   const { t } = useI18n();
   const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
+  const openDialog = useUiStore((state) => state.openDialog);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -46,11 +48,17 @@ export function UserFooter() {
     setMenuOpen(false);
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     setMenuOpen(false);
-    if (window.confirm(t("logoutConfirm"))) {
-      await logout();
-    }
+    openDialog({
+      kind: "confirm",
+      title: t("logout"),
+      message: t("logoutConfirm"),
+      destructive: true,
+      onConfirm: () => {
+        void logout();
+      },
+    });
   };
 
   const displayName = user?.display_name || user?.username || "Researcher";

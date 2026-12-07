@@ -14,6 +14,10 @@ class CreateChatSessionRequest(BaseModel):
     workspace_path: str | None = None
 
 
+class UpdateChatSessionRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
 class CreateProjectRequest(BaseModel):
     project_id: str | None = None
     title: str = Field(min_length=1)

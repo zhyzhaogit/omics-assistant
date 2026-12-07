@@ -3,6 +3,7 @@ import { UploadCloud } from "lucide-react";
 import { AuthGate, AuthProvider, useAuth } from "./components/auth/AuthProvider";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { ToastContainer } from "./components/ui/ToastContainer";
+import { ActionDialog } from "./components/ui/ActionDialog";
 import { AppShell } from "./components/layout/AppShell";
 import { LeftNavigation } from "./components/sidebar/LeftNavigation";
 import { WorkspaceHeader } from "./components/workspace/WorkspaceHeader";
@@ -111,6 +112,7 @@ function Dashboard() {
   const artifactPreview = useOmicsStore((state) => state.artifactPreview);
   const leftSidebarCollapsed = useUiStore((state) => state.leftSidebarCollapsed);
   const setLeftSidebarCollapsed = useUiStore((state) => state.setLeftSidebarCollapsed);
+  const rightSidebarCollapsed = useUiStore((state) => state.rightSidebarCollapsed);
   const { user } = useAuth();
   const prevPreviewOpenRef = useRef(false);
   const autoCollapsedByPreviewRef = useRef(false);
@@ -143,8 +145,10 @@ function Dashboard() {
         center={<CenterPane />}
         right={<RightPane />}
         leftCollapsed={leftSidebarCollapsed}
+        rightCollapsed={rightSidebarCollapsed}
         preview={artifactPreview.kind !== 'empty' ? <ArtifactPreviewPane /> : undefined}
       />
+      <ActionDialog />
       <ToastContainer />
     </>
   );

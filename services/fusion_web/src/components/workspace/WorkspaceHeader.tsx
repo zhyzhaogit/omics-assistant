@@ -1,4 +1,11 @@
-import { Activity, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import {
+  Activity,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  X,
+} from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
@@ -30,11 +37,14 @@ export function deriveWorkspaceTitle(
 export function WorkspaceHeader() {
   const { t } = useI18n();
   const errorMessage = useOmicsStore((state) => state.errorMessage);
+  const clearErrorMessage = useOmicsStore((state) => state.clearErrorMessage);
   const messages = useOmicsStore((state) => state.messages);
   const sessions = useOmicsStore((state) => state.sessions);
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const leftSidebarCollapsed = useUiStore((state) => state.leftSidebarCollapsed);
   const toggleLeftSidebar = useUiStore((state) => state.toggleLeftSidebar);
+  const rightSidebarCollapsed = useUiStore((state) => state.rightSidebarCollapsed);
+  const toggleRightSidebar = useUiStore((state) => state.toggleRightSidebar);
   const title = deriveWorkspaceTitle(messages, sessions, activeSessionId, t("untitledTask"));
 
   return (
@@ -66,12 +76,36 @@ export function WorkspaceHeader() {
               {title}
             </h2>
             {errorMessage ? (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-rose-700">
-                {errorMessage}
-              </p>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <p className="truncate font-mono text-[11px] text-rose-700" title={errorMessage}>
+                  {errorMessage}
+                </p>
+                <button
+                  type="button"
+                  aria-label={t("dismissError")}
+                  onClick={clearErrorMessage}
+                  className="shrink-0 rounded p-0.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
             ) : null}
           </div>
         </div>
+        <button
+          type="button"
+          data-testid="toggle-right-sidebar-button"
+          aria-label={t("toggleRightSidebar")}
+          title={t("toggleRightSidebar")}
+          onClick={toggleRightSidebar}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-stone-100 hover:text-slate-900"
+        >
+          {rightSidebarCollapsed ? (
+            <PanelRightOpen className="h-4 w-4" />
+          ) : (
+            <PanelRightClose className="h-4 w-4" />
+          )}
+        </button>
       </div>
     </header>
   );

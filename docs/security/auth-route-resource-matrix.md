@@ -25,6 +25,7 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/api/v1/sessions` | public/global | protected | owner-scoped session list | not required | Optional project filter must also be owner-scoped. |
 | POST | `/api/v1/sessions` | public/global mutation | protected | owner-scoped session create | CSRF required | Auth modes compute workspace path server-side. |
 | GET | `/api/v1/sessions/{session_id}` | public/global | protected | owner-scoped session read | not required | Cross-user session id returns 404. |
+| PATCH | `/api/v1/sessions/{session_id}` | public/global mutation | protected | owner-scoped session rename | CSRF required | Cross-user session id returns 404. |
 | DELETE | `/api/v1/sessions/{session_id}` | public/global mutation | protected | owner-scoped session delete | CSRF required | Does not delete physical workspace files in this plan. |
 | GET | `/api/v1/sessions/{session_id}/projection` | public/global | protected | owner-scoped projection | not required | Hydrates messages, runs, files, artifacts, plan, replays for owner only. |
 | GET | `/api/v1/sessions/{session_id}/events` | public/global | protected | owner-scoped event list | not required | `run_id` filter must belong to same session/user. |
@@ -34,6 +35,7 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/api/v1/sessions/{session_id}/files` | public/global | protected | owner-scoped file list | not required | Derives ownership from session. |
 | GET | `/api/v1/sessions/{session_id}/files/{file_id}/preview` | public/global | protected | owner-scoped uploaded-file preview | not required | Owner check precedes bounded preview generation. |
 | GET | `/api/v1/sessions/{session_id}/files/{file_id}/content` | public/global | protected | owner-scoped uploaded-file content | not required | Owner check precedes path resolution and file read. |
+| DELETE | `/api/v1/sessions/{session_id}/files/{file_id}` | public/global mutation | protected | owner-scoped uploaded-file delete | CSRF required | Removes uploaded file record and file within authorized workspace. |
 | GET | `/api/v1/sessions/{session_id}/artifacts` | public/global | protected | owner-scoped artifact list | not required | Derives from session/files. |
 | GET | `/api/v1/sessions/{session_id}/artifacts/tree` | public/global | protected | owner-scoped artifact tree | not required | File-system traversal remains contained. |
 | GET | `/api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview` | public/global | protected | owner-scoped artifact preview | not required | Owner check precedes path resolution. |

@@ -399,6 +399,18 @@ export class FusionClient {
     return (await readJson(response)) as unknown as ApiSessionProjection;
   }
 
+  async updateSession(sessionId: string, title: string): Promise<SessionSummary> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}`), {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify({ title }),
+      }),
+      'Session update',
+    );
+    return (await readJson(response)) as unknown as SessionSummary;
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}`), { method: 'DELETE' }), 'Session delete');
   }
@@ -434,7 +446,7 @@ export class FusionClient {
   }
 
   async uploadFile(sessionId: string, file: File): Promise<ApiFile> {
-    const params = new URLSearchParams({ filename: file.name });
+    const params = new URLSearchParams({ filename: file.name, overwrite: 'true' });
     const response = await requireOk(
       await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/upload?${params.toString()}`), {
         method: 'POST',
@@ -444,6 +456,16 @@ export class FusionClient {
       'File upload',
     );
     return (await readJson(response)) as unknown as ApiFile;
+  }
+
+  async deleteFile(sessionId: string, fileId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}`),
+        { method: 'DELETE' },
+      ),
+      'File delete',
+    );
   }
 
   async previewFile(sessionId: string, fileId: string): Promise<ArtifactPreview> {

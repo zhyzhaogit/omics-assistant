@@ -127,7 +127,7 @@ def build_files_router(
         return stored.to_dict()
 
     @router.post("/api/v1/sessions/{session_id}/files/upload", status_code=201)
-    async def upload_file(session_id: str, request: Request, filename: str) -> dict[str, Any]:
+    async def upload_file(session_id: str, request: Request, filename: str, overwrite: bool = False) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         clean_filename = filename.strip()
         if (
@@ -148,10 +148,19 @@ def build_files_router(
 
         relative_path = f"uploads/{clean_filename}"
         path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
-        if path.exists():
+        if path.exists() and not overwrite:
             raise HTTPException(status_code=409, detail="File already exists")
         path.parent.mkdir(parents=True, exist_ok=True)
-        size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
+        if path.exists() and overwrite:
+            temp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
+            try:
+                size_bytes = await _stream_request_body_to_file(request, temp_path, upload_limit_bytes)
+                temp_path.replace(path)
+            except BaseException:
+                temp_path.unlink(missing_ok=True)
+                raise
+        else:
+            size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
         mime_type = request.headers.get("content-type") or mimetypes.guess_type(clean_filename)[0] or "application/octet-stream"
         stored = StoredFile(
             id=f"file-{uuid4().hex}",
@@ -161,7 +170,9 @@ def build_files_router(
             size_bytes=size_bytes,
         )
         storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
-        return stored.to_dict()
+        refreshed = _get_session_or_404(storage, session_id)
+        persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
+        return persisted.to_dict()
 
     @router.get("/api/v1/sessions/{session_id}/files")
     def list_files(session_id: str) -> dict[str, Any]:
@@ -189,6 +200,20 @@ def build_files_router(
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Uploaded file not found")
         return FileResponse(path, media_type=stored_file.mime_type, filename=stored_file.name)
+
+    @router.delete("/api/v1/sessions/{session_id}/files/{file_id}", status_code=204)
+    def delete_file(session_id: str, file_id: str) -> Response:
+        session = _get_session_or_404(storage, session_id)
+        removed = storage.delete_file_for_user(session_id, file_id, _current_user())
+        if removed is None:
+            raise HTTPException(status_code=404, detail="File not found")
+        try:
+            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
+            if path.is_file():
+                path.unlink()
+        except HTTPException:
+            pass
+        return Response(status_code=204)
 
     @router.get("/api/v1/sessions/{session_id}/artifacts")
     def list_artifacts(session_id: str) -> dict[str, Any]:

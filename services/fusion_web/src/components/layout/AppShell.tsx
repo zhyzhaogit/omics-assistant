@@ -11,9 +11,17 @@ interface AppShellProps {
   right: ReactNode;
   preview?: ReactNode;
   leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
 }
 
-export function AppShell({ left, center, right, preview, leftCollapsed = false }: AppShellProps) {
+export function AppShell({
+  left,
+  center,
+  right,
+  preview,
+  leftCollapsed = false,
+  rightCollapsed = false,
+}: AppShellProps) {
   return (
     <main className="h-screen w-full flex bg-[#F8F7F4] text-[14px] text-slate-900">
       <PanelGroup
@@ -40,16 +48,20 @@ export function AppShell({ left, center, right, preview, leftCollapsed = false }
         <Panel id="center-pane" minSize="360px" className="min-w-0">
           {center}
         </Panel>
-        <PanelResizeHandle className="resize-handle w-1 border-l border-[#E6E4DD] bg-transparent transition-colors hover:border-emerald-500/60 active:border-emerald-600" />
-        <Panel
-          id="right-pane"
-          defaultSize="304px"
-          minSize="280px"
-          maxSize="420px"
-          groupResizeBehavior="preserve-pixel-size"
-        >
-          {right}
-        </Panel>
+        {!rightCollapsed ? (
+          <>
+            <PanelResizeHandle className="resize-handle w-1 border-l border-[#E6E4DD] bg-transparent transition-colors hover:border-emerald-500/60 active:border-emerald-600" />
+            <Panel
+              id="right-pane"
+              defaultSize="304px"
+              minSize="280px"
+              maxSize="420px"
+              groupResizeBehavior="preserve-pixel-size"
+            >
+              {right}
+            </Panel>
+          </>
+        ) : null}
         {preview ? (
           <>
             <PanelResizeHandle className="resize-handle w-1 border-l border-[#E6E4DD] bg-transparent transition-colors hover:border-emerald-500/60 active:border-emerald-600" />

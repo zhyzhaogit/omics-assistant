@@ -8,8 +8,9 @@ from pathlib import Path
 from services.fusion_api.app.db.auth_repo import AuthRepoMixin
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION, FusionStorage, _closing_connection
 from services.fusion_api.app.db.governance_repo import GovernanceRepoMixin
+from services.fusion_api.app.db.migrations import apply_migrations_to_connection
 from services.fusion_api.app.db.run_repo import RunRepoMixin
-from services.fusion_api.app.db.schema import create_schema_v2, validate_schema_identity
+from services.fusion_api.app.db.schema import create_schema_v2
 from services.fusion_api.app.db.workspace_repo import WorkspaceRepoMixin
 
 
@@ -43,16 +44,8 @@ class SQLiteFusionStorage(
 
     def _init_db(self) -> None:
         with self._connection_context() as conn:
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                version = conn.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, FUSION_SCHEMA_VERSION):
-                    raise RuntimeError(f"Unsupported Fusion schema version: {version}")
-                validate_schema_identity(conn, version)
-                if version == 0:
-                    create_schema_v2(conn)
-                    conn.execute(f"PRAGMA user_version = {FUSION_SCHEMA_VERSION}")
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
+            apply_migrations_to_connection(
+                conn,
+                target_version=FUSION_SCHEMA_VERSION,
+                initial_schema_fn=create_schema_v2,
+            )

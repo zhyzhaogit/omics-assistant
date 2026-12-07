@@ -386,6 +386,29 @@ class WorkspaceRepoMixin:
             raise ValueError("session does not belong to user")
         self.add_file(session_id, file, kind=kind)
 
+    def delete_file_for_user(
+        self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> StoredFile | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn, conn:
+            row = conn.execute(
+                """
+                SELECT id, name, path, mime_type, size_bytes, sha256, created_at, owner_user_id, kind
+                FROM files
+                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'file'
+                """,
+                (file_id, session_id, owner_user_id),
+            ).fetchone()
+            if row is None:
+                return None
+            stored_file, _ = _stored_file_from_row(row)
+            conn.execute(
+                "DELETE FROM files WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'file'",
+                (file_id, session_id, owner_user_id),
+            )
+            self._touch(conn, session_id)
+            return stored_file
+
 
     def save_replay(self, replay: StoredReplay) -> None:
         with self._connection_context() as conn:
