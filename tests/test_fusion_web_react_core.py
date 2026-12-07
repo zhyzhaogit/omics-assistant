@@ -74,7 +74,10 @@ def test_fusion_web_store_models_general_workflow_without_demo_scientific_state(
     assert "export interface ProjectSummary" in store
     assert "export interface PlanStep" in store
     assert "export interface Artifact" in store
-    assert "export const useOmicsStore = create<OmicsState>" in store
+    assert (
+        "export const useOmicsStore = create<OmicsState>" in store
+        or "export const useOmicsStore = create<OmicsStoreState>" in store
+    )
     assert "projects:" in store
     assert "activeProjectId" in store
     for demo_value in [

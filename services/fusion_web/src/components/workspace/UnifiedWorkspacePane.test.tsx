@@ -149,4 +149,53 @@ describe('UnifiedWorkspacePane', () => {
       } as unknown as Partial<ReturnType<typeof useOmicsStore.getState>>);
     }
   });
+
+  it('provides universal Download, Copy content with toast, and Ask-about-artifact anchor actions in preview header', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    useOmicsStore.setState({
+      artifactAnchors: [],
+      inputFocusNonce: 0,
+      artifactPreview: {
+        kind: 'code',
+        artifactId: 'artifact-1',
+        name: 'de_results.py',
+        language: 'python',
+        content: 'import pandas as pd\nprint(1)',
+      },
+    });
+
+    render(<UnifiedWorkspacePane />);
+
+    // Universal Download link
+    const downloadLink = screen.getByTestId('preview-download-link');
+    expect(downloadLink).toHaveAttribute(
+      'href',
+      '/api/v1/sessions/session-1/artifacts/artifact-1/content',
+    );
+    expect(downloadLink).toHaveAttribute('download');
+
+    // Copy content writes text & pushes success toast
+    fireEvent.click(screen.getByTestId('preview-copy-button'));
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('import pandas as pd\nprint(1)');
+    });
+    expect(useUiStore.getState().toasts.some((toast) => toast.variant === 'success')).toBe(true);
+
+    // Ask about this artifact attaches anchor chip and bumps inputFocusNonce
+    fireEvent.click(screen.getByTestId('ask-about-artifact-button'));
+    expect(useOmicsStore.getState().artifactAnchors).toEqual([
+      {
+        id: 'artifact-1',
+        name: 'de_results.py',
+        path: 'results/de_results.csv',
+        kind: 'code',
+      },
+    ]);
+    expect(useOmicsStore.getState().inputFocusNonce).toBe(1);
+  });
 });

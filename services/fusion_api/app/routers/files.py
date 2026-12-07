@@ -91,6 +91,25 @@ from services.fusion_api.app.schemas import (
 _logger = logging.getLogger("biomni.fusion")
 
 
+def _content_file_response(path: Path, *, filename: str, mime_type: str, inline: bool) -> FileResponse:
+    resolved_mime = mime_type
+    if not resolved_mime or resolved_mime.lower() == "application/octet-stream":
+        resolved_mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    lower_mime = resolved_mime.lower()
+    is_html = lower_mime == "text/html" or filename.lower().endswith((".html", ".htm"))
+    allow_inline = (
+        inline
+        and not is_html
+        and (lower_mime == "application/pdf" or lower_mime.startswith(("image/", "text/")))
+    )
+    return FileResponse(
+        path,
+        media_type=resolved_mime,
+        filename=filename,
+        content_disposition_type="inline" if allow_inline else "attachment",
+    )
+
+
 def build_files_router(
     *,
     storage: FusionStorage,
@@ -193,13 +212,18 @@ def build_files_router(
         )
 
     @router.get("/api/v1/sessions/{session_id}/files/{file_id}/content")
-    def get_file_content(session_id: str, file_id: str) -> FileResponse:
+    def get_file_content(session_id: str, file_id: str, inline: bool = False) -> FileResponse:
         session = _get_session_or_404(storage, session_id)
         stored_file = _get_file_or_404(session, file_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Uploaded file not found")
-        return FileResponse(path, media_type=stored_file.mime_type, filename=stored_file.name)
+        return _content_file_response(
+            path,
+            filename=stored_file.name,
+            mime_type=stored_file.mime_type,
+            inline=inline,
+        )
 
     @router.delete("/api/v1/sessions/{session_id}/files/{file_id}", status_code=204)
     def delete_file(session_id: str, file_id: str) -> Response:
@@ -237,7 +261,7 @@ def build_files_router(
         return _artifact_preview(session_id, artifact, path)
 
     @router.get("/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content")
-    def get_artifact_content(session_id: str, artifact_id: str) -> FileResponse:
+    def get_artifact_content(session_id: str, artifact_id: str, inline: bool = False) -> FileResponse:
         session = _get_session_or_404(storage, session_id)
         artifact = _get_artifact_or_404(session, artifact_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
@@ -245,7 +269,12 @@ def build_files_router(
             raise HTTPException(status_code=404, detail="Artifact file not found")
         if is_core_dump(path):
             raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
-        return FileResponse(path, media_type=artifact.mime_type, filename=artifact.name)
+        return _content_file_response(
+            path,
+            filename=artifact.name,
+            mime_type=artifact.mime_type,
+            inline=inline,
+        )
 
 
     return router

@@ -41,6 +41,126 @@ describe('FusionClient.streamMessage', () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ message: 'hello', files: [] });
   });
+
+  it('serializes execution_mode when explicitly provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEventStream());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new FusionClient('http://example.test').streamMessage(
+      'session-1',
+      'Inspect counts before DESeq2',
+      ['uploads/counts.csv'],
+      vi.fn(),
+      undefined,
+      undefined,
+      'plan',
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      message: 'Inspect counts before DESeq2',
+      files: ['uploads/counts.csv'],
+      execution_mode: 'plan',
+    });
+  });
+});
+
+describe('FusionClient.decidePlanApproval (P1-6 HITL)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('submits approve action without empty feedback field', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      approval: {
+        approval_id: 'appr-1',
+        session_id: 'session-1',
+        run_id: 'run-1',
+        status: 'approved',
+      },
+      action: 'approve',
+      resumed: true,
+      run: { id: 'run-1', session_id: 'session-1', status: 'running' },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await new FusionClient('http://example.test').decidePlanApproval(
+      'session-1',
+      'run-1',
+      'appr-1',
+      'approve',
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://example.test/api/v1/sessions/session-1/runs/run-1/plan-approval');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      approval_id: 'appr-1',
+      action: 'approve',
+    });
+    expect(res.resumed).toBe(true);
+    expect(res.run?.status).toBe('running');
+  });
+
+  it('submits edit_and_resume with trimmed user feedback', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      approval: {
+        approval_id: 'appr-2',
+        session_id: 'session-1',
+        run_id: 'run-2',
+        status: 'approved',
+        feedback: '改用 R DESeq2 并指定 Control 为参考组',
+      },
+      action: 'edit_and_resume',
+      resumed: true,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await new FusionClient('http://example.test').decidePlanApproval(
+      'session-1',
+      'run-2',
+      'appr-2',
+      'edit_and_resume',
+      '  改用 R DESeq2 并指定 Control 为参考组  ',
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      approval_id: 'appr-2',
+      action: 'edit_and_resume',
+      feedback: '改用 R DESeq2 并指定 Control 为参考组',
+    });
+  });
+
+  it('submits reject action with optional feedback', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      approval: {
+        approval_id: 'appr-3',
+        session_id: 'session-1',
+        run_id: 'run-3',
+        status: 'rejected',
+        feedback: 'Need batch covariate first',
+      },
+      action: 'reject',
+      resumed: false,
+      run: { id: 'run-3', session_id: 'session-1', status: 'cancelled' },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await new FusionClient('http://example.test').decidePlanApproval(
+      'session-1',
+      'run-3',
+      'appr-3',
+      'reject',
+      'Need batch covariate first',
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      approval_id: 'appr-3',
+      action: 'reject',
+      feedback: 'Need batch covariate first',
+    });
+    expect(res.run?.status).toBe('cancelled');
+  });
 });
 
 describe('FusionClient scientific report transport', () => {

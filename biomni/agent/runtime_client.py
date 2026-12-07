@@ -155,6 +155,7 @@ class BiomniRuntimeClient:
         history: list[dict[str, str]] | None = None,
         run_id: str | None = None,
         task_context: dict[str, Any] | None = None,
+        execution_mode: str | None = None,
     ) -> Iterator[AgentEvent]:
         try:
             payload: dict[str, Any] = {"message": message, "files": files or []}
@@ -164,6 +165,8 @@ class BiomniRuntimeClient:
                 payload["run_id"] = run_id
             if task_context is not None:
                 payload["task_context"] = task_context
+            if execution_mode is not None:
+                payload["execution_mode"] = execution_mode
             raw = self._transport(
                 "POST",
                 f"{self.base_url}/sessions/{session_id}/messages/stream",
@@ -220,6 +223,31 @@ class BiomniRuntimeClient:
         except (OSError, RuntimeError, ValueError):
             return False
         return True
+
+    def decide_plan_approval(
+        self,
+        session_id: str,
+        run_id: str,
+        approval_id: str,
+        action: str,
+        *,
+        feedback: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "approval_id": approval_id,
+            "action": action,
+        }
+        if feedback is not None:
+            payload["feedback"] = feedback
+        data = self._transport(
+            "POST",
+            f"{self.base_url}/sessions/{session_id}/runs/{run_id}/plan-approval",
+            json=payload,
+            stream=False,
+        )
+        if not isinstance(data, dict):
+            return {"accepted": False, "resumed": False, "approval_id": approval_id, "action": action}
+        return data
 
     def cancel_run(self, session_id: str, run_id: str) -> dict[str, bool]:
         data = self._transport(

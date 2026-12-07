@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from biomni.governance.contract import StudyDesign  # noqa: TC002
+from pydantic import BaseModel, Field, model_validator
 
-from biomni.governance.contract import StudyDesign
 
 class CreateChatSessionRequest(BaseModel):
     session_id: str | None = None
@@ -36,6 +37,7 @@ class ChatMessageRequest(BaseModel):
     orchestrator: bool = False
     tool_loop: bool = False
     mode: str | None = None
+    execution_mode: Literal["run", "plan"] = "run"
 
 
 class FileMetadataRequest(BaseModel):
@@ -54,8 +56,14 @@ class CreateTemplateRequest(BaseModel):
 
 class PlanApprovalDecisionRequest(BaseModel):
     approval_id: str = Field(min_length=1)
-    decision: str = Field(pattern="^(approve|approved|reject|rejected)$")
-    reason: str | None = None
+    action: Literal["approve", "edit_and_resume", "reject"]
+    feedback: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_edit_feedback(self) -> PlanApprovalDecisionRequest:
+        if self.action == "edit_and_resume" and not (self.feedback and self.feedback.strip()):
+            raise ValueError("feedback is required when action is edit_and_resume")
+        return self
 
 
 class ScientistSignoffRequest(BaseModel):

@@ -8,8 +8,20 @@ import {
   previewToState,
 } from '../storeHelpers';
 
+export interface ArtifactAnchor {
+  id: string;
+  name: string;
+  path: string;
+  kind?: string;
+}
+
 export type ArtifactSlice = Pick<
   OmicsState,
+  | 'artifactAnchors'
+  | 'inputFocusNonce'
+  | 'addArtifactAnchor'
+  | 'removeArtifactAnchor'
+  | 'clearArtifactAnchors'
   | 'createReplayLink'
   | 'exportDossier'
   | 'previewCloudFile'
@@ -20,6 +32,32 @@ export type ArtifactSlice = Pick<
 >;
 
 export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice> = (set, get) => ({
+  artifactAnchors: [],
+  inputFocusNonce: 0,
+  addArtifactAnchor: (anchor) => {
+    const normalizedPath = anchor.path.trim() || anchor.name.trim() || anchor.id;
+    if (!normalizedPath) return;
+    const normalized: ArtifactAnchor = {
+      ...anchor,
+      path: normalizedPath,
+      name: anchor.name.trim() || normalizedPath.split('/').pop() || normalizedPath,
+    };
+    set((state) => {
+      const exists = state.artifactAnchors.some((item) => item.path === normalized.path);
+      return {
+        artifactAnchors: exists
+          ? state.artifactAnchors.map((item) => (item.path === normalized.path ? { ...item, ...normalized } : item))
+          : [...state.artifactAnchors, normalized],
+        inputFocusNonce: state.inputFocusNonce + 1,
+      };
+    });
+  },
+  removeArtifactAnchor: (path) => {
+    set((state) => ({
+      artifactAnchors: state.artifactAnchors.filter((item) => item.path !== path),
+    }));
+  },
+  clearArtifactAnchors: () => set({ artifactAnchors: [] }),
   createReplayLink: async () => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;

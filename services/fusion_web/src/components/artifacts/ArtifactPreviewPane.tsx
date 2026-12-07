@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
+  Check,
+  Copy,
   Crosshair,
   Download as DownloadIcon,
   ExternalLink,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   RotateCcw,
   X,
@@ -33,15 +36,18 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
   const clearArtifactPreview = useOmicsStore((state) => state.clearArtifactPreview);
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
   const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
+  const addArtifactAnchor = useOmicsStore((state) => state.addArtifactAnchor);
   const setRightTab = useUiStore((state) => state.setRightTab);
   const setMobileWorkspaceOpen = useUiStore((state) => state.setMobileWorkspaceOpen);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setZoom(1);
+    setCopied(false);
   }, [artifactPreview.name, artifactPreview.contentUrl, artifactPreview.artifactId]);
 
   const matchedArtifact = useMemo(
@@ -93,17 +99,105 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
       : "";
 
   const downloadHref = useMemo(() => {
-    if (!activeSessionId) return undefined;
-    if (matchedArtifact && matchedArtifact.id.startsWith("artifact-")) {
-      return fusionClient.artifactContentUrl(activeSessionId, matchedArtifact.id);
-    }
-    if (matchedCloudFile) {
-      return fusionClient.fileContentUrl(activeSessionId, matchedCloudFile.id);
+    if (artifactPreview.downloadUrl) return artifactPreview.downloadUrl;
+    if (activeSessionId) {
+      if (matchedArtifact && matchedArtifact.id.startsWith("artifact-")) {
+        return fusionClient.artifactContentUrl(activeSessionId, matchedArtifact.id);
+      }
+      if (matchedCloudFile) {
+        return fusionClient.fileContentUrl(activeSessionId, matchedCloudFile.id);
+      }
     }
     return artifactPreview.contentUrl;
-  }, [activeSessionId, matchedArtifact, matchedCloudFile, artifactPreview.contentUrl]);
+  }, [activeSessionId, matchedArtifact, matchedCloudFile, artifactPreview.downloadUrl, artifactPreview.contentUrl]);
 
   const isImage = artifactPreview.kind === "image";
+  const isPdf = artifactPreview.kind === "pdf";
+
+  const copyPayload = useMemo(() => {
+    if (artifactPreview.kind === "table" && Array.isArray(artifactPreview.columns)) {
+      const header = artifactPreview.columns.join(",");
+      const body = (artifactPreview.rows ?? []).map((row) => row.join(","));
+      return [header, ...body].join("\n");
+    }
+    if (typeof artifactPreview.content === "string" && artifactPreview.content.length > 0) {
+      return artifactPreview.content;
+    }
+    if (artifactPreview.kind === "notebook" && Array.isArray(artifactPreview.cells) && artifactPreview.cells.length > 0) {
+      return artifactPreview.cells.map((cell) => cell.source).join("\n\n");
+    }
+    return (
+      snapshot?.sourcePath
+      ?? matchedArtifact?.path
+      ?? matchedCloudFile?.path
+      ?? artifactPreview.name
+      ?? artifactPreview.contentUrl
+      ?? ""
+    );
+  }, [artifactPreview, snapshot?.sourcePath, matchedArtifact?.path, matchedCloudFile?.path]);
+
+  const copyTargetIsPath =
+    artifactPreview.kind === "image"
+    || artifactPreview.kind === "pdf"
+    || artifactPreview.kind === "link"
+    || (!artifactPreview.content && artifactPreview.kind !== "table" && artifactPreview.kind !== "notebook");
+
+  async function handleCopyContent() {
+    if (!copyPayload) return;
+    try {
+      await navigator.clipboard.writeText(copyPayload);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+      pushToast(
+        copyTargetIsPath
+          ? (locale === "zh" ? "已复制产物路径" : "Copied artifact path")
+          : (locale === "zh" ? "已复制预览内容" : "Copied preview content"),
+        "success",
+      );
+    } catch {
+      pushToast(
+        locale === "zh" ? "复制失败，请检查剪贴板权限" : "Copy failed — check clipboard permissions",
+        "error",
+      );
+    }
+  }
+
+  function handleAskAboutArtifact() {
+    const displayName =
+      artifactPreview.name
+      ?? matchedArtifact?.filename
+      ?? matchedCloudFile?.filename
+      ?? (locale === "zh" ? "当前产物" : "Artifact");
+    const anchorPath =
+      snapshot?.sourcePath
+      ?? matchedArtifact?.path
+      ?? matchedCloudFile?.path
+      ?? displayName;
+    const anchorId =
+      matchedArtifact?.id
+      ?? matchedCloudFile?.id
+      ?? artifactPreview.artifactId
+      ?? anchorPath;
+    const anchorKind =
+      artifactPreview.kind !== "empty"
+        ? artifactPreview.kind
+        : (matchedArtifact?.previewKind ?? matchedCloudFile?.previewKind);
+
+    addArtifactAnchor({
+      id: anchorId,
+      name: displayName,
+      path: anchorPath,
+      kind: anchorKind,
+    });
+    setIsFullscreen(false);
+    setMobileWorkspaceOpen(false);
+    pushToast(
+      locale === "zh"
+        ? `已挂载「${displayName}」到追问输入框`
+        : `Attached "${displayName}" to follow-up composer`,
+      "success",
+    );
+  }
 
   function handleBackToList() {
     setIsFullscreen(false);
@@ -236,6 +330,21 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="ask-about-artifact-button"
+            onClick={handleAskAboutArtifact}
+            title={
+              locale === "zh"
+                ? "将该产物作为锚点挂载到输入框并发起追问"
+                : "Attach this artifact to the composer and ask a follow-up question"
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-600/30 bg-emerald-50/75 px-2 text-[11.5px] font-medium text-emerald-800 transition hover:border-emerald-600/60 hover:bg-emerald-100/80 hover:text-emerald-950"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            <span>{locale === "zh" ? "针对此产物追问" : "Ask about this"}</span>
+          </button>
+
           {matchedArtifact && (hasLinkedTrace || snapshot?.runId) ? (
             <button
               type="button"
@@ -247,6 +356,36 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
               <Crosshair className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
                 {locale === "zh" ? "定位生成步骤" : "Locate step"}
+              </span>
+            </button>
+          ) : null}
+
+          {copyPayload ? (
+            <button
+              type="button"
+              data-testid="preview-copy-button"
+              onClick={() => void handleCopyContent()}
+              aria-label={
+                copyTargetIsPath
+                  ? (locale === "zh" ? "复制产物路径" : "Copy artifact path")
+                  : (locale === "zh" ? "复制内容" : "Copy content")
+              }
+              title={
+                copyTargetIsPath
+                  ? (locale === "zh" ? "复制产物路径" : "Copy artifact path")
+                  : (locale === "zh" ? "复制内容" : "Copy content")
+              }
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 text-[11.5px] font-medium text-slate-600 transition hover:bg-stone-100 hover:text-slate-900"
+            >
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {copied
+                  ? (locale === "zh" ? "已复制" : "Copied")
+                  : (locale === "zh" ? "复制" : "Copy")}
               </span>
             </button>
           ) : null}
@@ -290,6 +429,7 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
 
           {downloadHref ? (
             <a
+              data-testid="preview-download-link"
               href={downloadHref}
               download
               aria-label={t("downloadArtifactAria", { title: artifactPreview.name ?? t("preview") })}
@@ -300,9 +440,9 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
             </a>
           ) : null}
 
-          {isImage && artifactPreview.contentUrl ? (
+          {(isImage && artifactPreview.contentUrl) || (isPdf && (artifactPreview.inlineUrl ?? artifactPreview.contentUrl)) ? (
             <a
-              href={artifactPreview.contentUrl}
+              href={isPdf ? (artifactPreview.inlineUrl ?? artifactPreview.contentUrl) : artifactPreview.contentUrl}
               target="_blank"
               rel="noreferrer"
               aria-label={t("openInNewTab")}

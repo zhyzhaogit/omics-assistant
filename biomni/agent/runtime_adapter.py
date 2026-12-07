@@ -23,6 +23,7 @@ from biomni.agent.events import (
     todo_write,
 )
 from biomni.agent.failure_tracker import FailureTracker, sanitize_failure_message
+from biomni.agent.plan_approval import PlanApprovalGate, format_plan_mode_instruction
 from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
 from biomni.agent.response_parser import A1_REPEATED_PARSING_ERROR_MESSAGE
 
@@ -195,19 +196,47 @@ class BiomniRuntimeAdapter:
         self._cancel_event = threading.Event()
         self._cancel_lock = threading.Lock()
         self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
+        self._plan_approval_gate: PlanApprovalGate | None = None
 
     def bind_run(self, run_id: str) -> None:
         self.run_id = run_id
         self._cancel_event = threading.Event()
+        self._plan_approval_gate = PlanApprovalGate()
         with self._cancel_lock:
             self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
         if self._a1 is not None:
             self._a1.run_id = run_id
 
+    def decide_plan_approval(
+        self,
+        run_id: str,
+        approval_id: str,
+        action: str,
+        *,
+        feedback: str | None = None,
+    ) -> dict[str, Any]:
+        if run_id != self.run_id or self._plan_approval_gate is None:
+            return {"accepted": False, "resumed": False, "approval_id": approval_id, "action": action}
+        if action not in {"approve", "edit_and_resume", "reject"}:
+            return {"accepted": False, "resumed": False, "approval_id": approval_id, "action": action}
+        accepted = self._plan_approval_gate.resolve(
+            approval_id,
+            action,  # type: ignore[arg-type]
+            feedback=feedback,
+        )
+        return {
+            "accepted": accepted,
+            "resumed": accepted and action in {"approve", "edit_and_resume"},
+            "approval_id": approval_id,
+            "action": action,
+        }
+
     def cancel_run(self, run_id: str) -> dict[str, bool]:
         if run_id != self.run_id:
             return {"accepted": False, "terminated": False, "namespace_reset": False}
         self._cancel_event.set()
+        if self._plan_approval_gate is not None:
+            self._plan_approval_gate.cancel()
         cancel = getattr(self.executor_client, "cancel_run", None)
         if not callable(cancel):
             outcome = {"accepted": True, "terminated": False, "namespace_reset": False}
@@ -283,15 +312,20 @@ class BiomniRuntimeAdapter:
         files: Sequence[str] | None = None,
         history: list[dict[str, str]] | None = None,
         task_context: dict[str, Any] | None = None,
+        execution_mode: str = "run",
     ) -> Iterator[AgentEvent]:
         if not message or not message.strip():
             raise ValueError("message is required")
+        normalized_execution_mode = "plan" if str(execution_mode or "").strip().lower() == "plan" else "run"
+        if self._plan_approval_gate is None:
+            self._plan_approval_gate = PlanApprovalGate()
 
         workspace_before = self._workspace_file_snapshot()
         emitted_artifact_paths: set[str] = set()
         tool_event_seen = False
         tool_call_count = 0
         MAX_TOOL_CALLS_BEFORE_WARNING = 8
+        plan_rejected_terminated = False
 
         yield AgentEvent(
             type="trace",
@@ -384,9 +418,14 @@ class BiomniRuntimeAdapter:
                     "不要套用 RNA 分析流程。\n\n"
                     f"{a1_message}"
                 )
+            if normalized_execution_mode == "plan":
+                a1_message = f"{format_plan_mode_instruction()}\n{a1_message}"
             # File presence and lexical hints are not trusted current intent.
             # Reset reused A1 instances; the model decides from the current request.
             self.a1.require_execution = False
+            self.a1.execution_mode = normalized_execution_mode
+            self.a1._plan_approval_gate = self._plan_approval_gate
+            self.a1._cancel_event = self._cancel_event
             if self.workspace_path:
                 self.a1.session_workspace_path = self.workspace_path
             if self.executor_client is not None and hasattr(self.a1, "_delegating_runner"):
@@ -457,6 +496,9 @@ class BiomniRuntimeAdapter:
                                     content=f"Agent has made {tool_call_count} tool calls. Consider providing your best answer with uncertainty caveats.",
                                     metadata={"phase": "tool_loop_warning", "count": tool_call_count},
                                 )
+                    if structured_event.type == "trace" and structured_event.metadata.get("phase") == "plan_rejected_terminated":
+                        plan_rejected_terminated = True
+                        ok = False
                     if structured_event.type == "failure_converged":
                         failure_converged_seen = True
                         ok = False
@@ -601,6 +643,8 @@ class BiomniRuntimeAdapter:
                 if ok:
                     self.failure_tracker.reset(scope=self.session_id)
                 done_metadata: dict[str, Any] = {"ok": ok}
+                if plan_rejected_terminated:
+                    done_metadata["rejected"] = True
                 run_usage = getattr(self.a1, "_last_run_usage", None)
                 if isinstance(run_usage, dict) and run_usage:
                     done_metadata["usage"] = dict(run_usage)
@@ -651,11 +695,17 @@ class BiomniRuntimeAdapter:
             steps = metadata.get("steps") if isinstance(metadata.get("steps"), list) else []
             approval_id = str(metadata.get("approval_id") or "")
             plan_id = metadata.get("plan_id")
+            inspected_context = (
+                metadata.get("inspected_context") if isinstance(metadata.get("inspected_context"), dict) else None
+            )
+            execution_mode = metadata.get("execution_mode")
             return enter_plan_mode(
                 summary=str(content or metadata.get("summary") or "Review the proposed plan before continuing."),
                 steps=steps,
                 approval_id=approval_id,
                 plan_id=str(plan_id) if plan_id else None,
+                inspected_context=inspected_context,
+                execution_mode=str(execution_mode) if execution_mode else None,
                 session_id=self.session_id,
                 run_id=self.run_id,
             )

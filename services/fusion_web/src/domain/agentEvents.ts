@@ -1,5 +1,9 @@
 export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
 
+export type ExecutionMode = 'run' | 'plan';
+
+export type PlanApprovalAction = 'approve' | 'edit_and_resume' | 'reject';
+
 export type StudyModality =
   | 'bulk_rna_seq'
   | 'metabolomics'
@@ -53,9 +57,32 @@ export interface PlanApprovalStep {
 
 export type PlanApprovalState =
   | { status: 'idle' }
-  | { status: 'pending'; approvalId: string; runId: string; planId?: string; summary: string; steps: PlanApprovalStep[]; createdAt?: string; expiresAt?: string }
-  | { status: 'approved'; approvalId?: string; runId: string }
-  | { status: 'rejected'; approvalId?: string; runId: string; reason?: string }
+  | {
+      status: 'pending';
+      approvalId: string;
+      runId: string;
+      planId?: string;
+      summary: string;
+      inspectionSummary?: string;
+      steps: PlanApprovalStep[];
+      executionMode?: ExecutionMode;
+      createdAt?: string;
+      expiresAt?: string;
+    }
+  | {
+      status: 'approved';
+      approvalId?: string;
+      runId: string;
+      action?: 'approve' | 'edit_and_resume';
+      feedback?: string;
+    }
+  | {
+      status: 'rejected';
+      approvalId?: string;
+      runId: string;
+      reason?: string;
+      feedback?: string;
+    }
   | { status: 'expired'; approvalId?: string; runId: string; reason?: string }
   | { status: 'cancelled'; approvalId?: string; runId: string; reason?: string };
 

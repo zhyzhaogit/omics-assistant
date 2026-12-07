@@ -160,6 +160,8 @@ def enter_plan_mode(
     steps: list[dict[str, Any]],
     approval_id: str,
     plan_id: str | None = None,
+    inspected_context: dict[str, Any] | None = None,
+    execution_mode: str | None = None,
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> AgentEvent:
@@ -169,9 +171,17 @@ def enter_plan_mode(
         raise ValueError("approval_id is required")
     if not isinstance(steps, list):
         raise ValueError("plan steps must be a list")
-    metadata: dict[str, Any] = {"approval_id": approval_id, "steps": steps}
+    metadata: dict[str, Any] = {
+        "approval_id": approval_id,
+        "steps": steps,
+        "phase": "plan_approval_requested",
+    }
     if plan_id:
         metadata["plan_id"] = plan_id
+    if isinstance(inspected_context, dict) and inspected_context:
+        metadata["inspected_context"] = inspected_context
+    if execution_mode:
+        metadata["execution_mode"] = execution_mode
     return AgentEvent(
         type="enter_plan_mode",
         session_id=session_id,
@@ -200,16 +210,28 @@ def exit_plan_mode(
 def plan_approved(
     approval_id: str,
     *,
+    action: str = "approve",
+    feedback: str | None = None,
+    resumed: bool = False,
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> AgentEvent:
     if not approval_id:
         raise ValueError("approval_id is required")
+    metadata: dict[str, Any] = {
+        "approval_id": approval_id,
+        "action": action,
+        "decision": "approved",
+        "resumed": resumed,
+        "phase": "plan_resumed",
+    }
+    if feedback:
+        metadata["feedback"] = feedback
     return AgentEvent(
         type="plan_approved",
         session_id=session_id,
         run_id=run_id,
-        metadata={"approval_id": approval_id, "decision": "approved"},
+        metadata=metadata,
     )
 
 
@@ -217,14 +239,21 @@ def plan_rejected(
     approval_id: str,
     *,
     reason: str | None = None,
+    feedback: str | None = None,
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> AgentEvent:
     if not approval_id:
         raise ValueError("approval_id is required")
-    metadata = {"approval_id": approval_id, "decision": "rejected"}
-    if reason:
-        metadata["reason"] = reason
+    resolved_feedback = feedback if feedback is not None else reason
+    metadata: dict[str, Any] = {
+        "approval_id": approval_id,
+        "action": "reject",
+        "decision": "rejected",
+    }
+    if resolved_feedback:
+        metadata["reason"] = resolved_feedback
+        metadata["feedback"] = resolved_feedback
     return AgentEvent(
         type="plan_rejected",
         session_id=session_id,

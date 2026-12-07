@@ -76,20 +76,22 @@ def test_fusion_api_approve_and_reject_plan_approval_append_ordered_events():
 
     response = client.post(
         f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
-        json={"approval_id": "approval-fixed", "decision": "approve"},
+        json={"approval_id": "approval-fixed", "action": "approve"},
     )
 
     assert response.status_code == 200
     assert response.json()["approval"]["status"] == "approved"
+    assert response.json()["action"] == "approve"
     assert response.json()["event"]["type"] == "plan_approved"
     events = client.get(f"/api/v1/sessions/sess-plan/runs/{run_id}").json()["events"]
     assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert events[-1]["type"] == "plan_approved"
     assert events[-1]["payload"]["metadata"]["approval_id"] == "approval-fixed"
+    assert events[-1]["payload"]["metadata"]["action"] == "approve"
 
     repeated = client.post(
         f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
-        json={"approval_id": "approval-fixed", "decision": "reject", "reason": "too broad"},
+        json={"approval_id": "approval-fixed", "action": "reject", "feedback": "too broad"},
     )
     assert repeated.status_code == 409
 
@@ -101,7 +103,7 @@ def test_fusion_api_reject_plan_approval_persists_reason_across_sqlite_restart(t
 
     response = client.post(
         f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
-        json={"approval_id": "approval-fixed", "decision": "reject", "reason": "needs narrower scope"},
+        json={"approval_id": "approval-fixed", "action": "reject", "feedback": "needs narrower scope"},
     )
 
     assert response.status_code == 200
@@ -109,6 +111,7 @@ def test_fusion_api_reject_plan_approval_persists_reason_across_sqlite_restart(t
     approval = restarted.get("/api/v1/sessions/sess-plan/plan-approval").json()["approval"]
     assert approval["status"] == "rejected"
     assert approval["reason"] == "needs narrower scope"
+    assert approval["feedback"] == "needs narrower scope"
 
     replay = restarted.post("/api/v1/sessions/sess-plan/replay").json()
     snapshot = restarted.get(f"/api/v1/replays/{replay['id']}").json()
@@ -128,9 +131,15 @@ def test_fusion_api_plan_approval_rejects_missing_or_stale_requests():
 
     missing = client.post(
         "/api/v1/sessions/sess-plan/runs/run-missing/plan-approval",
-        json={"approval_id": "approval-fixed", "decision": "approve"},
+        json={"approval_id": "approval-fixed", "action": "approve"},
     )
     assert missing.status_code == 404
+
+    blank_edit = client.post(
+        "/api/v1/sessions/sess-plan/runs/run-missing/plan-approval",
+        json={"approval_id": "approval-fixed", "action": "edit_and_resume", "feedback": "   "},
+    )
+    assert blank_edit.status_code == 422
 
 
 def test_memory_storage_cancel_run_marks_pending_plan_approval_cancelled():

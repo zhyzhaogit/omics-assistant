@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib import request as urllib_request
 from uuid import uuid4
 
@@ -44,6 +44,13 @@ class StreamMessageRequest(BaseModel):
     history: list[dict[str, str]] = Field(default_factory=list)
     run_id: str | None = Field(default=None, min_length=1)
     task_context: dict[str, Any] | None = None
+    execution_mode: Literal["run", "plan"] = "run"
+
+
+class PlanApprovalRequest(BaseModel):
+    approval_id: str = Field(min_length=1)
+    action: Literal["approve", "edit_and_resume", "reject"]
+    feedback: str | None = None
 
 
 @dataclass(slots=True)
@@ -310,6 +317,7 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
                     files=request.files,
                     history=request.history,
                     task_context=request.task_context,
+                    execution_mode=request.execution_mode,
                 ):
                     error_code = str(event.metadata.get("error_code") or "")
                     execution.observe(event)
@@ -519,6 +527,47 @@ def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.post("/sessions/{session_id}/runs/{run_id}/plan-approval")
+    async def decide_plan_approval(
+        session_id: str,
+        run_id: str,
+        request: PlanApprovalRequest,
+    ) -> dict[str, Any]:
+        runtime_session = sessions.get(session_id)
+        if runtime_session is None:
+            return {
+                "session_id": session_id,
+                "run_id": run_id,
+                "approval_id": request.approval_id,
+                "action": request.action,
+                "accepted": False,
+                "resumed": False,
+            }
+        with runtime_session.run_lock:
+            if runtime_session.active_run_id != run_id or runtime_session.bound_run_id != run_id:
+                adapter = None
+            else:
+                adapter = runtime_session.adapter
+        decide = getattr(adapter, "decide_plan_approval", None) if adapter is not None else None
+        if not callable(decide):
+            return {
+                "session_id": session_id,
+                "run_id": run_id,
+                "approval_id": request.approval_id,
+                "action": request.action,
+                "accepted": False,
+                "resumed": False,
+            }
+        result = decide(run_id, request.approval_id, request.action, feedback=request.feedback)
+        return {
+            "session_id": session_id,
+            "run_id": run_id,
+            "approval_id": request.approval_id,
+            "action": request.action,
+            "accepted": bool(result.get("accepted")) if isinstance(result, dict) else False,
+            "resumed": bool(result.get("resumed")) if isinstance(result, dict) else False,
+        }
+
     @app.post("/sessions/{session_id}/runs/{run_id}/cancel")
     def cancel_run(session_id: str, run_id: str) -> dict[str, object]:
         runtime_session = sessions.get(session_id)
@@ -597,6 +646,7 @@ def _stream_adapter_message(
     files: list[str],
     history: list[dict[str, str]],
     task_context: dict[str, Any] | None = None,
+    execution_mode: str = "run",
 ) -> Iterator[AgentEvent]:
     """Pass history to current adapters without breaking legacy adapter implementations."""
 
@@ -607,12 +657,16 @@ def _stream_adapter_message(
         accepts_kwargs = any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
         accepts_history = accepts_kwargs or any(parameter.name == "history" for parameter in parameters)
         accepts_task_context = accepts_kwargs or any(parameter.name == "task_context" for parameter in parameters)
+        accepts_execution_mode = accepts_kwargs or any(parameter.name == "execution_mode" for parameter in parameters)
     except (TypeError, ValueError):
         accepts_history = True
         accepts_task_context = True
+        accepts_execution_mode = True
     kwargs: dict[str, Any] = {"files": files}
     if accepts_history:
         kwargs["history"] = history
     if accepts_task_context:
         kwargs["task_context"] = task_context
+    if accepts_execution_mode:
+        kwargs["execution_mode"] = execution_mode
     return stream_message(message, **kwargs)

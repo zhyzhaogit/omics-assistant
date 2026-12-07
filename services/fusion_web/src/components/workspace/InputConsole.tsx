@@ -1,9 +1,12 @@
 import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef } from "react";
 import {
+  Compass,
   FileSearch,
+  FileText,
   MessageSquare,
   PackageCheck,
   Paperclip,
+  Play,
   SearchCheck,
   Send,
   Sparkles,
@@ -28,6 +31,12 @@ export function InputConsole() {
   const draft = useOmicsStore((state) => state.composerDraft);
   const pendingAttachments = useOmicsStore((state) => state.pendingMessageFiles);
   const removePendingMessageFile = useOmicsStore((state) => state.removePendingMessageFile);
+  const artifactAnchors = useOmicsStore((state) => state.artifactAnchors);
+  const inputFocusNonce = useOmicsStore((state) => state.inputFocusNonce);
+  const removeArtifactAnchor = useOmicsStore((state) => state.removeArtifactAnchor);
+  const clearArtifactAnchors = useOmicsStore((state) => state.clearArtifactAnchors);
+  const executionMode = useOmicsStore((state) => state.executionMode);
+  const setExecutionMode = useOmicsStore((state) => state.setExecutionMode);
   const setDraft = useOmicsStore((state) => state.setComposerDraft);
   const submitMessage = useOmicsStore((state) => state.submitMessage);
   const stopStreaming = useOmicsStore((state) => state.stopStreaming);
@@ -46,11 +55,20 @@ export function InputConsole() {
   const statusText = useOmicsStore((state) => state.statusText);
   const isStopping = isStreaming && statusText.startsWith("正在停止");
   const messages = useOmicsStore((state) => state.messages);
+  const prevFocusNonceRef = useRef(inputFocusNonce);
+
   function handleActionChipClick(prompt: string) {
     historyBrowsingRef.current = false;
     setDraft(draft.trim() ? `${draft}\n\n${prompt}` : prompt);
     textareaRef.current?.focus();
   }
+
+  useEffect(() => {
+    if (inputFocusNonce > prevFocusNonceRef.current) {
+      textareaRef.current?.focus();
+    }
+    prevFocusNonceRef.current = inputFocusNonce;
+  }, [inputFocusNonce]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -194,6 +212,47 @@ export function InputConsole() {
           onChange={handleAttachmentChange}
           aria-label={t("uploadMessageAttachmentsAria")}
         />
+        {artifactAnchors.length > 0 ? (
+          <div
+            data-testid="artifact-anchors-bar"
+            className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 text-[11.5px]"
+          >
+            <span className="font-medium text-emerald-800/90 select-none">
+              {t("artifactAnchorsLabel")}
+            </span>
+            {artifactAnchors.map((anchor) => (
+              <span
+                key={anchor.path}
+                data-testid="artifact-anchor-chip"
+                className="inline-flex max-w-[260px] items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/80 pl-2 pr-1 py-0.5 text-[11px] font-medium text-emerald-900"
+                title={anchor.path}
+              >
+                <FileText className="h-3 w-3 shrink-0 text-emerald-700" aria-hidden="true" />
+                <span className="truncate font-mono">{anchor.name}</span>
+                <button
+                  type="button"
+                  data-testid="remove-artifact-anchor"
+                  aria-label={t("removeArtifactAnchorAria", { name: anchor.name })}
+                  title={t("removeArtifactAnchorAria", { name: anchor.name })}
+                  onClick={() => removeArtifactAnchor(anchor.path)}
+                  className="rounded-full p-0.5 text-emerald-700/70 transition hover:bg-emerald-200/70 hover:text-emerald-950 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {artifactAnchors.length > 1 ? (
+              <button
+                type="button"
+                data-testid="clear-artifact-anchors"
+                onClick={clearArtifactAnchors}
+                className="text-[11px] text-slate-400 hover:text-slate-700 underline-offset-2 hover:underline cursor-pointer"
+              >
+                {t("clearArtifactAnchors")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {pendingAttachments.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2 p-3 pb-0 text-[12px] text-slate-600">
             <span className="font-medium text-slate-700">{t("pendingAttachments")}</span>
@@ -233,7 +292,7 @@ export function InputConsole() {
           style={{ minHeight: "44px", maxHeight: "180px" }}
         />
         <div className="flex items-center justify-between border-t border-slate-100/90 px-2.5 py-1.5">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               aria-label={t("attachFileAria")}
@@ -243,6 +302,43 @@ export function InputConsole() {
             >
               <Paperclip className="h-4 w-4" />
             </Button>
+            <div
+              role="group"
+              aria-label={t("executionModeGroupAria")}
+              data-testid="execution-mode-toggle"
+              className="inline-flex items-center rounded-full border border-[#E6E4DD] bg-[#FAF9F6] p-0.5 text-[11.5px]"
+            >
+              <button
+                type="button"
+                data-testid="execution-mode-run"
+                aria-pressed={executionMode === "run"}
+                title={t("executionModeRunTooltip")}
+                onClick={() => setExecutionMode("run")}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition cursor-pointer ${
+                  executionMode === "run"
+                    ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Play className="h-3 w-3" aria-hidden="true" />
+                <span>{t("executionModeRun")}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="execution-mode-plan"
+                aria-pressed={executionMode === "plan"}
+                title={t("executionModePlanTooltip")}
+                onClick={() => setExecutionMode("plan")}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition cursor-pointer ${
+                  executionMode === "plan"
+                    ? "bg-emerald-700 text-white shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <Compass className="h-3 w-3" aria-hidden="true" />
+                <span>{t("executionModePlan")}</span>
+              </button>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             {isStopping ? (

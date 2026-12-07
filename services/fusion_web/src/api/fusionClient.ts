@@ -1,4 +1,11 @@
-import type { GovernanceState, ScientistSignoffState, ScientificReportState, StudyDesignContext } from '../domain/agentEvents';
+import type {
+  ExecutionMode,
+  GovernanceState,
+  PlanApprovalAction,
+  ScientistSignoffState,
+  ScientificReportState,
+  StudyDesignContext,
+} from '../domain/agentEvents';
 
 export interface SessionSummary {
   id: string;
@@ -97,18 +104,28 @@ export interface ApiPlanApproval {
   session_id?: string;
   run_id?: string;
   plan_id?: string | null;
-  status: 'idle' | 'pending' | 'approved' | 'rejected' | string;
+  status: 'idle' | 'pending' | 'approved' | 'edited' | 'rejected' | 'expired' | 'cancelled' | string;
+  action?: PlanApprovalAction | string | null;
   summary?: string;
+  inspection_summary?: string | null;
+  inspected_context?: Record<string, unknown> | string | null;
+  execution_mode?: ExecutionMode | string | null;
   steps?: unknown[];
   reason?: string | null;
+  feedback?: string | null;
+  note?: string | null;
   created_at?: string;
   updated_at?: string;
   decided_at?: string | null;
+  expires_at?: string | null;
 }
 
 export interface ApiPlanApprovalDecision {
   approval?: ApiPlanApproval;
   event?: ApiEventRecord;
+  action?: PlanApprovalAction | string;
+  resumed?: boolean;
+  run?: ApiRun;
 }
 
 export interface ApiEventSummary {
@@ -578,14 +595,20 @@ export class FusionClient {
     sessionId: string,
     runId: string,
     approvalId: string,
-    decision: 'approve' | 'reject',
-    reason?: string,
+    action: PlanApprovalAction,
+    feedback?: string,
   ): Promise<ApiPlanApprovalDecision> {
+    const trimmedFeedback = feedback?.trim();
+    const payload: Record<string, unknown> = {
+      approval_id: approvalId,
+      action,
+      ...(trimmedFeedback ? { feedback: trimmedFeedback } : {}),
+    };
     const response = await requireOk(
       await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/plan-approval`), {
         method: 'POST',
         headers: jsonHeaders,
-        body: JSON.stringify({ approval_id: approvalId, decision, reason }),
+        body: JSON.stringify(payload),
       }),
       'Plan approval decision',
     );
@@ -689,6 +712,7 @@ export class FusionClient {
     onEvent: (event: ApiAgentEvent) => void,
     signal?: AbortSignal,
     designContext?: StudyDesignContext,
+    executionMode?: ExecutionMode,
   ): Promise<void> {
     const controller = signal ? null : new AbortController();
     const streamSignal = signal ?? controller?.signal;
@@ -704,6 +728,7 @@ export class FusionClient {
           message,
           files,
           ...(designContext ? { design_context: designContext } : {}),
+          ...(executionMode ? { execution_mode: executionMode } : {}),
         }),
         signal: streamSignal,
       }),

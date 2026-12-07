@@ -208,12 +208,26 @@ class MemoryFusionStorage(FusionStorage):
                 raise ValueError("session does not exist")
             if run.id in self.runs:
                 raise ValueError("run already exists")
-            if any(existing.session_id == run.session_id and existing.status == "running" for existing in self.runs.values()):
+            if any(
+                existing.session_id == run.session_id and existing.status in {"running", "awaiting_approval"}
+                for existing in self.runs.values()
+            ):
                 raise ValueError("session already has an active run")
             if run.session_id in self.sessions:
                 run.owner_user_id = self.sessions[run.session_id].owner_user_id
             self.runs[run.id] = deepcopy(run)
             self.update_session_timestamp(run.session_id)
+
+    def update_run_status(self, session_id: str, run_id: str, *, status: str) -> RunRecord | None:
+        if status not in {"running", "awaiting_approval"}:
+            raise ValueError(f"unsupported active run status transition: {status}")
+        with self._run_lock:
+            run = self.runs.get(run_id)
+            if run is None or run.session_id != session_id or run.status not in {"running", "awaiting_approval"}:
+                return None
+            run.status = status
+            self.update_session_timestamp(session_id)
+            return deepcopy(run)
 
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
         with self._run_lock:
@@ -230,7 +244,7 @@ class MemoryFusionStorage(FusionStorage):
     def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
         with self._run_lock:
             run = self.runs.get(run_id)
-            if run is None or run.session_id != session_id or run.status != "running":
+            if run is None or run.session_id != session_id or run.status not in {"running", "awaiting_approval"}:
                 return None
             run.status = "cancelled"
             run.error_summary = error_summary
@@ -418,7 +432,10 @@ class MemoryFusionStorage(FusionStorage):
             session = self.sessions.get(session_id)
             if session is None or (owner_user_id is not None and session.owner_user_id != owner_user_id):
                 return False
-            if any(run.session_id == session_id and run.status == "running" for run in self.runs.values()):
+            if any(
+                run.session_id == session_id and run.status in {"running", "awaiting_approval"}
+                for run in self.runs.values()
+            ):
                 raise ValueError("Session has an active run; stop it before deleting.")
             del self.sessions[session_id]
             self.replays = {key: replay for key, replay in self.replays.items() if replay.session_id != session_id}

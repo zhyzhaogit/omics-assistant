@@ -158,4 +158,111 @@ describe('ArtifactPreviewPanel', () => {
     expect(imgs.length).toBe(2);
     for (const image of imgs) expect(image).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/immutable-v2/content');
   });
+
+  it('renders embedded PDF viewer with inline URL and fallback download/open links', () => {
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'pdf',
+          name: 'figure_1.pdf',
+          inlineUrl: '/api/v1/sessions/s1/artifacts/a-pdf/content?inline=1',
+          downloadUrl: '/api/v1/sessions/s1/artifacts/a-pdf/content',
+          contentUrl: '/api/v1/sessions/s1/artifacts/a-pdf/content?inline=1',
+        }}
+        expanded
+      />,
+    );
+
+    const iframe = screen.getByTestId('pdf-preview-frame');
+    expect(iframe).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/a-pdf/content?inline=1');
+    expect(screen.getByTestId('pdf-open-new-tab')).toHaveAttribute(
+      'href',
+      '/api/v1/sessions/s1/artifacts/a-pdf/content?inline=1',
+    );
+    expect(screen.getByTestId('pdf-fallback-download')).toHaveAttribute(
+      'href',
+      '/api/v1/sessions/s1/artifacts/a-pdf/content',
+    );
+    expect(screen.getByTestId('pdf-fallback-download')).toHaveAttribute('download');
+  });
+
+  it('renders HTML report in strict sandbox="allow-scripts" iframe without allow-same-origin and toggles to source view', () => {
+    const htmlDoc = '<!doctype html><html><body><div id="plotly">Interactive Chart</div></body></html>';
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'html',
+          name: 'plotly_report.html',
+          content: htmlDoc,
+          contentUrl: '/api/v1/sessions/s1/artifacts/a-html/content',
+        }}
+        expanded
+      />,
+    );
+
+    const iframe = screen.getByTestId('html-preview-iframe');
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(iframe).toHaveAttribute('srcdoc', htmlDoc);
+
+    // Toggle to source code view
+    fireEvent.click(screen.getByTestId('html-toggle-source'));
+    expect(screen.queryByTestId('html-preview-iframe')).not.toBeInTheDocument();
+    expect(screen.getByTestId('code-artifact-preview')).toBeInTheDocument();
+    expect(screen.getByTestId('code-artifact-preview').textContent).toContain('Interactive Chart');
+    expect(screen.getAllByTestId('code-line-number').length).toBeGreaterThanOrEqual(1);
+
+    // Toggle back to interactive preview
+    fireEvent.click(screen.getByTestId('html-toggle-preview'));
+    const restoredIframe = screen.getByTestId('html-preview-iframe');
+    expect(restoredIframe).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(restoredIframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+  });
+
+  it('renders syntax-highlighted code with line numbers for python and R artifacts', () => {
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'code',
+          name: 'deseq2_run.py',
+          language: 'python',
+          content: 'import numpy as np\ndef calc(x):\n    return x * 2',
+        }}
+        expanded
+      />,
+    );
+
+    const preview = screen.getByTestId('code-artifact-preview');
+    expect(screen.getByTestId('code-preview-language')).toHaveTextContent('PYTHON');
+    expect(screen.getAllByTestId('code-line-number').map((el) => el.textContent)).toEqual(['1', '2', '3']);
+    expect(preview.querySelector('.hljs-keyword')).not.toBeNull();
+  });
+
+  it('renders read-only notebook preview for .ipynb artifacts', () => {
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'notebook',
+          name: 'analysis.ipynb',
+          language: 'python',
+          totalCells: 2,
+          cells: [
+            { cellType: 'markdown', source: '## QC Summary' },
+            {
+              cellType: 'code',
+              executionCount: 1,
+              source: 'print("hello")',
+              outputs: [{ outputType: 'stream', streamName: 'stdout', text: 'hello\n' }],
+            },
+          ],
+        }}
+        expanded
+      />,
+    );
+
+    expect(screen.getByTestId('notebook-preview')).toBeInTheDocument();
+    expect(screen.getByText('QC Summary')).toBeInTheDocument();
+    expect(screen.getByTestId('notebook-exec-count')).toHaveTextContent('In [1]:');
+    expect(screen.getByTestId('notebook-output-text')).toHaveTextContent('hello');
+  });
 });

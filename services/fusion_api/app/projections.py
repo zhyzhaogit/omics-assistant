@@ -76,7 +76,7 @@ def build_session_projection(
 
 
 def _active_run(runs: list[RunRecord]) -> dict[str, Any] | None:
-    active = [run for run in runs if run.status in {"queued", "running"}]
+    active = [run for run in runs if run.status in {"queued", "running", "awaiting_approval"}]
     if not active:
         return None
     return sorted(active, key=lambda run: (run.started_at, run.id), reverse=True)[0].to_dict()

@@ -1,4 +1,4 @@
-import { create } from 'zustand';
+import { create, type StateCreator } from 'zustand';
 import type { Locale } from '../i18n';
 import {
   ApiStatusError,
@@ -10,11 +10,12 @@ import {
 import { AuthExpiredError } from '../auth/authClient';
 import {
   type AgentEvent,
+  type ExecutionMode,
   type StudyDesignContext,
 } from '../domain/agentEvents';
 import { routeAgentEvent } from '../services/agentEventRouter';
 import { dedupeArtifactsByPath, handleArtifactCreated } from './reducers/artifactReducer';
-import { handlePlanStepEvent, handleTodoWrite } from './reducers/planReducer';
+import { handlePlanStepEvent } from './reducers/planReducer';
 import { summarizeTaskTitle } from '../utils/taskTitler';
 import {
   appendTrace,
@@ -41,9 +42,6 @@ import {
   persistActiveSessionId,
   persistHasSeenOnboarding,
   persistLocale,
-  planApprovalFromApi,
-  planApprovalFromDecisionEvent,
-  planApprovalFromEvent,
   type PlanStep,
   type ProjectSummary,
   readInitialActiveSessionId,
@@ -62,13 +60,22 @@ import {
   type TraceEvent,
 } from './storeHelpers';
 import { extractStopProofFromAgentEvent, handleTraceUpdate } from './reducers/traceReducer';
-import { createArtifactSlice } from './slices/artifactSlice';
-import { createPlanSlice } from './slices/planSlice';
+import { createArtifactSlice, type ArtifactAnchor, type ArtifactSlice } from './slices/artifactSlice';
+import {
+  createPlanSlice,
+  normalizePlanApprovalFromApi,
+  normalizePlanApprovalFromDecisionEvent,
+  normalizePlanApprovalFromEvent,
+  type OmicsStoreState,
+} from './slices/planSlice';
 
 export type {
   Artifact,
+  ArtifactAnchor,
   ArtifactPreviewState,
   ChatMessage,
+  ExecutionMode,
+  OmicsStoreState,
   PlanStep,
   ProjectSummary,
   RunSummary,
@@ -90,6 +97,16 @@ const uploadSessionCreations = new Map<string, Promise<SessionDetail>>();
 let activeHydrationGeneration = 0;
 let activeSessionLoadGeneration = 0;
 let activeStreamGeneration = 0;
+let activeStreamTarget: { sessionId: string; runId: string | null; generation: number } | null = null;
+
+function buildMessageWithArtifactAnchors(message: string, anchors: ArtifactAnchor[]): string {
+  if (anchors.length === 0) return message;
+  const anchorLines = anchors.map((anchor) => {
+    const kindTag = anchor.kind ? ` (${anchor.kind})` : '';
+    return `- ${anchor.name}${kindTag}: \`${anchor.path}\``;
+  });
+  return `[Referenced Artifacts]\n${anchorLines.join('\n')}\n\n${message}`;
+}
 
 function uploadsForContext(projectId: string, streamGeneration: number): InFlightUpload[] {
   return [...inFlightUploads].filter((upload) => (
@@ -117,9 +134,9 @@ async function waitForUploads(projectId: string, streamGeneration: number): Prom
   }
 }
 
-type StoreGet = () => OmicsState;
+type StoreGet = () => OmicsStoreState;
 type StoreSet = (
-  partial: Partial<OmicsState> | ((state: OmicsState) => Partial<OmicsState>),
+  partial: Partial<OmicsStoreState> | ((state: OmicsStoreState) => Partial<OmicsStoreState>),
 ) => void;
 
 function isAbortError(error: unknown): boolean {
@@ -194,6 +211,9 @@ function createStreamEventHandler(
     if (event.run_id && get().activeRunId !== event.run_id) {
       set({ activeRunId: event.run_id });
     }
+    if (event.run_id && activeStreamTarget?.generation === streamGeneration) {
+      activeStreamTarget = { ...activeStreamTarget, runId: event.run_id };
+    }
     routeAgentEvent(event as AgentEvent, {
       onAssistantDelta: (content, agentEvent) => {
         const streamingAssistantCreatedAt = agentEvent.timestamp ?? new Date().toISOString();
@@ -233,9 +253,18 @@ function createStreamEventHandler(
       },
       onArtifactCreated: (agentEvent) => set((state) => ({ artifacts: handleArtifactCreated(state.artifacts, agentEvent) })),
       onPlanEvent: (agentEvent) => set((state) => ({ planSteps: handlePlanStepEvent(state.planSteps, agentEvent) })),
-      onPlanApprovalPending: (agentEvent) => set((state) => ({ planApproval: planApprovalFromEvent(agentEvent, state.planSteps) })),
+      onPlanApprovalPending: (agentEvent) => set((state) => ({
+        planApproval: normalizePlanApprovalFromEvent(agentEvent, state.planSteps),
+        statusText: 'Awaiting approval',
+      })),
       onPlanApprovalExit: () => set({ planApproval: { status: 'idle' } }),
-      onPlanApprovalDecision: (agentEvent) => set((state) => ({ planApproval: planApprovalFromDecisionEvent(agentEvent, state.planApproval) })),
+      onPlanApprovalDecision: (agentEvent) => set((state) => {
+        const nextApproval = normalizePlanApprovalFromDecisionEvent(agentEvent, state.planApproval);
+        return {
+          planApproval: nextApproval,
+          ...(nextApproval.status === 'approved' ? { statusText: 'Streaming', isStreaming: true } : {}),
+        };
+      }),
       onTrace: (agentEvent) => set((state) => {
         const metadata = agentEvent.metadata ?? {};
         const isHeartbeat = metadata.phase === 'runtime_heartbeat';
@@ -249,13 +278,32 @@ function createStreamEventHandler(
           : state.messages;
         const resetId = `namespace-reset-${agentEvent.run_id}`;
         const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
-        let telemetryUpdate: Partial<OmicsState> = {};
+        let telemetryUpdate: Partial<OmicsStoreState> = {};
         if (agentEvent.type === 'done') {
           const runKey = agentEvent.run_id ?? state.activeRunId ?? `run-${Object.keys(state.telemetryByRun).length + 1}`;
           const parsedUsage = extractRunTelemetryFromMetadata(metadata, agentEvent.run_id ?? state.activeRunId ?? undefined);
           if (parsedUsage) {
             telemetryUpdate = mergeRunTelemetry(state.telemetryByRun, runKey, parsedUsage);
           }
+        }
+        let hitlApprovalUpdate: Partial<OmicsStoreState> = {};
+        if (agentEvent.type === 'plan_approval_requested') {
+          hitlApprovalUpdate = {
+            planApproval: normalizePlanApprovalFromEvent(agentEvent, state.planSteps),
+            statusText: 'Awaiting approval',
+          };
+        } else if (
+          agentEvent.type === 'plan_approval_resolved'
+          || agentEvent.type === 'plan_resumed'
+          || agentEvent.type === 'plan_edited'
+          || agentEvent.type === 'plan_approval_cancelled'
+          || agentEvent.type === 'plan_approval_expired'
+        ) {
+          const nextApproval = normalizePlanApprovalFromDecisionEvent(agentEvent, state.planApproval);
+          hitlApprovalUpdate = {
+            planApproval: nextApproval,
+            ...(nextApproval.status === 'approved' ? { statusText: 'Streaming', isStreaming: true } : {}),
+          };
         }
         const stopProof = extractStopProofFromAgentEvent(agentEvent);
         return {
@@ -265,6 +313,7 @@ function createStreamEventHandler(
             content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
           }] : messages,
           ...telemetryUpdate,
+          ...hitlApprovalUpdate,
           ...(stopProof ? { latestStopProof: stopProof } : {}),
           ...(metadata.phase === 'cancellation_requested' ? { statusText: '正在停止，等待执行结束确认' } : {}),
           ...(agentEvent.type === 'error' ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' } : {}),
@@ -309,11 +358,16 @@ async function reconcileRunState(
   const cancellationStillPending = refreshedActivity.isStreaming
     && refreshedActivity.activeRunId === currentRunState.activeRunId
     && currentRunState.statusText === '正在停止，等待执行结束确认';
+  const awaitingApprovalRun = runs.find((run) => run.status === 'awaiting_approval');
   const runActivity = runStateConfirmed
     ? {
         isStreaming: refreshedActivity.isStreaming,
         activeRunId: refreshedActivity.activeRunId,
-        statusText: cancellationStillPending ? '正在停止，等待执行结束确认' : refreshedActivity.statusText,
+        statusText: cancellationStillPending
+          ? '正在停止，等待执行结束确认'
+          : awaitingApprovalRun
+            ? 'Awaiting approval'
+            : refreshedActivity.statusText,
       }
     : {
         isStreaming: currentRunState.isStreaming,
@@ -355,6 +409,9 @@ async function reconcileRunState(
     planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
     governance: projection?.governance ?? currentRunState.governance,
     lastSequenceByRun: mergeLatestSequences(currentRunState.lastSequenceByRun, projection?.events?.latest_sequence_by_run),
+    ...(projection?.plan_approval !== undefined
+      ? { planApproval: normalizePlanApprovalFromApi(projection.plan_approval) }
+      : {}),
     ...runActivity,
     ...(nextMessages ? { messages: nextMessages } : {}),
     ...(failedRun?.error_summary
@@ -374,32 +431,38 @@ async function attachToActiveRun(
   set: StoreSet,
 ): Promise<void> {
   const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set);
+  activeStreamTarget = { sessionId, runId, generation: streamGeneration };
   try {
     await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
       onOpen: () => {
         if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-        if (get().statusText !== '正在停止，等待执行结束确认') {
+        if (get().statusText !== '正在停止，等待执行结束确认' && get().planApproval.status !== 'pending') {
           set({ statusText: 'Streaming' });
         }
       },
       onEvent,
     });
+    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
     await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
   } catch (error) {
+    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
     if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
     if (isAbortError(error)) return;
     await reconcileRunState(sessionId, streamGeneration, get, set, {
       syncMessages: true,
       streamError: error,
     });
+  } finally {
+    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
   }
 }
 
-export const useOmicsStore = create<OmicsState>((set, get, api) => ({
+export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
   hasSeenOnboarding: readStoredHasSeenOnboarding(),
   locale: readStoredLocale(),
+  executionMode: 'run',
   projectTasksExpanded: false,
   projects: [],
   cloudFiles: [],
@@ -445,6 +508,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
     persistLocale(locale);
     set({ locale });
   },
+  setExecutionMode: (executionMode) => set({ executionMode }),
   toggleLocale: () => set((state) => {
     const locale: Locale = state.locale === 'zh' ? 'en' : 'zh';
     persistLocale(locale);
@@ -453,7 +517,21 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   toggleProjectTasksExpanded: () => set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
   disconnectActiveStream: () => {
     activeStreamGeneration += 1;
+    activeStreamTarget = null;
     fusionClient.disconnectActiveStream();
+  },
+  ensureRunStreamAttached: (sessionId, runId) => {
+    if (!sessionId || !runId || get().activeSessionId !== sessionId) return;
+    if (
+      activeStreamTarget
+      && activeStreamTarget.sessionId === sessionId
+      && (activeStreamTarget.runId === runId || activeStreamTarget.runId === null)
+    ) {
+      return;
+    }
+    const streamGeneration = ++activeStreamGeneration;
+    const afterSequence = get().lastSequenceByRun[runId] ?? 0;
+    void attachToActiveRun(sessionId, runId, afterSequence, streamGeneration, get, set);
   },
   switchProject: async (projectId) => {
     activeHydrationGeneration += 1;
@@ -485,6 +563,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         statusText: 'Ready',
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
+        artifactAnchors: [],
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
@@ -528,6 +607,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         statusText: 'Ready',
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
+        artifactAnchors: [],
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
@@ -677,8 +757,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
                 lastSequenceByRun: latestSequenceByRun,
                 replayUrl: null,
                 artifactPreview: { kind: 'empty' },
+                artifactAnchors: [],
                 focusedStepId: null,
-                planApproval: planApprovalFromApi(planApproval),
+                planApproval: normalizePlanApprovalFromApi(planApproval),
                 governance: governance ?? null,
                 telemetry,
                 telemetryByRun,
@@ -721,6 +802,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
             statusText: 'Ready',
             replayUrl: null,
             artifactPreview: { kind: 'empty' },
+            artifactAnchors: [],
             focusedStepId: null,
             planApproval: { status: 'idle' },
             governance: null,
@@ -761,6 +843,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       errorMessage: null,
       replayUrl: null,
       artifactPreview: { kind: 'empty' },
+      artifactAnchors: [],
       focusedStepId: null,
       planApproval: { status: 'idle' },
       governance: null,
@@ -813,8 +896,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         lastSequenceByRun: latestSequenceByRun,
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
+        artifactAnchors: current.activeSessionId === sessionId ? current.artifactAnchors : [],
         focusedStepId: null,
-        planApproval: planApprovalFromApi(planApproval),
+        planApproval: normalizePlanApprovalFromApi(planApproval),
         governance: governance ?? null,
         telemetry,
         telemetryByRun,
@@ -1009,10 +1093,18 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
     activeSessionLoadGeneration += 1;
     const streamGeneration = ++activeStreamGeneration;
     const messageFiles = get().pendingMessageFiles;
+    const activeAnchors = get().artifactAnchors;
+    const executionMode = get().executionMode;
+    const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
     let sessionId = get().activeSessionId;
     const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
-    const userMessage: ChatMessage = { id: `local-user-${now}`, role: 'user', content: trimmed, createdAt: new Date(now).toISOString() };
+    const userMessage: ChatMessage = {
+      id: `local-user-${now}`,
+      role: 'user',
+      content: outgoingMessage,
+      createdAt: new Date(now).toISOString(),
+    };
     const streamingPlaceholder: ChatMessage = {
       id: 'streaming-assistant',
       role: 'assistant',
@@ -1028,6 +1120,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       composerHistory: state.composerHistory[state.composerHistory.length - 1] === trimmed ? state.composerHistory : [...state.composerHistory, trimmed].slice(-50),
       composerHistoryCursor: null,
       pendingMessageFiles: [],
+      artifactAnchors: [],
       messages: [...state.messages, userMessage, streamingPlaceholder],
       sessions: sessionId
         ? state.sessions.map((session) => (
@@ -1062,14 +1155,20 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         });
       }
       const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
-      await fusionClient.streamMessage(
-        sessionId,
-        trimmed,
-        messageFiles,
-        onEvent,
-        undefined,
-        designContext,
-      );
+      activeStreamTarget = { sessionId, runId: null, generation: streamGeneration };
+      try {
+        await fusionClient.streamMessage(
+          sessionId,
+          outgoingMessage,
+          messageFiles,
+          onEvent,
+          undefined,
+          designContext,
+          executionMode,
+        );
+      } finally {
+        if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+      }
       await reconcileRunState(sessionId, streamGeneration, get, set);
     } catch (error) {
       if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
@@ -1079,6 +1178,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
           messages: previousMessages,
           sessions: previousSessions,
           pendingMessageFiles: messageFiles,
+          artifactAnchors: activeAnchors,
           composerDraft: previousComposerDraft || trimmed,
           composerHistory: previousComposerHistory,
           composerHistoryCursor: previousComposerHistoryCursor,
@@ -1235,7 +1335,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       // The stopped stream is already cleared locally; refresh is best-effort.
     }
   },
-  ...createArtifactSlice(set, get, api),
+  ...(createArtifactSlice as unknown as StateCreator<OmicsStoreState, [], [], ArtifactSlice>)(set, get, api),
   ...createPlanSlice(set, get, api),
 }));
 

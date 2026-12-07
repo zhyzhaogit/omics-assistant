@@ -49,13 +49,14 @@ def test_plan_reducer_handles_todo_write_and_enforces_single_in_progress():
 def test_trace_and_artifact_reducers_are_store_backed():
     trace_reducer = read("store/reducers/traceReducer.ts")
     artifact_reducer = read("store/reducers/artifactReducer.ts")
+    plan_reducer = read("store/reducers/planReducer.ts")
     store = read_store_sources()
 
     assert "appendTraceFromEvent" in trace_reducer
     assert "handleTraceUpdate" in trace_reducer
     assert "handleArtifactCreated" in artifact_reducer
     assert "normalizeAgentEvent" in trace_reducer
-    assert "handleTodoWrite" in store
+    assert "handleTodoWrite" in plan_reducer
     assert "handlePlanStepEvent" in store
     assert "appendTraceFromEvent" in store
     assert "handleArtifactCreated" in store

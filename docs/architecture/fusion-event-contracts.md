@@ -45,30 +45,182 @@ type TodoWritePayload =
 - `plan_step_completed`
 - `plan_step_failed`
 
-## EnterPlanMode / ExitPlanMode
+## EnterPlanMode / ExitPlanMode & Real HITL Interrupt / Edit-and-Resume
 
-`EnterPlanMode` maps to an `enter_plan_mode` event. `ExitPlanMode` maps to an `exit_plan_mode` event.
+`POST /api/v1/sessions/{session_id}/messages` accepts an optional `execution_mode`:
+
+```ts
+type ExecutionMode = 'run' | 'plan'; // default: 'run'
+```
+
+- In `run` mode, execution proceeds automatically unless A1 emits an explicit `EnterPlanMode` checkpoint for genuine statistical or experimental-design ambiguity.
+- In `plan` mode, lightweight read-only data inspection (reading headers, shapes, missing values, group counts/crosstabs) runs automatically without interrupting. Before heavy computation, statistical modeling, plotting, or writing deliverables, A1 emits `enter_plan_mode` and genuinely suspends in-place on a per-run checkpoint gate.
+
+### Plan Approval State & Run Status Transitions
 
 Plan approval state:
 
 - `idle`
 - `pending`
-- `approved`
+- `approved` (covers both `approve` and `edit_and_resume`)
 - `rejected`
 - `expired`
 - `cancelled`
 
-Required approval fields:
+Run status lifecycle across HITL suspension:
 
-- `approval_id`
-- `run_id`
-- `session_id`
-- `summary`
-- `steps`
-- `created_at`
-- optional `expires_at`
+`running` -> `awaiting_approval` (on `enter_plan_mode`) -> `running` (on `approve` or `edit_and_resume`) -> `completed` | `failed` | `cancelled` (on `reject` or explicit cancel).
 
-Phase 4A supports persisted approval state and UI gating only. A1 pause/resume is not claimed until a checkpoint/resume control channel is tested. If resume is unavailable, approval must start a clearly labeled follow-up run.
+`awaiting_approval` is an active run status:
+- `GET /api/v1/sessions` and project task listings report `latest_run_status: "awaiting_approval"`.
+- `GET /api/v1/sessions/{session_id}/projection` returns the suspended run as `active_run`.
+- Concurrent message submission to the same session fails with `409 Conflict`.
+- `POST /api/v1/sessions/{session_id}/runs/{run_id}/cancel` immediately wakes the suspended checkpoint gate, terminates the run cleanly, and transitions both the run and pending approval to `cancelled`.
+
+### Plan Approval Events
+
+- **`enter_plan_mode`** (approval requested):
+  - `content`: human-readable summary of the proposed plan
+  - `metadata`:
+    - `approval_id`: required string
+    - `plan_id`: optional string
+    - `steps`: array of `{ id?, title, status?, description? }`
+    - `inspected_context`: optional object summarizing automated read-only inspection findings
+    - `execution_mode`: `'run' | 'plan'`
+    - `phase`: `'plan_approval_requested'`
+- **`plan_approved`** (approval resolved & resumed in-place):
+  - `metadata`:
+    - `approval_id`: string
+    - `action`: `'approve' | 'edit_and_resume'`
+    - `decision`: `'approved'`
+    - `feedback`: optional string (required when `action === 'edit_and_resume'`)
+    - `resumed`: boolean (`true` when a live suspended runtime run was woken in-place)
+    - `phase`: `'plan_resumed'`
+- **`plan_rejected`** (approval rejected):
+  - `metadata`:
+    - `approval_id`: string
+    - `action`: `'reject'`
+    - `decision`: `'rejected'`
+    - `feedback`: optional string
+    - `reason`: optional string (mirrors `feedback`)
+- **`exit_plan_mode`**: emitted only when explicitly requested by model plan-tool output.
+
+### Plan Approval Resolution API
+
+`POST /api/v1/sessions/{session_id}/runs/{run_id}/plan-approval`
+
+Request JSON:
+```json
+{
+  "approval_id": "approval-...",
+  "action": "approve",
+  "feedback": "Optional user modification instructions or rejection reason"
+}
+```
+
+- `action`: `'approve' | 'edit_and_resume' | 'reject'`
+- `feedback`: optional string; MUST be non-empty when `action === 'edit_and_resume'` (422 otherwise).
+
+Response JSON (`200 OK`):
+```json
+{
+  "approval": {
+    "approval_id": "approval-...",
+    "session_id": "sess-1",
+    "run_id": "run-1",
+    "plan_id": "plan-1",
+    "status": "approved",
+    "summary": "...",
+    "steps": [],
+    "feedback": null,
+    "reason": null,
+    "created_at": "...",
+    "updated_at": "...",
+    "decided_at": "..."
+  },
+  "event": { "...": "persisted EventRecord (plan_approved | plan_rejected)" },
+  "run": { "...": "updated RunRecord" },
+  "action": "approve",
+  "resumed": true
+}
+```
+
+- On `approve`: wakes the suspended A1 checkpoint in-place, transitions run status back to `running`, and continues execution on the same run & SSE stream.
+- On `edit_and_resume`: injects `feedback` into the suspended A1 conversation state, wakes the checkpoint in-place, transitions run status back to `running`, and continues execution on the same run & SSE stream.
+- On `reject`: wakes the suspended checkpoint cleanly, marks the approval `rejected`, transitions the suspended run to `cancelled`, and emits terminal `done` (`ok: false, rejected: true`) without raising a runtime error.
+- On checkpoint timeout (`BIOMNI_PLAN_APPROVAL_TIMEOUT_SECONDS`): marks the approval `expired`, emits `error` (`error_code: "plan_approval_timeout"`), and fails the run cleanly without leaking threads/tasks.
+
+## Artifact & File Preview Contract
+
+`GET /api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview` and `GET /api/v1/sessions/{session_id}/files/{file_id}/preview` return discriminated preview payloads by `kind`:
+
+- `image`: `{ "kind": "image", "name": "...", "content_url": "/api/v1/sessions/.../content" }`
+- `table` (`.csv`, `.tsv`): `{ "kind": "table", "name": "...", "columns": [...], "rows": [...], "truncated": bool }`
+- `markdown` (`.md`, `.markdown`): `{ "kind": "markdown", "name": "...", "content": "...", "truncated": bool }`
+- `html` (`.html`, `.htm`, intercepted before plain text):
+  ```json
+  {
+    "kind": "html",
+    "name": "report.html",
+    "content_url": "/api/v1/sessions/.../content",
+    "html_content": "<!doctype html>...",
+    "content": "<!doctype html>...",
+    "truncated": false
+  }
+  ```
+  Frontend MUST render `html_content` inside `<iframe sandbox="allow-scripts" srcDoc={...}>` (NEVER `allow-same-origin`).
+- `pdf` (`.pdf`):
+  ```json
+  {
+    "kind": "pdf",
+    "name": "figure.pdf",
+    "content_url": "/api/v1/sessions/.../content?inline=1",
+    "download_url": "/api/v1/sessions/.../content"
+  }
+  ```
+  `/content?inline=1` serves `Content-Disposition: inline` for safe embeddable media types (such as `application/pdf`, `image/*`, `text/plain`), while keeping `Content-Disposition: attachment` for downloads and always forcing `attachment` for `text/html`.
+- `notebook` (`.ipynb`):
+  ```json
+  {
+    "kind": "notebook",
+    "name": "analysis.ipynb",
+    "content_url": "/api/v1/sessions/.../content",
+    "language": "python",
+    "nbformat": 4,
+    "cell_count": 2,
+    "cells": [
+      {
+        "index": 0,
+        "cell_type": "markdown",
+        "source": "# Report",
+        "execution_count": null,
+        "outputs": []
+      },
+      {
+        "index": 1,
+        "cell_type": "code",
+        "source": "print(1)",
+        "execution_count": 1,
+        "outputs": [{ "output_type": "stream", "name": "stdout", "text": "1\n" }]
+      }
+    ],
+    "truncated": false
+  }
+  ```
+  If a `.ipynb` cannot be parsed or exceeds preview byte limits, `cells` is `[]`, `truncated` is `true`, and `parse_error` + bounded `content` are included.
+- `code` (`.py`, `.r`, `.R`, `.sh`, `.bash`, `.json`, `.yaml`, `.yml`, `.toml`, `.sql`, `.js`, `.ts`, `.css`, `.xml`):
+  ```json
+  {
+    "kind": "code",
+    "name": "deseq2.R",
+    "language": "r",
+    "extension": ".r",
+    "content": "...",
+    "truncated": false
+  }
+  ```
+- `text` (`.txt`, `.log`, other `text/*`): `{ "kind": "text", "name": "...", "content": "...", "truncated": bool }`
+- `file` (fallback binary): `{ "kind": "file", "name": "...", "content_url": "/api/v1/sessions/.../content" }`
 
 ## Main LLM events
 

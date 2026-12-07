@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from biomni.agent.plan_tools import is_plan_tool_call
 
-A1NextStep = Literal["execute", "generate", "end"]
+A1NextStep = Literal["execute", "generate", "await_approval", "end"]
 
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 _EXECUTE_RE = re.compile(r"<execute>(.*?)</execute>", re.DOTALL | re.IGNORECASE)
@@ -142,8 +142,16 @@ def choose_a1_missing_action_tag_recovery() -> tuple[A1NextStep, str]:
     return "generate", A1_FORMAT_RETRY_INSTRUCTION
 
 
-def route_a1_next_step(state: Mapping[str, Any]) -> Literal["execute", "generate", "end"]:
-    """Route the main A1 generate node to execute, regenerate, or end."""
+def route_a1_next_step(state: Mapping[str, Any]) -> Literal["execute", "generate", "await_approval", "end"]:
+    """Route the main A1 generate node to execute, regenerate, await_approval, or end."""
+    next_step = state.get("next_step")
+    if next_step in {"execute", "generate", "await_approval", "end"}:
+        return next_step  # type: ignore[return-value]
+    raise ValueError(f"Unexpected next_step: {next_step}")
+
+
+def route_a1_approval_next_step(state: Mapping[str, Any]) -> Literal["execute", "generate", "end"]:
+    """Route the A1 plan-approval checkpoint node after human decision or cancellation."""
     next_step = state.get("next_step")
     if next_step in {"execute", "generate", "end"}:
         return next_step  # type: ignore[return-value]

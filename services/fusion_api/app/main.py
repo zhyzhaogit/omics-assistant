@@ -281,10 +281,36 @@ def create_app(
             _logger.exception("Failed to cancel runtime run %s", run_id)
             return unconfirmed
 
+    def decide_active_runtime_plan_approval(
+        session_id: str,
+        run_id: str,
+        approval_id: str,
+        action: str,
+        *,
+        feedback: str | None = None,
+    ) -> dict[str, Any]:
+        unconfirmed = {"accepted": False, "resumed": False}
+        try:
+            decide = getattr(make_runtime_client(), "decide_plan_approval", None)
+            if not callable(decide):
+                return unconfirmed
+            ack = decide(session_id, run_id, approval_id, action, feedback=feedback)
+            if not isinstance(ack, dict):
+                return unconfirmed
+            return {
+                "accepted": ack.get("accepted") is True,
+                "resumed": ack.get("resumed") is True,
+            }
+        except Exception:
+            _logger.exception("Failed to deliver plan approval %s for run %s", approval_id, run_id)
+            return unconfirmed
+
     def settle_requested_cancellations(session: ChatSession) -> None:
         """Reconcile a disconnected stream on its next read or submission, without a scheduler."""
         for run in storage.list_runs(session.id):
-            if run.status != "running" or not _has_cancellation_request(storage, session.id, run.id):
+            if run.status not in {"running", "awaiting_approval"} or not _has_cancellation_request(
+                storage, session.id, run.id
+            ):
                 continue
             acknowledgement = cancel_active_runtime_stream(session.id, run.id)
             if not acknowledgement["terminated"]:
@@ -419,6 +445,7 @@ def create_app(
             make_runtime_client=make_runtime_client,
             make_orchestrator_tools=make_orchestrator_tools,
             cancel_active_runtime_stream=cancel_active_runtime_stream,
+            decide_active_runtime_plan_approval=decide_active_runtime_plan_approval,
             settle_requested_cancellations=settle_requested_cancellations,
             request_interrupted_run_cancellation=request_interrupted_run_cancellation,
             main_helpers=main_helpers,
@@ -429,7 +456,7 @@ def create_app(
     # Existing reads/submissions recheck a pending acknowledgement without a scheduler.
     for session in storage.list_sessions():
         for run in storage.list_runs(session.id):
-            if run.status == "running":
+            if run.status in {"running", "awaiting_approval"}:
                 request_interrupted_run_cancellation(
                     session.id, run.id, "Fusion API restarted; waiting for runtime termination.", "api_restart",
                 )
@@ -513,6 +540,7 @@ def _stream_runtime_events_with_recovery(
     history: list[dict[str, str]] | None = None,
     run_id: str | None = None,
     task_context: dict[str, Any] | None = None,
+    execution_mode: str = "run",
 ) -> Iterator[AgentEvent]:
     """Stream runtime events, recreating the shadow runtime session after service restarts.
 
@@ -522,7 +550,18 @@ def _stream_runtime_events_with_recovery(
     runtime session once and retry without surfacing a false user-visible error.
     """
 
-    event_iter = iter(_runtime_stream_message(runtime_client, session.id, message, files=files, history=history, run_id=run_id, task_context=task_context))
+    event_iter = iter(
+        _runtime_stream_message(
+            runtime_client,
+            session.id,
+            message,
+            files=files,
+            history=history,
+            run_id=run_id,
+            task_context=task_context,
+            execution_mode=execution_mode,
+        )
+    )
     try:
         first_event = next(event_iter)
     except StopIteration:
@@ -545,7 +584,16 @@ def _stream_runtime_events_with_recovery(
         content="Runtime shadow session refreshed.",
         metadata={"phase": "runtime_session_recovered"},
     )
-    yield from _runtime_stream_message(runtime_client, session.id, message, files=files, history=history, run_id=run_id, task_context=task_context)
+    yield from _runtime_stream_message(
+        runtime_client,
+        session.id,
+        message,
+        files=files,
+        history=history,
+        run_id=run_id,
+        task_context=task_context,
+        execution_mode=execution_mode,
+    )
 
 
 def _runtime_stream_message(
@@ -557,6 +605,7 @@ def _runtime_stream_message(
     history: list[dict[str, str]] | None,
     run_id: str | None = None,
     task_context: dict[str, Any] | None = None,
+    execution_mode: str = "run",
 ) -> Iterator[AgentEvent]:
     """Call current Runtime clients with history and legacy clients without it."""
 
@@ -576,6 +625,11 @@ def _runtime_stream_message(
         kwargs["run_id"] = run_id
     if any(parameter.name == "task_context" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters):
         kwargs["task_context"] = task_context
+    if any(
+        parameter.name == "execution_mode" or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    ):
+        kwargs["execution_mode"] = execution_mode
     return stream_message(session_id, message, **kwargs)
 
 
@@ -786,6 +840,7 @@ def _stream_with_runtime_heartbeats(
     heartbeat_seconds: float,
     max_seconds: float = 600.0,
     cancel_event: threading.Event | None = None,
+    is_paused: Callable[[], bool] | None = None,
 ) -> Iterator[AgentEvent]:
     if heartbeat_seconds <= 0 and max_seconds <= 0 and cancel_event is None:
         yield from events
@@ -809,6 +864,8 @@ def _stream_with_runtime_heartbeats(
     thread = threading.Thread(target=pump, name=f"fusion-runtime-events-{run_id}", daemon=True)
     thread.start()
     started_at = time.monotonic()
+    last_tick = started_at
+    active_elapsed = 0.0
     last_event_at = started_at
     next_heartbeat_at = started_at + heartbeat_seconds if heartbeat_seconds > 0 else float("inf")
 
@@ -817,30 +874,45 @@ def _stream_with_runtime_heartbeats(
             if cancel_event is not None and cancel_event.is_set():
                 return
             now = time.monotonic()
-            if max_seconds > 0 and now - started_at >= max_seconds:
+            paused = bool(is_paused()) if is_paused is not None else False
+            if not paused:
+                active_elapsed += max(0.0, now - last_tick)
+            last_tick = now
+            if not paused and max_seconds > 0 and active_elapsed >= max_seconds:
                 yield from _runtime_stream_timeout_events(
                     session_id=session_id,
                     run_id=run_id,
-                    elapsed_seconds=now - started_at,
+                    elapsed_seconds=active_elapsed,
                     max_seconds=max_seconds,
                 )
                 return
-            timeout = max(0.001, next_heartbeat_at - now) if heartbeat_seconds > 0 else 0.25
-            if max_seconds > 0:
-                timeout = max(0.001, min(timeout, max_seconds - (now - started_at)))
-            if cancel_event is not None:
-                timeout = min(timeout, 0.05)
+            if paused:
+                timeout = 0.05
+            else:
+                timeout = max(0.001, next_heartbeat_at - now) if heartbeat_seconds > 0 else 0.25
+                if max_seconds > 0:
+                    timeout = max(0.001, min(timeout, max_seconds - active_elapsed))
+                if cancel_event is not None:
+                    timeout = min(timeout, 0.05)
             try:
                 item = event_queue.get(timeout=timeout)
             except queue.Empty:
                 if cancel_event is not None and cancel_event.is_set():
                     return
                 now = time.monotonic()
-                if max_seconds > 0 and now - started_at >= max_seconds:
+                paused = bool(is_paused()) if is_paused is not None else False
+                if not paused:
+                    active_elapsed += max(0.0, now - last_tick)
+                last_tick = now
+                if paused:
+                    if heartbeat_seconds > 0:
+                        next_heartbeat_at = now + heartbeat_seconds
+                    continue
+                if max_seconds > 0 and active_elapsed >= max_seconds:
                     yield from _runtime_stream_timeout_events(
                         session_id=session_id,
                         run_id=run_id,
-                        elapsed_seconds=now - started_at,
+                        elapsed_seconds=active_elapsed,
                         max_seconds=max_seconds,
                     )
                     return
@@ -851,11 +923,11 @@ def _stream_with_runtime_heartbeats(
                     type="trace",
                     session_id=session_id,
                     run_id=run_id,
-                    content=f"Runtime is still working; {round(now - started_at)}s elapsed.",
+                    content=f"Runtime is still working; {round(active_elapsed)}s elapsed.",
                     metadata={
                         "phase": "runtime_heartbeat",
                         "source": "fusion_api",
-                        "elapsed_seconds": round(now - started_at, 3),
+                        "elapsed_seconds": round(active_elapsed, 3),
                         "idle_seconds": round(now - last_event_at, 3),
                     },
                 )
@@ -866,6 +938,7 @@ def _stream_with_runtime_heartbeats(
             if isinstance(item, BaseException):
                 raise item
             last_event_at = time.monotonic()
+            last_tick = last_event_at
             if heartbeat_seconds > 0:
                 next_heartbeat_at = last_event_at + heartbeat_seconds
             yield item

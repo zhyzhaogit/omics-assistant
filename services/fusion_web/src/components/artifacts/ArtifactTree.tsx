@@ -7,21 +7,25 @@ import {
   BarChart2,
   ChevronDown,
   ChevronRight,
+  Code2,
   Database,
   Download as DownloadIcon,
   ExternalLink,
   Eye,
+  FileCode2,
   FileText,
   Flame,
   Folder,
   FolderOpen,
   FolderTree,
+  Globe,
   Image,
   List,
   Maximize2,
   NotebookTabs,
   Search,
   Share2,
+  ShieldCheck,
   Copy,
   Check,
   Trash2,
@@ -44,6 +48,8 @@ import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
 import { VolcanoPlotStudio } from "../charts/VolcanoPlotStudio";
 import { EnrichmentDotplotStudio } from "../charts/EnrichmentDotplotStudio";
+import { NotebookPreview } from "./NotebookPreview";
+import { formatLanguageBadge, highlightCode, isCodeFilename } from "../../utils/codeHighlight";
 
 const INTERMEDIATE_DIR_SEGMENTS = new Set([
   "tmp",
@@ -240,10 +246,18 @@ function formatTableCell(cell: string): string {
 
 function ArtifactIcon({ artifact, active }: { artifact: Artifact; active?: boolean }) {
   const tone = active ? "text-emerald-700" : "text-slate-500";
-  if (artifact.type === "image")
+  const lower = (artifact.filename || artifact.path || "").toLowerCase();
+  const kind = (artifact.previewKind || "").toLowerCase();
+  if (artifact.type === "image" || kind === "image")
     return <Image className={`h-3.5 w-3.5 ${tone}`} />;
-  if (artifact.type === "notebook")
+  if (artifact.type === "notebook" || kind === "notebook" || lower.endsWith(".ipynb"))
     return <NotebookTabs className={`h-3.5 w-3.5 ${tone}`} />;
+  if (kind === "html" || lower.endsWith(".html") || lower.endsWith(".htm"))
+    return <Globe className={`h-3.5 w-3.5 ${tone}`} />;
+  if (kind === "pdf" || lower.endsWith(".pdf"))
+    return <FileText className={`h-3.5 w-3.5 ${tone}`} />;
+  if (kind === "code" || isCodeFilename(lower))
+    return <FileCode2 className={`h-3.5 w-3.5 ${tone}`} />;
   return <Database className={`h-3.5 w-3.5 ${tone}`} />;
 }
 function ArtifactRow({
@@ -719,6 +733,353 @@ function ImageArtifactPreview({
   );
 }
 
+function CodeArtifactPreview({
+  content,
+  name,
+  language,
+  truncated,
+  expanded,
+}: {
+  content: string;
+  name?: string;
+  language?: string;
+  truncated?: boolean;
+  expanded?: boolean;
+}) {
+  const { locale, t } = useI18n();
+  const highlighted = useMemo(
+    () => highlightCode(content, language, name),
+    [content, language, name],
+  );
+  const badge = formatLanguageBadge(highlighted.language ?? language, name);
+
+  return (
+    <div
+      data-testid="code-artifact-preview"
+      className={`artifact-preview-text flex flex-col overflow-hidden rounded-xl border border-[#E6E4DD] bg-white ${
+        expanded ? "h-full" : "max-h-72"
+      }`}
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11px] text-slate-600">
+        <div className="flex items-center gap-2 font-mono">
+          <Code2 className="h-3.5 w-3.5 text-emerald-700" />
+          <span
+            data-testid="code-preview-language"
+            className="rounded bg-[#EFECE5] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700"
+          >
+            {badge}
+          </span>
+          {name ? <span className="truncate text-slate-600">{name}</span> : null}
+        </div>
+        <span className="shrink-0 font-mono text-[10.5px] text-slate-500">
+          {locale === "zh"
+            ? `${highlighted.lines.length} 行`
+            : `${highlighted.lines.length} lines`}
+        </span>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto bg-white py-2 font-mono text-[12px] leading-5">
+        <table className="w-full border-collapse">
+          <tbody>
+            {highlighted.lines.map((lineHtml, idx) => (
+              <tr key={idx} className="hover:bg-[#FAF9F6]/80">
+                <td
+                  data-testid="code-line-number"
+                  className="w-11 select-none border-r border-[#EFECE5] bg-[#FAF9F6]/70 px-2.5 text-right align-top text-[11px] text-slate-400 tabular-nums"
+                >
+                  {idx + 1}
+                </td>
+                <td className="px-3 align-top whitespace-pre text-slate-800">
+                  <code
+                    className="hljs !bg-transparent !p-0"
+                    dangerouslySetInnerHTML={{ __html: lineHtml || " " }}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {truncated ? (
+        <p className="shrink-0 border-t border-[#E6E4DD] bg-amber-50/70 px-3 py-1 font-mono text-[10.5px] text-amber-800">
+          {t("previewTruncated")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function PdfArtifactPreview({
+  inlineUrl,
+  downloadUrl,
+  name,
+  expanded,
+}: {
+  inlineUrl?: string;
+  downloadUrl?: string;
+  name?: string;
+  expanded?: boolean;
+}) {
+  const { locale } = useI18n();
+  const embedSrc = inlineUrl ?? downloadUrl;
+  const fallbackDownload = downloadUrl ?? inlineUrl;
+
+  if (!embedSrc) {
+    return (
+      <div
+        data-testid="pdf-preview-unavailable"
+        className="flex flex-col items-center justify-center gap-2 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] p-6 text-center text-[13px] text-slate-600"
+      >
+        <FileText className="h-6 w-6 text-slate-400" />
+        <p>{locale === "zh" ? "当前 PDF 链接不可用。" : "PDF preview URL is unavailable."}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="pdf-artifact-preview"
+      className={`flex flex-col overflow-hidden rounded-xl border border-[#E6E4DD] bg-white ${
+        expanded ? "h-full min-h-[420px]" : "h-80"
+      }`}
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11.5px] text-slate-600">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+          <span className="truncate font-mono text-slate-700">{name ?? "document.pdf"}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <a
+            data-testid="pdf-open-new-tab"
+            href={embedSrc}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-stone-100"
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span>{locale === "zh" ? "新标签页打开" : "Open"}</span>
+          </a>
+          {fallbackDownload ? (
+            <a
+              data-testid="pdf-fallback-download"
+              href={fallbackDownload}
+              download
+              className="inline-flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-stone-100"
+            >
+              <DownloadIcon className="h-3 w-3" />
+              <span>{locale === "zh" ? "下载 PDF" : "Download PDF"}</span>
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      <iframe
+        data-testid="pdf-preview-frame"
+        title={name ?? "PDF Preview"}
+        src={embedSrc}
+        className="min-h-0 w-full flex-1 border-0 bg-[#F4F3EE]"
+      />
+    </div>
+  );
+}
+
+function HtmlArtifactPreview({
+  htmlContent,
+  contentUrl,
+  name,
+  truncated,
+  expanded,
+}: {
+  htmlContent?: string;
+  contentUrl?: string;
+  name?: string;
+  truncated?: boolean;
+  expanded?: boolean;
+}) {
+  const { locale } = useI18n();
+  const [viewMode, setViewMode] = useState<"preview" | "source">("preview");
+  const hasHtml = typeof htmlContent === "string" && htmlContent.length > 0;
+
+  return (
+    <div
+      data-testid="html-artifact-preview"
+      className={`flex flex-col overflow-hidden rounded-xl border border-[#E6E4DD] bg-white ${
+        expanded ? "h-full min-h-[420px]" : "h-80"
+      }`}
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11.5px]">
+        <div className="flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-[#F4F3EE] p-0.5">
+          <button
+            type="button"
+            data-testid="html-toggle-preview"
+            aria-pressed={viewMode === "preview"}
+            onClick={() => setViewMode("preview")}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+              viewMode === "preview"
+                ? "bg-white text-slate-900 shadow-2xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Eye className="h-3 w-3" />
+            <span>{locale === "zh" ? "交互预览" : "Preview"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="html-toggle-source"
+            aria-pressed={viewMode === "source"}
+            onClick={() => setViewMode("source")}
+            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+              viewMode === "source"
+                ? "bg-white text-slate-900 shadow-2xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Code2 className="h-3 w-3" />
+            <span>{locale === "zh" ? "源码" : "Source"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 text-[10.5px] text-slate-500">
+          <span
+            data-testid="html-sandbox-badge"
+            className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-medium text-emerald-800"
+          >
+            <ShieldCheck className="h-3 w-3" />
+            <span>{locale === "zh" ? "沙箱隔离渲染" : "Sandboxed"}</span>
+          </span>
+          {contentUrl ? (
+            <a
+              href={contentUrl}
+              download
+              className="inline-flex items-center gap-1 rounded border border-[#E6E4DD] bg-white px-2 py-0.5 font-medium text-slate-600 transition hover:bg-stone-100 hover:text-slate-900"
+            >
+              <DownloadIcon className="h-3 w-3" />
+              <span>{locale === "zh" ? "下载" : "Download"}</span>
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      {truncated ? (
+        <div className="shrink-0 border-b border-amber-200 bg-amber-50/80 px-3 py-1 text-[11px] text-amber-800">
+          {locale === "zh"
+            ? "HTML 报告体积较大，当前为截断预览；如需完整交互报告请下载原文件。"
+            : "HTML report preview is truncated due to size; download the file for the complete report."}
+        </div>
+      ) : null}
+
+      {!hasHtml ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-[12.5px] text-slate-500">
+          <Globe className="h-6 w-6 text-slate-400" />
+          <p>
+            {locale === "zh"
+              ? "未能加载 HTML 报告正文，请下载查看完整文件。"
+              : "HTML content unavailable for sandboxed preview; please download the file."}
+          </p>
+        </div>
+      ) : viewMode === "preview" ? (
+        <iframe
+          data-testid="html-preview-iframe"
+          title={name ?? "HTML Report Preview"}
+          sandbox="allow-scripts"
+          srcDoc={htmlContent}
+          className="min-h-0 w-full flex-1 border-0 bg-white"
+        />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-hidden p-2">
+          <CodeArtifactPreview
+            content={htmlContent}
+            name={name}
+            language="html"
+            expanded
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MarkdownArtifactPreview({
+  content,
+  name,
+  truncated,
+  expanded,
+}: {
+  content: string;
+  name?: string;
+  truncated?: boolean;
+  expanded?: boolean;
+}) {
+  const { locale, t } = useI18n();
+  const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered");
+
+  return (
+    <div
+      className={`artifact-preview-text flex flex-col overflow-hidden rounded-xl border border-[#E6E4DD] bg-white ${
+        expanded ? "h-full" : "max-h-60"
+      }`}
+    >
+      {expanded ? (
+        <div className="flex shrink-0 items-center justify-between border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
+          <div className="flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-[#F4F3EE] p-0.5">
+            <button
+              type="button"
+              data-testid="markdown-toggle-preview"
+              aria-pressed={viewMode === "rendered"}
+              onClick={() => setViewMode("rendered")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                viewMode === "rendered"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              <span>{locale === "zh" ? "排版视图" : "Rendered"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="markdown-toggle-source"
+              aria-pressed={viewMode === "source"}
+              onClick={() => setViewMode("source")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                viewMode === "source"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <Code2 className="h-3 w-3" />
+              <span>{locale === "zh" ? "源码" : "Source"}</span>
+            </button>
+          </div>
+          <span className="font-mono text-[10px] uppercase text-slate-500">MARKDOWN</span>
+        </div>
+      ) : null}
+
+      {viewMode === "source" ? (
+        <div className="min-h-0 flex-1 overflow-hidden p-2">
+          <CodeArtifactPreview
+            content={content}
+            name={name}
+            language="markdown"
+            truncated={truncated}
+            expanded
+          />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          <MarkdownRenderer content={content} density="preview" />
+          {truncated ? (
+            <p className="mt-2 font-mono text-[10px] text-slate-400">
+              {t("previewTruncated")}
+            </p>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ArtifactPreviewPanel({
   preview,
   expanded = false,
@@ -749,16 +1110,65 @@ export function ArtifactPreviewPanel({
       />
     );
   }
+  if (preview.kind === "pdf") {
+    return (
+      <PdfArtifactPreview
+        key={preview.inlineUrl ?? preview.contentUrl ?? preview.name}
+        inlineUrl={preview.inlineUrl}
+        downloadUrl={preview.downloadUrl ?? preview.contentUrl}
+        name={preview.name}
+        expanded={expanded}
+      />
+    );
+  }
+  if (preview.kind === "html") {
+    return (
+      <HtmlArtifactPreview
+        key={preview.artifactId ?? preview.name}
+        htmlContent={preview.content}
+        contentUrl={preview.contentUrl}
+        name={preview.name}
+        truncated={preview.truncated}
+        expanded={expanded}
+      />
+    );
+  }
+  if (preview.kind === "notebook") {
+    return (
+      <NotebookPreview
+        key={preview.artifactId ?? preview.name}
+        name={preview.name}
+        cells={preview.cells}
+        content={preview.content}
+        language={preview.language}
+        totalCells={preview.totalCells}
+        truncated={preview.truncated}
+        parseError={preview.parseError}
+        expanded={expanded}
+      />
+    );
+  }
+  if (preview.kind === "code" || preview.kind === "json") {
+    return (
+      <CodeArtifactPreview
+        key={`${preview.artifactId ?? preview.name}-${preview.language ?? preview.kind}`}
+        content={preview.content ?? ""}
+        name={preview.name}
+        language={preview.kind === "json" ? "json" : preview.language}
+        truncated={preview.truncated}
+        expanded={expanded}
+      />
+    );
+  }
   if (preview.kind === "markdown") {
     return (
-      <div className={`artifact-preview-text overflow-auto rounded-md border border-slate-200 bg-white p-3 ${expanded ? "h-full" : "max-h-40"}`}>
-        <MarkdownRenderer content={preview.content ?? ""} density="preview" />
-        {preview.truncated ? (
-          <p className="mt-2 font-mono text-[10px] text-slate-400">
-            {t("previewTruncated")}
-          </p>
-        ) : null}
-      </div>
+      <MarkdownArtifactPreview
+        key={preview.artifactId ?? preview.name}
+        content={preview.content ?? ""}
+        name={preview.name}
+        truncated={preview.truncated}
+        expanded={expanded}
+      />
     );
   }
   if (preview.kind === "link" && preview.contentUrl) {

@@ -5,9 +5,11 @@ const client = vi.hoisted(() => ({
   cancelRun: vi.fn(),
   createProject: vi.fn(),
   createSession: vi.fn(),
+  decidePlanApproval: vi.fn(),
   deleteSession: vi.fn(),
   downloadResearchDossier: vi.fn(),
   getCapabilities: vi.fn(),
+  getPlanApproval: vi.fn(),
   getProjection: vi.fn(),
   listEvents: vi.fn(),
   listRuns: vi.fn(),
@@ -62,8 +64,10 @@ describe('project context transitions', () => {
     client.disconnectActiveStream.mockReturnValue(undefined);
     client.cancelRun.mockResolvedValue(undefined);
     client.createSession.mockResolvedValue({ id: 'session-created', project_id: 'project-old' });
+    client.decidePlanApproval.mockResolvedValue({ approval: { status: 'approved' }, resumed: true });
     client.deleteSession.mockResolvedValue(undefined);
     client.getCapabilities.mockResolvedValue(null);
+    client.getPlanApproval.mockResolvedValue({ status: 'idle' });
     client.listEvents.mockResolvedValue({ events: [] });
     client.listProjectTasks.mockResolvedValue([]);
     client.listSessions.mockResolvedValue([]);
@@ -88,6 +92,9 @@ describe('project context transitions', () => {
       isStreaming: false,
       activeRunId: null,
       lastSequenceByRun: {},
+      executionMode: 'run',
+      artifactAnchors: [],
+      planApproval: { status: 'idle' },
       artifactPreview: { kind: 'text', content: 'old' },
     });
   });
@@ -248,6 +255,7 @@ describe('project context transitions', () => {
       expect.any(Function),
       undefined,
       undefined,
+      'run',
     );
   });
 
@@ -375,6 +383,7 @@ describe('project context transitions', () => {
       expect.any(Function),
       undefined,
       undefined,
+      'run',
     ));
 
     oldUpload.resolve({
@@ -433,6 +442,7 @@ describe('project context transitions', () => {
       expect.any(Function),
       undefined,
       undefined,
+      'run',
     );
   });
 
@@ -478,6 +488,7 @@ describe('project context transitions', () => {
       expect.any(Function),
       undefined,
       undefined,
+      'run',
     );
   });
 
@@ -961,6 +972,7 @@ describe('project context transitions', () => {
       expect.any(Function),
       undefined,
       designContext,
+      'run',
     );
   });
 
@@ -1949,5 +1961,287 @@ describe('Phase 1 telemetry parsing, hydration & artifact-to-trace jump (P1-3 & 
 
     expect(useOmicsStore.getState().latestStopProof).toBeNull();
     expect(useOmicsStore.getState().telemetry.totalTokens).toBe(1500);
+  });
+});
+
+describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anchor context', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    client.disconnectActiveStream.mockReturnValue(undefined);
+    client.listProjectTasks.mockResolvedValue([]);
+    client.listRuns.mockResolvedValue([]);
+    client.listArtifacts.mockResolvedValue([]);
+    client.listPlan.mockResolvedValue([]);
+    client.getProjection.mockResolvedValue(null);
+    client.streamMessage.mockResolvedValue(undefined);
+    client.streamRunEvents.mockResolvedValue(undefined);
+    useOmicsStore.setState({
+      activeProjectId: 'proj-hitl',
+      activeSessionId: 'sess-hitl',
+      sessions: [{ id: 'sess-hitl', project_id: 'proj-hitl' }],
+      messages: [],
+      traces: [],
+      planSteps: [],
+      artifacts: [],
+      cloudFiles: [],
+      pendingMessageFiles: [],
+      artifactAnchors: [],
+      runs: [],
+      isStreaming: false,
+      activeRunId: null,
+      lastSequenceByRun: {},
+      statusText: 'Ready',
+      errorMessage: null,
+      executionMode: 'run',
+      planApproval: { status: 'idle' },
+    });
+  });
+
+  it('forwards executionMode="plan" and attaches structured artifact anchor context without polluting files[]', async () => {
+    useOmicsStore.getState().setExecutionMode('plan');
+    useOmicsStore.getState().addArtifactAnchor({
+      id: 'art-1',
+      name: 'volcano.png',
+      path: 'results/volcano.png',
+      kind: 'image',
+    });
+    useOmicsStore.setState({ pendingMessageFiles: ['uploads/counts.csv'] });
+
+    await useOmicsStore.getState().submitMessage('请把显著基因标签调大并改为 padj < 0.01');
+
+    expect(client.streamMessage).toHaveBeenCalledTimes(1);
+    const [sessionId, sentMessage, sentFiles, , , , executionMode] = client.streamMessage.mock.calls[0];
+    expect(sessionId).toBe('sess-hitl');
+    expect(sentFiles).toEqual(['uploads/counts.csv']);
+    expect(executionMode).toBe('plan');
+    expect(sentMessage).toContain('[Referenced Artifacts]');
+    expect(sentMessage).toContain('volcano.png');
+    expect(sentMessage).toContain('results/volcano.png');
+    expect(sentMessage).toContain('请把显著基因标签调大并改为 padj < 0.01');
+    expect(useOmicsStore.getState().artifactAnchors).toEqual([]);
+  });
+
+  it('suspends on enter_plan_mode, resumes in-place on approvePlan without duplicating an open stream, and finishes cleanly', async () => {
+    let releaseStream!: () => void;
+    let emitEvent!: (event: Record<string, unknown>) => void;
+    client.streamMessage.mockImplementation(async (_sid, _msg, _files, onEvent) => {
+      emitEvent = onEvent;
+      onEvent({
+        type: 'enter_plan_mode',
+        run_id: 'run-plan-1',
+        sequence: 3,
+        content: 'Run PyDESeq2 on Treated vs Control',
+        metadata: {
+          approval_id: 'appr-plan-1',
+          execution_mode: 'plan',
+          phase: 'plan_approval_requested',
+          inspected_context: { summary: 'counts.csv: 18000 genes x 6 samples' },
+          steps: [{ id: 's1', title: 'Fit NB GLM', status: 'pending' }],
+        },
+      });
+      await new Promise<void>((resolve) => {
+        releaseStream = resolve;
+      });
+    });
+
+    client.decidePlanApproval.mockResolvedValue({
+      approval: {
+        approval_id: 'appr-plan-1',
+        session_id: 'sess-hitl',
+        run_id: 'run-plan-1',
+        status: 'approved',
+        action: 'approve',
+      },
+      event: {
+        event_id: 'ev-4',
+        run_id: 'run-plan-1',
+        session_id: 'sess-hitl',
+        sequence: 4,
+        type: 'plan_approved',
+        payload: {
+          type: 'plan_approved',
+          run_id: 'run-plan-1',
+          sequence: 4,
+          metadata: { approval_id: 'appr-plan-1', action: 'approve', decision: 'approved', resumed: true },
+        },
+      },
+      run: { id: 'run-plan-1', session_id: 'sess-hitl', status: 'running' },
+      action: 'approve',
+      resumed: true,
+    });
+
+    useOmicsStore.getState().setExecutionMode('plan');
+    const streamPromise = useOmicsStore.getState().submitMessage('Run DE analysis');
+
+    await vi.waitFor(() => expect(useOmicsStore.getState().planApproval.status).toBe('pending'));
+    const pending = useOmicsStore.getState().planApproval;
+    expect(pending).toMatchObject({
+      status: 'pending',
+      approvalId: 'appr-plan-1',
+      runId: 'run-plan-1',
+      inspectionSummary: 'counts.csv: 18000 genes x 6 samples',
+      executionMode: 'plan',
+    });
+    expect(useOmicsStore.getState().statusText).toBe('Awaiting approval');
+
+    await useOmicsStore.getState().approvePlan();
+
+    expect(client.decidePlanApproval).toHaveBeenCalledWith(
+      'sess-hitl',
+      'run-plan-1',
+      'appr-plan-1',
+      'approve',
+    );
+    // Original SSE stream is still live, so we MUST NOT open a duplicate streamRunEvents connection.
+    expect(client.streamRunEvents).not.toHaveBeenCalled();
+    expect(useOmicsStore.getState().planApproval).toMatchObject({
+      status: 'approved',
+      approvalId: 'appr-plan-1',
+      runId: 'run-plan-1',
+      action: 'approve',
+    });
+    expect(useOmicsStore.getState().statusText).toBe('Streaming');
+
+    // Duplicate sequence 4 emitted over SSE is deduped cleanly; sequence 5 & 6 continue normally.
+    const tracesAfterApprove = useOmicsStore.getState().traces.length;
+    emitEvent({
+      type: 'plan_approved',
+      run_id: 'run-plan-1',
+      sequence: 4,
+      metadata: { approval_id: 'appr-plan-1', action: 'approve', decision: 'approved', resumed: true },
+    });
+    expect(useOmicsStore.getState().traces.length).toBe(tracesAfterApprove);
+
+    emitEvent({
+      type: 'final_answer',
+      run_id: 'run-plan-1',
+      sequence: 5,
+      content: 'DESeq2 completed with 42 DEGs.',
+    });
+    emitEvent({
+      type: 'done',
+      run_id: 'run-plan-1',
+      sequence: 6,
+      metadata: { ok: true },
+    });
+    client.listRuns.mockResolvedValue([{ id: 'run-plan-1', session_id: 'sess-hitl', status: 'completed' }]);
+    releaseStream();
+    await streamPromise;
+
+    expect(useOmicsStore.getState().isStreaming).toBe(false);
+    expect(useOmicsStore.getState().messages.some((m) => m.content.includes('DESeq2 completed'))).toBe(true);
+  });
+
+  it('editAndResumePlan re-attaches SSE via streamRunEvents when stream was detached after reload', async () => {
+    useOmicsStore.setState({
+      activeSessionId: 'sess-hitl',
+      activeRunId: 'run-detached-1',
+      isStreaming: true,
+      lastSequenceByRun: { 'run-detached-1': 5 },
+      statusText: 'Awaiting approval',
+      planApproval: {
+        status: 'pending',
+        approvalId: 'appr-detached-1',
+        runId: 'run-detached-1',
+        summary: 'Proposed Python analysis',
+        steps: [],
+      },
+    });
+
+    client.decidePlanApproval.mockResolvedValue({
+      approval: {
+        approval_id: 'appr-detached-1',
+        session_id: 'sess-hitl',
+        run_id: 'run-detached-1',
+        status: 'approved',
+        feedback: '改用 R DESeq2 并指定 Control 为参考组',
+      },
+      run: { id: 'run-detached-1', session_id: 'sess-hitl', status: 'running' },
+      action: 'edit_and_resume',
+      resumed: true,
+    });
+
+    client.streamRunEvents.mockImplementation(async (_sid, _rid, _afterSeq, callbacks) => {
+      callbacks.onOpen?.();
+      callbacks.onEvent({
+        type: 'final_answer',
+        run_id: 'run-detached-1',
+        sequence: 6,
+        content: 'Resumed with R DESeq2 using Control as reference.',
+      });
+      client.listRuns.mockResolvedValue([{ id: 'run-detached-1', session_id: 'sess-hitl', status: 'completed' }]);
+    });
+
+    await useOmicsStore.getState().editAndResumePlan('改用 R DESeq2 并指定 Control 为参考组');
+
+    expect(client.decidePlanApproval).toHaveBeenCalledWith(
+      'sess-hitl',
+      'run-detached-1',
+      'appr-detached-1',
+      'edit_and_resume',
+      '改用 R DESeq2 并指定 Control 为参考组',
+    );
+    await vi.waitFor(() => {
+      expect(client.streamRunEvents).toHaveBeenCalledWith(
+        'sess-hitl',
+        'run-detached-1',
+        5,
+        expect.objectContaining({ onEvent: expect.any(Function) }),
+      );
+    });
+    expect(useOmicsStore.getState().planApproval).toMatchObject({
+      status: 'approved',
+      action: 'edit_and_resume',
+      feedback: '改用 R DESeq2 并指定 Control 为参考组',
+    });
+    await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
+    expect(useOmicsStore.getState().messages.some((m) => m.content.includes('Resumed with R DESeq2'))).toBe(true);
+  });
+
+  it('rejectPlan submits reject with optional feedback and transitions run cleanly', async () => {
+    useOmicsStore.setState({
+      activeSessionId: 'sess-hitl',
+      activeRunId: 'run-rej-1',
+      isStreaming: true,
+      statusText: 'Awaiting approval',
+      planApproval: {
+        status: 'pending',
+        approvalId: 'appr-rej-1',
+        runId: 'run-rej-1',
+        summary: 'Proposed analysis',
+        steps: [],
+      },
+    });
+
+    client.decidePlanApproval.mockResolvedValue({
+      approval: {
+        approval_id: 'appr-rej-1',
+        session_id: 'sess-hitl',
+        run_id: 'run-rej-1',
+        status: 'rejected',
+        feedback: 'Need batch covariate',
+        reason: 'Need batch covariate',
+      },
+      run: { id: 'run-rej-1', session_id: 'sess-hitl', status: 'cancelled' },
+      action: 'reject',
+      resumed: false,
+    });
+
+    await useOmicsStore.getState().rejectPlan('Need batch covariate');
+
+    expect(client.decidePlanApproval).toHaveBeenCalledWith(
+      'sess-hitl',
+      'run-rej-1',
+      'appr-rej-1',
+      'reject',
+      'Need batch covariate',
+    );
+    expect(useOmicsStore.getState().planApproval).toMatchObject({
+      status: 'rejected',
+      reason: 'Need batch covariate',
+    });
+    expect(useOmicsStore.getState().isStreaming).toBe(false);
+    expect(useOmicsStore.getState().activeRunId).toBeNull();
   });
 });

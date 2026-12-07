@@ -4,6 +4,7 @@ import os
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, TypedDict
+from uuid import uuid4
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -49,7 +50,12 @@ from biomni.agent.gradio_rendering import (
     prepare_gradio_retrieval_context,
     should_skip_gradio_stream_message,
 )
+from biomni.agent.plan_approval import (
+    is_readonly_inspection_code,
+    resolve_plan_approval_timeout_seconds,
+)
 from biomni.agent.plan_tools import (
+    extract_plan_tool_calls,
     format_plan_tool_contract,
     format_todo_plan_state_reminder,
     reduce_todo_plan_state,
@@ -79,6 +85,7 @@ from biomni.agent.response_parser import (
     extract_last_a1_xml_tag,
     flush_a1_solution_stream_delta,
     normalize_a1_model_response_content,
+    route_a1_approval_next_step,
     route_a1_next_step,
     route_a1_self_critic_next_step,
 )
@@ -1540,7 +1547,91 @@ Each library is listed with its description to help you understand its functiona
             # Add the message to the state before checking for errors
             state["messages"].append(AIMessage(content=msg.strip()))
 
+            gate = getattr(self, "_plan_approval_gate", None)
+            enter_plan_call = next(
+                (
+                    call
+                    for call in extract_plan_tool_calls(msg)
+                    if call.name.replace("_", "").replace("-", "").lower() in {"enterplanmode", "planmode"}
+                ),
+                None,
+            )
+            if enter_plan_call is not None and gate is not None:
+                args = enter_plan_call.arguments
+                approval_id = (
+                    str(args.get("approval_id") or args.get("approvalId") or "").strip()
+                    or f"approval-{uuid4().hex[:12]}"
+                )
+                summary = str(
+                    args.get("summary")
+                    or args.get("content")
+                    or "Review the proposed plan before continuing."
+                ).strip()
+                steps = (
+                    args.get("steps")
+                    if isinstance(args.get("steps"), list)
+                    else list(getattr(self, "_todo_plan_state", []))
+                )
+                plan_id = args.get("plan_id") or args.get("planId")
+                inspected_context = (
+                    dict(args["inspected_context"])
+                    if isinstance(args.get("inspected_context"), dict)
+                    else None
+                )
+                if inspected_context is None and getattr(self, "_inspected_observations", None):
+                    inspected_context = {"observations": list(self._inspected_observations[-3:])}
+                has_execute = extract_a1_execution_block(msg) is not None
+                gate.open(approval_id)
+                self._pending_approval = {
+                    "approval_id": approval_id,
+                    "summary": summary,
+                    "steps": steps,
+                    "plan_id": str(plan_id) if plan_id else None,
+                    "inspected_context": inspected_context,
+                    "execution_mode": getattr(self, "execution_mode", "run"),
+                    "resume_target": "execute" if has_execute else "generate",
+                    "intercepted_execute": has_execute,
+                    "emitted": False,
+                }
+                state["next_step"] = "await_approval"
+                return state
+
             next_step = determine_a1_next_step(msg)
+            if (
+                next_step == "execute"
+                and getattr(self, "execution_mode", "run") == "plan"
+                and not getattr(self, "_plan_approved_in_run", False)
+                and gate is not None
+            ):
+                block = extract_a1_execution_block(msg)
+                code = block.code if block is not None else ""
+                if not is_readonly_inspection_code(code):
+                    approval_id = f"approval-{uuid4().hex[:12]}"
+                    think_text = extract_last_a1_xml_tag(msg, "think")
+                    summary = (
+                        " ".join(think_text.split())[:600]
+                        if think_text
+                        else "Review the proposed analysis plan before executing heavy computation."
+                    )
+                    steps = list(getattr(self, "_todo_plan_state", [])) or [
+                        {"title": "Execute proposed analysis step", "status": "pending"}
+                    ]
+                    inspected_obs = list(getattr(self, "_inspected_observations", []))
+                    inspected_context = {"observations": inspected_obs[-3:]} if inspected_obs else None
+                    gate.open(approval_id)
+                    self._pending_approval = {
+                        "approval_id": approval_id,
+                        "summary": summary,
+                        "steps": steps,
+                        "plan_id": None,
+                        "inspected_context": inspected_context,
+                        "execution_mode": "plan",
+                        "resume_target": "execute",
+                        "intercepted_execute": True,
+                        "emitted": False,
+                    }
+                    state["next_step"] = "await_approval"
+                    return state
             if (
                 getattr(self, "require_execution", False)
                 and next_step == "end"
@@ -1589,10 +1680,82 @@ Each library is listed with its description to help you understand its functiona
                 previous_cwd = os.getcwd()
                 os.chdir(workspace)
             try:
-                return self._execute_graph_step(state)
+                result_state = self._execute_graph_step(state)
+                if (
+                    getattr(self, "execution_mode", "run") == "plan"
+                    and not getattr(self, "_plan_approved_in_run", False)
+                    and result_state.get("messages")
+                ):
+                    last_content = getattr(result_state["messages"][-1], "content", "")
+                    if isinstance(last_content, str) and last_content.strip():
+                        obs = getattr(self, "_inspected_observations", None)
+                        if not isinstance(obs, list):
+                            obs = []
+                            self._inspected_observations = obs
+                        obs.append(last_content.strip()[:600])
+                return result_state
             finally:
                 if previous_cwd is not None:
                     os.chdir(previous_cwd)
+
+        def await_approval(state: AgentState) -> AgentState:
+            pending = getattr(self, "_pending_approval", None)
+            gate = getattr(self, "_plan_approval_gate", None)
+            if not isinstance(pending, dict) or gate is None:
+                state["next_step"] = "end"
+                return state
+            approval_id = str(pending["approval_id"])
+            configured_timeout = getattr(self, "_plan_approval_timeout_seconds", None)
+            timeout_seconds = (
+                float(configured_timeout)
+                if isinstance(configured_timeout, (int, float)) and configured_timeout > 0
+                else resolve_plan_approval_timeout_seconds()
+            )
+            cancel_event = getattr(self, "_cancel_event", None)
+            decision = gate.wait(
+                approval_id,
+                timeout_seconds=timeout_seconds,
+                cancel_event=cancel_event,
+            )
+            self._pending_approval = None
+            self._last_approval_outcome = decision
+            if decision.action == "approve":
+                self._plan_approved_in_run = True
+                if pending.get("resume_target") == "execute":
+                    state["next_step"] = "execute"
+                else:
+                    state["messages"].append(
+                        HumanMessage(
+                            content=(
+                                "The user approved the proposed analysis plan. Proceed to execute the "
+                                "approved plan in full and report verified results."
+                            )
+                        )
+                    )
+                    state["next_step"] = "generate"
+                return state
+            if decision.action == "edit_and_resume":
+                self._plan_approved_in_run = True
+                feedback_text = decision.feedback or ""
+                extra = (
+                    " Do not execute the unapproved code block from the previous turn as-is; "
+                    "revise your approach according to the user's instructions."
+                    if pending.get("intercepted_execute")
+                    else ""
+                )
+                state["messages"].append(
+                    HumanMessage(
+                        content=(
+                            "The user reviewed the proposed plan and requested modifications before continuing:\n"
+                            f"{feedback_text}\n\n"
+                            f"Incorporate these modifications into your analysis and execute the revised plan.{extra}"
+                        )
+                    )
+                )
+                state["next_step"] = "generate"
+                return state
+            state["next_step"] = "end"
+            return state
 
         def execute_self_critic(state: AgentState) -> AgentState:
             return self._execute_self_critic_graph_step(state, test_time_scale_round=test_time_scale_round)
@@ -1603,6 +1766,7 @@ Each library is listed with its description to help you understand its functiona
         # Add nodes
         workflow.add_node("generate", generate)
         workflow.add_node("execute", execute)
+        workflow.add_node("await_approval", await_approval)
 
         if self_critic:
             workflow.add_node("self_critic", execute_self_critic)
@@ -1613,6 +1777,7 @@ Each library is listed with its description to help you understand its functiona
                 path_map={
                     "execute": "execute",
                     "generate": "generate",
+                    "await_approval": "await_approval",
                     "end": "self_critic",
                 },
             )
@@ -1626,8 +1791,18 @@ Each library is listed with its description to help you understand its functiona
             workflow.add_conditional_edges(
                 "generate",
                 route_a1_next_step,
-                path_map={"execute": "execute", "generate": "generate", "end": END},
+                path_map={
+                    "execute": "execute",
+                    "generate": "generate",
+                    "await_approval": "await_approval",
+                    "end": END,
+                },
             )
+        workflow.add_conditional_edges(
+            "await_approval",
+            route_a1_approval_next_step,
+            path_map={"execute": "execute", "generate": "generate", "end": END},
+        )
         workflow.add_edge("execute", "generate")
         workflow.add_edge(START, "generate")
 
@@ -1748,6 +1923,113 @@ Each library is listed with its description to help you understand its functiona
 
         return self.log, message.content
 
+    def _reset_plan_approval_state(self) -> None:
+        self._pending_approval = None
+        self._last_approval_outcome = None
+        self._plan_approved_in_run = False
+        self._inspected_observations = []
+
+    def _consume_approval_stream_events(self, state_data: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+        pending = getattr(self, "_pending_approval", None)
+        if (
+            state_data.get("next_step") == "await_approval"
+            and isinstance(pending, dict)
+            and not pending.get("emitted")
+        ):
+            pending["emitted"] = True
+            emitted: list[dict[str, Any]] = []
+            message = state_data["messages"][-1]
+            raw_content = getattr(message, "content", "")
+            if isinstance(raw_content, str):
+                for plan_call in extract_plan_tool_calls(raw_content):
+                    normalized = plan_call.name.replace("_", "").replace("-", "").lower()
+                    if normalized == "todowrite":
+                        todo_payload = (
+                            plan_call.arguments.get("payload")
+                            if isinstance(plan_call.arguments.get("payload"), dict)
+                            else plan_call.arguments
+                        )
+                        emitted.append({"type": "todo_write", "metadata": {"payload": dict(todo_payload)}})
+            meta: dict[str, Any] = {
+                "approval_id": pending["approval_id"],
+                "steps": pending.get("steps") or [],
+                "execution_mode": pending.get("execution_mode") or "run",
+                "phase": "plan_approval_requested",
+            }
+            if pending.get("plan_id"):
+                meta["plan_id"] = pending["plan_id"]
+            if pending.get("inspected_context"):
+                meta["inspected_context"] = pending["inspected_context"]
+            emitted.append(
+                {
+                    "type": "enter_plan_mode",
+                    "content": pending["summary"],
+                    "metadata": meta,
+                }
+            )
+            return emitted, True
+
+        outcome = getattr(self, "_last_approval_outcome", None)
+        if outcome is not None:
+            self._last_approval_outcome = None
+            if outcome.action in {"approve", "edit_and_resume"}:
+                meta = {
+                    "phase": "plan_resumed",
+                    "approval_id": outcome.approval_id,
+                    "action": outcome.action,
+                }
+                if outcome.feedback:
+                    meta["feedback"] = outcome.feedback
+                return (
+                    [
+                        {
+                            "type": "trace",
+                            "content": (
+                                "Plan modified by user; resuming execution with feedback."
+                                if outcome.action == "edit_and_resume"
+                                else "Plan approved; resuming execution."
+                            ),
+                            "metadata": meta,
+                        }
+                    ],
+                    True,
+                )
+            if outcome.action == "reject":
+                meta = {
+                    "phase": "plan_rejected_terminated",
+                    "approval_id": outcome.approval_id,
+                    "action": "reject",
+                }
+                if outcome.feedback:
+                    meta["feedback"] = outcome.feedback
+                return (
+                    [
+                        {
+                            "type": "trace",
+                            "content": "Plan rejected by user; execution stopped.",
+                            "metadata": meta,
+                        }
+                    ],
+                    True,
+                )
+            if outcome.action == "timeout":
+                return (
+                    [
+                        {
+                            "type": "error",
+                            "content": "Plan approval timed out.",
+                            "metadata": {
+                                "error_code": "plan_approval_timeout",
+                                "approval_id": outcome.approval_id,
+                                "retryable": False,
+                            },
+                        }
+                    ],
+                    True,
+                )
+            return [], True
+        return [], False
+
     def go_stream(self, prompt, *, history: list[dict[str, str]] | None = None) -> Generator[dict, None, None]:
         """Execute the agent with the given prompt and return a generator that yields each step.
 
@@ -1766,6 +2048,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_mandates = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
+        self._reset_plan_approval_state()
         self._reset_run_usage()
 
         if self.use_tool_retriever:
@@ -1775,17 +2058,22 @@ Each library is listed with its description to help you understand its functiona
         messages = _conversation_messages(history)
         messages.append(HumanMessage(content=prompt))
         inputs = {"messages": messages, "next_step": None}
-        config = {"recursion_limit": 50, "configurable": {"thread_id": 42}}
+        thread_id = getattr(self, "run_id", None) or 42
+        config = {"recursion_limit": 50, "configurable": {"thread_id": thread_id}}
         self.log = []
 
         # Store the final conversation state for markdown generation
         final_state = None
 
         for s in self.app.stream(inputs, stream_mode="values", config=config):
+            final_state = s  # Store the latest state
+            approval_events, suppress_legacy = self._consume_approval_stream_events(s)
+            yield from approval_events
+            if suppress_legacy:
+                continue
             message = s["messages"][-1]
             out = pretty_print(message)
             self.log.append(out)
-            final_state = s  # Store the latest state
 
             # Yield the current step
             yield {"output": out}
@@ -1812,6 +2100,7 @@ Each library is listed with its description to help you understand its functiona
         self._execution_rounds = 0
         self._execution_mandates = 0
         self._generate_call_count = 0
+        self._reset_plan_approval_state()
         self._reset_run_usage()
 
         if self.use_tool_retriever:
@@ -1823,7 +2112,8 @@ Each library is listed with its description to help you understand its functiona
         messages.append(HumanMessage(content=prompt))
 
         inputs = {"messages": messages, "next_step": None}
-        config = {"recursion_limit": 50, "configurable": {"thread_id": 42}}
+        thread_id = getattr(self, "run_id", None) or 42
+        config = {"recursion_limit": 50, "configurable": {"thread_id": thread_id}}
         self.log = []
         final_state = None
         solution_stream_state: dict[str, Any] = {"inside": False, "closed": False, "buffer": ""}
@@ -1843,6 +2133,14 @@ Each library is listed with its description to help you understand its functiona
             if mode != "values":
                 continue
 
+            final_state = data
+            approval_events, suppress_legacy = self._consume_approval_stream_events(data)
+            if approval_events or suppress_legacy:
+                solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
+                yield from approval_events
+                if suppress_legacy:
+                    continue
+
             message = data["messages"][-1]
             trailing_delta = flush_a1_solution_stream_delta(solution_stream_state)
             if trailing_delta:
@@ -1853,7 +2151,6 @@ Each library is listed with its description to help you understand its functiona
                 }
             out = pretty_print(message)
             self.log.append(out)
-            final_state = data
             solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
             yield {"output": out}
 

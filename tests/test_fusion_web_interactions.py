@@ -307,10 +307,12 @@ def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
 
     assert "async decidePlanApproval" in client
     assert "approvePlan" in store
+    assert "editAndResumePlan" in store
     assert "rejectPlan" in store
     assert "fusionClient.decidePlanApproval" in store
-    assert "onClick={() => void approvePlan()" in app
-    assert "onClick={() => void rejectPlan()" in app
+    assert "handleApprove" in app
+    assert "handleSubmitEdit" in app
+    assert "handleReject" in app
     assert "plan_approved" in store and "plan_rejected" in store
 
 
@@ -389,17 +391,21 @@ def test_react_trace_toolbar_can_copy_expand_and_collapse_traces():
 def test_react_plan_approval_card_keeps_decision_status_visible_after_action():
     card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
-    assert 't("planApproved")' in card
-    assert 't("planRejected")' in card
-    assert 'aria-label={t("planApproved")}' in card
-    assert 'aria-label={t("planRejected")}' in card
+    assert "t('planApproved')" in card
+    assert "t('planEditedAndResumed')" in card
+    assert "t('planRejected')" in card
+    assert "aria-label={isEdited ? t('planEditedAndResumed') : t('planApproved')}" in card
+    assert "aria-label={t('planRejected')}" in card
 
 
-def test_react_plan_approval_card_discloses_record_only_resume_semantics():
+def test_react_plan_approval_card_supports_real_three_state_hitl_resume_without_audit_only_disclaimer():
     card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
-    assert 't("planApprovalAuditNote")' in card
-    assert "planApprovalAuditNote" in card
+    assert "planApprovalAuditNote" not in card
+    assert "editAndResumePlan" in card
+    assert "planApprovalApproveResume" in card
+    assert "planApprovalEditResume" in card
+    assert "planApprovalInspectedContext" in card
 
 
 def test_react_task_focus_auto_expands_hidden_traces_before_scroll():

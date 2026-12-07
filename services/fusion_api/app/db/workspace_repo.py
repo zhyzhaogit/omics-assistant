@@ -473,7 +473,8 @@ class WorkspaceRepoMixin:
                 if existing is None:
                     return False
                 if conn.execute(
-                    "SELECT 1 FROM runs WHERE session_id = ? AND status = 'running'", (session_id,)
+                    "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')",
+                    (session_id,),
                 ).fetchone() is not None:
                     raise ValueError("Session has an active run; stop it before deleting.")
                 for table in ("messages", "traces", "files", "plan_steps", "plan_approvals", "replay_snapshots", "events", "runs"):

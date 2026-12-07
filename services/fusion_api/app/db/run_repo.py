@@ -53,7 +53,9 @@ class RunRepoMixin:
                 """
                 INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
                 SELECT ?, ?, ?, ?, ?, ?, ?, ?
-                WHERE NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ? AND status = 'running')
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')
+                )
                 """,
                 (
                     run.id,
@@ -70,6 +72,32 @@ class RunRepoMixin:
             if inserted.rowcount != 1:
                 raise ValueError("session already has an active run")
             self._touch(conn, run.session_id)
+
+    def update_run_status(self, session_id: str, run_id: str, *, status: str) -> RunRecord | None:
+        if status not in {"running", "awaiting_approval"}:
+            raise ValueError(f"unsupported active run status transition: {status}")
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = ?
+                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval')
+                    """,
+                    (status, run_id, session_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                self._touch(conn, session_id)
+                row = conn.execute(
+                    """
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    FROM runs
+                    WHERE session_id = ? AND id = ?
+                    """,
+                    (session_id, run_id),
+                ).fetchone()
+                return _run_record_from_row(row) if row is not None else None
 
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
         ended_at = _now()
@@ -97,7 +125,7 @@ class RunRepoMixin:
                     """
                     UPDATE runs
                     SET status = 'cancelled', ended_at = ?, error_summary = ?
-                    WHERE id = ? AND session_id = ? AND status = 'running'
+                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval')
                     """,
                     (ended_at, error_summary, run_id, session_id),
                 )

@@ -255,6 +255,7 @@ class PlanApprovalRecord:
             "status": self.status,
             "summary": self.summary,
             "steps": self.steps,
+            "feedback": self.reason,
             "reason": self.reason,
             "created_at": self.created_at,
             "updated_at": self.updated_at,

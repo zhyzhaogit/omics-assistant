@@ -137,10 +137,26 @@ def test_plan_mode_events_have_stable_approval_metadata():
     assert pending.metadata["plan_id"] == "plan-1"
     assert pending.metadata["steps"][0]["id"] == "step-1"
 
-    approved = plan_approved("approval-1", session_id="sess-1", run_id="run-1")
+    approved = plan_approved(
+        "approval-1",
+        action="edit_and_resume",
+        feedback="Use R DESeq2 with Control as reference",
+        resumed=True,
+        session_id="sess-1",
+        run_id="run-1",
+    )
     rejected = plan_rejected("approval-1", reason="unsafe", session_id="sess-1", run_id="run-1")
 
     assert approved.type == "plan_approved"
-    assert approved.metadata == {"approval_id": "approval-1", "decision": "approved"}
+    assert approved.metadata == {
+        "approval_id": "approval-1",
+        "action": "edit_and_resume",
+        "decision": "approved",
+        "feedback": "Use R DESeq2 with Control as reference",
+        "resumed": True,
+        "phase": "plan_resumed",
+    }
     assert rejected.type == "plan_rejected"
     assert rejected.metadata["reason"] == "unsafe"
+    assert rejected.metadata["feedback"] == "unsafe"
+    assert rejected.metadata["action"] == "reject"

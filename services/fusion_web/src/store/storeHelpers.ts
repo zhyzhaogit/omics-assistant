@@ -41,6 +41,243 @@ import {
   reduceTraceEvents,
 } from './reducers/traceReducer';
 import type { SessionSummary } from '../api/fusionClient';
+import type { ArtifactAnchor } from './slices/artifactSlice';
+import {
+  detectLanguageFromFilename,
+  isCodeFilename,
+  normalizeCodeLanguage,
+} from '../utils/codeHighlight';
+
+export type { ArtifactAnchor };
+
+export interface NotebookOutputPreview {
+  outputType: 'stream' | 'execute_result' | 'display_data' | 'error' | 'text';
+  streamName?: 'stdout' | 'stderr' | string;
+  text?: string;
+  html?: string;
+  imagePng?: string;
+  imageJpeg?: string;
+  imageSvg?: string;
+  ename?: string;
+  evalue?: string;
+  traceback?: string[];
+}
+
+export interface NotebookCellPreview {
+  cellType: 'markdown' | 'code' | 'raw';
+  source: string;
+  executionCount?: number | null;
+  outputs?: NotebookOutputPreview[];
+}
+
+export interface NotebookPreviewData {
+  cells: NotebookCellPreview[];
+  language?: string | null;
+  totalCells?: number;
+  truncated?: boolean;
+  parseError?: string | null;
+}
+
+const ANSI_ESCAPE_REGEX = /\u001b\[[0-9;]*[A-Za-z]/g;
+
+function stripAnsi(value: string): string {
+  return value.replace(ANSI_ESCAPE_REGEX, '');
+}
+
+function joinNotebookSource(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => (typeof item === 'string' ? item : String(item ?? ''))).join('');
+  }
+  return '';
+}
+
+function asNotebookStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.map((item) => (typeof item === 'string' ? item : String(item ?? '')));
+}
+
+function normalizeNotebookImageData(raw: unknown, mime: 'image/png' | 'image/jpeg'): string | undefined {
+  const joined = joinNotebookSource(raw).trim();
+  if (!joined) return undefined;
+  if (joined.startsWith('data:image/')) return joined;
+  return `data:${mime};base64,${joined.replace(/\s+/g, '')}`;
+}
+
+function normalizeNotebookSvgDataUrl(raw: unknown): string | undefined {
+  const joined = joinNotebookSource(raw).trim();
+  if (!joined) return undefined;
+  if (joined.startsWith('data:image/svg+xml')) return joined;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(joined)}`;
+}
+
+export function normalizeNotebookOutput(raw: unknown): NotebookOutputPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const rawType = String(record.output_type ?? record.outputType ?? record.type ?? '').toLowerCase();
+
+  if (rawType === 'error') {
+    const traceback = asNotebookStringArray(record.traceback)?.map(stripAnsi);
+    return {
+      outputType: 'error',
+      ename: typeof record.ename === 'string' ? record.ename : 'Error',
+      evalue: typeof record.evalue === 'string' ? stripAnsi(record.evalue) : '',
+      traceback,
+      text: typeof record.text === 'string' ? stripAnsi(record.text) : undefined,
+    };
+  }
+
+  if (rawType === 'stream') {
+    const text = stripAnsi(joinNotebookSource(record.text ?? record.content));
+    const streamName = typeof record.name === 'string'
+      ? record.name
+      : typeof record.stream_name === 'string'
+        ? record.stream_name
+        : typeof record.streamName === 'string'
+          ? record.streamName
+          : 'stdout';
+    return {
+      outputType: 'stream',
+      streamName,
+      text,
+    };
+  }
+
+  const data =
+    record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+
+  const imagePng = normalizeNotebookImageData(
+    data?.['image/png'] ?? record.image_png ?? record.imagePng ?? (record.mime === 'image/png' ? record.data : undefined),
+    'image/png',
+  );
+  const imageJpeg = normalizeNotebookImageData(
+    data?.['image/jpeg'] ?? record.image_jpeg ?? record.imageJpeg ?? (record.mime === 'image/jpeg' ? record.data : undefined),
+    'image/jpeg',
+  );
+  const imageSvg = normalizeNotebookSvgDataUrl(
+    data?.['image/svg+xml'] ?? record.image_svg ?? record.imageSvg ?? (record.mime === 'image/svg+xml' ? record.data : undefined),
+  );
+  const html = joinNotebookSource(data?.['text/html'] ?? record.html) || undefined;
+  const plainText = stripAnsi(joinNotebookSource(data?.['text/plain'] ?? record.text ?? record.content)) || undefined;
+
+  if (!imagePng && !imageJpeg && !imageSvg && !html && !plainText) {
+    return null;
+  }
+
+  return {
+    outputType:
+      rawType === 'execute_result' || rawType === 'display_data'
+        ? rawType
+        : 'text',
+    imagePng,
+    imageJpeg,
+    imageSvg,
+    html,
+    text: plainText,
+  };
+}
+
+export function normalizeNotebookCell(raw: unknown): NotebookCellPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const rawType = String(record.cell_type ?? record.cellType ?? 'code').toLowerCase();
+  const cellType: NotebookCellPreview['cellType'] =
+    rawType === 'markdown' ? 'markdown' : rawType === 'raw' ? 'raw' : 'code';
+  const source = joinNotebookSource(record.source);
+  const rawExec = record.execution_count ?? record.executionCount;
+  const executionCount =
+    typeof rawExec === 'number' && Number.isFinite(rawExec) ? rawExec : null;
+  const rawOutputs = Array.isArray(record.outputs) ? record.outputs : [];
+  const outputs = rawOutputs
+    .map(normalizeNotebookOutput)
+    .filter((item): item is NotebookOutputPreview => item !== null);
+
+  return {
+    cellType,
+    source,
+    executionCount,
+    outputs: outputs.length > 0 ? outputs : undefined,
+  };
+}
+
+export function parseNotebookPreview(input: {
+  cells?: unknown[];
+  content?: string;
+  language?: string | null;
+  totalCells?: number;
+  truncated?: boolean;
+  parseError?: string | null;
+}): NotebookPreviewData {
+  if (input.parseError && (!Array.isArray(input.cells) || input.cells.length === 0)) {
+    return {
+      cells: [],
+      language: input.language ?? null,
+      totalCells: input.totalCells ?? 0,
+      truncated: input.truncated === true,
+      parseError: input.parseError,
+    };
+  }
+  if (Array.isArray(input.cells)) {
+    const cells = input.cells
+      .map(normalizeNotebookCell)
+      .filter((item): item is NotebookCellPreview => item !== null);
+    return {
+      cells,
+      language: input.language ?? 'python',
+      totalCells: input.totalCells ?? cells.length,
+      truncated: input.truncated === true,
+      parseError: input.parseError ?? null,
+    };
+  }
+
+  if (typeof input.content === 'string' && input.content.trim()) {
+    try {
+      const parsed = JSON.parse(input.content) as Record<string, unknown>;
+      const rawCells = Array.isArray(parsed.cells) ? parsed.cells : [];
+      const cells = rawCells
+        .map(normalizeNotebookCell)
+        .filter((item): item is NotebookCellPreview => item !== null);
+      const metadata =
+        parsed.metadata && typeof parsed.metadata === 'object' && !Array.isArray(parsed.metadata)
+          ? (parsed.metadata as Record<string, unknown>)
+          : null;
+      const kernelspec =
+        metadata?.kernelspec && typeof metadata.kernelspec === 'object' && !Array.isArray(metadata.kernelspec)
+          ? (metadata.kernelspec as Record<string, unknown>)
+          : null;
+      const languageInfo =
+        metadata?.language_info && typeof metadata.language_info === 'object' && !Array.isArray(metadata.language_info)
+          ? (metadata.language_info as Record<string, unknown>)
+          : null;
+      const detectedLang =
+        input.language
+        ?? (typeof kernelspec?.language === 'string' ? kernelspec.language : null)
+        ?? (typeof languageInfo?.name === 'string' ? languageInfo.name : null)
+        ?? 'python';
+      return {
+        cells,
+        language: detectedLang,
+        totalCells: input.totalCells ?? cells.length,
+        truncated: input.truncated === true,
+      };
+    } catch {
+      return {
+        cells: [],
+        language: input.language ?? null,
+        truncated: input.truncated === true,
+        parseError: 'invalid_json',
+      };
+    }
+  }
+
+  return {
+    cells: [],
+    language: input.language ?? null,
+    truncated: input.truncated === true,
+  };
+}
 
 export type {
   RunUsageTelemetry,
@@ -97,11 +334,17 @@ export interface RunSummary {
 }
 
 export interface ArtifactPreviewState {
-  kind: 'empty' | 'table' | 'image' | 'text' | 'markdown' | 'link' | 'json';
+  kind: 'empty' | 'table' | 'image' | 'text' | 'markdown' | 'link' | 'json' | 'pdf' | 'html' | 'notebook' | 'code';
   artifactId?: string;
   name?: string;
   content?: string;
   contentUrl?: string;
+  downloadUrl?: string;
+  inlineUrl?: string;
+  language?: string;
+  cells?: NotebookCellPreview[];
+  totalCells?: number;
+  parseError?: string | null;
   columns?: string[];
   rows?: string[][];
   truncated?: boolean;
@@ -134,6 +377,8 @@ export interface OmicsState {
   replayUrl: string | null;
   isExportingDossier: boolean;
   artifactPreview: ArtifactPreviewState;
+  artifactAnchors: ArtifactAnchor[];
+  inputFocusNonce: number;
   planApproval: PlanApprovalState;
   focusedStepId: string | null;
   governance: GovernanceState | null;
@@ -174,6 +419,9 @@ export interface OmicsState {
   previewArtifact: (artifactId: string) => Promise<void>;
   previewArtifactByName: (filename: string) => Promise<boolean>;
   clearArtifactPreview: () => void;
+  addArtifactAnchor: (anchor: ArtifactAnchor) => void;
+  removeArtifactAnchor: (path: string) => void;
+  clearArtifactAnchors: () => void;
   archivePlanStep: (stepId: string) => Promise<void>;
   approvePlan: () => Promise<void>;
   rejectPlan: (reason?: string) => Promise<void>;
@@ -591,10 +839,25 @@ export async function listAllRunEvents(sessionId: string, runs: ApiRun[]): Promi
   return sortEventRecords(perRunEvents.flat());
 }
 
+function withInlineQuery(url: string): string {
+  if (!url || /[?&]inline=/.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}inline=1`;
+}
+
+function stripInlineQuery(url: string): string {
+  if (!url) return url;
+  return url
+    .replace(/([?&])inline=[^&]*&?/i, '$1')
+    .replace(/[?&]$/, '');
+}
+
 export function previewToText(preview: unknown): string {
   if (!preview || typeof preview !== 'object') return 'Preview unavailable.';
   const record = preview as Record<string, unknown>;
   if (typeof record.content === 'string') return record.content;
+  if (typeof record.html_content === 'string') return record.html_content;
+  if (typeof record.html === 'string') return record.html;
+  if (typeof record.text === 'string') return record.text;
   if (Array.isArray(record.columns) && Array.isArray(record.rows)) {
     const columns = record.columns.map((column) => String(column));
     const rows = record.rows
@@ -611,24 +874,149 @@ export function previewToState(preview: ApiArtifactPreview): ArtifactPreviewStat
   const record = preview as Record<string, unknown>;
   const name = typeof record.name === 'string' ? record.name : undefined;
   const truncated = record.truncated === true;
-  if (record.kind === 'image' && typeof record.content_url === 'string') {
-    return { kind: 'image', name, contentUrl: record.content_url, truncated };
+  const rawKind = typeof record.kind === 'string' ? record.kind.toLowerCase() : '';
+  const lowerName = (name ?? '').toLowerCase();
+  const rawContentUrl =
+    typeof record.content_url === 'string'
+      ? record.content_url
+      : typeof record.url === 'string'
+        ? record.url
+        : undefined;
+  const rawInlineUrl = typeof record.inline_url === 'string' ? record.inline_url : undefined;
+  const rawDownloadUrl = typeof record.download_url === 'string' ? record.download_url : undefined;
+  const rawLanguage = typeof record.language === 'string' ? record.language : undefined;
+  const rawExtension = typeof record.extension === 'string' ? record.extension : undefined;
+
+  if (rawKind === 'image' && rawContentUrl) {
+    return { kind: 'image', name, contentUrl: rawContentUrl, truncated };
   }
-  if (record.kind === 'table' && Array.isArray(record.columns) && Array.isArray(record.rows)) {
+
+  if (rawKind === 'table' && Array.isArray(record.columns) && Array.isArray(record.rows)) {
     const columns = record.columns.map((column) => String(column));
     const rows = record.rows
       .slice(0, 50)
       .map((row) => (Array.isArray(row) ? row.map((cell) => String(cell)) : [String(row)]));
-    return { kind: 'table', name, columns, rows, content: previewToText(preview), truncated };
+    return {
+      kind: 'table',
+      name,
+      columns,
+      rows,
+      content: previewToText(preview),
+      contentUrl: rawContentUrl,
+      truncated,
+    };
   }
-  if (record.kind === 'markdown' && typeof record.content === 'string') {
-    return { kind: 'markdown', name, content: record.content, truncated };
+
+  if (rawKind === 'pdf' || (rawContentUrl && lowerName.endsWith('.pdf'))) {
+    const inlineUrl = rawInlineUrl ?? (rawContentUrl ? withInlineQuery(rawContentUrl) : undefined);
+    const downloadUrl = rawDownloadUrl ?? (rawContentUrl ? stripInlineQuery(rawContentUrl) : undefined);
+    return {
+      kind: 'pdf',
+      name,
+      contentUrl: rawContentUrl,
+      downloadUrl,
+      inlineUrl,
+      truncated,
+    };
   }
+
+  if (rawKind === 'html' || lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
+    const htmlContent =
+      typeof record.html_content === 'string'
+        ? record.html_content
+        : typeof record.html === 'string'
+          ? record.html
+          : typeof record.content === 'string'
+            ? record.content
+            : typeof record.text === 'string'
+              ? record.text
+              : undefined;
+    return {
+      kind: 'html',
+      name,
+      content: htmlContent,
+      contentUrl: rawContentUrl,
+      truncated,
+    };
+  }
+
+  if (rawKind === 'notebook' || lowerName.endsWith('.ipynb')) {
+    const nestedNotebook =
+      record.notebook && typeof record.notebook === 'object' && !Array.isArray(record.notebook)
+        ? (record.notebook as Record<string, unknown>)
+        : null;
+    const rawCells = Array.isArray(record.cells)
+      ? record.cells
+      : Array.isArray(nestedNotebook?.cells)
+        ? nestedNotebook.cells
+        : undefined;
+    const rawContent = typeof record.content === 'string' ? record.content : undefined;
+    const totalCells =
+      typeof record.cell_count === 'number'
+        ? record.cell_count
+        : typeof record.total_cells === 'number'
+          ? record.total_cells
+          : typeof record.totalCells === 'number'
+            ? record.totalCells
+            : undefined;
+    const parseError = typeof record.parse_error === 'string' ? record.parse_error : null;
+    const parsed = parseNotebookPreview({
+      cells: rawCells,
+      content: rawContent,
+      language: rawLanguage,
+      totalCells,
+      truncated,
+      parseError,
+    });
+    return {
+      kind: 'notebook',
+      name,
+      cells: parsed.cells,
+      language: parsed.language ?? undefined,
+      totalCells: parsed.totalCells,
+      parseError: parsed.parseError,
+      content: rawContent,
+      contentUrl: rawContentUrl,
+      truncated,
+    };
+  }
+
+  if ((record.kind === 'markdown' || rawKind === 'markdown') && typeof record.content === 'string') {
+    return {
+      kind: 'markdown',
+      name,
+      content: record.content,
+      contentUrl: rawContentUrl,
+      language: 'markdown',
+      truncated,
+    };
+  }
+
+  if (
+    typeof record.content === 'string' &&
+    (rawKind === 'code' || Boolean(rawLanguage) || isCodeFilename(name))
+  ) {
+    const resolvedLanguage =
+      normalizeCodeLanguage(rawLanguage)
+      ?? normalizeCodeLanguage(rawExtension?.replace(/^\./, ''))
+      ?? detectLanguageFromFilename(name)
+      ?? rawLanguage
+      ?? undefined;
+    return {
+      kind: 'code',
+      name,
+      content: record.content,
+      contentUrl: rawContentUrl,
+      language: resolvedLanguage,
+      truncated,
+    };
+  }
+
   if (typeof record.content === 'string') {
-    return { kind: 'text', name, content: record.content, truncated };
+    return { kind: 'text', name, content: record.content, contentUrl: rawContentUrl, truncated };
   }
-  if (typeof record.content_url === 'string' || typeof record.url === 'string') {
-    return { kind: 'link', name, contentUrl: String(record.content_url ?? record.url), truncated };
+  if (rawContentUrl) {
+    return { kind: 'link', name, contentUrl: rawContentUrl, truncated };
   }
   return { kind: 'json', name, content: JSON.stringify(preview, null, 2), truncated };
 }

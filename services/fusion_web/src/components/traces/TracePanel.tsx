@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AccordionContent,
   AccordionItem,
@@ -26,6 +26,7 @@ import type { StopProofReceipt, TaskStatus } from "../../store/useOmicsStore";
 import { formatDurationMs } from "../../store/reducers/traceReducer";
 import { ArtifactFilePill } from "../markdown/MarkdownRenderer";
 import { useI18n } from "../../i18n";
+import { highlightCode } from "../../utils/codeHighlight";
 
 export const statusTone: Record<TaskStatus, string> = {
   pending: "border-l-slate-300 text-slate-700",
@@ -197,6 +198,10 @@ export function TracePanel({
   const [copied, setCopied] = useState(false);
   const displayLanguage = getDisplayLanguage(trace);
   const displayDuration = useLiveTraceDuration(trace);
+  const highlightedCode = useMemo(
+    () => (trace.code ? highlightCode(trace.code, trace.language ?? displayLanguage) : null),
+    [trace.code, trace.language, displayLanguage],
+  );
 
   if (trace.stopProof) {
     return <DurableStopProofCard proof={trace.stopProof} focused={focused} setRef={setRef} />;
@@ -253,12 +258,15 @@ export function TracePanel({
       <AccordionContent className="px-3 pb-3 pt-1">
         {trace.code ? (
           <div className="space-y-2.5">
-            {/* Executed Code Box */}
-            <div className="overflow-hidden rounded-md border border-slate-800 bg-slate-950 text-slate-100 shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/90 px-3 py-1.5 text-[11px]">
-                <div className="flex items-center gap-2 font-mono text-slate-400">
-                  <Code2 className="h-3.5 w-3.5 text-blue-400" />
-                  <span className="font-semibold uppercase tracking-wider text-slate-300">
+            {/* Executed Code Box (Light Editorial + Syntax Highlight + Line Numbers) */}
+            <div
+              data-testid="trace-code-block"
+              className="overflow-hidden rounded-lg border border-[#E6E4DD] bg-white text-slate-800 shadow-2xs"
+            >
+              <div className="flex items-center justify-between border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
+                <div className="flex items-center gap-2 font-mono text-slate-600">
+                  <Code2 className="h-3.5 w-3.5 text-emerald-700" />
+                  <span className="font-semibold uppercase tracking-wider text-slate-700">
                     {displayLanguage ?? "CODE"}
                   </span>
                   {trace.codeLineCount ? (
@@ -270,13 +278,13 @@ export function TracePanel({
                 <button
                   type="button"
                   onClick={handleCopyCode}
-                  className="flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors cursor-pointer"
+                  className="flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] text-slate-500 hover:bg-stone-200/70 hover:text-slate-800 transition-colors cursor-pointer"
                   title={t("copyCode")}
                 >
                   {copied ? (
                     <>
-                      <Check className="h-3 w-3 text-emerald-400" />
-                      <span className="text-emerald-400">{t("codeCopied")}</span>
+                      <Check className="h-3 w-3 text-emerald-600" />
+                      <span className="text-emerald-700">{t("codeCopied")}</span>
                     </>
                   ) : (
                     <>
@@ -286,9 +294,28 @@ export function TracePanel({
                   )}
                 </button>
               </div>
-              <pre className="max-h-80 overflow-auto p-3 font-mono text-[12px] leading-5 text-slate-200 selection:bg-blue-700 selection:text-white">
-                <code>{trace.code}</code>
-              </pre>
+              <div className="max-h-80 overflow-auto bg-white py-2 font-mono text-[12px] leading-5">
+                <table className="w-full border-collapse">
+                  <tbody>
+                    {(highlightedCode?.lines ?? []).map((lineHtml, idx) => (
+                      <tr key={idx} className="hover:bg-[#FAF9F6]/80">
+                        <td
+                          data-testid="trace-code-line-number"
+                          className="w-10 select-none border-r border-[#EFECE5] bg-[#FAF9F6]/70 px-2.5 text-right align-top text-[11px] text-slate-400 tabular-nums"
+                        >
+                          {idx + 1}
+                        </td>
+                        <td className="px-3 align-top whitespace-pre text-slate-800">
+                          <code
+                            className="hljs !bg-transparent !p-0"
+                            dangerouslySetInnerHTML={{ __html: lineHtml || " " }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {/* Output / Logs */}
