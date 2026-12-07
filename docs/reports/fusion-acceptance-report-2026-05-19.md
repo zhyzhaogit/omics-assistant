@@ -35,7 +35,7 @@ Legacy Gradio remains available on port `7860` as a rollback path. The shadow se
 ### Git state
 
 ```text
-$ cd /home/zzy/biomni/src && git status --short
+$ cd /path/to/biomni/src && git status --short
 # clean
 
 $ git log --oneline -5
@@ -49,7 +49,7 @@ $ git log --oneline -5
 ### Full regression
 
 ```text
-$ cd /home/zzy/biomni/src
+$ cd /path/to/biomni/src
 $ uv run --offline --with pytest --with fastapi --with httpx --with playwright \
   --with langchain-openai --with langchain-anthropic --with langgraph \
   --with pandas --with gradio python -m pytest tests -q
@@ -60,7 +60,7 @@ $ uv run --offline --with pytest --with fastapi --with httpx --with playwright \
 ### Frontend build gates
 
 ```text
-$ cd /home/zzy/biomni/src/services/fusion_web
+$ cd /path/to/biomni/src/services/fusion_web
 $ npm run typecheck
 # passed
 
@@ -71,7 +71,7 @@ $ npm run build
 ### Docker health
 
 ```text
-$ cd /home/zzy/biomni
+$ cd /path/to/biomni
 $ docker compose -f docker-compose.fusion.yml ps
 
 biomni-fusion-api-shadow        running healthy  8002
@@ -97,13 +97,13 @@ $ curl -fsS http://127.0.0.1:8011/health
 ### Full product smoke
 
 ```text
-$ cd /home/zzy/biomni/src
+$ cd /path/to/biomni/src
 $ uv run --offline --with playwright --with fastapi --with httpx \
   python -m services.fusion_api.app.smoke_stack \
   --fusion-url http://127.0.0.1:8002 \
   --executor-url http://127.0.0.1:8010 \
   --r-base-url http://127.0.0.1:8011 \
-  --workspace-root /home/zzy/biomni/workspace \
+  --workspace-root /path/to/biomni/workspace \
   --full-product
 
 {
@@ -209,9 +209,9 @@ These are not current acceptance blockers, but they should guide the next develo
 Create a release candidate tag after user review, for example:
 
 ```bash
-cd /home/zzy/biomni/src
+cd /path/to/biomni/src
 git tag fusion-shadow-rc1
-git push origin zzy-dev --tags
+git push origin <dev-branch> --tags
 ```
 
 Do not push or tag automatically unless release ownership is confirmed.

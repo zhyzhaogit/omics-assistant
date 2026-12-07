@@ -10,7 +10,7 @@ This stack is additive. It does not replace the existing Gradio service on port 
 ## Build and start
 
 ```bash
-cd /home/zzy/biomni
+cd /path/to/biomni
 sg docker -c 'docker compose -f docker-compose.fusion.yml build biomni-runtime'
 sg docker -c 'docker compose -f docker-compose.fusion.yml up -d biomni-runtime'
 ```
@@ -33,14 +33,14 @@ The 7860 check confirms the legacy fallback is still reachable.
 ## Stop shadow stack only
 
 ```bash
-cd /home/zzy/biomni
+cd /path/to/biomni
 sg docker -c 'docker compose -f docker-compose.fusion.yml down'
 ```
 
 ## Notes
 
-- `/home/zzy/biomni/data` is mounted read-only into the runtime service.
-- `/home/zzy/biomni/workspace` is mounted read-write for session workspace output.
+- `/path/to/biomni/data` is mounted read-only into the runtime service.
+- `/path/to/biomni/workspace` is mounted read-write for session workspace output.
 - The runtime uses existing `BIOMNI_*` environment variables from `.env`.
 - `OPENAI_API_KEY` may still be used by lower-level OpenAI-compatible SDKs, but this runtime preserves Biomni's custom endpoint variables.
 
@@ -49,13 +49,13 @@ sg docker -c 'docker compose -f docker-compose.fusion.yml down'
 Use the full product smoke preset before claiming the shadow stack is ready for user testing. It exercises the Fusion upload path, executor service, executor streaming path, R executor profile, SSE persistence, artifact listing/preview/content, and the React UI route.
 
 ```bash
-cd /home/zzy/biomni/src
+cd /path/to/biomni/src
 uv run --with playwright --with fastapi --with httpx \
   python -m services.fusion_api.app.smoke_stack \
   --fusion-url http://127.0.0.1:8002 \
   --executor-url http://127.0.0.1:8010 \
   --r-base-url http://127.0.0.1:8011 \
-  --workspace-root /home/zzy/biomni/workspace \
+  --workspace-root /path/to/biomni/workspace \
   --full-product
 ```
 
@@ -88,7 +88,7 @@ Do not prune volumes unless the workspace/database retention impact has been exp
 Before proposing image/container removal, generate a non-destructive audit report:
 
 ```bash
-cd /home/zzy/biomni/src
+cd /path/to/biomni/src
 python3 -m services.fusion_api.app.docker_space_audit
 ```
 

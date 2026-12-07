@@ -10,7 +10,7 @@
 Project”。保持现有技术栈：React/Vite Web UI → Fusion API (FastAPI) →
 Runtime → Executor/R-base Executor。不要大爆炸重写。
 
-- 仓库：`/media/zzy/WinToUSB/biomni-next`，当前分支为 `main`。
+- 仓库：`/path/to/external-drive/biomni-next`，当前分支为 `main`。
 - 开发状态仅写入被忽略的 `.runtime/workspace/` 和 `.runtime/db/`。
 - 数据湖来自 portable 部署，开发 Compose 以只读方式挂载；不要复制约 14 GB
   数据湖、镜像归档、`node_modules`、真实 `.env` 或密钥。
@@ -25,7 +25,7 @@ Runtime → Executor/R-base Executor。不要大爆炸重写。
 为 healthy，且 `GET /health` 返回 `{"status":"ok","service":"biomni-fusion-api"}`。
 
 ```bash
-cd /media/zzy/WinToUSB/biomni-next
+cd /path/to/external-drive/biomni-next
 docker compose -f deploy/compose.dev.yml ps
 curl --fail http://127.0.0.1:18002/health
 docker compose -f deploy/compose.dev.yml up -d   # 只启动开发栈
@@ -114,7 +114,7 @@ VITE_BIOMNI_API_TARGET=http://127.0.0.1:18002 \
 
 核实基线：dev 4 服务 + portable 4 基线 healthy；后端默认门禁
 `600 passed, 2 skipped`；前端 typecheck、33 个测试、production build 全绿；
-`/media/zzy/WinToUSB` 可用约 103 GiB。
+`/path/to/external-drive` 可用约 103 GiB。
 
 本次变更提交：
 
@@ -424,7 +424,7 @@ portable 容器零接触。备份：`.runtime/backups/`（保留 7 日 + 4 周�
 
 ## 2026-09-08 会话记录（工作区迁移闭环、浏览器级调试与优化方案）
 
-针对工作区从外置盘 `/media/zzy/WinToUSB/` 迁移至本地 NVMe `/home/zzy/biomni-workspace/`
+针对工作区从外置盘 `/path/to/external-drive/` 迁移至本地 NVMe `/path/to/workspace/`
 后的一系列状态进行端到端闭环排查、修复与验证：
 
 1. **已知小缺陷闭环修复**：

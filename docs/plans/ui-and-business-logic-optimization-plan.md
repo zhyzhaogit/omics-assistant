@@ -23,7 +23,7 @@
 - **优化历史命令漫游**：避免光标移至首行按 `ArrowUp` 误冲刷当前长篇草稿；仅在单行输入或特定组合键时才激活历史 Prompt 切换。
 
 ### 3. 原生弹窗与侧边栏折叠
-- **淘汰原生 `window.prompt` / `window.confirm`**：[LeftNavigation.tsx](file:///home/zzy/biomni-workspace/biomni-next/services/fusion_web/src/components/sidebar/LeftNavigation.tsx) 中项目重命名与删除替换为行内编辑（Inline Edit）或轻量 Modal，避免阻塞浏览器事件循环。
+- **淘汰原生 `window.prompt` / `window.confirm`**：[LeftNavigation.tsx](../../services/fusion_web/src/components/sidebar/LeftNavigation.tsx) 中项目重命名与删除替换为行内编辑（Inline Edit）或轻量 Modal，避免阻塞浏览器事件循环。
 - **响应式与侧边栏折叠**：为左侧导航与右侧面板增加 Collapse 切换按钮，支持笔记本分屏与窄屏自适应。
 - **语言切换入口规范化**：将 Logo 下方的显眼语言按钮下沉至左下角用户设置菜单（Settings Popover）。
 
@@ -47,11 +47,11 @@
 - **方案**：执行器按 `session_key` / `task_id` 维护活跃进程/线程句柄，Cancel 请求到达时下发 SIGINT / SIGTERM 中断重度计算。
 
 ### 3. 清理测试专用硬编码
-- 清理 [ArtifactTree.tsx](file:///home/zzy/biomni-workspace/biomni-next/services/fusion_web/src/components/artifacts/ArtifactTree.tsx) 中的 `!activeSessionId.startsWith("fusion-deseq2")` 等魔术判断，产物链接与元数据统一由后端规范提供。
+- 清理 [ArtifactTree.tsx](../../services/fusion_web/src/components/artifacts/ArtifactTree.tsx) 中的 `!activeSessionId.startsWith("fusion-deseq2")` 等魔术判断，产物链接与元数据统一由后端规范提供。
 
 ### 4. 单体大文件的分层与模块化拆分
-- **后端**：将 1,700 行的 [main.py](file:///home/zzy/biomni-workspace/biomni-next/services/fusion_api/app/main.py) 按领域拆解为 FastAPI `APIRouter`（`routers/auth.py`, `routers/sessions.py`, `routers/artifacts.py`, `routers/runs.py`）。
-- **前端**：将 1,070 行的 [useBiomniStore.ts](file:///home/zzy/biomni-workspace/biomni-next/services/fusion_web/src/store/useBiomniStore.ts) 拆解为 Zustand Slices（`chatSlice`, `artifactSlice`, `projectSlice`, `uiSlice`）。
+- **后端**：将 1,700 行的 [main.py](../../services/fusion_api/app/main.py) 按领域拆解为 FastAPI `APIRouter`（`routers/auth.py`, `routers/sessions.py`, `routers/artifacts.py`, `routers/runs.py`）。
+- **前端**：将 1,070 行的 [useBiomniStore.ts](../../services/fusion_web/src/store/useBiomniStore.ts) 拆解为 Zustand Slices（`chatSlice`, `artifactSlice`, `projectSlice`, `uiSlice`）。
 
 ---
 
