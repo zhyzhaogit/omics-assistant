@@ -171,16 +171,25 @@ def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFil
 def _artifact_tree(artifacts: list[StoredFile]) -> list[dict[str, Any]]:
     root: dict[str, dict[str, Any]] = {}
     for artifact in artifacts:
-        parts = artifact.path.split("/")
+        parts = [part for part in artifact.path.replace("\\", "/").split("/") if part]
+        if not parts:
+            continue
         current = root
         path_parts: list[str] = []
+        valid_parent = True
         for directory in parts[:-1]:
             path_parts.append(directory)
+            existing = current.get(directory)
+            if existing is not None and existing.get("type") != "directory":
+                valid_parent = False
+                break
             current.setdefault(
                 directory,
                 {"type": "directory", "name": directory, "path": "/".join(path_parts), "children": {}},
             )
             current = current[directory]["children"]
+        if not valid_parent:
+            continue
         current[parts[-1]] = {
             "type": "file",
             "id": artifact.id,
@@ -188,6 +197,7 @@ def _artifact_tree(artifacts: list[StoredFile]) -> list[dict[str, Any]]:
             "path": artifact.path,
             "mime_type": artifact.mime_type,
             "size_bytes": artifact.size_bytes,
+            "sha256": artifact.sha256,
             "created_at": artifact.created_at,
             "preview_kind": _preview_kind(artifact),
         }

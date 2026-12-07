@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
   ChatStream,
+  compactToolInvocationTraces,
   deriveActionTitle,
   extractCodeContent,
   extractArtifactFilenames,
 } from './ChatStream';
+import { reduceTraceEvents } from '../../store/reducers/traceReducer';
 import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('ChatStream Timeline Interleaving', () => {
@@ -214,6 +216,354 @@ describe('ChatStream Timeline Interleaving', () => {
       render(<ChatStream />);
       expect(screen.getByTestId('onboarding-guide')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-state')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('P1-3 Turn-Grouped Traces, Concurrency Isolation, Jump-to-Step & Durable Stop Proof', () => {
+    it('isolates parallel tool_call_id calls in the same runId without clobbering code, stdout, or duration', () => {
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-par',
+            content: '# Python QC step\nimport pandas as pd\nprint("py ok")',
+            metadata: { tool_name: 'execute_python', language: 'python', tool_call_id: 'call-py', step_id: 'step-py' },
+            timestamp: '2026-09-08T10:00:00.000Z',
+          },
+          createdAt: '2026-09-08T10:00:00.000Z',
+        },
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-par',
+            content: '# R DESeq2 step\nlibrary(DESeq2)\ncat("r ok")',
+            metadata: { tool_name: 'execute_r', language: 'r', tool_call_id: 'call-r', step_id: 'step-r' },
+            timestamp: '2026-09-08T10:00:01.000Z',
+          },
+          createdAt: '2026-09-08T10:00:01.000Z',
+        },
+        {
+          event: {
+            type: 'tool_result',
+            run_id: 'run-par',
+            content: 'Saved deg_r.csv',
+            metadata: { tool_name: 'execute_r', tool_call_id: 'call-r', step_id: 'step-r', ok: true },
+            timestamp: '2026-09-08T10:00:04.000Z',
+          },
+          createdAt: '2026-09-08T10:00:04.000Z',
+        },
+        {
+          event: {
+            type: 'tool_result',
+            run_id: 'run-par',
+            content: 'Saved qc_py.png',
+            metadata: { tool_name: 'execute_python', tool_call_id: 'call-py', step_id: 'step-py', ok: true },
+            timestamp: '2026-09-08T10:00:06.000Z',
+          },
+          createdAt: '2026-09-08T10:00:06.000Z',
+        },
+      ]);
+
+      const compacted = compactToolInvocationTraces(rawTraces, undefined, (k) => k);
+      expect(compacted).toHaveLength(2);
+      expect(compacted[0].title).toBe('Python QC step');
+      expect(compacted[0].durationMs).toBe(6000);
+      expect(compacted[0].duration).toBe('6.0s');
+      expect(compacted[0].artifactNames).toContain('qc_py.png');
+      expect(compacted[0].artifactNames).not.toContain('deg_r.csv');
+
+      expect(compacted[1].title).toBe('R DESeq2 step');
+      expect(compacted[1].durationMs).toBe(3000);
+      expect(compacted[1].duration).toBe('3.0s');
+      expect(compacted[1].artifactNames).toContain('deg_r.csv');
+      expect(compacted[1].artifactNames).not.toContain('qc_py.png');
+    });
+
+    it('collapses consecutive completed traces into a single turn summary card by default and expands on click', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u1', role: 'user', content: '运行全套分析', createdAt: '2026-09-08T10:00:00Z' },
+          { id: 'a1', role: 'assistant', content: '全部分析完成。', createdAt: '2026-09-08T10:01:00Z' },
+        ],
+        traces: [
+          {
+            id: 't1',
+            title: '读取表达矩阵',
+            status: 'completed',
+            duration: '2.0s',
+            durationMs: 2000,
+            language: 'python',
+            artifactNames: ['qc_summary.csv'],
+            details: 'step 1 detail',
+            createdAt: '2026-09-08T10:00:05Z',
+            stepId: 'step-1',
+          },
+          {
+            id: 't2',
+            title: '拟合 DESeq2 模型',
+            status: 'completed',
+            duration: '40s',
+            durationMs: 40_000,
+            language: 'r',
+            artifactNames: ['deseq2_results.csv', 'volcano.png'],
+            details: 'step 2 detail',
+            createdAt: '2026-09-08T10:00:10Z',
+            stepId: 'step-2',
+          },
+        ],
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      const group = screen.getByTestId('turn-trace-group');
+      expect(group).toHaveAttribute('data-expanded', 'false');
+      expect(group).toHaveTextContent('已完成 2 步');
+      expect(group).toHaveTextContent('Python ×1 / R ×1');
+      expect(group).toHaveTextContent('耗时 42s');
+      expect(group).toHaveTextContent('产出 3 文件');
+
+      // Individual step titles hidden while collapsed
+      expect(screen.queryByText('读取表达矩阵')).not.toBeInTheDocument();
+
+      // Clicking summary expands the group
+      fireEvent.click(screen.getByTestId('turn-trace-group-toggle'));
+      expect(group).toHaveAttribute('data-expanded', 'true');
+      expect(screen.getByText('读取表达矩阵')).toBeInTheDocument();
+      expect(screen.getByText('拟合 DESeq2 模型')).toBeInTheDocument();
+    });
+
+    it('auto-expands a turn group and step when a step is running or failed', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u1', role: 'user', content: '运行分析', createdAt: '2026-09-08T10:00:00Z' },
+        ],
+        traces: [
+          {
+            id: 't-ok',
+            title: '加载数据',
+            status: 'completed',
+            duration: '1.0s',
+            durationMs: 1000,
+            language: 'python',
+            details: 'loaded ok',
+            createdAt: '2026-09-08T10:00:02Z',
+            stepId: 's-ok',
+          },
+          {
+            id: 't-fail',
+            title: '运行 R 脚本',
+            status: 'failed',
+            duration: '3.2s',
+            durationMs: 3200,
+            language: 'r',
+            details: 'Error: DESeq2 package missing',
+            createdAt: '2026-09-08T10:00:05Z',
+            stepId: 's-fail',
+          },
+        ],
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      const group = screen.getByTestId('turn-trace-group');
+      expect(group).toHaveAttribute('data-expanded', 'true');
+      expect(screen.getByText('运行 R 脚本')).toBeInTheDocument();
+      // Failed step content is auto-expanded!
+      expect(screen.getByText('Error: DESeq2 package missing')).toBeInTheDocument();
+    });
+
+    it('auto-expands a collapsed turn group and scrolls to the target step when focusedStepId is set', () => {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u1', role: 'user', content: '画火山图', createdAt: '2026-09-08T10:00:00Z' },
+          { id: 'a1', role: 'assistant', content: '完成。', createdAt: '2026-09-08T10:00:30Z' },
+        ],
+        traces: [
+          {
+            id: 't-1',
+            title: '统计检验',
+            status: 'completed',
+            duration: '2.0s',
+            durationMs: 2000,
+            language: 'python',
+            details: 'stats detail',
+            createdAt: '2026-09-08T10:00:05Z',
+            stepId: 'step-stats',
+          },
+          {
+            id: 't-2',
+            title: '导出火山图',
+            status: 'completed',
+            duration: '1.5s',
+            durationMs: 1500,
+            language: 'python',
+            artifactNames: ['volcano.png'],
+            details: 'saved volcano.png successfully',
+            createdAt: '2026-09-08T10:00:10Z',
+            stepId: 'step-plot',
+          },
+        ],
+        focusedStepId: 'step-plot',
+      });
+
+      render(<ChatStream />);
+
+      expect(screen.getByTestId('turn-trace-group')).toHaveAttribute('data-expanded', 'true');
+      expect(screen.getByText('导出火山图')).toBeInTheDocument();
+      expect(screen.getByText('saved volcano.png successfully')).toBeInTheDocument();
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    it('renders Durable Stop Proof receipt prominently when a run is cancelled', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u1', role: 'user', content: '长耗时任务', createdAt: '2026-09-08T10:00:00Z' },
+        ],
+        traces: [
+          {
+            id: 't-stop',
+            title: '运行已安全终止',
+            status: 'failed',
+            duration: '—',
+            details: 'Cancelled by user.',
+            eventType: 'run_cancelled',
+            runId: 'run-cancel-42',
+            createdAt: '2026-09-08T10:00:12Z',
+            stopProof: {
+              runId: 'run-cancel-42',
+              cancelledBy: 'user',
+              accepted: true,
+              terminated: true,
+              namespaceReset: true,
+              summary: 'Run cancelled by user.',
+            },
+          },
+        ],
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      const card = screen.getByTestId('durable-stop-proof-card');
+      expect(card).toBeInTheDocument();
+      expect(card).toHaveTextContent('持久停止证明');
+      expect(card).toHaveTextContent('进程组已确认终止');
+      expect(card).toHaveTextContent('Python 命名空间已重置');
+    });
+
+    it('jumps from focusStepForArtifact to a compacted multi-event trace even when step_id is absent (default A1 flow)', () => {
+      const scrollSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollSpy;
+
+      // Build realistic A1 event sequence with NO step_id across two invocations in one turn
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-a1',
+            content: '# Load counts matrix\nimport pandas as pd\ndf = pd.read_csv("counts.csv")',
+            metadata: { tool_name: 'execute_python', language: 'python', action_id: 'act-1' },
+            timestamp: '2026-09-08T10:00:01.000Z',
+          },
+          createdAt: '2026-09-08T10:00:01.000Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-a1',
+            metadata: { action_id: 'act-1', ok: true, exit_code: 0 },
+            timestamp: '2026-09-08T10:00:03.000Z',
+          },
+          createdAt: '2026-09-08T10:00:03.000Z',
+        },
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-a1',
+            content: '# Plot volcano figure\nimport matplotlib.pyplot as plt\nplt.savefig("volcano_deg.png")',
+            metadata: { tool_name: 'execute_python', language: 'python', action_id: 'act-2' },
+            timestamp: '2026-09-08T10:00:05.000Z',
+          },
+          createdAt: '2026-09-08T10:00:05.000Z',
+        },
+        {
+          event: {
+            type: 'execution_stdout',
+            run_id: 'run-a1',
+            content: 'Wrote volcano_deg.png',
+            metadata: { action_id: 'act-2' },
+            timestamp: '2026-09-08T10:00:06.000Z',
+          },
+          createdAt: '2026-09-08T10:00:06.000Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-a1',
+            metadata: { action_id: 'act-2', ok: true, exit_code: 0 },
+            timestamp: '2026-09-08T10:00:08.000Z',
+          },
+          createdAt: '2026-09-08T10:00:08.000Z',
+        },
+        {
+          event: {
+            type: 'artifact_created',
+            run_id: 'run-a1',
+            content: 'volcano_deg.png',
+            metadata: { action_id: 'act-2', filename: 'volcano_deg.png', path: '.artifacts/run-a1/abc123/volcano_deg.png' },
+            timestamp: '2026-09-08T10:00:09.000Z',
+          },
+          createdAt: '2026-09-08T10:00:09.000Z',
+        },
+      ]);
+
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u1', role: 'user', content: '生成火山图', createdAt: '2026-09-08T10:00:00Z' },
+          { id: 'a1', role: 'assistant', content: '已生成 volcano_deg.png', createdAt: '2026-09-08T10:00:12Z' },
+        ],
+        traces: rawTraces,
+        focusedStepId: null,
+      });
+
+      const { rerender } = render(<ChatStream />);
+
+      // Initially the 2-step turn group is collapsed
+      expect(screen.getByTestId('turn-trace-group')).toHaveAttribute('data-expanded', 'false');
+
+      // Locate generating step via store action with NO step_id anywhere
+      const matchedId = useOmicsStore.getState().focusStepForArtifact({
+        id: 'art-volcano',
+        filename: 'volcano_deg.png',
+        path: '.artifacts/run-a1/abc123/volcano_deg.png',
+      });
+      expect(matchedId).toBeTruthy();
+
+      rerender(<ChatStream />);
+
+      expect(screen.getByTestId('turn-trace-group')).toHaveAttribute('data-expanded', 'true');
+      const plotTitle = screen.getByText('Plot volcano figure');
+      const focusedItem = plotTitle.closest('[data-focused="true"]');
+      expect(focusedItem).not.toBeNull();
+      expect(screen.getByText('Wrote volcano_deg.png')).toBeInTheDocument();
+      expect(scrollSpy).toHaveBeenCalled();
+
+      // Also verify focusing directly on an absorbed child trace ID (e.g. artifact_created) still matches via sourceTraceIds
+      const artifactTrace = rawTraces.find((tr) => tr.eventType === 'artifact_created');
+      expect(artifactTrace).toBeDefined();
+      useOmicsStore.getState().setFocusedStepId(artifactTrace!.id);
+      rerender(<ChatStream />);
+      expect(screen.getByText('Plot volcano figure').closest('[data-focused="true"]')).not.toBeNull();
     });
   });
 });

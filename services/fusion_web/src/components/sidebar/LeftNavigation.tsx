@@ -1,16 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
-  ChevronRight,
-  FileText,
   FolderKanban,
   Globe,
   Pencil,
   Plus,
   Search,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
@@ -26,6 +23,44 @@ interface SidebarTask {
   title?: string | null;
   message_count?: number;
   updated_at?: string;
+  latest_run_status?: string | null;
+}
+
+type SessionIndicatorStatus = "running" | "awaiting_approval" | "failed" | "active" | "idle";
+
+function resolveSessionIndicatorStatus(
+  task: SidebarTask,
+  options: {
+    isActive: boolean;
+    isStreaming: boolean;
+    planApprovalStatus: string;
+  },
+): SessionIndicatorStatus {
+  if (options.isActive && options.planApprovalStatus === "pending") {
+    return "awaiting_approval";
+  }
+  if (options.isActive && options.isStreaming) {
+    return "running";
+  }
+  const raw = (task.latest_run_status ?? "").trim().toLowerCase();
+  if (raw === "running" || raw === "queued" || raw === "in_progress") {
+    return "running";
+  }
+  if (raw === "awaiting_approval" || raw === "pending_approval") {
+    return "awaiting_approval";
+  }
+  if (raw === "failed" || raw === "error") {
+    return "failed";
+  }
+  return options.isActive ? "active" : "idle";
+}
+
+function sessionStatusLabel(status: SessionIndicatorStatus, locale: Locale, activeLabel: string): string {
+  if (status === "running") return locale === "zh" ? "运行中" : "Running";
+  if (status === "awaiting_approval") return locale === "zh" ? "待审批" : "Awaiting approval";
+  if (status === "failed") return locale === "zh" ? "执行失败" : "Failed";
+  if (status === "active") return activeLabel;
+  return "";
 }
 function OmicsAssistantLogo() {
   const { locale, t } = useI18n();
@@ -93,24 +128,20 @@ export function LeftNavigation() {
   const toggleProjectTasksExpanded = useOmicsStore(
     (state) => state.toggleProjectTasksExpanded,
   );
-  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const sessions = useOmicsStore((state) => state.sessions);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const planApproval = useOmicsStore((state) => state.planApproval);
   const switchSession = useOmicsStore((state) => state.switchSession);
   const startNewSession = useOmicsStore((state) => state.startNewSession);
   const renameSession = useOmicsStore((state) => state.renameSession);
   const deleteSession = useOmicsStore((state) => state.deleteSession);
-  const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
-  const deleteCloudFile = useOmicsStore((state) => state.deleteCloudFile);
-  const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
   const sessionSearchQuery = useUiStore((state) => state.sessionSearchQuery);
   const setSessionSearchQuery = useUiStore((state) => state.setSessionSearchQuery);
-  const pushToast = useUiStore((state) => state.pushToast);
+  const setMobileNavOpen = useUiStore((state) => state.setMobileNavOpen);
   const openDialog = useUiStore((state) => state.openDialog);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const [cloudExpanded, setCloudExpanded] = useState(true);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingSessionTitle, setEditingSessionTitle] = useState("");
 
@@ -138,16 +169,6 @@ export function LeftNavigation() {
     };
   }, [projectMenuOpen]);
 
-  function handleUpload(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? []);
-    if (files.length > 0) {
-      setCloudExpanded(true);
-      void uploadCloudFiles(files).then(() => {
-        pushToast(t("toastUploaded", { count: files.length }), "success");
-      });
-    }
-    event.target.value = "";
-  }
   function handleRenameProject(projectId: string, currentTitle: string) {
     setProjectMenuOpen(false);
     openDialog({
@@ -196,19 +217,6 @@ export function LeftNavigation() {
     setEditingSessionId(null);
     if (!trimmed) return;
     void renameSession(sessionId, trimmed);
-  }
-  function handleDeleteFile(fileId: string, filename: string) {
-    openDialog({
-      kind: "confirm",
-      title: t("deleteFileAria", { title: filename }),
-      message: t("deleteFileConfirm", { title: filename }),
-      destructive: true,
-      onConfirm: () => {
-        void deleteCloudFile(fileId).then(() => {
-          pushToast(t("toastFileDeleted", { title: filename }), "info");
-        });
-      },
-    });
   }
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
@@ -384,7 +392,10 @@ export function LeftNavigation() {
             <Button
               type="button"
               className="h-7 gap-1 px-2 text-[11px]"
-              onClick={startNewSession}
+              onClick={() => {
+                startNewSession();
+                setMobileNavOpen(false);
+              }}
             >
               <Plus className="h-3 w-3" />
               {t("newTask")}
@@ -423,6 +434,26 @@ export function LeftNavigation() {
               const isActive = activeSessionId === task.id;
               const isEditing = editingSessionId === task.id;
               const displayTitle = formatSidebarTaskTitle(task);
+              const indicatorStatus = resolveSessionIndicatorStatus(task, {
+                isActive,
+                isStreaming,
+                planApprovalStatus: planApproval.status,
+              });
+              const statusTitle = sessionStatusLabel(
+                indicatorStatus,
+                locale,
+                t("activeSession"),
+              );
+              const dotClass =
+                indicatorStatus === "running"
+                  ? "bg-blue-500 animate-pulse"
+                  : indicatorStatus === "awaiting_approval"
+                    ? "bg-amber-500"
+                    : indicatorStatus === "failed"
+                      ? "bg-rose-500"
+                      : indicatorStatus === "active"
+                        ? "bg-emerald-600"
+                        : "";
               return (
                 <li
                   key={task.id}
@@ -456,7 +487,10 @@ export function LeftNavigation() {
                       <button
                         type="button"
                         className="min-w-0 flex-1 text-left"
-                        onClick={() => void switchSession(task.id)}
+                        onClick={() => {
+                          void switchSession(task.id);
+                          setMobileNavOpen(false);
+                        }}
                       >
                         <p
                           className={`truncate text-[13px] ${
@@ -469,10 +503,13 @@ export function LeftNavigation() {
                           {formatTaskMeta(task, locale, t)}
                         </p>
                       </button>
-                      {isActive ? (
+                      {indicatorStatus !== "idle" ? (
                         <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600"
-                          aria-label={t("activeSession")}
+                          data-testid="session-status-dot"
+                          data-status={indicatorStatus}
+                          title={statusTitle}
+                          aria-label={statusTitle}
+                          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
                         />
                       ) : null}
                       <Button
@@ -500,82 +537,6 @@ export function LeftNavigation() {
           </ul>
         </section>
       </ScrollArea>
-
-      {/* Collapsible Cloud Files Section */}
-      <div className="border-t border-[#E6E4DD] px-2.5 py-2">
-        <div className="flex items-center justify-between px-1">
-          <button
-            type="button"
-            onClick={() => setCloudExpanded((open) => !open)}
-            className="flex items-center gap-1 text-[12px] font-semibold uppercase tracking-wider text-slate-500 transition hover:text-slate-800"
-          >
-            {cloudExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-            )}
-            <span>{t("cloud")}</span>
-            {cloudFiles.length > 0 ? (
-              <span className="ml-0.5 rounded-full bg-[#E9E7DF] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-600">
-                {cloudFiles.length}
-              </span>
-            ) : null}
-          </button>
-          <Button
-            type="button"
-            className="h-7 gap-1 px-2 text-[11px]"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Upload className="h-3 w-3" />
-            {t("upload")}
-          </Button>
-          <input
-            id="file-upload-input"
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={handleUpload}
-          />
-        </div>
-        {cloudExpanded && cloudFiles.length > 0 ? (
-          <ScrollArea className="mt-1.5 max-h-36">
-            <ul className="space-y-0.5">
-              {cloudFiles.map((file) => (
-                <li
-                  key={file.id}
-                  className="group flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-[#EAE8E1]/70"
-                >
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
-                    aria-label={t("previewArtifactAria", { title: file.filename })}
-                    title={t("previewArtifactAria", { title: file.filename })}
-                    onClick={() => void previewCloudFile(file.id)}
-                  >
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12.5px] text-slate-700">{file.filename}</p>
-                      <p className="font-mono text-[10.5px] text-slate-400">
-                        {file.size}
-                      </p>
-                    </div>
-                  </button>
-                  <Button
-                    type="button"
-                    aria-label={t("deleteFileAria", { title: file.filename })}
-                    title={t("deleteFileAria", { title: file.filename })}
-                    className="h-6 w-6 shrink-0 !p-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                    onClick={() => handleDeleteFile(file.id, file.filename)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </ScrollArea>
-        ) : null}
-      </div>
 
       <UserFooter />
     </aside>

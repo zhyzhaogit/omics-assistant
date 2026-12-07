@@ -20,8 +20,11 @@ import {
   type AgentEvent,
   type ArtifactRecord,
   type GovernanceState,
+  type RunUsageTelemetry,
   type ScientistSignoffState,
   type ScientificReportState,
+  type SessionTelemetry,
+  type StopProofReceipt,
   type PlanApprovalState,
   type PlanApprovalStep,
   type TaskStatus,
@@ -29,11 +32,34 @@ import {
   type StudyDesignContext,
   normalizeTaskStatus,
 } from '../domain/agentEvents';
+import { parseArtifactSnapshotPath } from './reducers/artifactReducer';
 import { type PlanStepState } from './reducers/planReducer';
-import { appendTraceFromEvent, handleTraceUpdate } from './reducers/traceReducer';
+import {
+  appendTraceFromEvent,
+  extractStopProofFromAgentEvent,
+  handleTraceUpdate,
+  reduceTraceEvents,
+} from './reducers/traceReducer';
 import type { SessionSummary } from '../api/fusionClient';
 
-export type { TaskStatus } from '../domain/agentEvents';
+export type {
+  RunUsageTelemetry,
+  SessionTelemetry,
+  StopProofReceipt,
+  TaskStatus,
+} from '../domain/agentEvents';
+
+export const EMPTY_SESSION_TELEMETRY: SessionTelemetry = {
+  generateCalls: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  totalTokens: 0,
+  executionCount: 0,
+  executionFailures: 0,
+  selfHealRecovered: false,
+  selfHealCount: 0,
+  lastRunUsage: null,
+};
 
 export interface ProjectSummary {
   id: string;
@@ -111,6 +137,9 @@ export interface OmicsState {
   planApproval: PlanApprovalState;
   focusedStepId: string | null;
   governance: GovernanceState | null;
+  telemetry: SessionTelemetry;
+  telemetryByRun: Record<string, RunUsageTelemetry>;
+  latestStopProof: StopProofReceipt | null;
   setLocale: (locale: Locale) => void;
   toggleLocale: () => void;
   toggleProjectTasksExpanded: () => void;
@@ -122,6 +151,10 @@ export interface OmicsState {
   recallPreviousComposerHistory: () => void;
   recallNextComposerHistory: () => void;
   focusPlanStep: (stepId: string) => void;
+  setFocusedStepId: (stepId: string | null) => void;
+  focusStepForArtifact: (
+    artifact: { id?: string; filename?: string; path?: string } | string,
+  ) => string | null;
   markRunning: (id: string) => void;
   hydrateFromApi: () => Promise<void>;
   startNewSession: () => void;
@@ -600,6 +633,315 @@ export function previewToState(preview: ApiArtifactPreview): ArtifactPreviewStat
   return { kind: 'json', name, content: JSON.stringify(preview, null, 2), truncated };
 }
 
+function nonNegativeInt(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  return null;
+}
+
+export function extractRunTelemetryFromMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+  runId?: string,
+): RunUsageTelemetry | null {
+  if (!metadata || typeof metadata !== 'object') return null;
+  const usageRaw =
+    metadata.usage && typeof metadata.usage === 'object' && !Array.isArray(metadata.usage)
+      ? (metadata.usage as Record<string, unknown>)
+      : null;
+
+  const generateCalls = nonNegativeInt(usageRaw?.generate_calls ?? metadata.generate_calls);
+  const inputTokens = nonNegativeInt(usageRaw?.input_tokens ?? usageRaw?.prompt_tokens ?? metadata.input_tokens);
+  const outputTokens = nonNegativeInt(usageRaw?.output_tokens ?? usageRaw?.completion_tokens ?? metadata.output_tokens);
+  const rawTotalTokens = nonNegativeInt(usageRaw?.total_tokens ?? metadata.total_tokens);
+  const executionCount = nonNegativeInt(metadata.execution_count);
+  const executionFailures = nonNegativeInt(metadata.execution_failures);
+  const hasSelfHealBool = typeof metadata.self_heal_recovered === 'boolean';
+  const explicitSelfHealCount = nonNegativeInt(metadata.self_heal_count);
+
+  const hasAnySignal =
+    generateCalls !== null
+    || inputTokens !== null
+    || outputTokens !== null
+    || rawTotalTokens !== null
+    || executionCount !== null
+    || executionFailures !== null
+    || hasSelfHealBool
+    || explicitSelfHealCount !== null;
+  if (!hasAnySignal) return null;
+
+  const safeInput = inputTokens ?? 0;
+  const safeOutput = outputTokens ?? 0;
+  const safeTotal = rawTotalTokens ?? safeInput + safeOutput;
+  const selfHealRecovered = metadata.self_heal_recovered === true || (explicitSelfHealCount ?? 0) > 0;
+  const selfHealCount = explicitSelfHealCount ?? (selfHealRecovered ? 1 : 0);
+
+  return {
+    runId,
+    generateCalls: generateCalls ?? 0,
+    inputTokens: safeInput,
+    outputTokens: safeOutput,
+    totalTokens: safeTotal,
+    executionCount: executionCount ?? 0,
+    executionFailures: executionFailures ?? 0,
+    selfHealRecovered,
+    selfHealCount,
+  };
+}
+
+export function summarizeTelemetryByRun(
+  telemetryByRun: Record<string, RunUsageTelemetry>,
+  lastRunKey?: string,
+): SessionTelemetry {
+  const entries = Object.entries(telemetryByRun);
+  if (entries.length === 0) return EMPTY_SESSION_TELEMETRY;
+
+  let generateCalls = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let executionCount = 0;
+  let executionFailures = 0;
+  let selfHealCount = 0;
+  let selfHealRecovered = false;
+
+  for (const [, usage] of entries) {
+    generateCalls += usage.generateCalls;
+    inputTokens += usage.inputTokens;
+    outputTokens += usage.outputTokens;
+    totalTokens += usage.totalTokens;
+    executionCount += usage.executionCount;
+    executionFailures += usage.executionFailures;
+    selfHealCount += usage.selfHealCount;
+    if (usage.selfHealRecovered) selfHealRecovered = true;
+  }
+
+  const lastRunUsage = lastRunKey && telemetryByRun[lastRunKey]
+    ? telemetryByRun[lastRunKey]
+    : entries[entries.length - 1][1];
+
+  return {
+    generateCalls,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    executionCount,
+    executionFailures,
+    selfHealRecovered,
+    selfHealCount,
+    lastRunUsage,
+  };
+}
+
+export function mergeRunTelemetry(
+  currentByRun: Record<string, RunUsageTelemetry>,
+  runKey: string,
+  usage: RunUsageTelemetry,
+): { telemetry: SessionTelemetry; telemetryByRun: Record<string, RunUsageTelemetry> } {
+  const telemetryByRun = {
+    ...currentByRun,
+    [runKey]: usage,
+  };
+  return {
+    telemetry: summarizeTelemetryByRun(telemetryByRun, runKey),
+    telemetryByRun,
+  };
+}
+
+export function buildTelemetryFromProjection(
+  events: ApiEventRecord[],
+  runs: ApiRun[],
+): { telemetry: SessionTelemetry; telemetryByRun: Record<string, RunUsageTelemetry> } {
+  const telemetryByRun: Record<string, RunUsageTelemetry> = {};
+  let lastKey: string | undefined;
+
+  for (const run of runs) {
+    const runMeta = run.metadata;
+    const candidateMeta =
+      runMeta?.telemetry && typeof runMeta.telemetry === 'object' && !Array.isArray(runMeta.telemetry)
+        ? (runMeta.telemetry as Record<string, unknown>)
+        : runMeta;
+    const extracted = extractRunTelemetryFromMetadata(candidateMeta, run.id);
+    if (extracted) {
+      telemetryByRun[run.id] = extracted;
+      lastKey = run.id;
+    }
+  }
+
+  for (const event of events) {
+    const eventType = event.payload?.type ?? event.type;
+    if (eventType !== 'done') continue;
+    const meta = (event.payload?.metadata ?? event.metadata) as Record<string, unknown> | undefined;
+    const runId = event.payload?.run_id ?? event.run_id;
+    const extracted = extractRunTelemetryFromMetadata(meta, runId);
+    if (extracted) {
+      const key = runId || `event-${event.event_id}`;
+      telemetryByRun[key] = extracted;
+      lastKey = key;
+    }
+  }
+
+  return {
+    telemetry: summarizeTelemetryByRun(telemetryByRun, lastKey),
+    telemetryByRun,
+  };
+}
+
+export function selectLatestRun<T extends { id: string; startedAt?: string; started_at?: string }>(
+  runs: T[],
+): T | undefined {
+  if (runs.length === 0) return undefined;
+  let best = runs[0];
+  let bestTime = Date.parse(best.startedAt ?? best.started_at ?? '');
+  for (let i = 1; i < runs.length; i += 1) {
+    const candidate = runs[i];
+    const candidateTime = Date.parse(candidate.startedAt ?? candidate.started_at ?? '');
+    const bestValid = !Number.isNaN(bestTime);
+    const candidateValid = !Number.isNaN(candidateTime);
+    if (candidateValid && bestValid) {
+      if (candidateTime >= bestTime) {
+        best = candidate;
+        bestTime = candidateTime;
+      }
+    } else if (candidateValid || !bestValid) {
+      best = candidate;
+      bestTime = candidateTime;
+    }
+  }
+  return best;
+}
+
+export function extractLatestStopProof(
+  events: ApiEventRecord[],
+  runs: ApiRun[],
+): StopProofReceipt | null {
+  const latestRun = selectLatestRun(runs);
+  if (latestRun && latestRun.status !== 'cancelled') {
+    return null;
+  }
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const record = events[i];
+    const eventRunId = record.payload?.run_id ?? record.run_id;
+    if (latestRun && eventRunId && eventRunId !== latestRun.id) continue;
+    const payload = record.payload ?? { type: record.type, metadata: record.metadata, run_id: record.run_id };
+    const proof = extractStopProofFromAgentEvent(
+      {
+        ...payload,
+        type: payload.type ?? record.type,
+        run_id: payload.run_id ?? record.run_id,
+        metadata: (payload.metadata ?? record.metadata) ?? null,
+      },
+      record.created_at,
+    );
+    if (proof) return proof;
+  }
+  if (latestRun?.status === 'cancelled') {
+    return {
+      runId: latestRun.id,
+      cancelledBy: 'user',
+      accepted: true,
+      terminated: true,
+      namespaceReset: false,
+      summary: latestRun.error_summary ?? undefined,
+      timestamp: latestRun.ended_at ?? latestRun.started_at,
+    };
+  }
+  return null;
+}
+
+export function findStepIdForArtifact(
+  traces: TraceEvent[],
+  artifact: { id?: string; filename?: string; path?: string } | string,
+): string | null {
+  const ref = typeof artifact === 'string'
+    ? { id: undefined, filename: artifact, path: artifact }
+    : artifact;
+  const rawPath = (ref.path ?? ref.filename ?? '').trim().replace(/^(\.\/)+/, '');
+  const parsedSnapshot = rawPath ? parseArtifactSnapshotPath(rawPath) : null;
+  const sourcePath = parsedSnapshot?.sourcePath ?? rawPath;
+  const basename = (ref.filename?.trim() || sourcePath.split('/').pop() || '').trim();
+  const snapshotRunId = parsedSnapshot?.runId;
+  const targetId = ref.id?.trim();
+
+  if (!basename && !sourcePath && !snapshotRunId && !targetId) return null;
+
+  const visible = traces.filter((trace) => trace.visibleInTimeline !== false);
+
+  const matchesRun = (trace: TraceEvent) => !snapshotRunId || !trace.runId || trace.runId === snapshotRunId;
+  const isStartEvent = (trace: TraceEvent) =>
+    trace.eventType === 'tool_call_started' || trace.eventType === 'execution_started';
+  const isExecutionEvent = (trace: TraceEvent) =>
+    isStartEvent(trace)
+    || trace.eventType === 'tool_result'
+    || trace.eventType === 'execution_completed';
+
+  const resolveOwningTraceKey = (index: number): string => {
+    const target = visible[index];
+    if (target.stepId) return target.stepId;
+    if (isStartEvent(target)) return target.id;
+    // Prefer the owning start trace of the same invocation so the returned ID matches the compacted trace directly
+    for (let j = index - 1; j >= 0; j -= 1) {
+      const prev = visible[j];
+      if (target.runId && prev.runId && prev.runId !== target.runId) continue;
+      if (!isStartEvent(prev)) continue;
+      if (target.toolCallId && prev.toolCallId && prev.toolCallId !== target.toolCallId) continue;
+      if (target.actionId && prev.actionId && prev.actionId !== target.actionId) continue;
+      return prev.stepId ?? prev.id;
+    }
+    return target.id;
+  };
+
+  // 1. Direct match on artifact_created or artifactNames
+  for (let i = visible.length - 1; i >= 0; i -= 1) {
+    const trace = visible[i];
+    if (!matchesRun(trace)) continue;
+    const meta = trace.metadata ?? {};
+    const metaId = typeof meta.artifact_id === 'string' ? meta.artifact_id : undefined;
+    const metaPath = typeof meta.path === 'string' ? meta.path.replace(/^(\.\/)+/, '') : undefined;
+    const metaFilename = typeof meta.filename === 'string' ? meta.filename : (typeof meta.name === 'string' ? meta.name : undefined);
+
+    const directHit =
+      (targetId && metaId === targetId)
+      || (sourcePath && metaPath && (metaPath === sourcePath || metaPath === rawPath || metaPath.endsWith(`/${basename}`)))
+      || (basename && metaFilename && (metaFilename === basename || metaFilename.endsWith(`/${basename}`)))
+      || (basename && trace.artifactNames?.some((name) => name === basename || name === sourcePath || name.endsWith(`/${basename}`)));
+
+    if (directHit) {
+      return resolveOwningTraceKey(i);
+    }
+  }
+
+  // 2. Mention match inside stdout / rawContent / details of an execution trace
+  if (basename) {
+    for (let i = visible.length - 1; i >= 0; i -= 1) {
+      const trace = visible[i];
+      if (!matchesRun(trace)) continue;
+      const haystack = `${trace.stdout ?? ''}\n${trace.rawContent ?? ''}\n${trace.details ?? ''}`;
+      if (haystack.includes(basename)) {
+        return resolveOwningTraceKey(i);
+      }
+    }
+  }
+
+  // 3. Fallback to the last execution trace of the snapshot's runId
+  if (snapshotRunId) {
+    for (let i = visible.length - 1; i >= 0; i -= 1) {
+      const trace = visible[i];
+      if (trace.runId === snapshotRunId && isExecutionEvent(trace)) {
+        return resolveOwningTraceKey(i);
+      }
+    }
+    for (let i = visible.length - 1; i >= 0; i -= 1) {
+      const trace = visible[i];
+      if (trace.runId === snapshotRunId) {
+        return trace.stepId ?? trace.id;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function appendTrace(state: OmicsState, event: ApiAgentEvent): TraceEvent[] {
   return appendTraceFromEvent(state.traces, event);
 }
@@ -617,14 +959,38 @@ export async function refreshSessionProjection(sessionId: string) {
       : fusionClient.getPlanApproval(sessionId),
   ]);
   const session = { ...projection.session, messages: projection.messages ?? projection.session.messages };
-  const traces = events.map(mapEventRecordToTrace);
+  const traces = reduceTraceEvents(
+    events.map((event) => {
+      const payload = event.payload ?? { type: event.type, metadata: event.metadata };
+      return {
+        event: { ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id },
+        createdAt: event.created_at,
+      };
+    }),
+  );
   const files = projection.files ?? [];
   const artifacts = projection.artifacts ?? [];
   const planSteps = projection.plan?.steps ?? [];
   const governance = projection.governance ?? null;
   const runActivity = restoredRunActivity(runs, events, { attachingStream: true });
   const latestSequenceByRun = buildLatestSequenceByRun(events, projection.events?.latest_sequence_by_run);
-  return { session, traces, files, artifacts, planSteps, runs, planApproval, governance, runActivity, latestSequenceByRun };
+  const { telemetry, telemetryByRun } = buildTelemetryFromProjection(events, runs);
+  const latestStopProof = extractLatestStopProof(events, runs);
+  return {
+    session,
+    traces,
+    files,
+    artifacts,
+    planSteps,
+    runs,
+    planApproval,
+    governance,
+    runActivity,
+    latestSequenceByRun,
+    telemetry,
+    telemetryByRun,
+    latestStopProof,
+  };
 }
 
 export async function refreshCancelledSession(sessionId: string, projectId: string) {

@@ -11,6 +11,10 @@ from urllib.parse import unquote
 CATALOG_NAME = "catalog.json"
 _REFERENCE = re.compile(r"(?<![\w/])(?:\./)?(?:scripts|references|assets|resources)/[^\s`\"'<>\)\]\}]+")
 _LICENSE = re.compile(r"^license:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
+_FRONTMATTER_NAME = re.compile(r"^name:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
+_FRONTMATTER_DESC = re.compile(r"^description:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
+_SHORT_DESC = re.compile(r"^\*\*Short Description\*\*:\s*(.+)$", re.MULTILINE | re.IGNORECASE)
+_MAX_DESCRIPTION_CHARS = 240
 
 
 def safe_file(root: Path, relative: str) -> Path:
@@ -41,7 +45,9 @@ def document_record(root: Path, relative: str, *, source_root: Path | None = Non
     data = path.read_bytes() if data is None else data
     content = data.decode("utf-8")
     references = []
-    for reference in sorted({unquote(item.rstrip(".,;:#").split("#", 1)[0]).removeprefix("./") for item in _REFERENCE.findall(content)}):
+    for reference in sorted(
+        {unquote(item.rstrip(".,;:#").split("#", 1)[0]).removeprefix("./") for item in _REFERENCE.findall(content)}
+    ):
         try:
             installed = safe_file(root, reference).is_file()
         except ValueError:
@@ -53,10 +59,14 @@ def document_record(root: Path, relative: str, *, source_root: Path | None = Non
             source_present = safe_file(source_root, reference).is_file()
         references.append({"path": reference, "source_present": source_present, "installed_present": installed})
     return {
-        "id": path.stem, "path": relative,
-        "sha256": hashlib.sha256(data).hexdigest(), "source": None,
-        "license": declared_license(content), "status": "readable_only",
-        "provenance_status": "unrecorded", "references": references,
+        "id": path.stem,
+        "path": relative,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "source": None,
+        "license": declared_license(content),
+        "status": "readable_only",
+        "provenance_status": "unrecorded",
+        "references": references,
     }
 
 
@@ -85,10 +95,78 @@ def audit_catalog(directory: Path) -> dict:
             if previous.get("sha256") == record["sha256"] and previous.get("path") == record["path"]:
                 record["source"] = previous.get("source")
                 record["provenance_status"] = "recorded"
-                source_refs = {item["path"]: item.get("source_present", "unknown") for item in previous.get("references", [])}
+                source_refs = {
+                    item["path"]: item.get("source_present", "unknown") for item in previous.get("references", [])
+                }
                 for reference in record["references"]:
                     reference["source_present"] = source_refs.get(reference["path"], "unknown")
             else:
                 record["provenance_status"] = "content_changed"
         documents.append(record)
     return {"schema_version": 1, "installation_mode": "documents_only", "documents": documents}
+
+
+def _extract_skill_summary(doc_id: str, content: str) -> dict[str, str]:
+    """Extract a read-only display name and short description from a skill markdown file."""
+    frontmatter = ""
+    body = content
+    if content.startswith("---\n") and content.count("---") >= 2:
+        parts = content.split("---", 2)
+        frontmatter = parts[1]
+        body = parts[2]
+
+    name: str | None = None
+    body_lines = body.splitlines()
+    title_index = -1
+    for idx, line in enumerate(body_lines):
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            name = stripped[2:].strip()
+            title_index = idx
+            break
+    if not name:
+        fm_name = _FRONTMATTER_NAME.search(frontmatter)
+        name = fm_name.group(1).strip().strip("\"'") if fm_name else doc_id
+
+    description = ""
+    short_desc = _SHORT_DESC.search(body)
+    if short_desc:
+        description = short_desc.group(1).strip()
+    else:
+        fm_desc = _FRONTMATTER_DESC.search(frontmatter)
+        if fm_desc:
+            description = fm_desc.group(1).strip().strip("\"'")
+
+    if not description:
+        paragraph: list[str] = []
+        for line in body_lines[title_index + 1 :]:
+            stripped = line.strip()
+            if not stripped:
+                if paragraph:
+                    break
+                continue
+            if stripped.startswith("#"):
+                break
+            if stripped == "---":
+                if paragraph:
+                    break
+                continue
+            paragraph.append(stripped)
+        description = " ".join(paragraph)
+
+    description = " ".join(description.split())
+    if len(description) > _MAX_DESCRIPTION_CHARS:
+        description = description[: _MAX_DESCRIPTION_CHARS - 1].rstrip() + "…"
+    return {"name": name or doc_id, "description": description}
+
+
+def summarize_catalog(directory: Path) -> dict[str, object]:
+    """Return a read-only count and list of {name, description} for a skill directory."""
+    directory = Path(directory)
+    audit = audit_catalog(directory)
+    items: list[dict[str, str]] = []
+    for record in audit["documents"]:
+        path = safe_file(directory, record["path"])
+        content = path.read_text(encoding="utf-8", errors="replace")
+        items.append(_extract_skill_summary(record["id"], content))
+    return {"count": len(items), "items": items}

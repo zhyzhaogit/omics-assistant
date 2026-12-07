@@ -1717,3 +1717,237 @@ describe('artifact preview selection ownership', () => {
     expect(client.previewArtifact).not.toHaveBeenCalled();
   });
 });
+
+describe('Phase 1 telemetry parsing, hydration & artifact-to-trace jump (P1-3 & P1-4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    client.disconnectActiveStream.mockReturnValue(undefined);
+    client.listProjectTasks.mockResolvedValue([]);
+    client.listRuns.mockResolvedValue([]);
+    client.listArtifacts.mockResolvedValue([]);
+    client.listPlan.mockResolvedValue([]);
+    client.getProjection.mockResolvedValue({
+      session: { id: 'sess-tel', project_id: 'proj-1', messages: [] },
+      messages: [],
+      runs: [],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: null,
+      governance: null,
+    });
+    useOmicsStore.setState({
+      activeProjectId: 'proj-1',
+      activeSessionId: 'sess-tel',
+      messages: [],
+      traces: [],
+      runs: [],
+      artifacts: [],
+      isStreaming: false,
+      activeRunId: null,
+      lastSequenceByRun: {},
+      focusedStepId: null,
+      latestStopProof: null,
+      telemetry: {
+        generateCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        executionCount: 0,
+        executionFailures: 0,
+        selfHealRecovered: false,
+        selfHealCount: 0,
+        lastRunUsage: null,
+      },
+      telemetryByRun: {},
+    });
+  });
+
+  it('parses done.metadata.usage, execution_count, and self_heal_recovered during live SSE streaming', async () => {
+    client.streamMessage.mockImplementation(async (_sessionId, _message, _files, onEvent) => {
+      onEvent({
+        type: 'done',
+        run_id: 'run-usage-1',
+        sequence: 10,
+        metadata: {
+          ok: true,
+          usage: {
+            generate_calls: 5,
+            input_tokens: 12000,
+            output_tokens: 3400,
+            total_tokens: 15400,
+          },
+          execution_count: 6,
+          execution_failures: 1,
+          self_heal_recovered: true,
+        },
+      });
+    });
+
+    await useOmicsStore.getState().submitMessage('Run differential expression');
+
+    const { telemetry } = useOmicsStore.getState();
+    expect(telemetry.generateCalls).toBe(5);
+    expect(telemetry.inputTokens).toBe(12000);
+    expect(telemetry.outputTokens).toBe(3400);
+    expect(telemetry.totalTokens).toBe(15400);
+    expect(telemetry.executionCount).toBe(6);
+    expect(telemetry.executionFailures).toBe(1);
+    expect(telemetry.selfHealRecovered).toBe(true);
+    expect(telemetry.selfHealCount).toBe(1);
+  });
+
+  it('hydrates persisted telemetry and Durable Stop Proof on switchSession', async () => {
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'sess-hydrated', project_id: 'proj-1', messages: [] },
+      messages: [],
+      runs: [{ id: 'run-hist-1', session_id: 'sess-hydrated', status: 'cancelled' }],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: null,
+      governance: null,
+    });
+    client.listEvents.mockResolvedValueOnce({
+      events: [
+        {
+          event_id: 'ev-1',
+          run_id: 'run-hist-1',
+          session_id: 'sess-hydrated',
+          sequence: 1,
+          type: 'done',
+          payload: {
+            type: 'done',
+            run_id: 'run-hist-1',
+            metadata: {
+              usage: { generate_calls: 3, input_tokens: 4000, output_tokens: 1000, total_tokens: 5000 },
+              execution_count: 2,
+              self_heal_recovered: true,
+            },
+          },
+          created_at: '2026-09-08T10:00:10.000Z',
+        },
+        {
+          event_id: 'ev-2',
+          run_id: 'run-hist-1',
+          session_id: 'sess-hydrated',
+          sequence: 2,
+          type: 'run_cancelled',
+          payload: {
+            type: 'run_cancelled',
+            run_id: 'run-hist-1',
+            content: 'Cancelled by user.',
+            metadata: { cancelled_by: 'user', accepted: true, terminated: true, namespace_reset: true },
+          },
+          created_at: '2026-09-08T10:00:15.000Z',
+        },
+      ],
+    });
+
+    await useOmicsStore.getState().switchSession('sess-hydrated');
+
+    const state = useOmicsStore.getState();
+    expect(state.telemetry.totalTokens).toBe(5000);
+    expect(state.telemetry.generateCalls).toBe(3);
+    expect(state.telemetry.executionCount).toBe(2);
+    expect(state.telemetry.selfHealRecovered).toBe(true);
+    expect(state.latestStopProof).toMatchObject({
+      runId: 'run-hist-1',
+      terminated: true,
+      namespaceReset: true,
+    });
+  });
+
+  it('resolves focusStepForArtifact by artifact metadata or snapshot run_id and updates focusedStepId', () => {
+    useOmicsStore.setState({
+      traces: [
+        {
+          id: 'trace-exec-1',
+          title: '绘制火山图',
+          status: 'completed',
+          duration: '2.5s',
+          durationMs: 2500,
+          details: 'saved volcano_plot.png',
+          runId: 'run-42',
+          stepId: 'step-volcano',
+          eventType: 'tool_call_started',
+          artifactNames: ['volcano_plot.png'],
+        },
+      ],
+      focusedStepId: null,
+    });
+
+    const matched = useOmicsStore.getState().focusStepForArtifact({
+      id: 'art-1',
+      filename: 'volcano_plot.png',
+      path: '.artifacts/run-42/abcdef123456/volcano_plot.png',
+    });
+
+    expect(matched).toBe('step-volcano');
+    expect(useOmicsStore.getState().focusedStepId).toBe('step-volcano');
+
+    useOmicsStore.getState().setFocusedStepId(null);
+    expect(useOmicsStore.getState().focusedStepId).toBeNull();
+  });
+
+  it('clears historical stop proof on hydration when a newer run has completed', async () => {
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'sess-recovered', project_id: 'proj-1', messages: [] },
+      messages: [],
+      // Ascending order (oldest first), matching backend list_runs
+      runs: [
+        { id: 'run-1', session_id: 'sess-recovered', status: 'cancelled', started_at: '2026-09-08T10:00:00Z' },
+        { id: 'run-2', session_id: 'sess-recovered', status: 'completed', started_at: '2026-09-08T10:05:00Z' },
+      ],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+      plan_approval: null,
+      governance: null,
+    });
+    client.listEvents
+      .mockResolvedValueOnce({
+        events: [
+          {
+            event_id: 'ev-cancel-1',
+            run_id: 'run-1',
+            session_id: 'sess-recovered',
+            sequence: 1,
+            type: 'run_cancelled',
+            payload: {
+              type: 'run_cancelled',
+              run_id: 'run-1',
+              content: 'Cancelled by user.',
+              metadata: { cancelled_by: 'user', accepted: true, terminated: true, namespace_reset: true },
+            },
+            created_at: '2026-09-08T10:00:15Z',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        events: [
+          {
+            event_id: 'ev-done-2',
+            run_id: 'run-2',
+            session_id: 'sess-recovered',
+            sequence: 1,
+            type: 'done',
+            payload: {
+              type: 'done',
+              run_id: 'run-2',
+              metadata: {
+                ok: true,
+                usage: { generate_calls: 2, input_tokens: 1000, output_tokens: 500, total_tokens: 1500 },
+              },
+            },
+            created_at: '2026-09-08T10:05:10Z',
+          },
+        ],
+      });
+
+    await useOmicsStore.getState().switchSession('sess-recovered');
+
+    expect(useOmicsStore.getState().latestStopProof).toBeNull();
+    expect(useOmicsStore.getState().telemetry.totalTokens).toBe(1500);
+  });
+});

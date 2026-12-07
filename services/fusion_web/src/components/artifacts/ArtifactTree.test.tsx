@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ArtifactPreviewPanel, ArtifactTree } from './ArtifactTree';
+import { ArtifactPreviewPanel, ArtifactTree, classifyArtifactTier } from './ArtifactTree';
 import { useOmicsStore } from '../../store/useOmicsStore';
+import { useUiStore } from '../../store/uiStore';
+import { fusionClient } from '../../api/fusionClient';
 import { handleArtifactCreated } from '../../store/reducers/artifactReducer';
 
 describe('ArtifactTree action isolation', () => {
@@ -171,5 +173,177 @@ describe('ArtifactTree core result actions', () => {
     } finally {
       useOmicsStore.setState({ previewArtifact: previousPreview });
     }
+  });
+});
+
+describe('ArtifactTree 3-tier unification and directory tree toggle (P1-2)', () => {
+  const originalPreviewArtifact = useOmicsStore.getState().previewArtifact;
+  const originalPreviewCloudFile = useOmicsStore.getState().previewCloudFile;
+  const originalDeleteCloudFile = useOmicsStore.getState().deleteCloudFile;
+  const originalUploadCloudFiles = useOmicsStore.getState().uploadCloudFiles;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useOmicsStore.setState({
+      previewArtifact: originalPreviewArtifact,
+      previewCloudFile: originalPreviewCloudFile,
+      deleteCloudFile: originalDeleteCloudFile,
+      uploadCloudFiles: originalUploadCloudFiles,
+      cloudFiles: [],
+      artifacts: [],
+    });
+    useUiStore.setState({ dialog: null, toasts: [] });
+  });
+
+  it('classifies deliverables vs intermediates reliably', () => {
+    expect(classifyArtifactTier({ filename: 'volcano.png', path: 'results/volcano.png' })).toBe('deliverable');
+    expect(classifyArtifactTier({ filename: 'de_genes.csv', path: `.artifacts/run-1/${'d'.repeat(64)}/results/de_genes.csv` })).toBe('deliverable');
+    expect(classifyArtifactTier({ filename: 'deseq2.log', path: 'logs/deseq2.log' })).toBe('intermediate');
+    expect(classifyArtifactTier({ filename: 'tmp_counts.csv', path: 'tmp/tmp_counts.csv' })).toBe('intermediate');
+  });
+
+  it('displays Inputs (upload/preview/download/delete), Deliverables, and collapsed-by-default Intermediates', async () => {
+    const user = userEvent.setup();
+    const previewCloudFile = vi.fn().mockResolvedValue(undefined);
+    const deleteCloudFile = vi.fn().mockResolvedValue(undefined);
+    const uploadCloudFiles = vi.fn().mockResolvedValue(undefined);
+    const digest = 'e'.repeat(64);
+
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-tiers',
+      cloudFiles: [
+        {
+          id: 'file-in-1',
+          filename: 'counts.csv',
+          size: '15 KB',
+          type: 'data',
+          generatedAt: '10:00',
+          path: 'uploads/counts.csv',
+        },
+      ],
+      artifacts: [
+        {
+          id: 'artifact-del-1',
+          filename: 'volcano.png',
+          size: '42 KB',
+          type: 'image',
+          generatedAt: '10:02',
+          path: `.artifacts/run-1/${digest}/plots/volcano.png`,
+          sha256: digest,
+        },
+        {
+          id: 'artifact-int-1',
+          filename: 'run.log',
+          size: '2 KB',
+          type: 'data',
+          generatedAt: '10:01',
+          path: `.artifacts/run-1/${digest}/logs/run.log`,
+        },
+      ],
+      previewCloudFile,
+      deleteCloudFile,
+      uploadCloudFiles,
+    });
+
+    render(<ArtifactTree />);
+
+    // Tier 1: Inputs
+    const inputsTier = screen.getByTestId('tier-inputs');
+    expect(within(inputsTier).getByText('counts.csv')).toBeVisible();
+    const downloadLink = within(inputsTier).getByRole('link', { name: '下载 counts.csv' });
+    expect(downloadLink).toHaveAttribute('href', '/api/v1/sessions/session-tiers/files/file-in-1/content');
+
+    await user.click(within(inputsTier).getByText('counts.csv'));
+    expect(previewCloudFile).toHaveBeenCalledWith('file-in-1');
+
+    // Delete opens confirm dialog
+    await user.click(within(inputsTier).getByRole('button', { name: '删除文件 counts.csv' }));
+    const dialog = useUiStore.getState().dialog;
+    expect(dialog?.kind).toBe('confirm');
+    dialog?.onConfirm();
+    expect(deleteCloudFile).toHaveBeenCalledWith('file-in-1');
+
+    // Tier 2: Verified Deliverables
+    const deliverablesTier = screen.getByTestId('tier-deliverables');
+    expect(within(deliverablesTier).getByText('volcano.png')).toBeVisible();
+    expect(within(deliverablesTier).queryByText('run.log')).not.toBeInTheDocument();
+
+    // Tier 3: Intermediates collapsed by default, then expands on toggle
+    const intermediatesTier = screen.getByTestId('tier-intermediates');
+    expect(within(intermediatesTier).queryByText('run.log')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('intermediates-toggle'));
+    expect(within(intermediatesTier).getByText('run.log')).toBeVisible();
+  });
+
+  it('fetches /artifacts/tree when toggling to directory tree view and previews files on click', async () => {
+    const user = userEvent.setup();
+    const previewArtifact = vi.fn().mockResolvedValue(undefined);
+    const digest = 'f'.repeat(64);
+    const treeSpy = vi.spyOn(fusionClient, 'getArtifactTree').mockResolvedValue([
+      {
+        type: 'directory',
+        name: '.artifacts',
+        path: '.artifacts',
+        children: [
+          {
+            type: 'directory',
+            name: 'run-tree',
+            path: '.artifacts/run-tree',
+            children: [
+              {
+                type: 'directory',
+                name: digest,
+                path: `.artifacts/run-tree/${digest}`,
+                children: [
+                  {
+                    type: 'directory',
+                    name: 'figures',
+                    path: `.artifacts/run-tree/${digest}/figures`,
+                    children: [
+                      {
+                        type: 'file',
+                        id: 'artifact-fig-1',
+                        name: 'heatmap.png',
+                        path: `.artifacts/run-tree/${digest}/figures/heatmap.png`,
+                        mime_type: 'image/png',
+                        size_bytes: 2048,
+                        sha256: digest,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-tree',
+      artifacts: [
+        {
+          id: 'artifact-fig-1',
+          filename: 'heatmap.png',
+          size: '2 KB',
+          type: 'image',
+          generatedAt: '10:05',
+          path: `.artifacts/run-tree/${digest}/figures/heatmap.png`,
+          sha256: digest,
+        },
+      ],
+      previewArtifact,
+    });
+
+    render(<ArtifactTree />);
+    await user.click(screen.getByTestId('artifact-view-tree'));
+
+    expect(treeSpy).toHaveBeenCalledWith('session-tree');
+    expect(await screen.findByText('figures')).toBeVisible();
+    const fileItem = await screen.findByText('heatmap.png');
+    await user.click(fileItem);
+    expect(previewArtifact).toHaveBeenCalledWith('artifact-fig-1');
   });
 });

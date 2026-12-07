@@ -9,9 +9,7 @@ import { LeftNavigation } from "./components/sidebar/LeftNavigation";
 import { WorkspaceHeader } from "./components/workspace/WorkspaceHeader";
 import { ChatStream } from "./components/workspace/ChatStream";
 import { InputConsole } from "./components/workspace/InputConsole";
-import { PlanList } from "./components/plan/PlanList";
-import { ArtifactTree } from "./components/artifacts/ArtifactTree";
-import { ArtifactPreviewPane } from "./components/artifacts/ArtifactPreviewPane";
+import { UnifiedWorkspacePane } from "./components/workspace/UnifiedWorkspacePane";
 import { PlanApprovalCard } from "./components/approval/PlanApprovalCard";
 import { useOmicsStore } from "./store/useOmicsStore";
 import { useUiStore } from "./store/uiStore";
@@ -93,26 +91,20 @@ function CenterPane() {
   );
 }
 
-function RightPane() {
-  return (
-    <ErrorBoundary>
-      <aside
-        data-testid="right-pane"
-        className="flex h-full min-h-0 flex-col overflow-y-auto bg-white text-[14px] text-slate-600"
-      >
-        <PlanList />
-        <ArtifactTree />
-      </aside>
-    </ErrorBoundary>
-  );
-}
-
 function Dashboard() {
   const hydrateFromApi = useOmicsStore((state) => state.hydrateFromApi);
   const artifactPreview = useOmicsStore((state) => state.artifactPreview);
   const leftSidebarCollapsed = useUiStore((state) => state.leftSidebarCollapsed);
   const setLeftSidebarCollapsed = useUiStore((state) => state.setLeftSidebarCollapsed);
   const rightSidebarCollapsed = useUiStore((state) => state.rightSidebarCollapsed);
+  const setRightSidebarCollapsed = useUiStore((state) => state.setRightSidebarCollapsed);
+  const isFocusMode = useUiStore((state) => state.isFocusMode);
+  const setFocusMode = useUiStore((state) => state.setFocusMode);
+  const toggleFocusMode = useUiStore((state) => state.toggleFocusMode);
+  const isMobileNavOpen = useUiStore((state) => state.isMobileNavOpen);
+  const setMobileNavOpen = useUiStore((state) => state.setMobileNavOpen);
+  const isMobileWorkspaceOpen = useUiStore((state) => state.isMobileWorkspaceOpen);
+  const setMobileWorkspaceOpen = useUiStore((state) => state.setMobileWorkspaceOpen);
   const { user } = useAuth();
   const prevPreviewOpenRef = useRef(false);
   const autoCollapsedByPreviewRef = useRef(false);
@@ -121,13 +113,35 @@ function Dashboard() {
     if (user) void hydrateFromApi();
   }, [hydrateFromApi, user?.id]);
 
-  // Auto-collapse left navigation when the 4th preview pane opens so chat & preview stay spacious.
-  const isPreviewOpen = artifactPreview.kind !== 'empty';
+  // Global Cmd/Ctrl+. shortcut toggles Focus / Zen Reading Mode.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ".") {
+        event.preventDefault();
+        toggleFocusMode();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [toggleFocusMode]);
+
+  // Auto-collapse left navigation and expand unified right workspace in-place for Golden 2-col split.
+  const isPreviewOpen = artifactPreview.kind !== "empty";
   useEffect(() => {
     if (isPreviewOpen && !prevPreviewOpenRef.current) {
-      if (!useUiStore.getState().leftSidebarCollapsed) {
+      const ui = useUiStore.getState();
+      if (ui.isFocusMode) {
+        setFocusMode(false);
+      }
+      if (ui.rightSidebarCollapsed) {
+        setRightSidebarCollapsed(false);
+      }
+      if (!ui.leftSidebarCollapsed) {
         autoCollapsedByPreviewRef.current = true;
         setLeftSidebarCollapsed(true);
+      }
+      if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth < 768) {
+        setMobileWorkspaceOpen(true);
       }
     } else if (!isPreviewOpen && prevPreviewOpenRef.current) {
       if (autoCollapsedByPreviewRef.current) {
@@ -136,17 +150,32 @@ function Dashboard() {
       }
     }
     prevPreviewOpenRef.current = isPreviewOpen;
-  }, [isPreviewOpen, setLeftSidebarCollapsed]);
+  }, [
+    isPreviewOpen,
+    setFocusMode,
+    setLeftSidebarCollapsed,
+    setMobileWorkspaceOpen,
+    setRightSidebarCollapsed,
+  ]);
 
   return (
     <>
       <AppShell
         left={<LeftNavigation />}
         center={<CenterPane />}
-        right={<RightPane />}
+        right={
+          <ErrorBoundary>
+            <UnifiedWorkspacePane />
+          </ErrorBoundary>
+        }
         leftCollapsed={leftSidebarCollapsed}
         rightCollapsed={rightSidebarCollapsed}
-        preview={artifactPreview.kind !== 'empty' ? <ArtifactPreviewPane /> : undefined}
+        previewActive={isPreviewOpen}
+        focusMode={isFocusMode}
+        mobileNavOpen={isMobileNavOpen}
+        onCloseMobileNav={() => setMobileNavOpen(false)}
+        mobileWorkspaceOpen={isMobileWorkspaceOpen}
+        onCloseMobileWorkspace={() => setMobileWorkspaceOpen(false)}
       />
       <ActionDialog />
       <ToastContainer />

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowDown,
   BarChart2,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
@@ -10,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Loader2,
   Sparkles,
   User,
 } from "lucide-react";
@@ -18,6 +23,7 @@ import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
 import { TracePanel, type TracePanelRecord } from "../traces/TracePanel";
+import { computeDurationMs, formatDurationMs } from "../../store/reducers/traceReducer";
 import { useOmicsStore, type PlanStep } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { type I18nKey, useI18n } from "../../i18n";
@@ -35,12 +41,18 @@ export type TurnStreamNode =
   | { kind: "message"; id: string; message: ChatMessageView; createdAt?: string }
   | { kind: "trace"; id: string; trace: TracePanelRecord; createdAt?: string };
 
+export type GroupedTurnNode =
+  | { kind: "message"; id: string; message: ChatMessageView; createdAt?: string }
+  | { kind: "trace"; id: string; trace: TracePanelRecord; createdAt?: string }
+  | { kind: "trace-group"; id: string; traces: TracePanelRecord[]; createdAt?: string };
+
 type ConversationTurn = {
   id: string;
   user: ChatMessageView | null;
   assistants: ChatMessageView[];
   traces: TracePanelRecord[];
   streamNodes: TurnStreamNode[];
+  groupedNodes: GroupedTurnNode[];
 };
 
 const TOOL_LANGUAGE_LABELS: Record<string, string> = {
@@ -57,12 +69,15 @@ function parsedTime(value: string | undefined): number | null {
 }
 
 function sortTracesByTime(traces: TracePanelRecord[]): TracePanelRecord[] {
-  return [...traces].sort((left, right) => {
-    const leftTime = parsedTime(left.createdAt) ?? Number.MAX_SAFE_INTEGER;
-    const rightTime = parsedTime(right.createdAt) ?? Number.MAX_SAFE_INTEGER;
-    if (leftTime !== rightTime) return leftTime - rightTime;
-    return left.id.localeCompare(right.id);
-  });
+  return traces
+    .map((trace, index) => ({ trace, index }))
+    .sort((left, right) => {
+      const leftTime = parsedTime(left.trace.createdAt) ?? Number.MAX_SAFE_INTEGER;
+      const rightTime = parsedTime(right.trace.createdAt) ?? Number.MAX_SAFE_INTEGER;
+      if (leftTime !== rightTime) return leftTime - rightTime;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.trace);
 }
 
 function appendSection(sections: string[], label: string, value: string | null | undefined) {
@@ -233,48 +248,162 @@ export function deriveActionTitle(
   return trace.title || "⚡ 执行分析任务";
 }
 
-function compactToolInvocationTraces(
+interface OpenInvocation {
+  trace: TracePanelRecord;
+  sections: string[];
+  code: string | null;
+  stdout: string[];
+  stderr: string[];
+  artifacts: Set<string>;
+  sourceTraceIds: Set<string>;
+  startedAt?: string;
+  completedAt?: string;
+  hasExecutionStarted: boolean;
+  closed: boolean;
+}
+
+function traceMetaKey(trace: TracePanelRecord, key: "tool_call_id" | "call_id" | "action_id" | "execution_id"): string | undefined {
+  const value = trace.metadata?.[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function getToolCallId(trace: TracePanelRecord): string | undefined {
+  return trace.toolCallId ?? traceMetaKey(trace, "tool_call_id") ?? traceMetaKey(trace, "call_id");
+}
+
+function getActionId(trace: TracePanelRecord): string | undefined {
+  return trace.actionId ?? traceMetaKey(trace, "action_id") ?? traceMetaKey(trace, "execution_id");
+}
+
+function scopedKey(runId: string | undefined, id: string): string {
+  return `${runId ?? "_"}|${id}`;
+}
+
+export function compactToolInvocationTraces(
   traces: TracePanelRecord[],
   planSteps: PlanStep[] | undefined,
   t: (key: I18nKey) => string
 ): TracePanelRecord[] {
-  const compacted: TracePanelRecord[] = [];
-  let activeTool: TracePanelRecord | null = null;
-  let activeSections: string[] = [];
-  let activeCode: string | null = null;
-  let activeStdout: string[] = [];
-  let activeStderr: string[] = [];
-  let activeArtifacts = new Set<string>();
+  const orderedSlots: Array<
+    | { kind: "invocation"; inv: OpenInvocation }
+    | { kind: "standalone"; trace: TracePanelRecord }
+  > = [];
+  const openInvocations: OpenInvocation[] = [];
+  const byToolCallId = new Map<string, OpenInvocation>();
+  const byActionId = new Map<string, OpenInvocation>();
+  const byStepId = new Map<string, OpenInvocation>();
 
-  const flushActiveTool = () => {
-    if (!activeTool) return;
-    const combinedStdout = activeStdout.join("");
-    const combinedStderr = activeStderr.join("");
-    const detectedArtifacts = Array.from(
-      new Set([
-        ...activeArtifacts,
-        ...extractArtifactFilenames(combinedStdout),
-        ...extractArtifactFilenames(combinedStderr),
-        ...(activeTool.rawContent ? extractArtifactFilenames(activeTool.rawContent) : []),
-      ])
-    );
+  const registerAliases = (inv: OpenInvocation, trace: TracePanelRecord) => {
+    inv.sourceTraceIds.add(trace.id);
+    if (trace.sourceTraceIds) {
+      for (const sourceId of trace.sourceTraceIds) {
+        inv.sourceTraceIds.add(sourceId);
+      }
+    }
+    const runId = inv.trace.runId ?? trace.runId;
+    const callId = getToolCallId(trace) ?? getToolCallId(inv.trace);
+    const actionId = getActionId(trace) ?? getActionId(inv.trace);
+    const stepId = trace.stepId ?? inv.trace.stepId;
+    if (callId) {
+      inv.trace.toolCallId = callId;
+      byToolCallId.set(scopedKey(runId, callId), inv);
+    }
+    if (actionId) {
+      inv.trace.actionId = actionId;
+      byActionId.set(scopedKey(runId, actionId), inv);
+    }
+    if (stepId) {
+      inv.trace.stepId = stepId;
+      if (!inv.closed) {
+        byStepId.set(scopedKey(runId, stepId), inv);
+      }
+    }
+  };
 
-    compacted.push({
-      ...activeTool,
-      title: activeTool.title || deriveActionTitle(activeTool, planSteps, activeCode),
-      code: activeCode,
-      stdout: combinedStdout || null,
-      stderr: combinedStderr || null,
-      codeLineCount: activeCode ? activeCode.split("\n").length : 0,
-      artifactNames: detectedArtifacts,
-      details: activeSections.length > 0 ? activeSections.join("\n\n---\n\n") : activeTool.details,
-    });
-    activeTool = null;
-    activeSections = [];
-    activeCode = null;
-    activeStdout = [];
-    activeStderr = [];
-    activeArtifacts = new Set();
+  const createInvocation = (trace: TracePanelRecord, isExecutionStarted: boolean): OpenInvocation => {
+    const code = extractCodeContent(trace.rawContent ?? trace.details);
+    const smartTitle = deriveActionTitle(trace, planSteps, code);
+    const inv: OpenInvocation = {
+      trace: {
+        ...trace,
+        title: smartTitle,
+        code,
+        language:
+          trace.language ??
+          (typeof trace.metadata?.language === "string" ? trace.metadata.language : undefined),
+      },
+      sections: [],
+      code,
+      stdout: [],
+      stderr: [],
+      artifacts: new Set(trace.artifactNames ?? []),
+      sourceTraceIds: new Set([trace.id, ...(trace.sourceTraceIds ?? [])]),
+      startedAt: trace.startedAt ?? trace.createdAt,
+      completedAt: trace.completedAt,
+      hasExecutionStarted: isExecutionStarted,
+      closed: false,
+    };
+    appendSection(inv.sections, t("inputSection"), trace.rawContent ?? trace.details);
+    registerAliases(inv, trace);
+    openInvocations.push(inv);
+    orderedSlots.push({ kind: "invocation", inv });
+    return inv;
+  };
+
+  const closeInvocation = (inv: OpenInvocation) => {
+    inv.closed = true;
+    const idx = openInvocations.indexOf(inv);
+    if (idx >= 0) openInvocations.splice(idx, 1);
+    const stepId = inv.trace.stepId;
+    if (stepId) {
+      const key = scopedKey(inv.trace.runId, stepId);
+      if (byStepId.get(key) === inv) {
+        byStepId.delete(key);
+      }
+    }
+  };
+
+  const findMatchingInvocation = (
+    trace: TracePanelRecord,
+    options: { allowClosedByExactId?: boolean } = {},
+  ): OpenInvocation | undefined => {
+    const runId = trace.runId;
+    const callId = getToolCallId(trace);
+    const actionId = getActionId(trace);
+    const stepId = trace.stepId;
+
+    if (callId) {
+      const matched = byToolCallId.get(scopedKey(runId, callId));
+      if (matched && (!matched.closed || options.allowClosedByExactId)) {
+        return matched;
+      }
+      return undefined;
+    }
+
+    if (actionId) {
+      const matched = byActionId.get(scopedKey(runId, actionId));
+      if (matched && (!matched.closed || options.allowClosedByExactId)) {
+        return matched;
+      }
+      return undefined;
+    }
+
+    if (stepId) {
+      const matched = byStepId.get(scopedKey(runId, stepId));
+      if (matched && !matched.closed) {
+        return matched;
+      }
+      return undefined;
+    }
+
+    // Only fall back to the most recent open invocation in the same run when the event has no correlation IDs.
+    for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
+      const candidate = openInvocations[i];
+      if (!runId || !candidate.trace.runId || candidate.trace.runId === runId) {
+        return candidate;
+      }
+    }
+    return undefined;
   };
 
   for (const trace of sortTracesByTime(traces)) {
@@ -283,97 +412,337 @@ function compactToolInvocationTraces(
       continue;
     }
 
-    const isExecutionStart =
-      trace.eventType === "tool_call_started" || trace.eventType === "execution_started";
+    // Durable Stop Proof receipts always render standalone in the timeline
+    if (trace.eventType === "run_cancelled" || trace.stopProof) {
+      orderedSlots.push({ kind: "standalone", trace });
+      continue;
+    }
 
-    if (isExecutionStart) {
-      if (activeTool && trace.runId && trace.runId === activeTool.runId) {
-        // Same run execution event: merge code if we didn't have code yet
+    if (trace.eventType === "tool_call_started") {
+      const callId = getToolCallId(trace);
+      const actionId = getActionId(trace);
+      const existing =
+        (callId ? byToolCallId.get(scopedKey(trace.runId, callId)) : undefined) ??
+        (actionId ? byActionId.get(scopedKey(trace.runId, actionId)) : undefined);
+      if (existing && !existing.closed) {
         const code = extractCodeContent(trace.rawContent ?? trace.details);
-        if (code && !activeCode) {
-          activeCode = code;
-          activeTool.code = code;
-          activeTool.title = deriveActionTitle(trace, planSteps, code);
+        if (code && !existing.code) {
+          existing.code = code;
+          existing.trace.code = code;
+          existing.trace.title = deriveActionTitle(trace, planSteps, code);
         }
         if (trace.metadata?.language) {
-          activeTool.language = String(trace.metadata.language);
+          existing.trace.language = String(trace.metadata.language);
         }
-        appendSection(activeSections, t("inputSection"), trace.rawContent ?? trace.details);
+        registerAliases(existing, trace);
+        appendSection(existing.sections, t("inputSection"), trace.rawContent ?? trace.details);
+      } else {
+        createInvocation(trace, false);
+      }
+      continue;
+    }
+
+    if (trace.eventType === "execution_started") {
+      const callId = getToolCallId(trace);
+      const actionId = getActionId(trace);
+      const stepId = trace.stepId;
+      let target =
+        (callId ? byToolCallId.get(scopedKey(trace.runId, callId)) : undefined) ??
+        (actionId ? byActionId.get(scopedKey(trace.runId, actionId)) : undefined);
+
+      // Pair an unattached tool_call_started in the same run when execution_started arrives right after it
+      if (!target) {
+        for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
+          const candidate = openInvocations[i];
+          if (candidate.hasExecutionStarted) continue;
+          if (trace.runId && candidate.trace.runId && candidate.trace.runId !== trace.runId) continue;
+          const candidateCallId = getToolCallId(candidate.trace);
+          if (callId && candidateCallId && candidateCallId !== callId) continue;
+          if (stepId && candidate.trace.stepId && candidate.trace.stepId !== stepId) continue;
+          target = candidate;
+          break;
+        }
+      }
+
+      if (target && !target.closed) {
+        target.hasExecutionStarted = true;
+        const code = extractCodeContent(trace.rawContent ?? trace.details);
+        if (code && !target.code) {
+          target.code = code;
+          target.trace.code = code;
+          target.trace.title = deriveActionTitle(trace, planSteps, code);
+        }
+        if (trace.metadata?.language) {
+          target.trace.language = String(trace.metadata.language);
+        }
+        if (!target.startedAt && (trace.startedAt ?? trace.createdAt)) {
+          target.startedAt = trace.startedAt ?? trace.createdAt;
+        }
+        registerAliases(target, trace);
+        appendSection(target.sections, t("inputSection"), trace.rawContent ?? trace.details);
+      } else {
+        createInvocation(trace, true);
+      }
+      continue;
+    }
+
+    const isInvocationContinuation =
+      trace.eventType === "execution_stdout" ||
+      trace.eventType === "execution_stderr" ||
+      trace.eventType === "tool_call_log" ||
+      trace.eventType === "tool_call_delta" ||
+      trace.eventType === "tool_result" ||
+      trace.eventType === "tool_call_completed" ||
+      trace.eventType === "execution_completed" ||
+      trace.eventType === "artifact_created";
+
+    if (isInvocationContinuation) {
+      const allowClosed =
+        trace.eventType === "tool_result" ||
+        trace.eventType === "tool_call_completed" ||
+        trace.eventType === "artifact_created";
+      const target = findMatchingInvocation(trace, { allowClosedByExactId: allowClosed });
+      if (target) {
+        if (trace.eventType === "execution_stdout") {
+          appendSection(target.sections, t("stdoutSection"), trace.rawContent);
+          if (trace.rawContent) target.stdout.push(trace.rawContent);
+        } else if (trace.eventType === "execution_stderr") {
+          appendSection(target.sections, t("stderrSection"), trace.rawContent);
+          if (trace.rawContent) target.stderr.push(trace.rawContent);
+        } else if (trace.eventType === "tool_call_log") {
+          appendSection(target.sections, trace.title, trace.rawContent ?? trace.details);
+        } else if (trace.eventType === "tool_call_delta") {
+          appendSection(target.sections, trace.title, trace.rawContent ?? trace.details);
+        } else if (trace.eventType === "tool_result") {
+          appendSection(target.sections, t("outputSection"), trace.rawContent ?? trace.details);
+          if (trace.rawContent && !target.stdout.includes(trace.rawContent)) {
+            target.stdout.push(trace.rawContent);
+          }
+        } else if (trace.eventType === "execution_completed" || trace.eventType === "tool_call_completed") {
+          appendSection(target.sections, t("executorSection"), trace.details);
+        } else if (trace.eventType === "artifact_created") {
+          const fn =
+            (typeof trace.metadata?.filename === "string" ? trace.metadata.filename : null) ||
+            (typeof trace.metadata?.name === "string" ? trace.metadata.name : null) ||
+            (trace.rawContent && !trace.rawContent.includes("\n") ? trace.rawContent.trim() : null);
+          if (fn) {
+            target.artifacts.add(fn);
+          }
+          appendSection(target.sections, trace.title, trace.rawContent ?? trace.details);
+        }
+
+        registerAliases(target, trace);
+
+        if (trace.status === "failed") {
+          target.trace = { ...target.trace, status: "failed" };
+        }
+        if (
+          trace.eventType === "tool_result" ||
+          trace.eventType === "tool_call_completed" ||
+          trace.eventType === "execution_completed"
+        ) {
+          const completedAt = trace.completedAt ?? trace.createdAt;
+          if (completedAt) target.completedAt = completedAt;
+          const nextStatus =
+            target.trace.status === "failed" || trace.status === "failed"
+              ? "failed"
+              : "completed";
+          const durationMs =
+            trace.durationMs ??
+            computeDurationMs(target.startedAt, target.completedAt, trace.metadata);
+          target.trace = {
+            ...target.trace,
+            status: nextStatus,
+            startedAt: target.startedAt,
+            completedAt: target.completedAt,
+            durationMs,
+            duration: formatDurationMs(durationMs, { running: false }),
+          };
+          closeInvocation(target);
+        }
         continue;
       }
-
-      flushActiveTool();
-      activeTool = { ...trace };
-      activeSections = [];
-      activeStdout = [];
-      activeStderr = [];
-      activeArtifacts = new Set();
-
-      const code = extractCodeContent(trace.rawContent ?? trace.details);
-      activeCode = code;
-      const smartTitle = deriveActionTitle(trace, planSteps, code);
-      activeTool.title = smartTitle;
-
-      appendSection(activeSections, t("inputSection"), trace.rawContent ?? trace.details);
-      continue;
     }
-
-    if (activeTool && (!trace.runId || trace.runId === activeTool.runId)) {
-      if (trace.eventType === "execution_stdout") {
-        appendSection(activeSections, t("stdoutSection"), trace.rawContent);
-        if (trace.rawContent) activeStdout.push(trace.rawContent);
-      } else if (trace.eventType === "execution_stderr") {
-        appendSection(activeSections, t("stderrSection"), trace.rawContent);
-        if (trace.rawContent) activeStderr.push(trace.rawContent);
-      } else if (trace.eventType === "tool_call_log") {
-        appendSection(activeSections, trace.title, trace.rawContent ?? trace.details);
-      } else if (trace.eventType === "tool_call_delta") {
-        appendSection(activeSections, trace.title, trace.rawContent ?? trace.details);
-      } else if (trace.eventType === "tool_result") {
-        appendSection(activeSections, t("outputSection"), trace.rawContent ?? trace.details);
-        if (trace.rawContent) activeStdout.push(trace.rawContent);
-      } else if (trace.eventType === "execution_completed") {
-        appendSection(activeSections, t("executorSection"), trace.details);
-      } else if (trace.eventType === "artifact_created") {
-        const fn =
-          (typeof trace.metadata?.filename === "string" ? trace.metadata.filename : null) ||
-          (typeof trace.metadata?.name === "string" ? trace.metadata.name : null) ||
-          (trace.rawContent && !trace.rawContent.includes("\n") ? trace.rawContent.trim() : null);
-        if (fn) {
-          activeArtifacts.add(fn);
-        }
-        appendSection(activeSections, trace.title, trace.rawContent ?? trace.details);
-      } else {
-        appendSection(activeSections, trace.title, trace.rawContent ?? trace.details);
-      }
-
-      if (trace.status === "failed") activeTool = { ...activeTool, status: "failed" };
-      if (trace.eventType === "tool_result" || trace.eventType === "execution_completed") {
-        activeTool = { ...activeTool, status: trace.status === "failed" ? "failed" : "completed" };
-      }
-      continue;
-    }
-
-    flushActiveTool();
 
     // Standalone trace handling
-    const standaloneCode = extractCodeContent(trace.rawContent ?? trace.details);
-    if (standaloneCode && (trace.eventType === "execution_started" || trace.eventType === "tool_call_started")) {
-      compacted.push({
-        ...trace,
-        title: deriveActionTitle(trace, planSteps, standaloneCode),
-        code: standaloneCode,
-        codeLineCount: standaloneCode.split("\n").length,
-        artifactNames: extractArtifactFilenames(trace.details + "\n" + (trace.rawContent ?? "")),
-      });
-      continue;
-    }
-
-    compacted.push(trace);
+    orderedSlots.push({ kind: "standalone", trace });
   }
 
-  flushActiveTool();
-  return compacted;
+  return orderedSlots.map((slot) => {
+    if (slot.kind === "standalone") return slot.trace;
+    const { inv } = slot;
+    const combinedStdout = inv.stdout.join("");
+    const combinedStderr = inv.stderr.join("");
+    const detectedArtifacts = Array.from(
+      new Set([
+        ...inv.artifacts,
+        ...extractArtifactFilenames(combinedStdout),
+        ...extractArtifactFilenames(combinedStderr),
+        ...(inv.trace.rawContent ? extractArtifactFilenames(inv.trace.rawContent) : []),
+      ]),
+    );
+    const durationMs =
+      inv.trace.durationMs ??
+      computeDurationMs(inv.startedAt, inv.completedAt, inv.trace.metadata);
+    return {
+      ...inv.trace,
+      title: inv.trace.title || deriveActionTitle(inv.trace, planSteps, inv.code),
+      startedAt: inv.startedAt,
+      completedAt: inv.completedAt,
+      durationMs,
+      duration: formatDurationMs(durationMs, { running: inv.trace.status === "in_progress" }),
+      code: inv.code,
+      stdout: combinedStdout || null,
+      stderr: combinedStderr || null,
+      codeLineCount: inv.code ? inv.code.split("\n").length : 0,
+      artifactNames: detectedArtifacts,
+      sourceTraceIds: Array.from(inv.sourceTraceIds),
+      details: inv.sections.length > 0 ? inv.sections.join("\n\n---\n\n") : inv.trace.details,
+    };
+  });
+}
+
+function detectLanguageLabel(trace: TracePanelRecord): string | null {
+  const rawLang =
+    trace.language ??
+    (typeof trace.metadata?.language === "string" ? trace.metadata.language : undefined);
+  const lower = (rawLang ?? trace.toolName ?? "").toLowerCase();
+  if (lower.includes("python") || lower === "py" || lower === "legacy_execute") return "Python";
+  if (lower === "r" || lower === "rscript" || lower.includes("execute_r")) return "R";
+  if (lower.includes("bash") || lower.includes("shell") || lower === "sh") return "Bash";
+  return null;
+}
+
+export interface TraceGroupSummary {
+  totalSteps: number;
+  completedSteps: number;
+  runningSteps: number;
+  failedSteps: number;
+  languageCounts: Array<{ label: string; count: number }>;
+  selfHealCount: number;
+  totalDurationMs: number | null;
+  artifactCount: number;
+  hasRunning: boolean;
+  hasFailed: boolean;
+}
+
+export function summarizeTraceGroup(traces: TracePanelRecord[]): TraceGroupSummary {
+  let completedSteps = 0;
+  let runningSteps = 0;
+  let failedSteps = 0;
+  let selfHealCount = 0;
+  const langMap = new Map<string, number>();
+  const artifacts = new Set<string>();
+
+  let durationSum = 0;
+  let hasDuration = false;
+  let earliestStart = Number.POSITIVE_INFINITY;
+  let latestEnd = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < traces.length; i += 1) {
+    const trace = traces[i];
+    if (trace.status === "completed") completedSteps += 1;
+    else if (trace.status === "in_progress") runningSteps += 1;
+    else if (trace.status === "failed") {
+      failedSteps += 1;
+      const recoveredLater = traces.slice(i + 1).some((later) => later.status === "completed");
+      if (recoveredLater) selfHealCount += 1;
+    }
+
+    if (trace.metadata?.self_heal_recovered === true && selfHealCount === 0) {
+      selfHealCount += 1;
+    }
+
+    const lang = detectLanguageLabel(trace);
+    if (lang) {
+      langMap.set(lang, (langMap.get(lang) ?? 0) + 1);
+    }
+
+    for (const fn of trace.artifactNames ?? []) {
+      artifacts.add(fn);
+    }
+
+    if (typeof trace.durationMs === "number" && Number.isFinite(trace.durationMs) && trace.durationMs >= 0) {
+      durationSum += trace.durationMs;
+      hasDuration = true;
+    }
+    const startMs = parsedTime(trace.startedAt ?? trace.createdAt);
+    const endMs = parsedTime(trace.completedAt ?? trace.createdAt);
+    if (startMs !== null && startMs < earliestStart) earliestStart = startMs;
+    if (endMs !== null && endMs > latestEnd) latestEnd = endMs;
+  }
+
+  let totalDurationMs: number | null = null;
+  if (hasDuration) {
+    totalDurationMs = durationSum;
+  } else if (
+    Number.isFinite(earliestStart) &&
+    Number.isFinite(latestEnd) &&
+    latestEnd >= earliestStart &&
+    latestEnd > earliestStart
+  ) {
+    totalDurationMs = latestEnd - earliestStart;
+  }
+
+  const languageOrder = ["Python", "R", "Bash"];
+  const languageCounts = Array.from(langMap.entries())
+    .sort((a, b) => {
+      const ai = languageOrder.indexOf(a[0]);
+      const bi = languageOrder.indexOf(b[0]);
+      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+    })
+    .map(([label, count]) => ({ label, count }));
+
+  return {
+    totalSteps: traces.length,
+    completedSteps,
+    runningSteps,
+    failedSteps,
+    languageCounts,
+    selfHealCount,
+    totalDurationMs,
+    artifactCount: artifacts.size,
+    hasRunning: runningSteps > 0,
+    hasFailed: failedSteps > 0,
+  };
+}
+
+function groupConsecutiveStreamNodes(turnId: string, nodes: TurnStreamNode[]): GroupedTurnNode[] {
+  const grouped: GroupedTurnNode[] = [];
+  let pendingTraces: TracePanelRecord[] = [];
+  let groupIndex = 0;
+
+  const flushPending = () => {
+    if (pendingTraces.length === 0) return;
+    if (pendingTraces.length === 1) {
+      const single = pendingTraces[0];
+      grouped.push({
+        kind: "trace",
+        id: single.id,
+        trace: single,
+        createdAt: single.createdAt,
+      });
+    } else {
+      grouped.push({
+        kind: "trace-group",
+        id: `${turnId}-trace-group-${groupIndex++}`,
+        traces: pendingTraces,
+        createdAt: pendingTraces[0].createdAt,
+      });
+    }
+    pendingTraces = [];
+  };
+
+  for (const node of nodes) {
+    if (node.kind === "trace" && !node.trace.stopProof) {
+      pendingTraces.push(node.trace);
+    } else {
+      flushPending();
+      grouped.push(node);
+    }
+  }
+  flushPending();
+  return grouped;
 }
 
 function buildConversationTurns(
@@ -393,6 +762,7 @@ function buildConversationTurns(
         assistants: [],
         traces: [],
         streamNodes: [],
+        groupedNodes: [],
       };
       turns.push(currentTurn);
       continue;
@@ -405,6 +775,7 @@ function buildConversationTurns(
         assistants: [],
         traces: [],
         streamNodes: [],
+        groupedNodes: [],
       };
       turns.push(currentTurn);
     }
@@ -464,6 +835,7 @@ function buildConversationTurns(
     });
 
     turn.streamNodes = items;
+    turn.groupedNodes = groupConsecutiveStreamNodes(turn.id, items);
   });
 
   return turns;
@@ -483,13 +855,22 @@ function formatTraceClipboard(
       const lines = [
         `#${index + 1} ${trace.title}`,
         `status=${trace.status}`,
-        `time=${trace.duration}`,
+        `duration=${trace.duration}`,
       ];
       if (trace.createdAt) lines.push(`created_at=${trace.createdAt}`);
       if (trace.details) lines.push("", trace.details);
       return lines.join("\n");
     })
     .join("\n\n---\n\n");
+}
+
+function matchesFocusedStep(trace: TracePanelRecord, focusedStepId: string | null): boolean {
+  if (!focusedStepId) return false;
+  return (
+    focusedStepId === trace.stepId ||
+    focusedStepId === trace.id ||
+    Boolean(trace.sourceTraceIds?.includes(focusedStepId))
+  );
 }
 
 export function ChatStream() {
@@ -507,20 +888,77 @@ export function ChatStream() {
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
+  const autoExpandedStepsRef = useRef<Set<string>>(new Set());
+
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),
     [messages, traces, planSteps, t]
   );
   const [showTraces, setShowTraces] = useState(true);
-  const [_autoExpanded, _setAutoExpanded] = useState(false);
+  const [_allGroupsExpanded, setAllGroupsExpanded] = useState(false);
+  const [groupExpandedOverrides, setGroupExpandedOverrides] = useState<Record<string, boolean>>({});
   const [expandedTraceIds, setExpandedTraceIds] = useState<string[]>([]);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
   const visibleTraceCount = turns.reduce((count, turn) => count + turn.traces.length, 0);
-  const traceIds = turns.flatMap((turn) => turn.traces.map((trace) => trace.id));
+  const traceIds = useMemo(
+    () => turns.flatMap((turn) => turn.traces.map((trace) => trace.id)),
+    [turns],
+  );
+  const groupIds = useMemo(
+    () =>
+      turns.flatMap((turn) =>
+        turn.groupedNodes
+          .filter((node): node is Extract<GroupedTurnNode, { kind: "trace-group" }> => node.kind === "trace-group")
+          .map((node) => node.id),
+      ),
+    [turns],
+  );
+
+  // Auto-expand individual steps that are currently running or failed
+  useEffect(() => {
+    const activeIds: string[] = [];
+    for (const turn of turns) {
+      for (const trace of turn.traces) {
+        if (trace.stopProof) continue;
+        if (trace.status === "in_progress" || trace.status === "failed") {
+          const stateKey = `${trace.id}:${trace.status}`;
+          if (!autoExpandedStepsRef.current.has(stateKey)) {
+            autoExpandedStepsRef.current.add(stateKey);
+            activeIds.push(trace.id);
+          }
+        }
+      }
+    }
+    if (activeIds.length > 0) {
+      setExpandedTraceIds((prev) => {
+        if (activeIds.every((id) => prev.includes(id))) return prev;
+        const merged = new Set(prev);
+        for (const id of activeIds) merged.add(id);
+        return Array.from(merged);
+      });
+    }
+  }, [turns]);
 
   const copyTraces = () => {
     void navigator.clipboard.writeText(formatTraceClipboard(traces, planSteps, t));
+  };
+
+  const expandAllTraces = () => {
+    setAllGroupsExpanded(true);
+    const overrides: Record<string, boolean> = {};
+    for (const id of groupIds) overrides[id] = true;
+    setGroupExpandedOverrides(overrides);
+    setExpandedTraceIds(traceIds);
+  };
+
+  const collapseAllTraces = () => {
+    setAllGroupsExpanded(false);
+    const overrides: Record<string, boolean> = {};
+    for (const id of groupIds) overrides[id] = false;
+    setGroupExpandedOverrides(overrides);
+    setExpandedTraceIds([]);
   };
 
   useEffect(() => {
@@ -528,13 +966,45 @@ export function ChatStream() {
     if (!showTraces) {
       setShowTraces(true);
     }
-    const target = turns.flatMap((turn) => turn.traces).find((trace) => focusedStepId === trace.stepId);
+    let target: TracePanelRecord | undefined;
+    let containingGroupId: string | null = null;
+    for (const turn of turns) {
+      for (const node of turn.groupedNodes) {
+        if (node.kind === "trace" && matchesFocusedStep(node.trace, focusedStepId)) {
+          target = node.trace;
+          break;
+        }
+        if (node.kind === "trace-group") {
+          const matched = node.traces.find((trace) => matchesFocusedStep(trace, focusedStepId));
+          if (matched) {
+            target = matched;
+            containingGroupId = node.id;
+            break;
+          }
+        }
+      }
+      if (target) break;
+    }
     if (!target) return;
+
+    if (containingGroupId) {
+      setGroupExpandedOverrides((prev) =>
+        prev[containingGroupId] === true ? prev : { ...prev, [containingGroupId]: true },
+      );
+    }
     setExpandedTraceIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
-    traceRefs.current[target.id]?.scrollIntoView({
-      block: "center",
-      behavior: "smooth",
-    });
+
+    const targetId = target.id;
+    const scrollToTarget = () => {
+      traceRefs.current[targetId]?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
+    };
+    scrollToTarget();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(scrollToTarget);
+    }
   }, [focusedStepId, showTraces, turns]);
 
   const handleScroll = useCallback(() => {
@@ -618,7 +1088,7 @@ export function ChatStream() {
                 aria-label={t("expandAll")}
                 title={t("expandAll")}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F4F3EE] hover:text-slate-900 cursor-pointer"
-                onClick={() => setExpandedTraceIds(traceIds)}
+                onClick={expandAllTraces}
               >
                 <ChevronsUpDown className="h-3.5 w-3.5" />
               </button>
@@ -627,7 +1097,7 @@ export function ChatStream() {
                 aria-label={t("collapseAll")}
                 title={t("collapseAll")}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-[#F4F3EE] hover:text-slate-900 cursor-pointer"
-                onClick={() => setExpandedTraceIds([])}
+                onClick={collapseAllTraces}
               >
                 <ChevronsDownUp className="h-3.5 w-3.5" />
               </button>
@@ -727,7 +1197,112 @@ export function ChatStream() {
 
               {/* Interleaved Timeline: turn.user -> turn.traces -> turn.assistants */}
               <div className="space-y-3">
-                {turn.streamNodes.map((item) => {
+                {turn.groupedNodes.map((item) => {
+                  if (item.kind === "trace-group") {
+                    if (!showTraces) return null;
+                    const summary = summarizeTraceGroup(item.traces);
+                    const hasFocused = item.traces.some((tr) => matchesFocusedStep(tr, focusedStepId));
+                    const defaultExpanded = summary.hasRunning || summary.hasFailed || hasFocused;
+                    const isExpanded = hasFocused
+                      ? true
+                      : (groupExpandedOverrides[item.id] ?? defaultExpanded);
+
+                    const primaryLabel = summary.hasRunning
+                      ? t("traceGroupRunning", {
+                          done: summary.completedSteps,
+                          total: summary.totalSteps,
+                        })
+                      : summary.hasFailed
+                        ? t("traceGroupFailed", {
+                            failed: summary.failedSteps,
+                            total: summary.totalSteps,
+                          })
+                        : t("traceGroupCompleted", { count: summary.totalSteps });
+
+                    const metaSegments: string[] = [];
+                    if (summary.languageCounts.length > 0) {
+                      metaSegments.push(
+                        summary.languageCounts
+                          .map((entry) => `${entry.label} ×${entry.count}`)
+                          .join(" / "),
+                      );
+                    }
+                    if (summary.selfHealCount > 0) {
+                      metaSegments.push(t("traceGroupSelfHeal", { count: summary.selfHealCount }));
+                    }
+                    if (summary.totalDurationMs !== null) {
+                      metaSegments.push(
+                        t("traceGroupDuration", {
+                          duration: formatDurationMs(summary.totalDurationMs),
+                        }),
+                      );
+                    }
+                    if (summary.artifactCount > 0) {
+                      metaSegments.push(t("traceGroupArtifacts", { count: summary.artifactCount }));
+                    }
+
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid="turn-trace-group"
+                        data-expanded={isExpanded ? "true" : "false"}
+                        className="my-2 pl-2 sm:pl-3"
+                      >
+                        <div className="overflow-hidden rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/90 shadow-2xs">
+                          <button
+                            type="button"
+                            data-testid="turn-trace-group-toggle"
+                            aria-expanded={isExpanded}
+                            aria-label={t("traceGroupToggleAria")}
+                            onClick={() =>
+                              setGroupExpandedOverrides((prev) => ({
+                                ...prev,
+                                [item.id]: !isExpanded,
+                              }))
+                            }
+                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F3F1EB] cursor-pointer"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]">
+                              {summary.hasRunning ? (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+                              ) : summary.hasFailed ? (
+                                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              )}
+                              <span className="font-medium text-slate-800">{primaryLabel}</span>
+                              {metaSegments.length > 0 ? (
+                                <span className="truncate font-mono text-[11.5px] text-slate-500">
+                                  · {metaSegments.join(" · ")}
+                                </span>
+                              ) : null}
+                            </div>
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            )}
+                          </button>
+
+                          {isExpanded ? (
+                            <div className="border-t border-[#E6E4DD]/80 bg-white/60 px-2.5 pt-2.5 pb-1">
+                              {item.traces.map((trace) => (
+                                <TracePanel
+                                  key={trace.id}
+                                  trace={trace}
+                                  focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
+                                  setRef={(node) => {
+                                    traceRefs.current[trace.id] = node;
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  }
+
                   if (item.kind === "trace") {
                     if (!showTraces) return null;
                     const trace = item.trace;
@@ -735,7 +1310,7 @@ export function ChatStream() {
                       <div key={item.id} className="my-2 pl-2 sm:pl-3">
                         <TracePanel
                           trace={trace}
-                          focused={focusedStepId === trace.stepId}
+                          focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
                           setRef={(node) => {
                             traceRefs.current[trace.id] = node;
                           }}
@@ -807,11 +1382,10 @@ export function ChatStream() {
       <button
         type="button"
         data-testid="scroll-to-bottom-button"
-        aria-label={t("scrollToBottom")}
         onClick={() => scrollToBottom(true)}
-        className="absolute bottom-4 right-6 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-white/95 px-3 py-1.5 text-[12px] font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-slate-300 hover:bg-white hover:text-slate-950 cursor-pointer"
+        className="absolute bottom-4 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-white/95 px-3 py-1.5 text-[12px] font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-emerald-600/40 hover:bg-[#FAF9F6] hover:text-slate-950 cursor-pointer"
       >
-        <ArrowDown className="h-3.5 w-3.5 text-emerald-600" />
+        <ArrowDown className="h-3.5 w-3.5 text-emerald-700" />
         <span>{t("scrollToBottom")}</span>
       </button>
     ) : null}

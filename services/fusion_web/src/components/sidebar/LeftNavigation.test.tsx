@@ -28,4 +28,51 @@ describe('LeftNavigation product branding', () => {
     expect(screen.getByRole('heading', { name: 'Omics Assistant' })).toBeInTheDocument();
     expect(screen.getByLabelText('Omics Assistant logo')).toBeInTheDocument();
   });
+
+  it('removes uploaded cloudFiles section from LeftNavigation completely (Decision 2 Option A)', () => {
+    useOmicsStore.setState({
+      locale: 'zh',
+      cloudFiles: [
+        {
+          id: 'file-1',
+          filename: 'matrix.csv',
+          size: '4 KB',
+          type: 'data',
+          generatedAt: '10:00',
+          path: 'uploads/matrix.csv',
+        },
+      ],
+    });
+
+    render(<LeftNavigation />);
+
+    expect(screen.queryByText('matrix.csv')).not.toBeInTheDocument();
+    expect(screen.queryByText('会话文件')).not.toBeInTheDocument();
+    expect(document.getElementById('file-upload-input')).toBeNull();
+  });
+
+  it('renders live session status indicator dots for running, awaiting_approval, and failed sessions', () => {
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-idle',
+      isStreaming: false,
+      planApproval: { status: 'idle' },
+      sessions: [
+        { id: 'session-run', title: 'RNA-seq run', message_count: 2, latest_run_status: 'running' },
+        { id: 'session-wait', title: 'Plan review', message_count: 1, latest_run_status: 'awaiting_approval' },
+        { id: 'session-fail', title: 'Failed task', message_count: 3, latest_run_status: 'failed' },
+        { id: 'session-idle', title: 'Completed task', message_count: 4, latest_run_status: 'completed' },
+      ],
+    });
+
+    render(<LeftNavigation />);
+
+    const dots = screen.getAllByTestId('session-status-dot');
+    const statuses = dots.map((dot) => dot.getAttribute('data-status'));
+    expect(statuses).toEqual(['running', 'awaiting_approval', 'failed', 'active']);
+    expect(dots[0].className).toContain('animate-pulse');
+    expect(dots[0].className).toContain('bg-blue-500');
+    expect(dots[1].className).toContain('bg-amber-500');
+    expect(dots[2].className).toContain('bg-rose-500');
+  });
 });

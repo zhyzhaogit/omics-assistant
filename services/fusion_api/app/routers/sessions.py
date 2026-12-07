@@ -103,10 +103,11 @@ def build_sessions_router(
     make_runtime_client: Callable[[], Any],
     settle_requested_cancellations: Callable[[ChatSession], None],
     main_helpers: dict[str, Any],
+    session_summary: Callable[[ChatSession], dict[str, Any]] | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["sessions"])
     _current_user = main_helpers["_current_user"]
-    _session_summary = main_helpers["_session_summary"]
+    _session_summary = session_summary or main_helpers["_session_summary"]
     _get_session_or_404 = main_helpers["_get_session_or_404"]
     _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
     _cleanup_session_workspace = main_helpers["_cleanup_session_workspace"]

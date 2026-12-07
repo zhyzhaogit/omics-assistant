@@ -70,12 +70,12 @@ def test_react_composer_attach_button_opens_file_picker_and_uploads_pending_file
 
 
 def test_react_browser_smoke_targets_sidebar_cloud_upload_input_unambiguously():
-    left_nav = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
     smoke_ui = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
-    assert 'id="file-upload-input"' in left_nav
+    assert 'id="file-upload-input"' in artifact_tree
     assert 'page.locator("#file-upload-input").set_input_files' in smoke_ui
-    assert 'page.locator(\'input[type="file"]\').set_input_files' not in smoke_ui
+    assert "page.locator('input[type=\"file\"]').set_input_files" not in smoke_ui
 
 
 def test_react_store_persists_active_session_across_refreshes():
@@ -166,7 +166,9 @@ def test_react_store_hydrates_session_from_projection_and_durable_events():
     assert "async listEvents" in client
     assert "fusionClient.getProjection(sessionId)" in store
     assert "fusionClient.listEvents(sessionId" in store
-    refresh_body = store.split("async function refreshSessionProjection", 1)[1].split("export const useOmicsStore", 1)[0]
+    refresh_body = store.split("async function refreshSessionProjection", 1)[1].split("export const useOmicsStore", 1)[
+        0
+    ]
     assert "listTraces" not in refresh_body
 
 
@@ -232,13 +234,14 @@ def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback(
 
 def test_react_sidebar_keeps_project_rename_visible_and_uploaded_files_previewable():
     sidebar = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
     client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     rename_button = sidebar.split('aria-label={t("renameProjectAria"', 1)[1].split("</Button>", 1)[0]
     assert "opacity-0" not in rename_button
     assert 'title={t("renameProjectAria"' in rename_button
-    assert "previewCloudFile" in sidebar
+    assert "previewCloudFile" in artifact_tree
     assert "previewCloudFile" in store
     assert "async previewFile" in client
     assert "/files/${encodePathPart(fileId)}/preview" in client
@@ -281,7 +284,10 @@ def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel
     assert "summarizeTaskTitle(trimmed)" in submit_body
     assert "optimisticTitle" in submit_body
     assert "refreshCancelledSession" in stop_body
-    assert "listProjectTasks" in store.split("async function refreshCancelledSession", 1)[1].split("function previewErrorMessage", 1)[0]
+    assert (
+        "listProjectTasks"
+        in store.split("async function refreshCancelledSession", 1)[1].split("function previewErrorMessage", 1)[0]
+    )
 
 
 def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message():
@@ -393,7 +399,7 @@ def test_react_plan_approval_card_discloses_record_only_resume_semantics():
     card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
     assert 't("planApprovalAuditNote")' in card
-    assert 'planApprovalAuditNote' in card
+    assert "planApprovalAuditNote" in card
 
 
 def test_react_task_focus_auto_expands_hidden_traces_before_scroll():
@@ -410,9 +416,26 @@ def test_react_trace_timeline_keeps_only_actionable_agent_events():
     chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
 
     assert "ACTIONABLE_TIMELINE_EVENT_TYPES" in reducer
-    for event_type in ["tool_call_started", "tool_result", "execution_stdout", "execution_stderr", "execution_completed", "retrieval_started", "retrieval_completed", "artifact_created", "failure_converged", "error"]:
+    for event_type in [
+        "tool_call_started",
+        "tool_result",
+        "execution_stdout",
+        "execution_stderr",
+        "execution_completed",
+        "retrieval_started",
+        "retrieval_completed",
+        "artifact_created",
+        "failure_converged",
+        "error",
+    ]:
         assert event_type in reducer
-    for noisy_text in ["Runtime request started", "Runtime request accepted", "Input files attached", "Biomni A1 is thinking", "No tool call was needed before the final answer"]:
+    for noisy_text in [
+        "Runtime request started",
+        "Runtime request accepted",
+        "Input files attached",
+        "Biomni A1 is thinking",
+        "No tool call was needed before the final answer",
+    ]:
         assert noisy_text in reducer
     assert "if (normalized.type === 'trace') return false" in reducer
     assert "visibleInTimeline !== false" in chat
@@ -431,14 +454,18 @@ def test_react_sidebar_hides_raw_session_ids_from_task_list_and_footer():
 
 def test_react_right_panel_keeps_only_agent_plan_and_artifacts():
     app = Path("services/fusion_web/src/App.tsx").read_text(encoding="utf-8")
+    unified_right = Path("services/fusion_web/src/components/workspace/UnifiedWorkspacePane.tsx").read_text(
+        encoding="utf-8"
+    )
 
     assert "CurrentStatus" not in app
     assert "ResearchContractCard" not in app
     assert "RuntimeCapabilities" not in app
     assert "ExecutorCapabilities" not in app
     assert "RunList" not in app
-    assert "<PlanList />" in app
-    assert "<ArtifactTree />" in app
+    assert "<UnifiedWorkspacePane />" in app
+    assert "<PlanList />" in unified_right
+    assert "<ArtifactTree />" in unified_right
 
 
 def test_react_runtime_state_is_expressed_by_composer_action_only():
@@ -480,7 +507,7 @@ def test_react_send_button_label_is_visible_without_hover():
     input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
     button_source = Path("services/fusion_web/src/components/ui/button.tsx").read_text(encoding="utf-8")
 
-    send_block = input_console.split('type="submit"', 1)[1].split('</Button>', 1)[0]
+    send_block = input_console.split('type="submit"', 1)[1].split("</Button>", 1)[0]
     assert 't("send")' in send_block
     assert "!text-white" in send_block
     assert "!bg-slate-900" in send_block
@@ -515,7 +542,6 @@ def test_react_chrome_uses_locale_dictionary_instead_of_mixed_english_labels():
     assert 't("languageToggleAria")' in left_nav
     assert 't("projects")' in left_nav
     assert 't("tasks")' in left_nav
-    assert 't("cloud")' in left_nav
     assert 't("send")' in input_console
     assert 't("inputPlaceholder")' in input_console
     assert 't("showTraces")' in chat

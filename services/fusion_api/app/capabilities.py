@@ -1,15 +1,33 @@
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 from typing import Any
 
 from biomni.llm_config import build_streaming_capabilities, resolve_llm_config
 
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+from services.mcp_registry import load_mcp_registry_from_env
+from services.skill_catalog import summarize_catalog
 
 FUSION_API_VERSION = "0.1.0"
 DEFAULT_EXECUTOR_TIMEOUT_SECONDS = 3600
 DEFAULT_EXECUTOR_OUTPUT_MAX_BYTES = 1_000_000
+DEFAULT_MAX_STEPS = 20
+_KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
+    ("gpt-4o", 128_000),
+    ("gpt-4-turbo", 128_000),
+    ("claude-3-", 200_000),
+    ("claude-sonnet-4", 200_000),
+    ("claude-opus-4", 200_000),
+    ("claude-haiku-4", 200_000),
+    ("anthropic.claude-3", 200_000),
+    ("anthropic.claude-sonnet-4", 200_000),
+    ("gemini-1.5-", 1_000_000),
+    ("gemini-2.0-", 1_000_000),
+    ("gemini-2.5-", 1_000_000),
+)
 
 
 def build_capabilities(
@@ -22,6 +40,7 @@ def build_capabilities(
     executor_languages = _language_capabilities(executor_environments)
     executor_profiles = _profile_capabilities(executor_environments)
     executor_output_max_bytes = _executor_output_max_bytes(executor_environments)
+    model = _configured_model()
     return {
         "fusion_api": {
             "version": FUSION_API_VERSION,
@@ -32,7 +51,10 @@ def build_capabilities(
             "service": "omics-assistant-runtime",
             "a1_available": None,
             "availability_status": "unknown",
-            "streaming": _runtime_streaming_capabilities(),
+            "model": model,
+            "max_steps": _configured_max_steps(),
+            "context_window_tokens": _configured_context_window_tokens(model),
+            "streaming": _runtime_streaming_capabilities(model),
         },
         "executor": {
             "service": "omics-assistant-executor",
@@ -40,6 +62,8 @@ def build_capabilities(
             "languages": executor_languages,
             "profiles": executor_profiles,
         },
+        "mcp_servers": _mcp_server_capabilities(),
+        "skills": _skill_capabilities(),
         "limits": {
             "upload_max_bytes": upload_max_bytes,
             "event_page_max": 1000,
@@ -88,8 +112,12 @@ def _language_capabilities(executor_environments: dict[str, Any] | None = None) 
                 return sorted(normalized, key=lambda item: order.get(str(item.get("id")), 99))
     available = _available_profile_languages(executor_environments)
     return [
-        {"id": language, "available": language in available, "timeout_max_seconds": timeout,
-         **({} if language in available else {"reason": "Executor availability was not reported."})}
+        {
+            "id": language,
+            "available": language in available,
+            "timeout_max_seconds": timeout,
+            **({} if language in available else {"reason": "Executor availability was not reported."}),
+        }
         for language in ("python", "bash", "r")
     ]
 
@@ -180,10 +208,80 @@ def _bool_env(value: str | None, *, default: bool = False) -> bool:
     return default
 
 
-def _runtime_streaming_capabilities() -> dict[str, object]:
-    model = os.environ.get("BIOMNI_LLM_MODEL") or os.environ.get("BIOMNI_LLM") or "gpt-4o"
+def _configured_model() -> str:
+    for env_var in ("BIOMNI_LLM_MODEL", "BIOMNI_LLM", "LLM_MODEL"):
+        value = os.environ.get(env_var, "").strip()
+        if value:
+            return value
+    return "gpt-4o"
+
+
+def _configured_max_steps() -> int:
+    for env_var in ("BIOMNI_MAX_GENERATE_CALLS", "BIOMNI_MAX_STEPS"):
+        raw = os.environ.get(env_var, "").strip()
+        if not raw:
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            continue
+        if value >= 1:
+            return value
+    return DEFAULT_MAX_STEPS
+
+
+def _configured_context_window_tokens(model: str | None) -> int | None:
+    raw = os.environ.get("BIOMNI_CONTEXT_WINDOW_TOKENS", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    if not model:
+        return None
+    normalized = model.strip().lower()
+    for prefix, tokens in _KNOWN_CONTEXT_WINDOWS:
+        if normalized.startswith(prefix):
+            return tokens
+    return None
+
+
+def _mcp_server_capabilities() -> list[dict[str, Any]]:
+    try:
+        registry = load_mcp_registry_from_env()
+    except (ValueError, OSError):
+        return []
+    servers: list[dict[str, Any]] = []
+    for spec in registry.values():
+        tools = list(spec.allowed_tools) if spec.allowed_tools is not None else []
+        servers.append(
+            {
+                "name": spec.name,
+                "status": "configured",
+                "transport": "stdio",
+                "tool_count": len(tools),
+                "tools": tools,
+                "description": spec.description,
+            }
+        )
+    return servers
+
+
+def _skill_capabilities() -> dict[str, Any]:
+    configured = os.environ.get("BIOMNI_KNOW_HOW_DIR", "").strip()
+    skill_dir = Path(configured) if configured else Path(__file__).resolve().parents[3] / "biomni" / "know_how"
+    try:
+        return summarize_catalog(skill_dir)
+    except (ValueError, OSError, UnicodeError, json.JSONDecodeError):
+        return {"count": 0, "items": []}
+
+
+def _runtime_streaming_capabilities(model: str | None = None) -> dict[str, object]:
+    resolved_model = model or _configured_model()
     config = resolve_llm_config(
-        model=model,
+        model=resolved_model,
         source=os.environ.get("BIOMNI_SOURCE"),
         base_url=os.environ.get("BIOMNI_CUSTOM_BASE_URL"),
         api_key=os.environ.get("BIOMNI_CUSTOM_API_KEY"),

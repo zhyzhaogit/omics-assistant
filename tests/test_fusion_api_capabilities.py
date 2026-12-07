@@ -162,13 +162,142 @@ def test_fusion_capabilities_marks_language_available_when_profile_runner_availa
                 {"id": "r", "available": False, "command": None},
             ],
             "profiles": [
-                {"id": "r-base", "language": "r", "available": True, "description": "Standalone base R", "packages": []},
+                {
+                    "id": "r-base",
+                    "language": "r",
+                    "available": True,
+                    "description": "Standalone base R",
+                    "packages": [],
+                },
             ],
         }
 
-    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), executor_environments_factory=executor_environments))
+    client = TestClient(
+        create_app(
+            runtime_client_factory=lambda: FakeRuntimeClient(), executor_environments_factory=executor_environments
+        )
+    )
 
-    languages = {language["id"]: language for language in client.get("/api/v1/capabilities").json()["executor"]["languages"]}
+    languages = {
+        language["id"]: language for language in client.get("/api/v1/capabilities").json()["executor"]["languages"]
+    }
 
     assert languages["r"]["available"] is True
     assert "reason" not in languages["r"]
+
+
+def test_fusion_capabilities_reports_runtime_model_budget_and_context_window(monkeypatch):
+    for key in (
+        "BIOMNI_LLM_MODEL",
+        "BIOMNI_LLM",
+        "LLM_MODEL",
+        "BIOMNI_MAX_GENERATE_CALLS",
+        "BIOMNI_MAX_STEPS",
+        "BIOMNI_CONTEXT_WINDOW_TOKENS",
+        "BIOMNI_SOURCE",
+        "BIOMNI_CUSTOM_BASE_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+    runtime = client.get("/api/v1/capabilities").json()["runtime"]
+    assert runtime["model"] == "gpt-4o"
+    assert runtime["max_steps"] == 20
+    assert runtime["context_window_tokens"] == 128_000
+
+    monkeypatch.setenv("BIOMNI_LLM_MODEL", "claude-sonnet-4-5")
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "35")
+    runtime = client.get("/api/v1/capabilities").json()["runtime"]
+    assert runtime["model"] == "claude-sonnet-4-5"
+    assert runtime["max_steps"] == 35
+    assert runtime["context_window_tokens"] == 200_000
+
+    monkeypatch.delenv("BIOMNI_LLM_MODEL", raising=False)
+    monkeypatch.setenv("BIOMNI_LLM", "my-custom-omics-model")
+    monkeypatch.setenv("BIOMNI_SOURCE", "Custom")
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "invalid")
+    monkeypatch.setenv("BIOMNI_MAX_STEPS", "12")
+    runtime = client.get("/api/v1/capabilities").json()["runtime"]
+    assert runtime["model"] == "my-custom-omics-model"
+    assert runtime["max_steps"] == 12
+    assert runtime["context_window_tokens"] is None
+
+    monkeypatch.setenv("BIOMNI_CONTEXT_WINDOW_TOKENS", "65536")
+    runtime = client.get("/api/v1/capabilities").json()["runtime"]
+    assert runtime["context_window_tokens"] == 65536
+
+
+def test_fusion_capabilities_exposes_read_only_mcp_servers_without_leaking_commands(monkeypatch):
+    monkeypatch.delenv("BIOMNI_MCP_SERVERS", raising=False)
+    monkeypatch.delenv("BIOMNI_MCP_CONFIG_PATH", raising=False)
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    assert client.get("/api/v1/capabilities").json()["mcp_servers"] == []
+
+    monkeypatch.setenv(
+        "BIOMNI_MCP_SERVERS",
+        (
+            '[{"name": "chembl-rdkit", "command": ["/opt/secret/python", "-m", "services.chem_mcp"], '
+            '"allowed_tools": ["search_chembl", "screen_lipinski"], '
+            '"description": "ChEMBL and RDKit tools"}]'
+        ),
+    )
+    response = client.get("/api/v1/capabilities")
+    assert response.status_code == 200
+    assert response.json()["mcp_servers"] == [
+        {
+            "name": "chembl-rdkit",
+            "status": "configured",
+            "transport": "stdio",
+            "tool_count": 2,
+            "tools": ["search_chembl", "screen_lipinski"],
+            "description": "ChEMBL and RDKit tools",
+        }
+    ]
+    assert "/opt/secret/python" not in response.text
+    assert "services.chem_mcp" not in response.text
+
+    monkeypatch.setenv("BIOMNI_MCP_SERVERS", "{not-valid-json")
+    assert client.get("/api/v1/capabilities").json()["mcp_servers"] == []
+
+
+def test_fusion_capabilities_exposes_read_only_skills_catalog_and_handles_empty(tmp_path, monkeypatch):
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    empty_dir = tmp_path / "empty_skills"
+    empty_dir.mkdir()
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(empty_dir))
+    assert client.get("/api/v1/capabilities").json()["skills"] == {"count": 0, "items": []}
+
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(tmp_path / "does-not-exist"))
+    assert client.get("/api/v1/capabilities").json()["skills"] == {"count": 0, "items": []}
+
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    (skills_dir / "README.md").write_text("# Should be skipped\n", encoding="utf-8")
+    (skills_dir / "deseq2.md").write_text(
+        "# DESeq2 Differential Expression\n\nCore DESeq2 workflow for count data.\n\n## Scope\nDetails.\n",
+        encoding="utf-8",
+    )
+    (skills_dir / "annotation.md").write_text(
+        "# Cell Type Annotation\n\n## Metadata\n\n**Short Description**: Best practices for cell type annotation.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(skills_dir))
+
+    response = client.get("/api/v1/capabilities")
+    assert response.status_code == 200
+    assert response.json()["skills"] == {
+        "count": 2,
+        "items": [
+            {
+                "name": "Cell Type Annotation",
+                "description": "Best practices for cell type annotation.",
+            },
+            {
+                "name": "DESeq2 Differential Expression",
+                "description": "Core DESeq2 workflow for count data.",
+            },
+        ],
+    }
+    assert str(skills_dir) not in response.text

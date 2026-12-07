@@ -1,28 +1,36 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   Archive,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   BarChart2,
+  ChevronDown,
+  ChevronRight,
   Database,
   Download as DownloadIcon,
   ExternalLink,
   Eye,
+  FileText,
   Flame,
+  Folder,
+  FolderOpen,
+  FolderTree,
   Image,
+  List,
   Maximize2,
   NotebookTabs,
   Search,
   Share2,
   Copy,
   Check,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
-import { Separator } from "../ui/separator";
 import {
   type Artifact,
   type ArtifactPreviewState,
@@ -30,11 +38,183 @@ import {
 } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
+import { fusionClient, type ArtifactTreeNode } from "../../api/fusionClient";
 import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
 import { isEnrichmentTable, parseEnrichmentTable } from "../../utils/enrichmentParser";
 import { VolcanoPlotStudio } from "../charts/VolcanoPlotStudio";
 import { EnrichmentDotplotStudio } from "../charts/EnrichmentDotplotStudio";
+
+const INTERMEDIATE_DIR_SEGMENTS = new Set([
+  "tmp",
+  "temp",
+  "logs",
+  "log",
+  "intermediate",
+  "intermediates",
+  "cache",
+  "scratch",
+  "__pycache__",
+  ".tmp",
+]);
+
+const INTERMEDIATE_EXTENSIONS = [
+  ".log",
+  ".tmp",
+  ".bak",
+  ".pyc",
+  ".pyo",
+  ".err",
+  ".out",
+  ".pid",
+  ".lock",
+];
+
+export function classifyArtifactTier(artifact: Pick<Artifact, "filename" | "path">): "deliverable" | "intermediate" {
+  const rawPath = artifact.path || artifact.filename || "";
+  const sourcePath = (parseArtifactSnapshotPath(rawPath)?.sourcePath ?? rawPath).replace(/\\/g, "/");
+  const normalized = sourcePath.toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  const dirs = segments.slice(0, -1);
+  const baseName = (segments[segments.length - 1] ?? artifact.filename.toLowerCase()).trim();
+
+  if (dirs.some((seg) => INTERMEDIATE_DIR_SEGMENTS.has(seg))) {
+    return "intermediate";
+  }
+  if (
+    baseName.startsWith(".") ||
+    baseName.startsWith("tmp_") ||
+    baseName.startsWith("temp_") ||
+    baseName.startsWith("debug_") ||
+    baseName.startsWith("intermediate_") ||
+    baseName === "stdout.txt" ||
+    baseName === "stderr.txt"
+  ) {
+    return "intermediate";
+  }
+  if (INTERMEDIATE_EXTENSIONS.some((ext) => baseName.endsWith(ext))) {
+    return "intermediate";
+  }
+  return "deliverable";
+}
+
+interface DisplayTreeNode {
+  type: "file" | "directory";
+  name: string;
+  path: string;
+  children?: DisplayTreeNode[];
+  artifactId?: string;
+  sha256?: string | null;
+  sizeLabel?: string;
+}
+
+function flattenTreeFiles(nodes: ArtifactTreeNode[]): ArtifactTreeNode[] {
+  const files: ArtifactTreeNode[] = [];
+  for (const node of nodes) {
+    if (node.type === "file") {
+      files.push(node);
+    } else if (Array.isArray(node.children)) {
+      files.push(...flattenTreeFiles(node.children));
+    }
+  }
+  return files;
+}
+
+function formatNodeBytes(sizeBytes: number | undefined): string | undefined {
+  if (typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes)) return undefined;
+  if (sizeBytes >= 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (sizeBytes >= 1024) return `${Math.round(sizeBytes / 1024)} KB`;
+  return `${sizeBytes} B`;
+}
+
+export function buildLogicalDisplayTree(
+  rawNodes: ArtifactTreeNode[],
+  artifacts: Artifact[],
+  filterIds?: Set<string>,
+): DisplayTreeNode[] {
+  const artifactsById = new Map(artifacts.map((a) => [a.id, a]));
+  const flatFiles = flattenTreeFiles(rawNodes);
+  const root = new Map<string, DisplayTreeNode & { _childrenMap?: Map<string, DisplayTreeNode & { _childrenMap?: Map<string, unknown> }> }>();
+
+  const insertFile = (
+    displayPath: string,
+    info: { artifactId?: string; name: string; sha256?: string | null; sizeLabel?: string },
+  ) => {
+    const cleanPath = displayPath.replace(/^\/+/, "");
+    const parts = cleanPath.split("/").filter(Boolean);
+    if (parts.length === 0) return;
+
+    let currentMap = root;
+    const prefix: string[] = [];
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const segment = parts[i];
+      prefix.push(segment);
+      const dirKey = `dir:${segment}`;
+      let dirNode = currentMap.get(dirKey);
+      if (!dirNode) {
+        dirNode = {
+          type: "directory",
+          name: segment,
+          path: prefix.join("/"),
+          _childrenMap: new Map(),
+        };
+        currentMap.set(dirKey, dirNode);
+      }
+      currentMap = dirNode._childrenMap as typeof root;
+    }
+
+    const fileName = parts[parts.length - 1];
+    const fileKey = `file:${info.artifactId ?? cleanPath}`;
+    currentMap.set(fileKey, {
+      type: "file",
+      name: info.name || fileName,
+      path: cleanPath,
+      artifactId: info.artifactId,
+      sha256: info.sha256,
+      sizeLabel: info.sizeLabel,
+    });
+  };
+
+  for (const fileNode of flatFiles) {
+    if (filterIds && fileNode.id && !filterIds.has(fileNode.id)) continue;
+    const matched = fileNode.id ? artifactsById.get(fileNode.id) : undefined;
+    const snapshot = parseArtifactSnapshotPath(fileNode.path || "");
+    const logicalPath = snapshot ? snapshot.sourcePath : (fileNode.path || fileNode.name);
+    insertFile(logicalPath, {
+      artifactId: fileNode.id,
+      name: fileNode.name,
+      sha256: fileNode.sha256 ?? matched?.sha256 ?? null,
+      sizeLabel: matched?.size ?? formatNodeBytes(fileNode.size_bytes),
+    });
+  }
+
+  const finalize = (map: typeof root): DisplayTreeNode[] => {
+    const items = Array.from(map.values()).map((entry) => {
+      if (entry.type === "directory" && entry._childrenMap) {
+        return {
+          type: "directory" as const,
+          name: entry.name,
+          path: entry.path,
+          children: finalize(entry._childrenMap as typeof root),
+        };
+      }
+      return {
+        type: "file" as const,
+        name: entry.name,
+        path: entry.path,
+        artifactId: entry.artifactId,
+        sha256: entry.sha256,
+        sizeLabel: entry.sizeLabel,
+      };
+    });
+    return items.sort((a, b) => {
+      if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  };
+
+  return finalize(root);
+}
 function formatTableCell(cell: string): string {
   const trimmed = cell.trim();
   if (!trimmed || !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)) {
@@ -145,7 +325,7 @@ function ArtifactRow({
             <span
               title={`SHA-256: ${artifact.sha256}`}
               data-testid="artifact-sha256"
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[#F4F3EE] px-1 py-0.2 font-mono text-[10px] text-slate-500 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[#F4F3EE] px-1 py-0.2 font-mono text-[10px] text-slate-500"
             >
               sha256:{artifact.sha256.slice(0, 7)}
             </span>
@@ -597,16 +777,320 @@ export function ArtifactPreviewPanel({
     </pre>
   );
 }
-export function ArtifactTree() {
+function InputFileRow({ file }: { file: Artifact }) {
   const { t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
+  const deleteCloudFile = useOmicsStore((state) => state.deleteCloudFile);
+  const artifactPreview = useOmicsStore((state) => state.artifactPreview);
+  const openDialog = useUiStore((state) => state.openDialog);
+  const pushToast = useUiStore((state) => state.pushToast);
+
+  const isSelected =
+    artifactPreview.kind !== "empty" &&
+    (artifactPreview.artifactId
+      ? artifactPreview.artifactId === file.id
+      : artifactPreview.name === file.filename);
+
+  const downloadHref = activeSessionId
+    ? fusionClient.fileContentUrl(activeSessionId, file.id)
+    : undefined;
+
+  function handleDelete() {
+    openDialog({
+      kind: "confirm",
+      title: t("deleteFileAria", { title: file.filename }),
+      message: t("deleteFileConfirm", { title: file.filename }),
+      destructive: true,
+      onConfirm: () => {
+        void deleteCloudFile(file.id).then(() => {
+          pushToast(t("toastFileDeleted", { title: file.filename }), "info");
+        });
+      },
+    });
+  }
+
+  return (
+    <li
+      data-testid="input-file-row"
+      data-active={isSelected ? "true" : undefined}
+      onClick={() => void previewCloudFile(file.id)}
+      className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors cursor-pointer ${
+        isSelected
+          ? "bg-emerald-50/75 ring-1 ring-emerald-500/30"
+          : "hover:bg-stone-100/80"
+      }`}
+    >
+      <div
+        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
+          isSelected
+            ? "border-emerald-200 bg-white text-emerald-700"
+            : "border-[#E6E4DD] bg-[#FAF9F6] text-slate-500"
+        }`}
+      >
+        <FileText className="h-3.5 w-3.5" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p
+          className={`truncate text-[13px] font-medium ${
+            isSelected ? "text-emerald-950" : "text-slate-800"
+          }`}
+        >
+          {file.filename}
+        </p>
+        <p className="font-mono text-[11px] text-slate-400">{file.size}</p>
+      </div>
+      <div
+        className="flex shrink-0 items-center gap-0.5 opacity-60 transition group-hover:opacity-100 group-focus-within:opacity-100"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <Button
+          type="button"
+          aria-label={t("previewArtifactAria", { title: file.filename })}
+          title={t("preview")}
+          className="h-7 w-7 px-0"
+          onClick={() => void previewCloudFile(file.id)}
+        >
+          <Eye className="h-3.5 w-3.5" />
+        </Button>
+        {downloadHref ? (
+          <a
+            href={downloadHref}
+            download
+            aria-label={t("downloadArtifactAria", { title: file.filename })}
+            title={t("download")}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white px-0 text-slate-700 transition hover:bg-slate-100"
+          >
+            <DownloadIcon className="h-3.5 w-3.5" />
+          </a>
+        ) : (
+          <Button
+            type="button"
+            disabled
+            aria-label={t("downloadArtifactAria", { title: file.filename })}
+            title={t("downloadUnavailable")}
+            className="h-7 w-7 px-0"
+          >
+            <DownloadIcon className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        <Button
+          type="button"
+          aria-label={t("deleteFileAria", { title: file.filename })}
+          title={t("deleteFileAria", { title: file.filename })}
+          className="h-7 w-7 px-0 text-slate-500 hover:text-rose-700"
+          onClick={handleDelete}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function DirectoryTreeBranch({
+  nodes,
+  depth = 0,
+}: {
+  nodes: DisplayTreeNode[];
+  depth?: number;
+}) {
+  const { t } = useI18n();
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const previewArtifact = useOmicsStore((state) => state.previewArtifact);
+  const artifactPreview = useOmicsStore((state) => state.artifactPreview);
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+
+  return (
+    <ul className="space-y-0.5 pl-0">
+      {nodes.map((node) => {
+        if (node.type === "directory") {
+          const isCollapsed = collapsedDirs[node.path] === true;
+          return (
+            <li key={`dir-${node.path}`}>
+              <button
+                type="button"
+                data-testid="artifact-tree-dir"
+                style={{ paddingLeft: `${depth * 14 + 6}px` }}
+                onClick={() =>
+                  setCollapsedDirs((prev) => ({
+                    ...prev,
+                    [node.path]: !prev[node.path],
+                  }))
+                }
+                className="flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[12.5px] font-medium text-slate-700 hover:bg-stone-100/80"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                )}
+                {isCollapsed ? (
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-amber-600/80" />
+                ) : (
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-600/80" />
+                )}
+                <span className="truncate">{node.name}</span>
+              </button>
+              {!isCollapsed && node.children && node.children.length > 0 ? (
+                <DirectoryTreeBranch nodes={node.children} depth={depth + 1} />
+              ) : null}
+            </li>
+          );
+        }
+
+        const isSelected =
+          artifactPreview.kind !== "empty" &&
+          Boolean(node.artifactId) &&
+          artifactPreview.artifactId === node.artifactId;
+        const downloadHref =
+          node.artifactId && node.artifactId.startsWith("artifact-") && activeSessionId
+            ? fusionClient.artifactContentUrl(activeSessionId, node.artifactId)
+            : undefined;
+
+        return (
+          <li
+            key={`file-${node.artifactId ?? node.path}`}
+            data-testid="artifact-tree-file"
+            style={{ paddingLeft: `${depth * 14 + 22}px` }}
+            onClick={() => {
+              if (node.artifactId) void previewArtifact(node.artifactId);
+            }}
+            className={`group flex items-center gap-1.5 rounded-md py-1 pr-1.5 text-[12.5px] transition-colors cursor-pointer ${
+              isSelected
+                ? "bg-emerald-50/75 text-emerald-950 ring-1 ring-emerald-500/30"
+                : "text-slate-700 hover:bg-stone-100/80"
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{node.name}</p>
+              {(node.sizeLabel || node.sha256) ? (
+                <div className="flex items-center gap-1.5 font-mono text-[10px] text-slate-400">
+                  {node.sizeLabel ? <span>{node.sizeLabel}</span> : null}
+                  {node.sha256 ? (
+                    <span
+                      title={`SHA-256: ${node.sha256}`}
+                      className="rounded bg-[#F4F3EE] px-1 text-slate-500"
+                    >
+                      sha256:{node.sha256.slice(0, 7)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+            <div
+              className="flex shrink-0 items-center gap-0.5 opacity-60 transition group-hover:opacity-100"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {node.artifactId ? (
+                <Button
+                  type="button"
+                  aria-label={t("previewArtifactAria", { title: node.name })}
+                  title={t("preview")}
+                  className="h-6 w-6 px-0"
+                  onClick={() => {
+                    if (node.artifactId) void previewArtifact(node.artifactId);
+                  }}
+                >
+                  <Eye className="h-3 w-3" />
+                </Button>
+              ) : null}
+              {downloadHref ? (
+                <a
+                  href={downloadHref}
+                  download
+                  aria-label={t("downloadArtifactAria", { title: node.name })}
+                  title={t("download")}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-100"
+                >
+                  <DownloadIcon className="h-3 w-3" />
+                </a>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function ArtifactTree() {
+  const { locale, t } = useI18n();
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const replayUrl = useOmicsStore((state) => state.replayUrl);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const createReplayLink = useOmicsStore((state) => state.createReplayLink);
   const exportDossier = useOmicsStore((state) => state.exportDossier);
+  const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
   const pushToast = useUiStore((state) => state.pushToast);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copied, setCopied] = useState(false);
+  const [inputsExpanded, setInputsExpanded] = useState(true);
+  const [deliverablesExpanded, setDeliverablesExpanded] = useState(true);
+  const [intermediatesExpanded, setIntermediatesExpanded] = useState(false);
+  const [viewMode, setViewMode] = useState<"list" | "tree">("list");
+  const [treeNodes, setTreeNodes] = useState<ArtifactTreeNode[]>([]);
+  const [treeLoading, setTreeLoading] = useState(false);
+
+  const { deliverables, intermediates } = useMemo(() => {
+    const del: Artifact[] = [];
+    const inter: Artifact[] = [];
+    for (const item of artifacts) {
+      if (classifyArtifactTier(item) === "intermediate") {
+        inter.push(item);
+      } else {
+        del.push(item);
+      }
+    }
+    return { deliverables: del, intermediates: inter };
+  }, [artifacts]);
+
+  const deliverableIds = useMemo(() => new Set(deliverables.map((a) => a.id)), [deliverables]);
+
+  useEffect(() => {
+    if (viewMode !== "tree" || !activeSessionId) return;
+    let cancelled = false;
+    setTreeLoading(true);
+    void fusionClient
+      .getArtifactTree(activeSessionId)
+      .then((nodes) => {
+        if (!cancelled) {
+          setTreeNodes(nodes);
+          setTreeLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTreeNodes([]);
+          setTreeLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, activeSessionId, artifacts.length]);
+
+  const displayTreeNodes = useMemo(() => {
+    if (treeNodes.length > 0) {
+      return buildLogicalDisplayTree(treeNodes, deliverables, deliverableIds);
+    }
+    if (deliverables.length > 0) {
+      const fallbackRaw: ArtifactTreeNode[] = deliverables.map((a) => ({
+        type: "file",
+        id: a.id,
+        name: a.filename,
+        path: a.path || a.filename,
+        size_bytes: a.sizeBytes,
+        sha256: a.sha256 ?? null,
+      }));
+      return buildLogicalDisplayTree(fallbackRaw, deliverables, deliverableIds);
+    }
+    return [];
+  }, [treeNodes, deliverables, deliverableIds]);
 
   const handleCopy = async (url: string) => {
     try {
@@ -624,12 +1108,41 @@ export function ArtifactTree() {
     pushToast(t("toastDossierExported"), "success");
   };
 
+  function handleUpload(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    if (files.length > 0) {
+      setInputsExpanded(true);
+      void uploadCloudFiles(files).then(() => {
+        pushToast(t("toastUploaded", { count: files.length }), "success");
+      });
+    }
+    event.target.value = "";
+  }
+
   const canExportDossier = Boolean(activeSessionId) && artifacts.length > 0 && !isExportingDossier;
 
+  const renderArtifactList = (items: Artifact[]) => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      counts.set(item.filename, (counts.get(item.filename) ?? 0) + 1);
+    }
+    return (
+      <ul className="space-y-0.5 pl-0 pr-0.5">
+        {items.map((artifact) => (
+          <ArtifactRow
+            key={artifact.id}
+            artifact={artifact}
+            disambiguate={(counts.get(artifact.filename) ?? 0) > 1}
+          />
+        ))}
+      </ul>
+    );
+  };
+
   return (
-    <section id="artifact-tree" className="shrink-0 p-4">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[16px] font-semibold text-slate-900">{t("results")}</h2>
+    <section id="artifact-tree" className="flex min-h-0 flex-1 flex-col p-3.5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[14px] font-semibold text-slate-900">{t("results")}</h2>
         <div className="flex items-center gap-1.5">
           <Button
             type="button"
@@ -637,7 +1150,7 @@ export function ArtifactTree() {
             aria-label={t("exportDossierAria")}
             title={t("exportDossierTooltip")}
             disabled={!canExportDossier}
-            className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
             onClick={() => void handleExportDossier()}
           >
             <Archive className="h-3.5 w-3.5 text-slate-500" />
@@ -647,7 +1160,7 @@ export function ArtifactTree() {
             type="button"
             aria-label="复现"
             title={t("replayTooltip")}
-            className="inline-flex h-7 items-center gap-1.5 px-2.5 text-[12px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
+            className="inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
             onClick={() => void createReplayLink()}
           >
             <Share2 className="h-3.5 w-3.5 text-slate-500" />
@@ -655,71 +1168,228 @@ export function ArtifactTree() {
           </Button>
         </div>
       </div>
-      <ScrollArea className="h-full">
-        {artifacts.length === 0 ? (
-          <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-4 text-[14px] leading-6 text-slate-500">
-            {t("resultsEmpty")}
-          </p>
-        ) : (
-          <ul className="space-y-0.5 pl-0 pr-1">
-            {(() => {
-              const counts = new Map<string, number>();
-              for (const item of artifacts) {
-                counts.set(item.filename, (counts.get(item.filename) ?? 0) + 1);
-              }
-              return artifacts.map((artifact) => (
-                <ArtifactRow
-                  key={artifact.id}
-                  artifact={artifact}
-                  disambiguate={(counts.get(artifact.filename) ?? 0) > 1}
-                />
-              ));
-            })()}
-          </ul>
-        )}
-        {replayUrl ? (
-          <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 text-xs text-slate-600 shadow-sm">
-            <div className="flex items-center justify-between gap-1.5 font-medium text-slate-800">
-              <span className="flex items-center gap-1.5">
-                <Share2 className="h-3.5 w-3.5 text-blue-600" />
-                {t("replayReadyTitle")}
-              </span>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="space-y-3.5 pb-2">
+          {/* Tier 1: Inputs (Uploaded Session Files) */}
+          <div data-testid="tier-inputs" className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/60 p-2.5">
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
-                onClick={() => void handleCopy(replayUrl)}
-                title={t("copyLink")}
+                aria-expanded={inputsExpanded}
+                onClick={() => setInputsExpanded((v) => !v)}
+                className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-700 hover:text-slate-950"
               >
-                {copied ? (
-                  <>
-                    <Check className="h-3 w-3 text-emerald-600" />
-                    <span className="text-emerald-600">{t("copied")}</span>
-                  </>
+                {inputsExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 ) : (
-                  <>
-                    <Copy className="h-3 w-3 text-slate-500" />
-                    <span>{t("copyLink")}</span>
-                  </>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 )}
+                <span className="truncate">
+                  {locale === "zh" ? "输入数据" : "Inputs"}
+                </span>
+                <span className="sr-only">{t("cloud")}</span>
+                <span className="rounded-full bg-[#EAE8E1] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-600">
+                  {cloudFiles.length}
+                </span>
               </button>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-              {t("replayDescription")}
-            </p>
-            <div className="mt-2 flex items-center gap-1.5 rounded border border-slate-200/80 bg-white px-2 py-1 font-mono text-[11px] text-slate-700">
-              <span className="truncate flex-1 select-all">{replayUrl}</span>
-              <a
-                href={replayUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="shrink-0 text-slate-400 hover:text-blue-600"
-                title={t("openInNewTab")}
+              <Button
+                type="button"
+                data-testid="inputs-upload-button"
+                className="h-6 gap-1 px-2 text-[11px]"
+                onClick={() => fileInputRef.current?.click()}
               >
-                <ExternalLink className="h-3 w-3" />
-              </a>
+                <Upload className="h-3 w-3" />
+                {t("upload")}
+              </Button>
+              <input
+                id="file-upload-input"
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleUpload}
+              />
             </div>
+            {inputsExpanded ? (
+              cloudFiles.length > 0 ? (
+                <ul className="mt-2 space-y-0.5 pl-0">
+                  {cloudFiles.map((file) => (
+                    <InputFileRow key={file.id} file={file} />
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 rounded-md border border-dashed border-[#E6E4DD] bg-white/80 px-2.5 py-2 text-[11.5px] text-slate-400">
+                  {locale === "zh"
+                    ? "暂无上传数据，可点击上传或拖拽文件到中央区域"
+                    : "No input files yet. Upload or drop files into the workspace."}
+                </p>
+              )
+            ) : null}
           </div>
-        ) : null}
+
+          {/* Tier 2: Verified Deliverables */}
+          <div data-testid="tier-deliverables" className="rounded-xl border border-[#E6E4DD] bg-white p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={deliverablesExpanded}
+                onClick={() => setDeliverablesExpanded((v) => !v)}
+                className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-800 hover:text-slate-950"
+              >
+                {deliverablesExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                )}
+                <span className="truncate">
+                  {locale === "zh" ? "校验交付物" : "Verified Deliverables"}
+                </span>
+                <span className="rounded-full bg-emerald-50 px-1.5 py-0 font-mono text-[10px] font-medium text-emerald-700">
+                  {deliverables.length}
+                </span>
+              </button>
+              <div
+                role="group"
+                aria-label={locale === "zh" ? "交付物视图切换" : "Deliverables view mode"}
+                className="flex items-center rounded-md border border-[#E6E4DD] bg-[#F4F3EE] p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="artifact-view-list"
+                  aria-pressed={viewMode === "list"}
+                  title={locale === "zh" ? "列表视图" : "List view"}
+                  onClick={() => setViewMode("list")}
+                  className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
+                    viewMode === "list"
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <List className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="artifact-view-tree"
+                  aria-pressed={viewMode === "tree"}
+                  title={locale === "zh" ? "目录树视图" : "Directory tree view"}
+                  onClick={() => setViewMode("tree")}
+                  className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
+                    viewMode === "tree"
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  <FolderTree className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {deliverablesExpanded ? (
+              <div className="mt-2">
+                {artifacts.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12.5px] leading-5 text-slate-500">
+                    {t("resultsEmpty")}
+                  </p>
+                ) : deliverables.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-2.5 py-2 text-[11.5px] text-slate-400">
+                    {locale === "zh"
+                      ? "暂无主要交付物，请查看下方过程文件"
+                      : "No primary deliverables yet; check intermediates below."}
+                  </p>
+                ) : viewMode === "tree" ? (
+                  treeLoading ? (
+                    <p className="px-2 py-2 text-[12px] text-slate-400">
+                      {locale === "zh" ? "正在加载目录树…" : "Loading directory tree…"}
+                    </p>
+                  ) : (
+                    <DirectoryTreeBranch nodes={displayTreeNodes} />
+                  )
+                ) : (
+                  renderArtifactList(deliverables)
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Tier 3: Intermediates (Collapsed by default) */}
+          <div data-testid="tier-intermediates" className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/40 p-2.5">
+            <button
+              type="button"
+              data-testid="intermediates-toggle"
+              aria-expanded={intermediatesExpanded}
+              onClick={() => setIntermediatesExpanded((v) => !v)}
+              className="flex w-full items-center gap-1.5 text-left text-[12px] font-semibold text-slate-600 hover:text-slate-900"
+            >
+              {intermediatesExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              )}
+              <span className="truncate">
+                {locale === "zh" ? "过程文件" : "Intermediates"}
+              </span>
+              <span className="rounded-full bg-[#EAE8E1] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-500">
+                {intermediates.length}
+              </span>
+            </button>
+            {intermediatesExpanded ? (
+              <div className="mt-2">
+                {intermediates.length === 0 ? (
+                  <p className="px-2 py-1 text-[11.5px] text-slate-400">
+                    {locale === "zh" ? "暂无临时或日志过程文件" : "No intermediate or log files."}
+                  </p>
+                ) : (
+                  renderArtifactList(intermediates)
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {replayUrl ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 text-xs text-slate-600 shadow-sm">
+              <div className="flex items-center justify-between gap-1.5 font-medium text-slate-800">
+                <span className="flex items-center gap-1.5">
+                  <Share2 className="h-3.5 w-3.5 text-blue-600" />
+                  {t("replayReadyTitle")}
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                  onClick={() => void handleCopy(replayUrl)}
+                  title={t("copyLink")}
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" />
+                      <span className="text-emerald-600">{t("copied")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3 text-slate-500" />
+                      <span>{t("copyLink")}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                {t("replayDescription")}
+              </p>
+              <div className="mt-2 flex items-center gap-1.5 rounded border border-slate-200/80 bg-white px-2 py-1 font-mono text-[11px] text-slate-700">
+                <span className="truncate flex-1 select-all">{replayUrl}</span>
+                <a
+                  href={replayUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 text-slate-400 hover:text-blue-600"
+                  title={t("openInNewTab")}
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </ScrollArea>
     </section>
   );

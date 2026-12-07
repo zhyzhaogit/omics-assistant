@@ -59,13 +59,52 @@ export type PlanApprovalState =
   | { status: 'expired'; approvalId?: string; runId: string; reason?: string }
   | { status: 'cancelled'; approvalId?: string; runId: string; reason?: string };
 
+export interface RunUsageTelemetry {
+  runId?: string;
+  generateCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  executionCount: number;
+  executionFailures: number;
+  selfHealRecovered: boolean;
+  selfHealCount: number;
+}
+
+export interface SessionTelemetry {
+  generateCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  executionCount: number;
+  executionFailures: number;
+  selfHealRecovered: boolean;
+  selfHealCount: number;
+  lastRunUsage: RunUsageTelemetry | null;
+}
+
+export interface StopProofReceipt {
+  runId: string;
+  cancelledBy: string;
+  accepted: boolean;
+  terminated: boolean;
+  namespaceReset: boolean;
+  summary?: string;
+  timestamp?: string;
+}
+
 export interface TraceRecord {
   id: string;
   title: string;
   status: TaskStatus;
   duration: string;
+  durationMs?: number | null;
+  startedAt?: string;
+  completedAt?: string;
   details: string;
   stepId?: string;
+  toolCallId?: string;
+  actionId?: string;
   createdAt?: string;
   runId?: string;
   eventType?: string;
@@ -79,6 +118,8 @@ export interface TraceRecord {
   language?: string;
   codeLineCount?: number;
   artifactNames?: string[];
+  sourceTraceIds?: string[];
+  stopProof?: StopProofReceipt;
 }
 
 export interface ArtifactRecord {

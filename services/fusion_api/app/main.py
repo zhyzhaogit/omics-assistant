@@ -365,6 +365,9 @@ def create_app(
         )
         return response
 
+    def session_summary(session: ChatSession) -> dict[str, Any]:
+        return _session_summary(session, latest_run_status=_latest_run_status(storage, session.id))
+
     main_helpers = globals()
 
     app.include_router(
@@ -377,6 +380,7 @@ def create_app(
             session_lifecycle_lock=session_lifecycle_lock,
             make_runtime_client=make_runtime_client,
             settle_requested_cancellations=settle_requested_cancellations,
+            session_summary=session_summary,
             main_helpers=main_helpers,
         )
     )
@@ -385,7 +389,7 @@ def create_app(
             storage=storage,
             current_user=_current_user,
             project_for_display=_project_for_display,
-            session_summary=_session_summary,
+            session_summary=session_summary,
         )
     )
     app.include_router(
@@ -908,7 +912,20 @@ def _get_file_or_404(session: ChatSession, file_id: str) -> StoredFile:
     return stored_file
 
 
-def _session_summary(session: ChatSession) -> dict[str, Any]:
+def _latest_run_status(storage: FusionStorage, session_id: str) -> str | None:
+    runs = storage.list_runs(session_id)
+    if not runs:
+        return None
+    active = [run for run in runs if run.status in {"running", "queued", "awaiting_approval"}]
+    target = active[-1] if active else runs[-1]
+    if target.status in {"running", "queued"}:
+        approval = storage.get_plan_approval(session_id)
+        if approval is not None and approval.status == "pending" and approval.run_id == target.id:
+            return "awaiting_approval"
+    return target.status
+
+
+def _session_summary(session: ChatSession, *, latest_run_status: str | None = None) -> dict[str, Any]:
     return {
         "id": session.id,
         "project_id": session.project_id,
@@ -917,6 +934,7 @@ def _session_summary(session: ChatSession) -> dict[str, Any]:
         "message_count": len(session.messages),
         "file_count": len(session.files),
         "artifact_count": len(session.artifacts),
+        "latest_run_status": latest_run_status,
         "created_at": session.created_at,
         "updated_at": session.updated_at,
     }

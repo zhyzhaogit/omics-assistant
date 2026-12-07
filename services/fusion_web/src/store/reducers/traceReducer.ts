@@ -1,5 +1,10 @@
-import { type AgentEvent, type TaskStatus, normalizeAgentEvent } from '../../domain/agentEvents';
-import type { TraceRecord } from '../../domain/agentEvents';
+import {
+  type AgentEvent,
+  type StopProofReceipt,
+  type TaskStatus,
+  type TraceRecord,
+  normalizeAgentEvent,
+} from '../../domain/agentEvents';
 
 function eventTitle(type: string): string {
   return type
@@ -8,22 +13,78 @@ function eventTitle(type: string): string {
     .join(' ');
 }
 
-function formatTime(value: string | undefined): string {
-  if (!value) return 'live';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function statusForEvent(type: string): TaskStatus {
-  if (type === 'error' || type === 'failure_converged' || type.endsWith('_failed')) return 'failed';
-  if (type.includes('completed') || type === 'done' || type === 'final_answer') return 'completed';
-  return 'in_progress';
-}
-
 function metadataString(metadata: Record<string, unknown>, key: string): string | undefined {
   const value = metadata[key];
-  return typeof value === 'string' && value.trim() ? value : undefined;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function metadataNumber(metadata: Record<string, unknown>, key: string): number | undefined {
+  const value = metadata[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return undefined;
+}
+
+export function formatDurationMs(
+  durationMs: number | null | undefined,
+  options: { running?: boolean } = {},
+): string {
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
+    if (durationMs < 10_000) {
+      return `${(durationMs / 1000).toFixed(1)}s`;
+    }
+    const totalSeconds = Math.round(durationMs / 1000);
+    if (totalSeconds < 60) {
+      return `${totalSeconds}s`;
+    }
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  return options.running ? '…' : '—';
+}
+
+export function computeDurationMs(
+  startedAt?: string,
+  completedAt?: string,
+  metadata?: Record<string, unknown>,
+): number | null {
+  if (metadata) {
+    const explicitMs = metadataNumber(metadata, 'duration_ms');
+    if (explicitMs !== undefined && explicitMs >= 0) return Math.round(explicitMs);
+    const explicitSeconds = metadataNumber(metadata, 'duration_seconds');
+    if (explicitSeconds !== undefined && explicitSeconds >= 0) return Math.round(explicitSeconds * 1000);
+    const elapsedSeconds = metadataNumber(metadata, 'elapsed_seconds');
+    if (elapsedSeconds !== undefined && elapsedSeconds >= 0) return Math.round(elapsedSeconds * 1000);
+  }
+  if (startedAt && completedAt) {
+    const startMs = Date.parse(startedAt);
+    const endMs = Date.parse(completedAt);
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
+      return endMs - startMs;
+    }
+  }
+  return null;
+}
+
+function statusForEvent(type: string, metadata: Record<string, unknown> = {}): TaskStatus {
+  if (type === 'error' || type === 'failure_converged' || type.endsWith('_failed') || type === 'run_cancelled') {
+    return 'failed';
+  }
+  if (type === 'execution_completed' || type === 'tool_result') {
+    if (
+      metadata.ok === false
+      || (typeof metadata.exit_code === 'number' && metadata.exit_code !== 0)
+      || metadata.timed_out === true
+      || metadata.cancelled === true
+    ) {
+      return 'failed';
+    }
+    return 'completed';
+  }
+  if (type.includes('completed') || type === 'done' || type === 'final_answer' || type === 'artifact_created') {
+    return 'completed';
+  }
+  return 'in_progress';
 }
 
 const TOOL_LANGUAGE_LABELS: Record<string, 'Python' | 'R' | 'Bash'> = {
@@ -55,10 +116,29 @@ function displayLanguage(metadata: Record<string, unknown>): string {
   return 'Executor';
 }
 
+const START_EVENT_TYPES = new Set([
+  'tool_call_started',
+  'execution_started',
+  'retrieval_started',
+  'plan_step_started',
+]);
+
+const COMPLETION_EVENT_TYPES = new Set([
+  'tool_result',
+  'tool_call_completed',
+  'execution_completed',
+  'retrieval_completed',
+  'plan_step_completed',
+  'plan_step_failed',
+  'error',
+  'failure_converged',
+]);
+
 const ACTIONABLE_TIMELINE_EVENT_TYPES = new Set([
   'tool_call_started',
   'tool_call_log',
   'tool_call_delta',
+  'tool_call_completed',
   'tool_result',
   'execution_started',
   'execution_stdout',
@@ -69,6 +149,7 @@ const ACTIONABLE_TIMELINE_EVENT_TYPES = new Set([
   'artifact_created',
   'failure_converged',
   'error',
+  'run_cancelled',
   'todo_write',
   'plan_created',
   'plan_step_started',
@@ -140,16 +221,50 @@ export function titleForEvent(event: AgentEvent): string {
   if (normalized.type === 'retrieval_completed') return '检索完成';
   if (normalized.type === 'artifact_created') return '生成结果文件';
   if (normalized.type === 'failure_converged') return '重复失败已收敛';
+  if (normalized.type === 'run_cancelled') return '运行已安全终止';
   if (normalized.type === 'error') return '执行出错';
   return normalized.content ?? eventTitle(normalized.type);
+}
+
+export function extractStopProofFromAgentEvent(
+  event: AgentEvent,
+  timestamp?: string,
+): StopProofReceipt | undefined {
+  const normalized = normalizeAgentEvent(event);
+  const metadata = normalized.metadata ?? {};
+  const isCancelEvent =
+    normalized.type === 'run_cancelled'
+    || (normalized.type === 'error' && metadataString(metadata, 'error_code') === 'run_cancelled');
+  if (!isCancelEvent) return undefined;
+  return {
+    runId: normalized.run_id ?? metadataString(metadata, 'run_id') ?? '',
+    cancelledBy: metadataString(metadata, 'cancelled_by') ?? 'user',
+    accepted: metadata.accepted !== false,
+    terminated: metadata.terminated !== false,
+    namespaceReset: metadata.namespace_reset === true,
+    summary: normalized.content ?? undefined,
+    timestamp: timestamp ?? normalized.timestamp,
+  };
 }
 
 export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: string): TraceRecord {
   const normalized = normalizeAgentEvent(event);
   const metadata = normalized.metadata ?? {};
   const timestamp = createdAt ?? normalized.timestamp;
-  const stepId = typeof metadata.step_id === 'string' ? metadata.step_id : undefined;
+  const stepId = typeof metadata.step_id === 'string' && metadata.step_id.trim() ? metadata.step_id.trim() : undefined;
+  const toolCallId = metadataString(metadata, 'tool_call_id') ?? metadataString(metadata, 'call_id');
+  const actionId = metadataString(metadata, 'action_id') ?? metadataString(metadata, 'execution_id');
   const toolName = metadataString(metadata, 'tool_name');
+  const status = statusForEvent(normalized.type, metadata);
+  const startedAt = START_EVENT_TYPES.has(normalized.type)
+    ? timestamp
+    : metadataString(metadata, 'started_at');
+  const completedAt = COMPLETION_EVENT_TYPES.has(normalized.type)
+    ? (metadataString(metadata, 'completed_at') ?? timestamp)
+    : undefined;
+  const durationMs = computeDurationMs(startedAt, completedAt, metadata);
+  const duration = formatDurationMs(durationMs, { running: status === 'in_progress' });
+  const stopProof = extractStopProofFromAgentEvent(normalized, timestamp);
   const detailPayload = {
     type: normalized.type,
     content: normalized.content ?? undefined,
@@ -159,9 +274,14 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
   return {
     id: `${normalized.type}-${normalized.run_id ?? 'run'}-${index}-${timestamp ?? 'live'}`,
     title: titleForEvent(normalized),
-    status: statusForEvent(normalized.type),
-    duration: formatTime(timestamp),
+    status,
+    duration,
+    durationMs,
+    startedAt,
+    completedAt,
     stepId,
+    toolCallId,
+    actionId,
     createdAt: timestamp,
     runId: normalized.run_id,
     eventType: normalized.type,
@@ -170,9 +290,100 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
     metadata,
     visibleInTimeline: isTimelineTraceEvent(normalized),
     details: JSON.stringify(detailPayload, null, 2),
+    ...(stopProof ? { stopProof } : {}),
   };
 }
 
-export function appendTraceFromEvent(traces: TraceRecord[], event: AgentEvent): TraceRecord[] {
-  return [...traces, handleTraceUpdate(event, traces.length)];
+function findMatchingStartTrace(traces: TraceRecord[], candidate: TraceRecord): TraceRecord | undefined {
+  const sameRun = (entry: TraceRecord) =>
+    !candidate.runId || !entry.runId || entry.runId === candidate.runId;
+
+  if (candidate.toolCallId) {
+    for (let i = traces.length - 1; i >= 0; i -= 1) {
+      const entry = traces[i];
+      if (
+        START_EVENT_TYPES.has(entry.eventType ?? '')
+        && sameRun(entry)
+        && entry.toolCallId === candidate.toolCallId
+      ) {
+        return entry;
+      }
+    }
+  }
+
+  if (candidate.actionId) {
+    for (let i = traces.length - 1; i >= 0; i -= 1) {
+      const entry = traces[i];
+      if (
+        START_EVENT_TYPES.has(entry.eventType ?? '')
+        && sameRun(entry)
+        && entry.actionId === candidate.actionId
+      ) {
+        return entry;
+      }
+    }
+  }
+
+  if (candidate.stepId) {
+    for (let i = traces.length - 1; i >= 0; i -= 1) {
+      const entry = traces[i];
+      if (
+        START_EVENT_TYPES.has(entry.eventType ?? '')
+        && sameRun(entry)
+        && entry.stepId === candidate.stepId
+        && (!candidate.toolCallId || !entry.toolCallId || entry.toolCallId === candidate.toolCallId)
+        && (!candidate.actionId || !entry.actionId || entry.actionId === candidate.actionId)
+      ) {
+        return entry;
+      }
+    }
+  }
+
+  if (!candidate.toolCallId && !candidate.actionId && !candidate.stepId) {
+    for (let i = traces.length - 1; i >= 0; i -= 1) {
+      const entry = traces[i];
+      if (START_EVENT_TYPES.has(entry.eventType ?? '') && sameRun(entry)) {
+        return entry;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function appendTraceFromEvent(traces: TraceRecord[], event: AgentEvent, createdAt?: string): TraceRecord[] {
+  const next = handleTraceUpdate(event, traces.length, createdAt);
+  if (COMPLETION_EVENT_TYPES.has(next.eventType ?? '')) {
+    const startTrace = findMatchingStartTrace(traces, next);
+    if (startTrace) {
+      const startedAt = next.startedAt ?? startTrace.startedAt ?? startTrace.createdAt;
+      const completedAt = next.completedAt ?? next.createdAt;
+      const durationMs = next.durationMs ?? computeDurationMs(startedAt, completedAt, next.metadata);
+      return [
+        ...traces,
+        {
+          ...next,
+          startedAt,
+          completedAt,
+          durationMs,
+          duration: formatDurationMs(durationMs, { running: next.status === 'in_progress' }),
+          stepId: next.stepId ?? startTrace.stepId,
+          toolCallId: next.toolCallId ?? startTrace.toolCallId,
+          actionId: next.actionId ?? startTrace.actionId,
+          toolName: next.toolName ?? startTrace.toolName,
+        },
+      ];
+    }
+  }
+  return [...traces, next];
+}
+
+export function reduceTraceEvents(
+  events: Array<{ event: AgentEvent; createdAt?: string }>,
+): TraceRecord[] {
+  let traces: TraceRecord[] = [];
+  for (const item of events) {
+    traces = appendTraceFromEvent(traces, item.event, item.createdAt);
+  }
+  return traces;
 }

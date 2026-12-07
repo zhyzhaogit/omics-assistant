@@ -19,9 +19,15 @@ export interface DialogRequest {
   onConfirm: (value?: string) => void;
 }
 
+export type RightWorkspaceTab = 'files' | 'plan';
+
 interface UiStoreState {
   leftSidebarCollapsed: boolean;
   rightSidebarCollapsed: boolean;
+  isFocusMode: boolean;
+  rightTab: RightWorkspaceTab;
+  isMobileNavOpen: boolean;
+  isMobileWorkspaceOpen: boolean;
   sessionSearchQuery: string;
   toasts: ToastItem[];
   dialog: DialogRequest | null;
@@ -29,6 +35,11 @@ interface UiStoreState {
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
   toggleRightSidebar: () => void;
   setRightSidebarCollapsed: (collapsed: boolean) => void;
+  toggleFocusMode: () => void;
+  setFocusMode: (focusMode: boolean) => void;
+  setRightTab: (tab: RightWorkspaceTab) => void;
+  setMobileNavOpen: (open: boolean) => void;
+  setMobileWorkspaceOpen: (open: boolean) => void;
   setSessionSearchQuery: (query: string) => void;
   pushToast: (message: string, variant?: ToastVariant) => void;
   dismissToast: (id: string) => void;
@@ -41,13 +52,43 @@ let toastSeq = 0;
 export const useUiStore = create<UiStoreState>((set) => ({
   leftSidebarCollapsed: false,
   rightSidebarCollapsed: false,
+  isFocusMode: false,
+  rightTab: 'files',
+  isMobileNavOpen: false,
+  isMobileWorkspaceOpen: false,
   sessionSearchQuery: '',
   toasts: [],
   dialog: null,
-  toggleLeftSidebar: () => set((state) => ({ leftSidebarCollapsed: !state.leftSidebarCollapsed })),
+  toggleLeftSidebar: () =>
+    set((state) =>
+      state.isFocusMode
+        ? { isFocusMode: false, leftSidebarCollapsed: false }
+        : { leftSidebarCollapsed: !state.leftSidebarCollapsed },
+    ),
   setLeftSidebarCollapsed: (collapsed) => set({ leftSidebarCollapsed: collapsed }),
-  toggleRightSidebar: () => set((state) => ({ rightSidebarCollapsed: !state.rightSidebarCollapsed })),
+  toggleRightSidebar: () =>
+    set((state) =>
+      state.isFocusMode
+        ? { isFocusMode: false, rightSidebarCollapsed: false }
+        : { rightSidebarCollapsed: !state.rightSidebarCollapsed },
+    ),
   setRightSidebarCollapsed: (collapsed) => set({ rightSidebarCollapsed: collapsed }),
+  toggleFocusMode: () =>
+    set((state) => {
+      const next = !state.isFocusMode;
+      return next
+        ? { isFocusMode: true, isMobileNavOpen: false, isMobileWorkspaceOpen: false }
+        : { isFocusMode: false };
+    }),
+  setFocusMode: (focusMode) =>
+    set(
+      focusMode
+        ? { isFocusMode: true, isMobileNavOpen: false, isMobileWorkspaceOpen: false }
+        : { isFocusMode: false },
+    ),
+  setRightTab: (rightTab) => set({ rightTab }),
+  setMobileNavOpen: (isMobileNavOpen) => set({ isMobileNavOpen }),
+  setMobileWorkspaceOpen: (isMobileWorkspaceOpen) => set({ isMobileWorkspaceOpen }),
   setSessionSearchQuery: (query) => set({ sessionSearchQuery: query }),
   pushToast: (message, variant = 'info') => {
     const id = `toast-${Date.now()}-${++toastSeq}`;

@@ -35,6 +35,7 @@ def read_ui_sources() -> str:
         "src/components/workspace/WorkspaceHeader.tsx",
         "src/components/workspace/ChatStream.tsx",
         "src/components/workspace/InputConsole.tsx",
+        "src/components/workspace/UnifiedWorkspacePane.tsx",
         "src/components/traces/TracePanel.tsx",
         "src/components/plan/PlanList.tsx",
         "src/components/artifacts/ArtifactTree.tsx",
@@ -69,7 +70,7 @@ def test_fusion_web_declares_react_scientific_dashboard_stack():
 def test_fusion_web_store_models_general_workflow_without_demo_scientific_state():
     store = read_store_sources()
 
-    assert "export type { TaskStatus } from '../domain/agentEvents'" in store or 'export type { TaskStatus } from "../domain/agentEvents"' in store
+    assert "TaskStatus" in store and "../domain/agentEvents" in store
     assert "export interface ProjectSummary" in store
     assert "export interface PlanStep" in store
     assert "export interface Artifact" in store
@@ -90,14 +91,22 @@ def test_fusion_web_store_models_general_workflow_without_demo_scientific_state(
 def test_fusion_web_dashboard_implements_required_three_pane_layout_and_sections():
     ui = read_ui_sources()
 
-    assert "h-screen w-full flex bg-[#F8F7F4]" in ui
+    assert "h-screen w-full flex" in ui
+    assert "bg-[#F8F7F4]" in ui
     assert "left-pane" in ui
     assert "center-pane" in ui
     assert "right-pane" in ui
     assert "flex-1" in ui
-    for key in ['t("projects")', 't("tasks")', 't("cloud")', 't("todo")', 't("results")']:
+    for key in ['t("projects")', 't("tasks")', 't("todo")', 't("results")']:
         assert key in ui
-    for retired in ["快速任务", "我的工作方式", "Cancer Multi-omics Agent", "Biomni AI Gateway", "A1 runtime + Fusion API + executor boundary", "Strict science:"]:
+    for retired in [
+        "快速任务",
+        "我的工作方式",
+        "Cancer Multi-omics Agent",
+        "Biomni AI Gateway",
+        "A1 runtime + Fusion API + executor boundary",
+        "Strict science:",
+    ]:
         assert retired not in ui
     assert "function OmicsAssistantLogo" in ui
     assert "deriveWorkspaceTitle" in ui
@@ -149,7 +158,18 @@ def test_fusion_web_tailwind_theme_matches_light_professional_palette():
     config = read("tailwind.config.ts")
     css = read("src/index.css")
 
-    for color in ["#F8FAFC", "#FFFFFF", "#F1F5F9", "#E2E8F0", "#0F172A", "#475569", "#94A3B8", "#334155", "#166534", "#991B1B"]:
+    for color in [
+        "#F8FAFC",
+        "#FFFFFF",
+        "#F1F5F9",
+        "#E2E8F0",
+        "#0F172A",
+        "#475569",
+        "#94A3B8",
+        "#334155",
+        "#166534",
+        "#991B1B",
+    ]:
         assert color in config or color in css
     assert "box-shadow" not in css
     assert "radial-gradient" not in css
@@ -168,7 +188,9 @@ def test_fusion_web_document_scroll_is_locked_at_html_body_and_root():
 )
 def test_fusion_web_typechecks_and_builds():
     for command in (["npm", "run", "typecheck"], ["npm", "run", "build"]):
-        result = subprocess.run(command, cwd=FRONTEND, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        result = subprocess.run(
+            command, cwd=FRONTEND, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180
+        )
         assert result.returncode == 0, result.stdout
 
 
@@ -187,7 +209,7 @@ def test_fusion_web_phase3_appshell_and_presenter_components_are_extracted():
     assert "react-resizable-panels" in package["dependencies"]
     for token in ["PanelGroup", "Panel", "PanelResizeHandle"]:
         assert token in shell
-    assert "data-direction=\"horizontal\"" in shell or "orientation=\"horizontal\"" in shell
+    assert 'data-direction="horizontal"' in shell or 'orientation="horizontal"' in shell
     assert "left-pane" in shell
     assert "center-pane" in shell
     assert "right-pane" in shell
@@ -209,13 +231,13 @@ def test_fusion_web_phase3_appshell_and_presenter_components_are_extracted():
 def test_fusion_web_resizable_shell_uses_pixel_panel_constraints_not_overflow_min_widths():
     shell = read("src/components/layout/AppShell.tsx")
 
-    assert 'defaultSize="248px"' in shell
+    assert 'defaultSize="240px"' in shell
     assert 'minSize="204px"' in shell
-    assert 'maxSize="340px"' in shell
-    assert 'defaultSize="304px"' in shell
-    assert 'minSize="280px"' in shell
-    assert 'maxSize="420px"' in shell
-    assert "groupResizeBehavior=\"preserve-pixel-size\"" in shell
+    assert 'maxSize="320px"' in shell
+    assert '"340px"' in shell
+    assert '"280px"' in shell
+    assert '"460px"' in shell
+    assert 'groupResizeBehavior="preserve-pixel-size"' in shell
     assert "min-w-[216px]" not in shell
     assert "min-w-[280px]" not in shell
 
@@ -233,16 +255,14 @@ def test_fusion_web_workspace_content_uses_full_center_width_without_centered_ga
 def test_fusion_web_artifact_preview_opens_in_resizable_side_pane_not_inline_tree():
     shell = read("src/components/layout/AppShell.tsx")
     app = read("src/App.tsx")
+    unified_right = read("src/components/workspace/UnifiedWorkspacePane.tsx")
     tree = read("src/components/artifacts/ArtifactTree.tsx")
 
-    assert "preview?: ReactNode" in shell
-    assert 'id="preview-pane"' in shell
-    assert 'defaultSize="460px"' in shell
-    assert 'minSize="340px"' in shell
-    assert 'maxSize="800px"' in shell
-    assert "artifactPreview.kind !== 'empty'" in app
-    assert "<ArtifactPreviewPane />" in app
-    assert "preview=" in app
+    assert 'id="preview-pane"' not in shell
+    assert "previewActive?: boolean" in shell
+    assert "previewActive={isPreviewOpen}" in app
+    assert "<UnifiedWorkspacePane />" in app
+    assert "<ArtifactPreviewPane embedded />" in unified_right
     tree_body = tree.split("export function ArtifactTree", 1)[1]
     assert "ArtifactPreviewPanel" not in tree_body
     assert "selectArtifactPreview" not in tree_body

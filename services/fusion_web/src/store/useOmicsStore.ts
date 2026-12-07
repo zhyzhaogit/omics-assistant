@@ -24,7 +24,10 @@ import {
   clearActiveProjectId,
   clearActiveSessionId,
   defaultProject,
+  EMPTY_SESSION_TELEMETRY,
   extractEventSequence,
+  extractRunTelemetryFromMetadata,
+  findStepIdForArtifact,
   isTerminalRunStatus,
   mapFileToArtifact,
   mapMessage,
@@ -32,6 +35,7 @@ import {
   mapProject,
   mapRun,
   mergeRunSnapshots,
+  mergeRunTelemetry,
   type OmicsState,
   persistActiveProjectId,
   persistActiveSessionId,
@@ -51,9 +55,13 @@ import {
   refreshSessionProjection,
   restoredRunActivity,
   type RunSummary,
+  type RunUsageTelemetry,
+  type SessionTelemetry,
+  type StopProofReceipt,
   type TaskStatus,
   type TraceEvent,
 } from './storeHelpers';
+import { extractStopProofFromAgentEvent, handleTraceUpdate } from './reducers/traceReducer';
 import { createArtifactSlice } from './slices/artifactSlice';
 import { createPlanSlice } from './slices/planSlice';
 
@@ -64,6 +72,9 @@ export type {
   PlanStep,
   ProjectSummary,
   RunSummary,
+  RunUsageTelemetry,
+  SessionTelemetry,
+  StopProofReceipt,
   TaskStatus,
   TraceEvent,
 };
@@ -238,12 +249,23 @@ function createStreamEventHandler(
           : state.messages;
         const resetId = `namespace-reset-${agentEvent.run_id}`;
         const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
+        let telemetryUpdate: Partial<OmicsState> = {};
+        if (agentEvent.type === 'done') {
+          const runKey = agentEvent.run_id ?? state.activeRunId ?? `run-${Object.keys(state.telemetryByRun).length + 1}`;
+          const parsedUsage = extractRunTelemetryFromMetadata(metadata, agentEvent.run_id ?? state.activeRunId ?? undefined);
+          if (parsedUsage) {
+            telemetryUpdate = mergeRunTelemetry(state.telemetryByRun, runKey, parsedUsage);
+          }
+        }
+        const stopProof = extractStopProofFromAgentEvent(agentEvent);
         return {
           traces: appendTrace(state, agentEvent),
           messages: showReset ? [...messages, {
             id: resetId, role: 'assistant' as const,
             content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
           }] : messages,
+          ...telemetryUpdate,
+          ...(stopProof ? { latestStopProof: stopProof } : {}),
           ...(metadata.phase === 'cancellation_requested' ? { statusText: '正在停止，等待执行结束确认' } : {}),
           ...(agentEvent.type === 'error' ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' } : {}),
         };
@@ -404,6 +426,17 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
   planApproval: { status: 'idle' },
   focusedStepId: null,
   governance: null,
+  telemetry: EMPTY_SESSION_TELEMETRY,
+  telemetryByRun: {},
+  latestStopProof: null,
+  setFocusedStepId: (focusedStepId) => set({ focusedStepId }),
+  focusStepForArtifact: (artifact) => {
+    const matched = findStepIdForArtifact(get().traces, artifact);
+    if (matched) {
+      set({ focusedStepId: matched });
+    }
+    return matched;
+  },
   dismissOnboarding: () => {
     persistHasSeenOnboarding(true);
     set({ hasSeenOnboarding: true });
@@ -455,6 +488,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
+        telemetry: EMPTY_SESSION_TELEMETRY,
+        telemetryByRun: {},
+        latestStopProof: null,
       });
     } catch (error) {
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
@@ -495,6 +531,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
+        telemetry: EMPTY_SESSION_TELEMETRY,
+        telemetryByRun: {},
+        latestStopProof: null,
       }));
     } catch (error) {
       set({ isLoading: false, statusText: 'Project create needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
@@ -608,6 +647,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
                 governance,
                 runActivity,
                 latestSequenceByRun,
+                telemetry,
+                telemetryByRun,
+                latestStopProof,
               } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
               const streamGeneration = ++activeStreamGeneration;
@@ -638,6 +680,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
                 focusedStepId: null,
                 planApproval: planApprovalFromApi(planApproval),
                 governance: governance ?? null,
+                telemetry,
+                telemetryByRun,
+                latestStopProof,
               });
               if (runActivity.isStreaming && runActivity.activeRunId) {
                 void attachToActiveRun(
@@ -679,6 +724,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
             focusedStepId: null,
             planApproval: { status: 'idle' },
             governance: null,
+            telemetry: EMPTY_SESSION_TELEMETRY,
+            telemetryByRun: {},
+            latestStopProof: null,
           });
         }
       } catch (error) {
@@ -715,6 +763,10 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       artifactPreview: { kind: 'empty' },
       focusedStepId: null,
       planApproval: { status: 'idle' },
+      governance: null,
+      telemetry: EMPTY_SESSION_TELEMETRY,
+      telemetryByRun: {},
+      latestStopProof: null,
     });
   },
   switchSession: async (sessionId) => {
@@ -737,6 +789,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         governance,
         runActivity,
         latestSequenceByRun,
+        telemetry,
+        telemetryByRun,
+        latestStopProof,
       } = await refreshSessionProjection(sessionId);
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
@@ -761,6 +816,9 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: planApprovalFromApi(planApproval),
         governance: governance ?? null,
+        telemetry,
+        telemetryByRun,
+        latestStopProof,
       });
       persistActiveSessionId(session.id);
       if (runActivity.isStreaming && runActivity.activeRunId) {
@@ -983,6 +1041,7 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       activeRunId: null,
       statusText: 'Streaming',
       errorMessage: null,
+      latestStopProof: null,
     }));
     try {
       if (!sessionId) {
@@ -1112,11 +1171,50 @@ export const useOmicsStore = create<OmicsState>((set, get, api) => ({
       const messages = finalizeStreamingAssistant(curr.messages);
       const resetId = `namespace-reset-${runId}`;
       const showReset = namespaceReset && !messages.some((message) => message.id === resetId);
+      const stopTimestamp = new Date().toISOString();
+      const stopProof: StopProofReceipt = {
+        runId: runId ?? '',
+        cancelledBy: 'user',
+        accepted: true,
+        terminated: true,
+        namespaceReset,
+        summary: namespaceReset
+          ? '执行已安全终止，Python 会话变量已重置；磁盘文件保留。'
+          : '执行已安全终止。',
+        timestamp: stopTimestamp,
+      };
+      const hasStopTrace = curr.traces.some(
+        (trace) => trace.eventType === 'run_cancelled' && trace.runId === runId,
+      );
+      const nextTraces = hasStopTrace
+        ? curr.traces
+        : [
+            ...curr.traces,
+            handleTraceUpdate(
+              {
+                type: 'run_cancelled',
+                session_id: sessionId,
+                run_id: runId ?? undefined,
+                content: stopProof.summary,
+                timestamp: stopTimestamp,
+                metadata: {
+                  cancelled_by: 'user',
+                  accepted: true,
+                  terminated: true,
+                  namespace_reset: namespaceReset,
+                },
+              },
+              curr.traces.length,
+              stopTimestamp,
+            ),
+          ];
       return {
         messages: showReset ? [...messages, {
           id: resetId, role: 'assistant' as const,
           content: '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
         }] : messages,
+        traces: nextTraces,
+        latestStopProof: stopProof,
         isStreaming: false,
         activeRunId: null,
         statusText: 'Ready',

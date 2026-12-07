@@ -102,6 +102,7 @@ def test_fusion_api_returns_hierarchical_artifact_tree_with_preview_kinds(tmp_pa
     assert dashboard["path"] == dashboard_path
     assert dashboard["mime_type"] == "image/png"
     assert dashboard["preview_kind"] == "image"
+    assert dashboard["sha256"] == hashlib.sha256(b"dashboard").hexdigest()
 
     markers = _node_at_path(tree, _archived_path("results/tables/markers.csv", b"gene,score\nA,1\n", run_id))
     assert markers["preview_kind"] == "table"
@@ -133,3 +134,36 @@ def test_fusion_api_replay_snapshot_includes_artifact_tree(tmp_path):
     run_id = replay["runs"][0]["id"]
     dashboard_path = _archived_path("results/01_scrna_atlas/summary_dashboard.png", b"dashboard", run_id)
     assert _node_at_path(replay["artifact_tree"], dashboard_path)["preview_kind"] == "image"
+
+
+def test_fusion_api_artifact_tree_returns_empty_list_for_empty_session(tmp_path):
+    client = _client(tmp_path)
+    client.post("/api/v1/sessions", json={"session_id": "sess-empty", "workspace_path": "workspace/sess-empty"})
+
+    response = client.get("/api/v1/sessions/sess-empty/artifacts/tree")
+
+    assert response.status_code == 200
+    assert response.json() == {"tree": []}
+
+
+def test_artifact_tree_helper_handles_edge_case_paths():
+    from services.fusion_api.app.artifact_helpers import _artifact_tree
+    from services.fusion_api.app.main_models import StoredFile
+
+    artifacts = [
+        StoredFile(id="a1", name="empty", path="", mime_type="text/plain", size_bytes=0),
+        StoredFile(
+            id="a2", name="slash.csv", path="/results//slash.csv", mime_type="text/csv", size_bytes=12, sha256="abc"
+        ),
+        StoredFile(id="a3", name="collision", path="collision", mime_type="text/plain", size_bytes=4),
+        StoredFile(id="a4", name="nested.txt", path="collision/nested.txt", mime_type="text/plain", size_bytes=5),
+    ]
+
+    tree = _artifact_tree(artifacts)
+
+    names = [node["name"] for node in tree]
+    assert names == ["collision", "results"]
+    results = next(node for node in tree if node["name"] == "results")
+    assert results["type"] == "directory"
+    assert results["children"][0]["id"] == "a2"
+    assert results["children"][0]["sha256"] == "abc"

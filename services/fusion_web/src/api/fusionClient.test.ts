@@ -217,3 +217,73 @@ describe('FusionClient.streamRunEvents', () => {
     await expect(streamPromise).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
+
+describe('FusionClient Phase 1 contracts (getArtifactTree & capabilities)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('fetches hierarchical artifact tree from /api/v1/sessions/{sessionId}/artifacts/tree', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      tree: [
+        {
+          type: 'directory',
+          name: 'results',
+          path: 'results',
+          children: [
+            {
+              type: 'file',
+              id: 'artifact-1',
+              name: 'de.csv',
+              path: 'results/de.csv',
+              mime_type: 'text/csv',
+              size_bytes: 512,
+              sha256: 'a'.repeat(64),
+            },
+          ],
+        },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const tree = await new FusionClient('http://example.test').getArtifactTree('session/1');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://example.test/api/v1/sessions/session%2F1/artifacts/tree',
+      expect.anything(),
+    );
+    expect(tree).toHaveLength(1);
+    expect(tree[0].name).toBe('results');
+    expect(tree[0].children?.[0].id).toBe('artifact-1');
+  });
+
+  it('parses extended capabilities including model, max_steps, context_window_tokens, mcp_servers, and skills', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      runtime: {
+        service: 'omics-assistant-runtime',
+        model: 'claude-sonnet-4-5',
+        max_steps: 20,
+        context_window_tokens: 200000,
+      },
+      mcp_servers: [
+        {
+          name: 'chem',
+          status: 'configured',
+          transport: 'stdio',
+          tool_count: 3,
+          tools: ['chembl_search'],
+          description: 'Chemistry MCP',
+        },
+      ],
+      skills: {
+        count: 1,
+        items: [{ name: 'deseq2', description: 'RNA-seq guide' }],
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const caps = await new FusionClient('http://example.test').getCapabilities();
+    expect(caps.runtime?.model).toBe('claude-sonnet-4-5');
+    expect(caps.runtime?.max_steps).toBe(20);
+    expect(caps.runtime?.context_window_tokens).toBe(200000);
+    expect(caps.mcp_servers?.[0].name).toBe('chem');
+    expect(caps.skills?.count).toBe(1);
+  });
+});

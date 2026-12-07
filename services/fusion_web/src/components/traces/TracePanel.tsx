@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AccordionContent,
   AccordionItem,
@@ -19,8 +19,11 @@ import {
   FlaskConical,
   FileSpreadsheet,
   Table2,
+  ShieldCheck,
+  RotateCcw,
 } from "lucide-react";
-import type { TaskStatus } from "../../store/useOmicsStore";
+import type { StopProofReceipt, TaskStatus } from "../../store/useOmicsStore";
+import { formatDurationMs } from "../../store/reducers/traceReducer";
 import { ArtifactFilePill } from "../markdown/MarkdownRenderer";
 import { useI18n } from "../../i18n";
 
@@ -36,8 +39,13 @@ export interface TracePanelRecord {
   title: string;
   status: TaskStatus;
   duration: string;
+  durationMs?: number | null;
+  startedAt?: string;
+  completedAt?: string;
   details: string;
   stepId?: string;
+  toolCallId?: string;
+  actionId?: string;
   createdAt?: string;
   runId?: string;
   eventType?: string;
@@ -51,6 +59,8 @@ export interface TracePanelRecord {
   language?: string;
   codeLineCount?: number;
   artifactNames?: string[];
+  sourceTraceIds?: string[];
+  stopProof?: StopProofReceipt;
 }
 
 function StatusIcon({ status }: { status: TaskStatus }) {
@@ -102,6 +112,78 @@ function getDisplayLanguage(trace: TracePanelRecord): string | null {
   return null;
 }
 
+function useLiveTraceDuration(trace: TracePanelRecord): string {
+  const isRunning = trace.status === "in_progress";
+  const startMs = trace.startedAt ? Date.parse(trace.startedAt) : Number.NaN;
+  const hasValidStart = !Number.isNaN(startMs);
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isRunning || !hasValidStart) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, hasValidStart]);
+
+  if (isRunning && hasValidStart) {
+    return formatDurationMs(Math.max(0, nowMs - startMs), { running: true });
+  }
+  if (typeof trace.durationMs === "number" && Number.isFinite(trace.durationMs) && trace.durationMs >= 0) {
+    return formatDurationMs(trace.durationMs);
+  }
+  return trace.duration;
+}
+
+export function DurableStopProofCard({
+  proof,
+  focused = false,
+  setRef,
+}: {
+  proof: StopProofReceipt;
+  focused?: boolean;
+  setRef?: (node: HTMLDivElement | null) => void;
+}) {
+  const { t } = useI18n();
+  const shortRunId = proof.runId ? proof.runId.slice(-8) : "";
+
+  return (
+    <div
+      ref={setRef}
+      data-testid="durable-stop-proof-card"
+      className={`rounded-xl border border-amber-300/80 bg-amber-50/70 px-3.5 py-2.5 text-[12px] text-amber-950 shadow-2xs ${
+        focused ? "ring-2 ring-emerald-500/40" : ""
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-medium text-amber-950">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-amber-700" />
+          <span>{t("durableStopProofTitle")}</span>
+          {proof.terminated ? (
+            <span className="rounded-full bg-emerald-100/90 px-2 py-0.5 font-mono text-[10.5px] font-medium text-emerald-800">
+              {t("durableStopTerminated")}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2 font-mono text-[10.5px] text-amber-800/80">
+          <span>{t("durableStopCancelledBy", { source: proof.cancelledBy })}</span>
+          {shortRunId ? <span>· #{shortRunId}</span> : null}
+        </div>
+      </div>
+      {proof.namespaceReset ? (
+        <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-amber-900">
+          <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+          <span>{t("durableStopNamespaceReset")}</span>
+        </div>
+      ) : proof.summary ? (
+        <p className="mt-1 text-[11.5px] text-amber-900/90">{proof.summary}</p>
+      ) : null}
+    </div>
+  );
+}
+
 export function TracePanel({
   trace,
   focused,
@@ -114,6 +196,11 @@ export function TracePanel({
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const displayLanguage = getDisplayLanguage(trace);
+  const displayDuration = useLiveTraceDuration(trace);
+
+  if (trace.stopProof) {
+    return <DurableStopProofCard proof={trace.stopProof} focused={focused} setRef={setRef} />;
+  }
 
   const handleCopyCode = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -131,12 +218,14 @@ export function TracePanel({
     <AccordionItem
       ref={setRef}
       value={trace.id}
-      data-step-id={trace.stepId}
+      data-step-id={trace.stepId ?? trace.id}
+      data-trace-id={trace.id}
+      data-focused={focused ? "true" : "false"}
       className={`rounded-xl border border-[#E6E4DD] border-l-2 ${statusTone[trace.status]} bg-white mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
-        focused ? "ring-2 ring-emerald-500/40" : ""
+        focused ? "ring-2 ring-emerald-500/50 bg-emerald-50/15" : ""
       }`}
     >
-      <AccordionTrigger className="hover:no-underline py-2.5 px-3.5 hover:bg-[#FAF9F6] rounded-xl transition-colors">
+      <AccordionTrigger className="hover:no-underline py-2 px-3 hover:bg-[#FAF9F6] rounded-xl transition-colors">
         <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <StatusIcon status={trace.status} />
           <CategoryIcon trace={trace} />
@@ -154,8 +243,11 @@ export function TracePanel({
             </span>
           ) : null}
         </div>
-        <span className="ml-2 mr-1 font-mono text-[11px] text-slate-400 shrink-0">
-          {trace.duration}
+        <span
+          data-testid="trace-duration"
+          className="ml-2 mr-1 font-mono text-[11px] text-slate-500 shrink-0"
+        >
+          {displayDuration}
         </span>
       </AccordionTrigger>
       <AccordionContent className="px-3 pb-3 pt-1">

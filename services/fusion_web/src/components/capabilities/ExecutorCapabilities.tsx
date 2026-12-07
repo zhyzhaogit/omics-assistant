@@ -1,9 +1,11 @@
 import { useOmicsStore } from "../../store/useOmicsStore";
+
 const executorLanguageLabels: Record<string, string> = {
   python: "Python",
   bash: "Bash",
   r: "R",
 };
+
 export function ExecutorCapabilities() {
   const capabilities = useOmicsStore((state) => state.capabilities);
   const languages = capabilities?.executor?.languages ?? [
@@ -28,35 +30,41 @@ export function ExecutorCapabilities() {
     },
   ];
   const browserDirect = capabilities?.executor?.browser_direct_access === true;
+
   return (
     <section
       id="executor-capabilities"
-      className="border-b border-slate-200 p-3"
+      className="border-b border-[#E6E4DD] p-3"
       aria-label="Executor capabilities"
     >
       <div className="mb-2 flex items-center justify-between">
-        <h2 className="font-medium text-slate-900">Executor</h2>
+        <h2 className="text-[12px] font-semibold text-slate-900">Executor</h2>
         <span
-          className={`font-mono text-[11px] ${browserDirect ? "text-red-700" : "text-green-700"}`}
+          className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+            browserDirect
+              ? "bg-rose-50 text-rose-700 ring-1 ring-rose-600/20"
+              : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20"
+          }`}
         >
           {browserDirect ? "browser-direct" : "internal-only"}
         </span>
       </div>
-      <ul className="space-y-1">
+      <ul className="space-y-1 text-[12px]">
         {languages.map((language) => {
           const label = executorLanguageLabels[language.id] ?? language.id;
           return (
             <li
               key={language.id}
-              className="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-slate-100"
+              className="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-[#FAF9F6]"
             >
               <span
-                className={`h-2 w-2 rounded-full ${language.available ? "bg-green-700" : "bg-slate-300"}`}
+                className={`h-2 w-2 shrink-0 rounded-full ${language.available ? "bg-emerald-600" : "bg-slate-300"}`}
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1 text-slate-700">{label}</span>
               <span
-                className={`font-mono text-[11px] ${language.available ? "text-green-700" : "text-slate-400"}`}
+                className={`font-mono text-[11px] truncate max-w-[160px] ${language.available ? "text-emerald-700" : "text-slate-400"}`}
+                title={language.available ? "ready" : (language.reason ?? "unavailable")}
               >
                 {language.available
                   ? "ready"
@@ -66,8 +74,8 @@ export function ExecutorCapabilities() {
           );
         })}
       </ul>
-      <div className="mt-3 border-t border-slate-200 pt-3">
-        <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.16em] text-slate-400">
+      <div className="mt-2.5 border-t border-[#F1EFE9] pt-2.5">
+        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
           Execution environments
         </div>
         <ul className="space-y-1">
@@ -78,18 +86,18 @@ export function ExecutorCapabilities() {
             return (
               <li
                 key={profile.id}
-                className="rounded-md px-2 py-1 hover:bg-slate-100"
+                className="rounded-md px-2 py-1 hover:bg-[#FAF9F6]"
               >
                 <div className="flex items-center gap-2">
                   <span
-                    className={`h-2 w-2 rounded-full ${profile.available ? "bg-green-700" : "bg-slate-300"}`}
+                    className={`h-2 w-2 shrink-0 rounded-full ${profile.available ? "bg-emerald-600" : "bg-slate-300"}`}
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-700">
                     {profile.id}
                   </span>
                   <span
-                    className={`font-mono text-[11px] ${profile.available ? "text-green-700" : "text-slate-400"}`}
+                    className={`font-mono text-[11px] ${profile.available ? "text-emerald-700" : "text-slate-400"}`}
                   >
                     {profile.available
                       ? "ready"

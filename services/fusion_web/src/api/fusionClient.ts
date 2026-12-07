@@ -8,6 +8,7 @@ export interface SessionSummary {
   message_count?: number;
   file_count?: number;
   artifact_count?: number;
+  latest_run_status?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -28,6 +29,19 @@ export interface ApiMessage {
   role: 'user' | 'assistant' | string;
   content: string;
   created_at?: string;
+}
+
+export interface ArtifactTreeNode {
+  type: 'file' | 'directory';
+  name: string;
+  path: string;
+  children?: ArtifactTreeNode[];
+  id?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  created_at?: string;
+  preview_kind?: string;
+  sha256?: string | null;
 }
 
 export interface ApiFile {
@@ -172,6 +186,25 @@ export interface ExecutorProfileCapability {
   reason?: string;
 }
 
+export interface McpServerCapability {
+  name: string;
+  status: string;
+  transport?: string | null;
+  tool_count?: number;
+  tools?: string[];
+  description?: string;
+}
+
+export interface SkillCapabilityItem {
+  name: string;
+  description?: string;
+}
+
+export interface SkillsCapabilitySummary {
+  count: number;
+  items: SkillCapabilityItem[];
+}
+
 export interface ApiCapabilities {
   fusion_api?: {
     version?: string;
@@ -182,6 +215,9 @@ export interface ApiCapabilities {
     service?: string;
     a1_available?: boolean | null;
     availability_status?: string;
+    model?: string | null;
+    max_steps?: number | null;
+    context_window_tokens?: number | null;
     streaming?: Record<string, unknown>;
   };
   executor?: {
@@ -190,12 +226,16 @@ export interface ApiCapabilities {
     languages?: ExecutorLanguageCapability[];
     profiles?: ExecutorProfileCapability[];
   };
+  mcp_servers?: McpServerCapability[];
+  skills?: SkillsCapabilitySummary;
   limits?: {
     upload_max_bytes?: number;
     event_page_max?: number;
     executor_output_max_bytes?: number;
   };
 }
+
+export type CapabilitiesResponse = ApiCapabilities;
 
 export interface ArtifactPreview {
   kind?: string;
@@ -490,6 +530,14 @@ export class FusionClient {
   async listArtifacts(sessionId: string): Promise<ApiFile[]> {
     const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts`)), 'Artifact list');
     return requireArray<ApiFile>(await readJson(response), 'artifacts');
+  }
+
+  async getArtifactTree(sessionId: string): Promise<ArtifactTreeNode[]> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts/tree`)),
+      'Artifact tree load',
+    );
+    return requireArray<ArtifactTreeNode>(await readJson(response), 'tree');
   }
 
   async listPlan(sessionId: string): Promise<ApiPlanStep[]> {
