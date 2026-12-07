@@ -1,9 +1,10 @@
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const authMocks = vi.hoisted(() => ({
   getAuthConfig: vi.fn(),
   getAuthSession: vi.fn(),
+  registerUser: vi.fn(),
 }));
 
 vi.mock('../../auth/authClient', async () => {
@@ -12,6 +13,7 @@ vi.mock('../../auth/authClient', async () => {
     ...actual,
     getAuthConfig: authMocks.getAuthConfig,
     getAuthSession: authMocks.getAuthSession,
+    registerUser: authMocks.registerUser,
   };
 });
 
@@ -43,5 +45,25 @@ describe('AuthGate URL synchronization', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/app');
     });
+  });
+
+  it('shows a clear client-side validation error when registering with an empty username', async () => {
+    authMocks.getAuthConfig.mockResolvedValue({ mode: 'local', registration_enabled: true });
+    authMocks.getAuthSession.mockResolvedValue({ authenticated: false, mode: 'local', user: null });
+
+    render(
+      <AuthProvider>
+        <AuthGate>
+          <div>dashboard</div>
+        </AuthGate>
+      </AuthProvider>,
+    );
+
+    const toggle = await screen.findByRole('button', { name: '没有账号？去注册' });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: '注册' }));
+
+    expect(await screen.findByText('请输入用户名或邮箱')).toBeInTheDocument();
+    expect(authMocks.registerUser).not.toHaveBeenCalled();
   });
 });

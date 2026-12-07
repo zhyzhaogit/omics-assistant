@@ -55,3 +55,53 @@ describe('authenticatedFetch CSRF coordination', () => {
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-CSRF-Token')).toBe('csrf-current');
   });
 });
+
+describe('registerUser 422 validation error formatting', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    document.cookie = 'biomni_csrf=csrf-reg; path=/';
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('formats FastAPI Pydantic detail arrays into readable field messages without [object Object]', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            detail: [
+              { loc: ['body', 'username'], msg: 'String should have at least 1 character' },
+              { loc: ['body', 'password'], msg: 'String should have at least 12 characters' },
+            ],
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const { registerUser } = await import('./authClient');
+    await expect(registerUser('', 'short', '')).rejects.toThrow(
+      '用户名或邮箱: String should have at least 1 character；密码: String should have at least 12 characters',
+    );
+  });
+
+  it('preserves plain string 422 detail messages and falls back on invalid JSON', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Password must include a number' }), {
+          status: 422,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('Unprocessable Entity', { status: 422 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { registerUser } = await import('./authClient');
+    await expect(registerUser('alice', 'onlyletters!!', 'Alice')).rejects.toThrow('Password must include a number');
+    await expect(registerUser('alice', 'onlyletters!!', 'Alice')).rejects.toThrow('输入不符合要求，请检查用户名与密码');
+  });
+});

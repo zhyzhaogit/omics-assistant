@@ -153,6 +153,40 @@ export async function loginWithPassword(username: string, password: string): Pro
   return me;
 }
 
+interface FastApiValidationItem {
+  loc?: Array<string | number>;
+  msg?: string;
+}
+
+const VALIDATION_FIELD_LABELS: Record<string, string> = {
+  username: '用户名或邮箱',
+  password: '密码',
+  display_name: '显示名称',
+};
+
+export function formatValidationDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string') {
+    const trimmed = detail.trim();
+    return trimmed || fallback;
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (!item || typeof item !== 'object') return '';
+        const { loc, msg } = item as FastApiValidationItem;
+        const rawField = Array.isArray(loc) && loc.length > 0 ? String(loc[loc.length - 1]) : '';
+        const label = VALIDATION_FIELD_LABELS[rawField] ?? rawField;
+        const text = typeof msg === 'string' ? msg.trim() : '';
+        if (!text) return '';
+        return label ? `${label}: ${text}` : text;
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join('；');
+  }
+  return fallback;
+}
+
 export async function registerUser(username: string, password: string, displayName: string): Promise<AuthMeResponse> {
   const token = await currentCsrfToken();
   const response = await fetch('/auth/register', {
@@ -163,8 +197,14 @@ export async function registerUser(username: string, password: string, displayNa
   });
   if (response.status === 409) throw new Error('Username already taken');
   if (response.status === 422) {
-    const data = await readJson<{ detail: string }>(response);
-    throw new Error(data.detail || 'Password does not meet requirements');
+    let detail: unknown = null;
+    try {
+      const data = await readJson<{ detail?: unknown }>(response);
+      detail = data?.detail;
+    } catch {
+      detail = null;
+    }
+    throw new Error(formatValidationDetail(detail, '输入不符合要求，请检查用户名与密码'));
   }
   if (!response.ok) throw new Error('Registration failed');
   const me = await readJson<AuthMeResponse>(response);

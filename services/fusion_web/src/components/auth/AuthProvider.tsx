@@ -191,6 +191,16 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (isLocked) return;
+    if (isRegisterMode) {
+      if (!username.trim()) {
+        setError('请输入用户名或邮箱');
+        return;
+      }
+      if (!password) {
+        setError('请输入密码');
+        return;
+      }
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -309,7 +319,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-6">
           <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 text-slate-900">
             <h2 className="text-lg font-semibold">会话已过期 / Session expired</h2>
-            <p className="mt-1 text-sm text-slate-500">请重新登录，当前工作区视图会保留。retryAuth</p>
+            <p className="mt-1 text-sm text-slate-500">请重新登录，当前工作区视图会保留。</p>
             <div className="mt-4 flex gap-2">
               <button className="rounded-md bg-slate-700 px-3 py-2 text-sm text-white" onClick={() => void retryAuth()}>重试</button>
               <LoginScreen modal />
