@@ -1,6 +1,6 @@
+from __future__ import annotations
 """Governance, scientific report, dossier export, memory, and replay routes."""
 
-from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
@@ -59,13 +59,13 @@ def build_governance_router(
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.get("/chat/sessions/{session_id}/contract")
+    @router.get("/api/v1/sessions/{session_id}/contract")
     def get_session_contract(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         workspace = workspace_root / (session.workspace_path or session.id)
         return {"contract": current_session_contract(storage, session, workspace)}
 
-    @router.post("/chat/sessions/{session_id}/contract")
+    @router.post("/api/v1/sessions/{session_id}/contract")
     def set_session_contract(session_id: str, request: dict[str, Any]) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         if any(
@@ -87,20 +87,20 @@ def build_governance_router(
         workspace = workspace_root / (session.workspace_path or session.id)
         return {"contract": current_session_contract(storage, session, workspace)}
 
-    @router.post("/chat/sessions/{session_id}/governance/finalize")
+    @router.post("/api/v1/sessions/{session_id}/governance/finalize")
     def trigger_finalize_governance(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         workspace_dir = _ensure_workspace_dir(workspace_root, session.workspace_path or session.id)
         finalize_session_governance(storage, session_id, workspace_dir=workspace_dir)
         return {"status": "ok", "session_id": session_id}
 
-    @router.get("/chat/sessions/{session_id}/bio/validation-primers")
+    @router.get("/api/v1/sessions/{session_id}/bio/validation-primers")
     def get_validation_primers(session_id: str, gene: str = "") -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         workspace_dir = _ensure_workspace_dir(workspace_root, session.workspace_path or session.id)
         return _query_validation_primers(workspace_dir, gene)
 
-    @router.get("/chat/sessions/{session_id}/scientific-report")
+    @router.get("/api/v1/sessions/{session_id}/scientific-report")
     def get_scientific_report(session_id: str, run_id: str | None = None) -> dict[str, Any]:
         get_session_or_404(storage, session_id)
         run = analysis_run_or_404(session_id, run_id)
@@ -109,7 +109,7 @@ def build_governance_router(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @router.get("/chat/sessions/{session_id}/export-dossier")
+    @router.get("/api/v1/sessions/{session_id}/export-dossier")
     def export_research_dossier(session_id: str, run_id: str | None = None) -> Response:
         session = get_session_or_404(storage, session_id)
         run = analysis_run_or_404(session_id, run_id)
@@ -128,7 +128,7 @@ def build_governance_router(
             },
         )
 
-    @router.post("/chat/sessions/{session_id}/signoff")
+    @router.post("/api/v1/sessions/{session_id}/signoff")
     def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         run = analysis_run_or_404(session_id, request.run_id)
@@ -166,7 +166,7 @@ def build_governance_router(
         signed_run = analysis_run_or_404(session_id, run.id)
         return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
 
-    @router.get("/chat/sessions/{session_id}/memories")
+    @router.get("/api/v1/sessions/{session_id}/memories")
     def list_session_memories(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         workspace = workspace_root / (session.workspace_path or session.id)
@@ -183,7 +183,7 @@ def build_governance_router(
         )
         return {"memories": [m.to_dict() for m in memories]}
 
-    @router.post("/chat/projects/{project_id}/memories")
+    @router.post("/api/v1/projects/{project_id}/memories")
     def create_project_memory(project_id: str, memory_data: dict[str, Any]) -> dict[str, Any]:
         if storage.get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -203,7 +203,7 @@ def build_governance_router(
         )
         return {"status": "ok", "memory": memory.to_dict()}
 
-    @router.post("/chat/memories/{memory_id}/approve")
+    @router.post("/api/v1/memories/{memory_id}/approve")
     def approve_scientific_memory(memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         approver = payload.get("approved_by", "Dr. Lead Biologist")
         generalizable = bool(payload.get("generalizable", False))
@@ -213,7 +213,7 @@ def build_governance_router(
             raise HTTPException(status_code=404, detail="Scientific memory not found")
         return {"status": "ok", "memory": updated.to_dict()}
 
-    @router.post("/chat/sessions/{session_id}/replay", status_code=201)
+    @router.post("/api/v1/sessions/{session_id}/replay", status_code=201)
     def create_replay(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
         replay = StoredReplay(
@@ -230,7 +230,7 @@ def build_governance_router(
             "created_at": replay.created_at,
         }
 
-    @router.get("/replay/{share_id}")
+    @router.get("/api/v1/replays/{share_id}")
     def get_replay(share_id: str) -> dict[str, Any]:
         replay = storage.get_replay(share_id)
         if replay is None:

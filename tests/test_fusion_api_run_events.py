@@ -54,21 +54,21 @@ def _write_run_output(tmp_path):
 
 def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail(tmp_path):
     client = _client(RunEventRuntimeClient(), tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
     _write_run_output(tmp_path)
 
-    stream_response = client.post("/chat/sessions/sess-run/messages", json={"message": "summarize"})
+    stream_response = client.post("/api/v1/sessions/sess-run/messages", json={"message": "summarize"})
 
     assert stream_response.status_code == 200
     assert "event: retrieval_started" in stream_response.text
 
-    runs = client.get("/chat/sessions/sess-run/runs").json()["runs"]
+    runs = client.get("/api/v1/sessions/sess-run/runs").json()["runs"]
     assert len(runs) == 1
     assert runs[0]["session_id"] == "sess-run"
     assert runs[0]["status"] == "completed"
     assert runs[0]["ended_at"] is not None
 
-    detail = client.get(f"/chat/sessions/sess-run/runs/{runs[0]['id']}").json()
+    detail = client.get(f"/api/v1/sessions/sess-run/runs/{runs[0]['id']}").json()
     events = detail["events"]
     sse_event_types = [
         line.removeprefix("event: ").strip() for line in stream_response.text.splitlines() if line.startswith("event: ")
@@ -90,16 +90,16 @@ def test_fusion_api_persists_ordered_run_events_and_exposes_run_detail(tmp_path)
 def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trace_rows_are_removed(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(RunEventRuntimeClient(), tmp_path, db_path)
-    client.post("/chat/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-run", "workspace_path": "workspace/sess-run"})
     _write_run_output(tmp_path)
-    client.post("/chat/sessions/sess-run/messages", json={"message": "summarize"})
+    client.post("/api/v1/sessions/sess-run/messages", json={"message": "summarize"})
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM events WHERE session_id = 'sess-run'").fetchone()[0] == 5
         conn.execute("DELETE FROM traces WHERE session_id = 'sess-run'")
 
     restarted = _client(RunEventRuntimeClient(), tmp_path, db_path)
-    traces = restarted.get("/chat/sessions/sess-run/traces").json()["traces"]
+    traces = restarted.get("/api/v1/sessions/sess-run/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == [
         "retrieval_started",
         "artifact_created",
@@ -107,8 +107,8 @@ def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trac
         "done",
     ]
 
-    created = restarted.post("/chat/sessions/sess-run/replay").json()
-    replay = restarted.get(f"/replay/{created['id']}").json()
+    created = restarted.post("/api/v1/sessions/sess-run/replay").json()
+    replay = restarted.get(f"/api/v1/replays/{created['id']}").json()
     assert [trace["type"] for trace in replay["traces"]] == [
         "retrieval_started",
         "artifact_created",
@@ -122,15 +122,15 @@ def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trac
 
 def test_fusion_api_run_events_store_sanitized_failures_without_secret_leaks(tmp_path):
     client = _client(SecretFailureRuntimeClient(), tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-fail"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-fail"})
 
-    response = client.post("/chat/sessions/sess-fail/messages", json={"message": "fail"})
+    response = client.post("/api/v1/sessions/sess-fail/messages", json={"message": "fail"})
 
     assert response.status_code == 200
     assert "sk-secret" not in response.text
-    run = client.get("/chat/sessions/sess-fail/runs").json()["runs"][0]
+    run = client.get("/api/v1/sessions/sess-fail/runs").json()["runs"][0]
     assert run["status"] == "failed"
-    detail = client.get(f"/chat/sessions/sess-fail/runs/{run['id']}").json()
+    detail = client.get(f"/api/v1/sessions/sess-fail/runs/{run['id']}").json()
     serialized = str(detail)
     assert "sk-secret" not in serialized
     assert "abc123" not in serialized
@@ -273,13 +273,13 @@ class RuntimeClientWithInternalRunMetadata:
 
 def test_fusion_api_normalizes_runtime_internal_run_id_in_event_metadata(tmp_path):
     client = _client(RuntimeClientWithInternalRunMetadata(), tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-internal-run"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-internal-run"})
 
-    response = client.post("/chat/sessions/sess-internal-run/messages", json={"message": "execute"})
+    response = client.post("/api/v1/sessions/sess-internal-run/messages", json={"message": "execute"})
 
     assert response.status_code == 200
-    run = client.get("/chat/sessions/sess-internal-run/runs").json()["runs"][0]
-    events = client.get(f"/chat/sessions/sess-internal-run/runs/{run['id']}").json()["events"]
+    run = client.get("/api/v1/sessions/sess-internal-run/runs").json()["runs"][0]
+    events = client.get(f"/api/v1/sessions/sess-internal-run/runs/{run['id']}").json()["events"]
     execution = next(event for event in events if event["type"] == "execution_started")
     assert execution["run_id"] == run["id"]
     assert execution["metadata"]["run_id"] == run["id"]
@@ -351,14 +351,14 @@ class RecoveringExecutorRuntimeClient:
 
 def test_fusion_api_allows_strict_executor_rejection_recovery_and_keeps_error_audit(tmp_path):
     client = _client(RecoveringExecutorRuntimeClient(), tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-recovered"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-recovered"})
 
-    response = client.post("/chat/sessions/sess-recovered/messages", json={"message": "recover"})
+    response = client.post("/api/v1/sessions/sess-recovered/messages", json={"message": "recover"})
 
     run = client.app.state.storage.list_runs("sess-recovered")[0]
     assert run.status == "completed"
     assert run.error_summary is None
-    detail = client.get(f"/chat/sessions/sess-recovered/runs/{run.id}").json()
+    detail = client.get(f"/api/v1/sessions/sess-recovered/runs/{run.id}").json()
     assert any(
         event["type"] == "error"
         and event["metadata"].get("error_code") == "executor_execution_rejected"
@@ -388,12 +388,12 @@ def test_fusion_api_does_not_recover_rejection_without_strict_clean_success(
 ):
     client = _client(RecoveringExecutorRuntimeClient(scenario), tmp_path)
     session_id = f"sess-{scenario}"
-    client.post("/chat/sessions", json={"session_id": session_id})
+    client.post("/api/v1/sessions", json={"session_id": session_id})
 
-    client.post(f"/chat/sessions/{session_id}/messages", json={"message": "recover"})
+    client.post(f"/api/v1/sessions/{session_id}/messages", json={"message": "recover"})
 
     run = client.app.state.storage.list_runs(session_id)[0]
     assert run.status == expected_status
-    detail = client.get(f"/chat/sessions/{session_id}/runs/{run.id}").json()
+    detail = client.get(f"/api/v1/sessions/{session_id}/runs/{run.id}").json()
     done = next(event for event in reversed(detail["events"]) if event["type"] == "done")
     assert done["metadata"]["ok"] is False

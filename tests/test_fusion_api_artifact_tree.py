@@ -53,7 +53,7 @@ def _client(workspace_root, db_path=None):
 
 
 def _create_and_run(client: TestClient, workspace_root) -> None:
-    client.post("/chat/sessions", json={"session_id": "sess-tree", "workspace_path": "workspace/sess-tree"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-tree", "workspace_path": "workspace/sess-tree"})
     workspace = workspace_root / "workspace/sess-tree"
     outputs = {
         "results/01_scrna_atlas/summary_dashboard.png": b"dashboard",
@@ -64,7 +64,7 @@ def _create_and_run(client: TestClient, workspace_root) -> None:
         path = workspace / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    response = client.post("/chat/sessions/sess-tree/messages", json={"message": "build outputs"})
+    response = client.post("/api/v1/sessions/sess-tree/messages", json={"message": "build outputs"})
     assert response.status_code == 200
     assert "summary_dashboard.png" in response.text
 
@@ -89,12 +89,12 @@ def test_fusion_api_returns_hierarchical_artifact_tree_with_preview_kinds(tmp_pa
     client = _client(tmp_path)
     _create_and_run(client, tmp_path)
 
-    response = client.get("/chat/sessions/sess-tree/artifacts/tree")
+    response = client.get("/api/v1/sessions/sess-tree/artifacts/tree")
 
     assert response.status_code == 200
     tree = response.json()["tree"]
     assert [node["name"] for node in tree] == [".artifacts"]
-    run_id = client.get("/chat/sessions/sess-tree/runs").json()["runs"][0]["id"]
+    run_id = client.get("/api/v1/sessions/sess-tree/runs").json()["runs"][0]["id"]
 
     dashboard_path = _archived_path("results/01_scrna_atlas/summary_dashboard.png", b"dashboard", run_id)
     dashboard = _node_at_path(tree, dashboard_path)
@@ -116,9 +116,9 @@ def test_fusion_api_artifact_tree_persists_across_sqlite_app_restarts(tmp_path):
     _create_and_run(client, tmp_path)
 
     restarted = _client(tmp_path, db_path)
-    tree = restarted.get("/chat/sessions/sess-tree/artifacts/tree").json()["tree"]
+    tree = restarted.get("/api/v1/sessions/sess-tree/artifacts/tree").json()["tree"]
 
-    run_id = restarted.get("/chat/sessions/sess-tree/runs").json()["runs"][0]["id"]
+    run_id = restarted.get("/api/v1/sessions/sess-tree/runs").json()["runs"][0]["id"]
     markers_path = _archived_path("results/tables/markers.csv", b"gene,score\nA,1\n", run_id)
     assert _node_at_path(tree, markers_path)["path"] == markers_path
 
@@ -126,9 +126,9 @@ def test_fusion_api_artifact_tree_persists_across_sqlite_app_restarts(tmp_path):
 def test_fusion_api_replay_snapshot_includes_artifact_tree(tmp_path):
     client = _client(tmp_path)
     _create_and_run(client, tmp_path)
-    created = client.post("/chat/sessions/sess-tree/replay").json()
+    created = client.post("/api/v1/sessions/sess-tree/replay").json()
 
-    replay = client.get(f"/replay/{created['id']}").json()
+    replay = client.get(f"/api/v1/replays/{created['id']}").json()
 
     run_id = replay["runs"][0]["id"]
     dashboard_path = _archived_path("results/01_scrna_atlas/summary_dashboard.png", b"dashboard", run_id)

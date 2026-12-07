@@ -48,7 +48,7 @@ describe('ArtifactTree action isolation', () => {
   it('keeps native exact-ID downloading without also opening a preview', async () => {
     render(<ArtifactTree />);
     const link = screen.getByRole('link', { name: '下载 results.csv' });
-    expect(link).toHaveAttribute('href', '/chat/sessions/session-actions/artifacts/artifact-actions/content');
+    expect(link).toHaveAttribute('href', '/api/v1/sessions/session-actions/artifacts/artifact-actions/content');
     expect(link).toHaveAttribute('download');
     // Avoid jsdom navigation, but preserve bubbling to expose any unwanted preview.
     link.addEventListener('click', (event) => event.preventDefault(), { once: true });
@@ -163,7 +163,7 @@ describe('ArtifactTree core result actions', () => {
         expect(rows[index]).not.toHaveTextContent('.artifacts/');
         expect(rows[index]).not.toHaveTextContent(digest);
         expect(within(rows[index]).getByRole('link', { name: '下载 summary.csv' })).toHaveAttribute(
-          'href', `/chat/sessions/session-links/artifacts/${artifacts[index].id}/content`,
+          'href', `/api/v1/sessions/session-links/artifacts/${artifacts[index].id}/content`,
         );
         fireEvent.click(within(rows[index]).getByTestId('artifact-preview-button'));
         expect(preview).toHaveBeenLastCalledWith(artifacts[index].id);

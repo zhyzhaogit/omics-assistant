@@ -1,6 +1,6 @@
+from __future__ import annotations
 """Project and prompt-template routes for Fusion API."""
 
-from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -44,11 +44,11 @@ def build_projects_router(
 ) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/chat/projects")
+    @router.get("/api/v1/projects")
     def list_projects() -> dict[str, Any]:
         return {"projects": [project_for_display(p) for p in storage.list_projects_for_user(current_user())]}
 
-    @router.post("/chat/projects", status_code=201)
+    @router.post("/api/v1/projects", status_code=201)
     def create_project(request: CreateProjectRequest) -> dict[str, Any]:
         project_id = request.project_id or f"project-{uuid4().hex}"
         if not _is_safe_identifier(project_id):
@@ -64,7 +64,7 @@ def build_projects_router(
         storage.save_project(project)
         return project.to_dict()
 
-    @router.patch("/chat/projects/{project_id}")
+    @router.patch("/api/v1/projects/{project_id}")
     def update_project(project_id: str, request: UpdateProjectRequest) -> dict[str, Any]:
         if storage.get_project_for_user(project_id, current_user()) is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -73,7 +73,7 @@ def build_projects_router(
             raise HTTPException(status_code=404, detail="Project not found")
         return project.to_dict()
 
-    @router.delete("/chat/projects/{project_id}", status_code=204)
+    @router.delete("/api/v1/projects/{project_id}", status_code=204)
     def archive_project(project_id: str) -> Response:
         if project_id == storage.ensure_default_project(current_user()).id:
             raise HTTPException(status_code=400, detail="Default project cannot be archived")
@@ -83,7 +83,7 @@ def build_projects_router(
             raise HTTPException(status_code=404, detail="Project not found")
         return Response(status_code=204)
 
-    @router.get("/chat/projects/{project_id}/tasks")
+    @router.get("/api/v1/projects/{project_id}/tasks")
     def list_project_tasks(project_id: str) -> dict[str, Any]:
         if storage.get_project_for_user(project_id, current_user()) is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -94,11 +94,11 @@ def build_projects_router(
             ]
         }
 
-    @router.get("/chat/templates")
+    @router.get("/api/v1/templates")
     def list_templates() -> dict[str, Any]:
         return {"templates": storage.list_templates(owner_user_id=current_user().id)}
 
-    @router.post("/chat/templates", status_code=201)
+    @router.post("/api/v1/templates", status_code=201)
     def create_template(request: CreateTemplateRequest) -> dict[str, Any]:
         template_id = f"tpl-{uuid4().hex[:12]}"
         storage.save_template(
@@ -111,7 +111,7 @@ def build_projects_router(
         )
         return {"id": template_id, "title": request.title}
 
-    @router.delete("/chat/templates/{template_id}", status_code=204)
+    @router.delete("/api/v1/templates/{template_id}", status_code=204)
     def delete_template(template_id: str) -> Response:
         if not storage.delete_template(template_id, current_user().id):
             raise HTTPException(status_code=404, detail="Template not found")

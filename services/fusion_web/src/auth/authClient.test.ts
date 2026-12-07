@@ -14,7 +14,7 @@ describe('authenticatedFetch CSRF coordination', () => {
     const calls: Array<{ url: string; token: string | null }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input);
-      if (url === '/auth/csrf') {
+      if (url === '/api/v1/auth/csrf') {
         await Promise.resolve();
         document.cookie = 'biomni_csrf=csrf-shared; path=/';
         return new Response(JSON.stringify({ csrf_token: 'csrf-shared' }), {
@@ -31,14 +31,14 @@ describe('authenticatedFetch CSRF coordination', () => {
     setAuthMode('local');
 
     await Promise.all([
-      authenticatedFetch('/chat/projects/a', { method: 'PATCH' }),
-      authenticatedFetch('/chat/sessions/b/files/upload', { method: 'POST' }),
+      authenticatedFetch('/api/v1/projects/a', { method: 'PATCH' }),
+      authenticatedFetch('/api/v1/sessions/b/files/upload', { method: 'POST' }),
     ]);
 
-    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/auth/csrf')).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/v1/auth/csrf')).toHaveLength(1);
     expect(calls).toEqual([
-      { url: '/chat/projects/a', token: 'csrf-shared' },
-      { url: '/chat/sessions/b/files/upload', token: 'csrf-shared' },
+      { url: '/api/v1/projects/a', token: 'csrf-shared' },
+      { url: '/api/v1/sessions/b/files/upload', token: 'csrf-shared' },
     ]);
   });
 
@@ -49,7 +49,7 @@ describe('authenticatedFetch CSRF coordination', () => {
 
     const { authenticatedFetch, setAuthMode } = await import('./authClient');
     setAuthMode('local');
-    await authenticatedFetch('/chat/projects/a', { method: 'PATCH' });
+    await authenticatedFetch('/api/v1/projects/a', { method: 'PATCH' });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-CSRF-Token')).toBe('csrf-current');

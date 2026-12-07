@@ -143,7 +143,7 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
     storage = app.state.storage
 
     session_id = "sess-api-export-test"
-    resp = client.post("/chat/sessions", json={"session_id": session_id, "title": "Export Test"})
+    resp = client.post("/api/v1/sessions", json={"session_id": session_id, "title": "Export Test"})
     assert resp.status_code == 200
 
     run_id = "run-api-export-test"
@@ -173,8 +173,8 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
     )
     storage.complete_run(session_id, run_id, status="completed")
 
-    # Call /chat/sessions/{session_id}/export-dossier
-    export_resp = client.get(f"/chat/sessions/{session_id}/export-dossier?run_id={run_id}")
+    # Call /api/v1/sessions/{session_id}/export-dossier
+    export_resp = client.get(f"/api/v1/sessions/{session_id}/export-dossier?run_id={run_id}")
     assert export_resp.status_code == 200
     assert export_resp.headers["content-type"] == "application/zip"
     assert f"omics_assistant_research_dossier_{session_id}_{run_id}.zip" in export_resp.headers.get("content-disposition", "")
@@ -187,7 +187,7 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
         assert metadata["run_id"] == run_id
 
     # 404 for unknown session
-    resp_404 = client.get("/chat/sessions/unknown-session-12345/export-dossier")
+    resp_404 = client.get("/api/v1/sessions/unknown-session-12345/export-dossier")
     assert resp_404.status_code == 404
 
 

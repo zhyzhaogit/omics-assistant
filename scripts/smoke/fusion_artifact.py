@@ -49,12 +49,12 @@ def run_fusion_artifact_smoke(
     if seed_artifact:
         _seed_workspace_artifact(workspace_root, workspace_path)
     _expect_status(
-        request("POST", "/chat/sessions", {"session_id": session_id, "workspace_path": workspace_path}),
+        request("POST", "/api/v1/sessions", {"session_id": session_id, "workspace_path": workspace_path}),
         200,
         "create session",
     )
     _status, stream = _expect_status(
-        request("POST", f"/chat/sessions/{session_id}/messages", _message_body(message, orchestrator=orchestrator)),
+        request("POST", f"/api/v1/sessions/{session_id}/messages", _message_body(message, orchestrator=orchestrator)),
         200,
         "stream message",
     )
@@ -66,7 +66,7 @@ def run_fusion_artifact_smoke(
         raise FusionArtifactSmokeFailure("SSE stream did not produce artifact_created")
 
     _artifact_status, artifacts_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/artifacts", None),
+        request("GET", f"/api/v1/sessions/{session_id}/artifacts", None),
         200,
         "list artifacts",
     )
@@ -76,7 +76,7 @@ def run_fusion_artifact_smoke(
         raise FusionArtifactSmokeFailure(f"listed artifact did not include id: {artifact}")
 
     _tree_status, tree_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/artifacts/tree", None),
+        request("GET", f"/api/v1/sessions/{session_id}/artifacts/tree", None),
         200,
         "artifact tree",
     )
@@ -84,7 +84,7 @@ def run_fusion_artifact_smoke(
         raise FusionArtifactSmokeFailure(f"artifact tree did not include {artifact_id}: {tree_payload}")
 
     _preview_status, preview_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/artifacts/{artifact_id}/preview", None),
+        request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview", None),
         200,
         "artifact preview",
     )
@@ -95,7 +95,7 @@ def run_fusion_artifact_smoke(
         raise FusionArtifactSmokeFailure(f"artifact preview did not include kind: {preview_payload}")
 
     _content_status, content_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/artifacts/{artifact_id}/content", None),
+        request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content", None),
         200,
         "artifact content",
     )

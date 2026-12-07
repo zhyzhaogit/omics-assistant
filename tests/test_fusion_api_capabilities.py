@@ -25,7 +25,7 @@ def test_fusion_capabilities_uses_executor_environment_report_without_leaking_in
         )
     )
 
-    response = client.get("/chat/capabilities")
+    response = client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
     body = response.json()
@@ -51,7 +51,7 @@ def test_fusion_capabilities_falls_back_when_executor_environment_probe_fails():
         )
     )
 
-    response = client.get("/chat/capabilities")
+    response = client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
     assert "executor:8010" not in response.text
@@ -64,7 +64,7 @@ def test_fusion_capabilities_reports_runtime_streaming_mode_from_environment(mon
     monkeypatch.setenv("BIOMNI_SOURCE", "OpenAI")
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
 
-    response = client.get("/chat/capabilities")
+    response = client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
     streaming = response.json()["runtime"]["streaming"]
@@ -85,7 +85,7 @@ def test_fusion_capabilities_defaults_to_graph_step_streaming_when_token_streami
     monkeypatch.setenv("BIOMNI_SOURCE", "Anthropic")
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
 
-    streaming = client.get("/chat/capabilities").json()["runtime"]["streaming"]
+    streaming = client.get("/api/v1/capabilities").json()["runtime"]["streaming"]
 
     assert streaming["events"] is True
     assert streaming["token_delta"] is False
@@ -126,7 +126,7 @@ def test_fusion_capabilities_exposes_executor_profiles_without_internal_runner_u
         )
     )
 
-    response = client.get("/chat/capabilities")
+    response = client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
     body = response.json()
@@ -168,7 +168,7 @@ def test_fusion_capabilities_marks_language_available_when_profile_runner_availa
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), executor_environments_factory=executor_environments))
 
-    languages = {language["id"]: language for language in client.get("/chat/capabilities").json()["executor"]["languages"]}
+    languages = {language["id"]: language for language in client.get("/api/v1/capabilities").json()["executor"]["languages"]}
 
     assert languages["r"]["available"] is True
     assert "reason" not in languages["r"]

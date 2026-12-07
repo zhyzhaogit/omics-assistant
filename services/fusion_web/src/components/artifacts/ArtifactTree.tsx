@@ -49,7 +49,7 @@ function ArtifactRow({ artifact }: { artifact: Artifact }) {
   const sourcePath = snapshot?.sourcePath ?? artifact.path;
   const href =
     artifact.id.startsWith("artifact-") && activeSessionId
-      ? `/chat/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
+      ? `/api/v1/sessions/${activeSessionId}/artifacts/${artifact.id}/content`
       : undefined;
   return (
     <li

@@ -66,7 +66,7 @@ export function setAuthMode(mode: AuthMode): void {
 }
 
 export async function getAuthConfig(): Promise<AuthConfig> {
-  const response = await fetch('/auth/config', { credentials: 'same-origin' });
+  const response = await fetch('/api/v1/auth/config', { credentials: 'same-origin' });
   if (!response.ok) throw new Error(`Auth config failed: ${response.status}`);
   const config = await readJson<AuthConfig>(response);
   setAuthMode(config.mode);
@@ -74,7 +74,7 @@ export async function getAuthConfig(): Promise<AuthConfig> {
 }
 
 export async function getMe(): Promise<AuthMeResponse> {
-  const response = await fetch('/auth/me', { credentials: 'same-origin' });
+  const response = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
   if (response.status === 401) throw new AuthExpiredError();
   if (!response.ok) throw new Error(`Auth me failed: ${response.status}`);
   const me = await readJson<AuthMeResponse>(response);
@@ -83,7 +83,7 @@ export async function getMe(): Promise<AuthMeResponse> {
 }
 
 export async function getAuthSession(): Promise<AuthSessionResponse> {
-  const response = await fetch('/auth/session', { credentials: 'same-origin' });
+  const response = await fetch('/api/v1/auth/session', { credentials: 'same-origin' });
   if (!response.ok) throw new Error(`Auth session failed: ${response.status}`);
   const session = await readJson<AuthSessionResponse>(response);
   setAuthMode(session.mode);
@@ -91,7 +91,7 @@ export async function getAuthSession(): Promise<AuthSessionResponse> {
 }
 
 export async function fetchCsrfToken(): Promise<string> {
-  const response = await fetch('/auth/csrf', { credentials: 'same-origin' });
+  const response = await fetch('/api/v1/auth/csrf', { credentials: 'same-origin' });
   if (!response.ok) throw new Error(`CSRF fetch failed: ${response.status}`);
   const payload = await readJson<{ csrf_token: string }>(response);
   csrfToken = payload.csrf_token;
@@ -137,7 +137,7 @@ export async function authenticatedFetch(input: RequestInfo | URL, init: Request
 
 export async function loginWithPassword(username: string, password: string): Promise<AuthMeResponse> {
   const token = await currentCsrfToken();
-  const response = await fetch('/auth/login', {
+  const response = await fetch('/api/v1/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
@@ -189,7 +189,7 @@ export function formatValidationDetail(detail: unknown, fallback: string): strin
 
 export async function registerUser(username: string, password: string, displayName: string): Promise<AuthMeResponse> {
   const token = await currentCsrfToken();
-  const response = await fetch('/auth/register', {
+  const response = await fetch('/api/v1/auth/register', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
@@ -214,7 +214,7 @@ export async function registerUser(username: string, password: string, displayNa
 
 export async function logoutRequest(): Promise<void> {
   const token = await currentCsrfToken();
-  await fetch('/auth/logout', {
+  await fetch('/api/v1/auth/logout', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'X-CSRF-Token': token },

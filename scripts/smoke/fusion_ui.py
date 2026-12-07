@@ -79,7 +79,7 @@ def run_fusion_ui_smoke(
     _expect_status(
         request_json(
             "POST",
-            "/chat/sessions",
+            "/api/v1/sessions",
             {
                 "session_id": session_id,
                 "workspace_path": workspace_path,
@@ -514,7 +514,7 @@ def _prepare_deterministic_artifact(request_json: UiSmokeRequest, *, session_id:
     try:
         result = request_json(
             "POST",
-            f"/chat/sessions/{session_id}/messages",
+            f"/api/v1/sessions/{session_id}/messages",
             {"message": message, "files": [], "orchestrator": True},
         )
     except KeyError:

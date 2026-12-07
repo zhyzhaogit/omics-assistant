@@ -41,7 +41,7 @@ def test_capability_service_labels_use_omics_assistant_product_brand(tmp_path):
         workspace_root=str(tmp_path / "workspace"),
     )
 
-    payload = TestClient(app).get("/chat/capabilities").json()
+    payload = TestClient(app).get("/api/v1/capabilities").json()
 
     assert payload["runtime"]["service"] == "omics-assistant-runtime"
     assert payload["executor"]["service"] == "omics-assistant-executor"
@@ -70,7 +70,7 @@ def test_existing_default_project_title_is_presented_without_rewriting_storage(t
         storage_path=str(tmp_path / "fusion.sqlite3"),
         workspace_root=str(tmp_path / "workspace"),
     )
-    payload = TestClient(reopened).get("/chat/projects").json()
+    payload = TestClient(reopened).get("/api/v1/projects").json()
 
     assert payload["projects"][0]["id"] == default_project.id
     assert payload["projects"][0]["title"] == display_title
@@ -84,7 +84,7 @@ def test_user_created_project_with_retired_brand_title_is_not_rewritten(tmp_path
     )
     app.state.storage.save_project(ProjectRecord(id="project-custom", title="Biomni Research"))
 
-    projects = TestClient(app).get("/chat/projects").json()["projects"]
+    projects = TestClient(app).get("/api/v1/projects").json()["projects"]
 
     custom = next(project for project in projects if project["id"] == "project-custom")
     assert custom["title"] == "Biomni Research"

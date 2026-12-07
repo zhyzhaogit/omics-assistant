@@ -45,11 +45,11 @@ def _client(db_path=None):
 
 
 def _create_and_stream(client: TestClient) -> str:
-    assert client.post("/chat/sessions", json={"session_id": "sess-plan"}).status_code == 200
-    response = client.post("/chat/sessions/sess-plan/messages", json={"message": "plan first"})
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-plan"}).status_code == 200
+    response = client.post("/api/v1/sessions/sess-plan/messages", json={"message": "plan first"})
     assert response.status_code == 200
     assert "event: enter_plan_mode" in response.text
-    run = client.get("/chat/sessions/sess-plan/runs").json()["runs"][0]
+    run = client.get("/api/v1/sessions/sess-plan/runs").json()["runs"][0]
     return run["id"]
 
 
@@ -57,11 +57,11 @@ def test_fusion_api_persists_todo_write_and_pending_plan_approval():
     client = _client()
     run_id = _create_and_stream(client)
 
-    plan = client.get("/chat/sessions/sess-plan/plan").json()["steps"]
+    plan = client.get("/api/v1/sessions/sess-plan/plan").json()["steps"]
     assert [step["title"] for step in plan] == ["Inspect input matrix", "Run DESeq2 model"]
     assert [step["status"] for step in plan] == ["completed", "pending"]
 
-    approval = client.get("/chat/sessions/sess-plan/plan-approval").json()["approval"]
+    approval = client.get("/api/v1/sessions/sess-plan/plan-approval").json()["approval"]
     assert approval["status"] == "pending"
     assert approval["approval_id"] == "approval-fixed"
     assert approval["run_id"] == run_id
@@ -75,20 +75,20 @@ def test_fusion_api_approve_and_reject_plan_approval_append_ordered_events():
     run_id = _create_and_stream(client)
 
     response = client.post(
-        f"/chat/sessions/sess-plan/runs/{run_id}/plan-approval",
+        f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
         json={"approval_id": "approval-fixed", "decision": "approve"},
     )
 
     assert response.status_code == 200
     assert response.json()["approval"]["status"] == "approved"
     assert response.json()["event"]["type"] == "plan_approved"
-    events = client.get(f"/chat/sessions/sess-plan/runs/{run_id}").json()["events"]
+    events = client.get(f"/api/v1/sessions/sess-plan/runs/{run_id}").json()["events"]
     assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
     assert events[-1]["type"] == "plan_approved"
     assert events[-1]["payload"]["metadata"]["approval_id"] == "approval-fixed"
 
     repeated = client.post(
-        f"/chat/sessions/sess-plan/runs/{run_id}/plan-approval",
+        f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
         json={"approval_id": "approval-fixed", "decision": "reject", "reason": "too broad"},
     )
     assert repeated.status_code == 409
@@ -100,18 +100,18 @@ def test_fusion_api_reject_plan_approval_persists_reason_across_sqlite_restart(t
     run_id = _create_and_stream(client)
 
     response = client.post(
-        f"/chat/sessions/sess-plan/runs/{run_id}/plan-approval",
+        f"/api/v1/sessions/sess-plan/runs/{run_id}/plan-approval",
         json={"approval_id": "approval-fixed", "decision": "reject", "reason": "needs narrower scope"},
     )
 
     assert response.status_code == 200
     restarted = _client(db_path)
-    approval = restarted.get("/chat/sessions/sess-plan/plan-approval").json()["approval"]
+    approval = restarted.get("/api/v1/sessions/sess-plan/plan-approval").json()["approval"]
     assert approval["status"] == "rejected"
     assert approval["reason"] == "needs narrower scope"
 
-    replay = restarted.post("/chat/sessions/sess-plan/replay").json()
-    snapshot = restarted.get(f"/replay/{replay['id']}").json()
+    replay = restarted.post("/api/v1/sessions/sess-plan/replay").json()
+    snapshot = restarted.get(f"/api/v1/replays/{replay['id']}").json()
     assert snapshot["plan_approval"]["status"] == "rejected"
     serialized = str(snapshot)
     assert "api_key" not in serialized.lower()
@@ -124,10 +124,10 @@ def test_fusion_api_reject_plan_approval_persists_reason_across_sqlite_restart(t
 
 def test_fusion_api_plan_approval_rejects_missing_or_stale_requests():
     client = _client()
-    assert client.post("/chat/sessions", json={"session_id": "sess-plan"}).status_code == 200
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-plan"}).status_code == 200
 
     missing = client.post(
-        "/chat/sessions/sess-plan/runs/run-missing/plan-approval",
+        "/api/v1/sessions/sess-plan/runs/run-missing/plan-approval",
         json={"approval_id": "approval-fixed", "decision": "approve"},
     )
     assert missing.status_code == 404

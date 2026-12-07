@@ -123,9 +123,9 @@ class FusionClient:
         return events
 
     def csrf_token(self) -> str:
-        resp = self.request("GET", "/auth/csrf")
+        resp = self.request("GET", "/api/v1/auth/csrf")
         if resp.status != 200:
-            raise StackUnavailable(f"/auth/csrf returned HTTP {resp.status}")
+            raise StackUnavailable(f"/api/v1/auth/csrf returned HTTP {resp.status}")
         return resp.json()["csrf_token"]
 
 
@@ -152,7 +152,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     username = f"smoke-{stamp}-{uuid.uuid4().hex[:4]}"
     password = "Smoke-Test-1234"
-    resp = client.request("POST", "/auth/register", {
+    resp = client.request("POST", "/api/v1/auth/register", {
         "username": username, "password": password, "display_name": "Smoke Test",
     }, csrf=csrf)
     ok = resp.status == 200 and resp.json().get("authenticated") is True
@@ -161,16 +161,16 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
         steps.append(Step("remaining steps", "FAIL", "cannot continue without a session"))
         return steps
 
-    resp = client.request("GET", "/chat/capabilities")
+    resp = client.request("GET", "/api/v1/capabilities")
     steps.append(Step("capabilities", "PASS" if resp.status == 200 else "FAIL", f"HTTP {resp.status}"))
 
-    resp = client.request("GET", "/chat/projects")
+    resp = client.request("GET", "/api/v1/projects")
     projects = resp.json().get("projects", []) if resp.status == 200 else []
     steps.append(Step("default project provisioned",
                       "PASS" if resp.status == 200 and len(projects) >= 1 else "FAIL",
                       f"{len(projects)} project(s)"))
 
-    resp = client.request("POST", "/chat/sessions", {}, csrf=client.csrf_token())
+    resp = client.request("POST", "/api/v1/sessions", {}, csrf=client.csrf_token())
     session_id = resp.json().get("id") if resp.status == 200 else None
     steps.append(Step("create session", "PASS" if session_id else "FAIL", f"HTTP {resp.status} id={session_id}"))
     if not session_id:
@@ -179,14 +179,14 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     content = b"omics assistant smoke test file\n"
     resp = client.request(
         "POST",
-        f"/chat/sessions/{session_id}/files/upload?filename=hello.txt",
+        f"/api/v1/sessions/{session_id}/files/upload?filename=hello.txt",
         content,
         csrf=client.csrf_token(),
         content_type="text/plain",
     )
     upload_ok = resp.status == 201
     if upload_ok:
-        listing = client.request("GET", f"/chat/sessions/{session_id}/files")
+        listing = client.request("GET", f"/api/v1/sessions/{session_id}/files")
         upload_ok = listing.status == 200 and any(
             f.get("name") == "hello.txt" for f in listing.json().get("files", [])
         )
@@ -198,7 +198,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
         "Reply with exactly: SMOKE_OK",
         "What did I ask you to reply with in my previous message?",
     ], start=1):
-        events = client.stream_sse(f"/chat/sessions/{session_id}/messages",
+        events = client.stream_sse(f"/api/v1/sessions/{session_id}/messages",
                                    {"message": message}, csrf=client.csrf_token())
         assistant_seen, error_seen, note = _summary(events)
         if assistant_seen:
@@ -209,7 +209,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
         else:
             chat_steps.append(Step(f"chat turn {turn}", "FAIL", f"no assistant/error event in {len(events)} event(s)"))
 
-    projection = client.request("GET", f"/chat/sessions/{session_id}/projection")
+    projection = client.request("GET", f"/api/v1/sessions/{session_id}/projection")
     if projection.status == 200:
         messages = projection.json().get("messages", [])
         user_messages = [m for m in messages if m.get("role") == "user"]
@@ -224,22 +224,22 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     chat_steps.append(Step("multi-turn history preserved", "PASS" if history_ok else "FAIL", detail))
     steps.extend(chat_steps)
 
-    resp = client.request("GET", f"/chat/sessions/{session_id}/artifacts")
+    resp = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts")
     steps.append(Step("artifacts endpoint", "PASS" if resp.status == 200 else "FAIL", f"HTTP {resp.status}"))
 
-    resp = client.request("POST", "/auth/logout", {}, csrf=client.csrf_token())
+    resp = client.request("POST", "/api/v1/auth/logout", {}, csrf=client.csrf_token())
     revoked = resp.status == 204
     if revoked:
-        revoked = client.request("GET", "/auth/me").status == 401
+        revoked = client.request("GET", "/api/v1/auth/me").status == 401
     steps.append(Step("logout revokes session", "PASS" if revoked else "FAIL", f"HTTP {resp.status}"))
 
     fresh = FusionClient(base_url, chat_timeout)
     csrf = fresh.csrf_token()
-    resp = fresh.request("POST", "/auth/login", {"username": username, "password": password}, csrf=csrf)
+    resp = fresh.request("POST", "/api/v1/auth/login", {"username": username, "password": password}, csrf=csrf)
     relogin_ok = resp.status == 200 and resp.json().get("authenticated") is True
     if relogin_ok:
-        fresh.request("POST", "/auth/logout-all", {}, csrf=fresh.csrf_token())
-        relogin_ok = fresh.request("GET", "/auth/me").status == 401
+        fresh.request("POST", "/api/v1/auth/logout-all", {}, csrf=fresh.csrf_token())
+        relogin_ok = fresh.request("GET", "/api/v1/auth/me").status == 401
     steps.append(Step("re-login + logout-all", "PASS" if relogin_ok else "FAIL", f"HTTP {resp.status}"))
 
     return steps

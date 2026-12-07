@@ -72,10 +72,10 @@ def _create_session_artifacts_and_files(client: TestClient, workspace_root: Path
     )
     (workspace / "results/figures/plot.png").write_bytes(b"PNGDATA")
 
-    client.post("/chat/sessions", json={"session_id": "sess-preview", "workspace_path": "sess-preview"})
-    response = client.post("/chat/sessions/sess-preview/messages", json={"message": "create outputs"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-preview", "workspace_path": "sess-preview"})
+    response = client.post("/api/v1/sessions/sess-preview/messages", json={"message": "create outputs"})
     assert response.status_code == 200
-    return client.get("/chat/sessions/sess-preview/artifacts").json()["artifacts"]
+    return client.get("/api/v1/sessions/sess-preview/artifacts").json()["artifacts"]
 
 
 def test_fusion_api_previews_csv_artifact_as_bounded_table(tmp_path):
@@ -83,7 +83,7 @@ def test_fusion_api_previews_csv_artifact_as_bounded_table(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     csv_artifact = next(artifact for artifact in artifacts if artifact["name"] == "markers.csv")
 
-    response = client.get(f"/chat/sessions/sess-preview/artifacts/{csv_artifact['id']}/preview")
+    response = client.get(f"/api/v1/sessions/sess-preview/artifacts/{csv_artifact['id']}/preview")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -100,7 +100,7 @@ def test_fusion_api_previews_text_artifact_with_bounded_content(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     text_artifact = next(artifact for artifact in artifacts if artifact["name"] == "summary.txt")
 
-    response = client.get(f"/chat/sessions/sess-preview/artifacts/{text_artifact['id']}/preview")
+    response = client.get(f"/api/v1/sessions/sess-preview/artifacts/{text_artifact['id']}/preview")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -116,7 +116,7 @@ def test_fusion_api_previews_markdown_artifact_as_markdown_content(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     markdown_artifact = next(artifact for artifact in artifacts if artifact["name"] == "analysis_report.md")
 
-    response = client.get(f"/chat/sessions/sess-preview/artifacts/{markdown_artifact['id']}/preview")
+    response = client.get(f"/api/v1/sessions/sess-preview/artifacts/{markdown_artifact['id']}/preview")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -132,13 +132,13 @@ def test_fusion_api_previews_image_artifact_with_safe_content_url(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     image_artifact = next(artifact for artifact in artifacts if artifact["name"] == "plot.png")
 
-    response = client.get(f"/chat/sessions/sess-preview/artifacts/{image_artifact['id']}/preview")
+    response = client.get(f"/api/v1/sessions/sess-preview/artifacts/{image_artifact['id']}/preview")
 
     assert response.status_code == 200
     assert response.json() == {
         "kind": "image",
         "name": "plot.png",
-        "content_url": f"/chat/sessions/sess-preview/artifacts/{image_artifact['id']}/content",
+        "content_url": f"/api/v1/sessions/sess-preview/artifacts/{image_artifact['id']}/content",
     }
 
 
@@ -152,7 +152,7 @@ def test_fusion_api_artifact_preview_reuses_workspace_escape_protection(tmp_path
     artifact_path.unlink()
     artifact_path.symlink_to(outside)
 
-    response = client.get(f"/chat/sessions/sess-preview/artifacts/{text_artifact['id']}/preview")
+    response = client.get(f"/api/v1/sessions/sess-preview/artifacts/{text_artifact['id']}/preview")
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe artifact path"

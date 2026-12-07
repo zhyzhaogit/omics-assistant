@@ -7,7 +7,7 @@ def test_react_fusion_client_exposes_browser_safe_capabilities_contract():
     assert "interface ApiCapabilities" in client
     assert "interface ExecutorLanguageCapability" in client
     assert "async getCapabilities" in client
-    assert "'/chat/capabilities'" in client
+    assert "'/api/v1/capabilities'" in client
 
 
 def test_react_dashboard_fetches_and_renders_executor_capabilities():

@@ -62,7 +62,7 @@ describe('FusionClient scientific report transport', () => {
     await new FusionClient('http://example.test').getScientificReport('session-1', 'run/treated vs control');
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://example.test/chat/sessions/session-1/scientific-report?run_id=run%2Ftreated%20vs%20control',
+      'http://example.test/api/v1/sessions/session-1/scientific-report?run_id=run%2Ftreated%20vs%20control',
       expect.anything(),
     );
   });
@@ -112,7 +112,7 @@ describe('FusionClient scientific report transport', () => {
     await new FusionClient('http://example.test').exportResearchDossier('session-1', 'run/1');
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://example.test/chat/sessions/session-1/export-dossier?run_id=run%2F1',
+      'http://example.test/api/v1/sessions/session-1/export-dossier?run_id=run%2F1',
       expect.anything(),
     );
   });

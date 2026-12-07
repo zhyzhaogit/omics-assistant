@@ -299,18 +299,18 @@ export class FusionClient {
   }
 
   async listSessions(): Promise<SessionSummary[]> {
-    const response = await requireOk(await authenticatedFetch(this.url('/chat/sessions')), 'Session list');
+    const response = await requireOk(await authenticatedFetch(this.url('/api/v1/sessions')), 'Session list');
     return requireArray<SessionSummary>(await readJson(response), 'sessions');
   }
 
   async listProjects(): Promise<ApiProject[]> {
-    const response = await requireOk(await authenticatedFetch(this.url('/chat/projects')), 'Project list');
+    const response = await requireOk(await authenticatedFetch(this.url('/api/v1/projects')), 'Project list');
     return requireArray<ApiProject>(await readJson(response), 'projects');
   }
 
   async listProjectTasks(projectId: string): Promise<SessionSummary[]> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}/tasks`)),
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/tasks`)),
       'Project task list',
     );
     return requireArray<SessionSummary>(await readJson(response), 'tasks');
@@ -318,7 +318,7 @@ export class FusionClient {
 
   async createProject(title: string): Promise<ApiProject> {
     const response = await requireOk(
-      await authenticatedFetch(this.url('/chat/projects'), {
+      await authenticatedFetch(this.url('/api/v1/projects'), {
         method: 'POST',
         headers: jsonHeaders,
         body: JSON.stringify({ title }),
@@ -330,7 +330,7 @@ export class FusionClient {
 
   async updateProject(projectId: string, title: string, description?: string): Promise<ApiProject> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}`), {
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}`), {
         method: 'PATCH',
         headers: jsonHeaders,
         body: JSON.stringify({ title, description }),
@@ -341,23 +341,23 @@ export class FusionClient {
   }
 
   async deleteProject(projectId: string): Promise<void> {
-    await requireOk(await authenticatedFetch(this.url(`/chat/projects/${encodePathPart(projectId)}`), { method: 'DELETE' }), 'Project delete');
+    await requireOk(await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}`), { method: 'DELETE' }), 'Project delete');
   }
 
   async getCapabilities(): Promise<ApiCapabilities> {
-    const response = await requireOk(await authenticatedFetch(this.url('/chat/capabilities')), 'Capabilities load');
+    const response = await requireOk(await authenticatedFetch(this.url('/api/v1/capabilities')), 'Capabilities load');
     return (await readJson(response)) as unknown as ApiCapabilities;
   }
 
   async listTemplates(): Promise<Array<{id: string; title: string; description: string; prompt: string; category: string}>> {
-    const response = await requireOk(await authenticatedFetch(this.url('/chat/templates')), 'Template list');
+    const response = await requireOk(await authenticatedFetch(this.url('/api/v1/templates')), 'Template list');
     const data = await readJson(response);
     return Array.isArray((data as Record<string, unknown>).templates) ? (data as Record<string, unknown>).templates as Array<{id: string; title: string; description: string; prompt: string; category: string}> : [];
   }
 
   async createTemplate(title: string, prompt: string, description?: string, category?: string): Promise<{id: string}> {
     const response = await requireOk(
-      await authenticatedFetch(this.url('/chat/templates'), {
+      await authenticatedFetch(this.url('/api/v1/templates'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title, prompt, description: description ?? '', category }),
@@ -369,14 +369,14 @@ export class FusionClient {
 
   async deleteTemplate(templateId: string): Promise<void> {
     await requireOk(
-      await authenticatedFetch(this.url('/chat/templates/' + encodePathPart(templateId)), { method: 'DELETE' }),
+      await authenticatedFetch(this.url('/api/v1/templates/' + encodePathPart(templateId)), { method: 'DELETE' }),
       'Delete template',
     );
   }
 
   async createSession(projectId?: string): Promise<SessionDetail> {
     const response = await requireOk(
-      await authenticatedFetch(this.url('/chat/sessions'), {
+      await authenticatedFetch(this.url('/api/v1/sessions'), {
         method: 'POST',
         headers: jsonHeaders,
         body: JSON.stringify(projectId ? { project_id: projectId } : {}),
@@ -387,20 +387,20 @@ export class FusionClient {
   }
 
   async getSession(sessionId: string): Promise<SessionDetail> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}`)), 'Session load');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}`)), 'Session load');
     return (await readJson(response)) as unknown as SessionDetail;
   }
 
   async getProjection(sessionId: string): Promise<ApiSessionProjection> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/projection`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/projection`)),
       'Session projection load',
     );
     return (await readJson(response)) as unknown as ApiSessionProjection;
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}`), { method: 'DELETE' }), 'Session delete');
+    await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}`), { method: 'DELETE' }), 'Session delete');
   }
 
   async listEvents(
@@ -417,26 +417,26 @@ export class FusionClient {
     if (excludeDeltas) params.set('exclude_deltas', 'true');
     const query = params.toString();
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/events${query ? `?${query}` : ''}`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/events${query ? `?${query}` : ''}`)),
       'Event list',
     );
     return (await readJson(response)) as unknown as ApiEventsPage;
   }
 
   async listTraces(sessionId: string): Promise<ApiTrace[]> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/traces`)), 'Trace list');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/traces`)), 'Trace list');
     return requireArray<ApiTrace>(await readJson(response), 'traces');
   }
 
   async listFiles(sessionId: string): Promise<ApiFile[]> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files`)), 'File list');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files`)), 'File list');
     return requireArray<ApiFile>(await readJson(response), 'files');
   }
 
   async uploadFile(sessionId: string, file: File): Promise<ApiFile> {
     const params = new URLSearchParams({ filename: file.name });
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/upload?${params.toString()}`), {
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/upload?${params.toString()}`), {
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -448,41 +448,41 @@ export class FusionClient {
 
   async previewFile(sessionId: string, fileId: string): Promise<ArtifactPreview> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/preview`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/preview`)),
       'File preview',
     );
     return (await readJson(response)) as ArtifactPreview;
   }
 
   fileContentUrl(sessionId: string, fileId: string): string {
-    return this.url(`/chat/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/content`);
+    return this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/${encodePathPart(fileId)}/content`);
   }
 
   async listArtifacts(sessionId: string): Promise<ApiFile[]> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts`)), 'Artifact list');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts`)), 'Artifact list');
     return requireArray<ApiFile>(await readJson(response), 'artifacts');
   }
 
   async listPlan(sessionId: string): Promise<ApiPlanStep[]> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/plan`)), 'Plan load');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/plan`)), 'Plan load');
     return requireArray<ApiPlanStep>(await readJson(response), 'steps');
   }
 
   async archiveTask(sessionId: string, taskId: string): Promise<void> {
     await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/tasks/${encodePathPart(taskId)}`), { method: 'DELETE' }),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/tasks/${encodePathPart(taskId)}`), { method: 'DELETE' }),
       'Task archive',
     );
   }
 
   async listRuns(sessionId: string): Promise<ApiRun[]> {
-    const response = await requireOk(await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs`)), 'Run list');
+    const response = await requireOk(await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/runs`)), 'Run list');
     return requireArray<ApiRun>(await readJson(response), 'runs');
   }
 
   async cancelRun(sessionId: string, runId: string): Promise<ApiCancellation> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/cancel`), { method: 'POST' }),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/cancel`), { method: 'POST' }),
       'Run cancel',
     );
     return (await readJson(response)) as unknown as ApiCancellation;
@@ -491,7 +491,7 @@ export class FusionClient {
 
   async getPlanApproval(sessionId: string): Promise<ApiPlanApproval> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/plan-approval`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/plan-approval`)),
       'Plan approval load',
     );
     return ((await readJson(response)).approval ?? { status: 'idle' }) as ApiPlanApproval;
@@ -505,7 +505,7 @@ export class FusionClient {
     reason?: string,
   ): Promise<ApiPlanApprovalDecision> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/plan-approval`), {
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/runs/${encodePathPart(runId)}/plan-approval`), {
         method: 'POST',
         headers: jsonHeaders,
         body: JSON.stringify({ approval_id: approvalId, decision, reason }),
@@ -517,31 +517,31 @@ export class FusionClient {
 
   async previewArtifact(sessionId: string, artifactId: string): Promise<ArtifactPreview> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/preview`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/preview`)),
       'Artifact preview',
     );
     return (await readJson(response)) as ArtifactPreview;
   }
 
   artifactContentUrl(sessionId: string, artifactId: string): string {
-    return this.url(`/chat/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/content`);
+    return this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}/content`);
   }
 
   async createReplay(sessionId: string): Promise<string> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/replay`), { method: 'POST', headers: jsonHeaders }),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/replay`), { method: 'POST', headers: jsonHeaders }),
       'Replay create',
     );
     const payload = await readJson(response);
     const shareId = String(payload.id ?? '');
     if (!shareId) throw new Error('Replay create failed: missing share id');
-    return `/replay/${encodePathPart(shareId)}/view`;
+    return `/api/v1/replays/${encodePathPart(shareId)}/view`;
   }
 
   async getScientificReport(sessionId: string, runId?: string): Promise<ScientificReportState> {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/scientific-report${query}`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/scientific-report${query}`)),
       'Scientific report load',
     );
     return ((await readJson(response)).report) as ScientificReportState;
@@ -558,7 +558,7 @@ export class FusionClient {
     },
   ): Promise<{ status: string; signoff: ScientistSignoffState; report: ScientificReportState; warnings?: string[] }> {
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/signoff`), {
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/signoff`), {
         method: 'POST',
         headers: jsonHeaders,
         body: JSON.stringify(payload),
@@ -576,7 +576,7 @@ export class FusionClient {
   async exportResearchDossier(sessionId: string, runId?: string): Promise<Blob> {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : '';
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/export-dossier${query}`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/export-dossier${query}`)),
       'Scientific dossier export',
     );
     return await response.blob();
@@ -597,7 +597,7 @@ export class FusionClient {
   async getValidationPrimers(sessionId: string, gene?: string): Promise<ValidationPrimersResponse> {
     const query = gene ? `?gene=${encodeURIComponent(gene)}` : '';
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/bio/validation-primers${query}`)),
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/bio/validation-primers${query}`)),
       'Validation primers query',
     );
     return (await readJson(response)) as unknown as ValidationPrimersResponse;
@@ -618,7 +618,7 @@ export class FusionClient {
       activeStreamController = controller;
     }
     const response = await requireOk(
-      await authenticatedFetch(this.url(`/chat/sessions/${encodePathPart(sessionId)}/messages`), {
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/messages`), {
         method: 'POST',
         headers: { ...jsonHeaders, Accept: 'text/event-stream' },
         body: JSON.stringify({

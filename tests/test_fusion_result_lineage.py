@@ -39,15 +39,15 @@ def test_repeated_output_filename_preserves_previous_download_and_run_lineage(tm
 
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-lineage"})
-    client.post("/chat/sessions/sess-lineage/messages", json={"message": "1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-lineage"})
+    client.post("/api/v1/sessions/sess-lineage/messages", json={"message": "1"})
     first = app.state.storage.get_session("sess-lineage").artifacts[0]
-    client.post("/chat/sessions/sess-lineage/messages", json={"message": "2"})
+    client.post("/api/v1/sessions/sess-lineage/messages", json={"message": "2"})
     artifacts = app.state.storage.get_session("sess-lineage").artifacts
     assert len(artifacts) == 2
     assert artifacts[0].id != artifacts[1].id
     assert artifacts[0].sha256 != artifacts[1].sha256
-    assert "M1,1" in client.get(f"/chat/sessions/sess-lineage/artifacts/{first.id}/content").text
+    assert "M1,1" in client.get(f"/api/v1/sessions/sess-lineage/artifacts/{first.id}/content").text
     for run in app.state.storage.list_runs("sess-lineage"):
         events = app.state.storage.list_events("sess-lineage", run.id)
         outputs = [event.payload["metadata"] for event in events if event.type == "artifact_created"]
@@ -67,8 +67,8 @@ def test_result_found_without_runtime_artifact_event_is_run_scoped(tmp_path):
 
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-reconcile"})
-    client.post("/chat/sessions/sess-reconcile/messages", json={"message": "inspect"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-reconcile"})
+    client.post("/api/v1/sessions/sess-reconcile/messages", json={"message": "inspect"})
     run = app.state.storage.list_runs("sess-reconcile")[0]
     artifact = app.state.storage.get_session("sess-reconcile").artifacts[0]
     assert run.id in artifact.path
@@ -91,8 +91,8 @@ def test_tooluniverse_provenance_file_is_frozen_into_run_archive(tmp_path):
 
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-tooluniverse"})
-    response = client.post("/chat/sessions/sess-tooluniverse/messages", json={"message": "query"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-tooluniverse"})
+    response = client.post("/api/v1/sessions/sess-tooluniverse/messages", json={"message": "query"})
 
     assert response.status_code == 200
     run = app.state.storage.list_runs("sess-tooluniverse")[0]
@@ -124,8 +124,8 @@ def test_early_artifact_event_is_not_registered_until_file_exists(tmp_path):
 
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-late"})
-    response = client.post("/chat/sessions/sess-late/messages", json={"message": "inspect"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-late"})
+    response = client.post("/api/v1/sessions/sess-late/messages", json={"message": "inspect"})
     artifact = app.state.storage.get_session("sess-late").artifacts[0]
     assert artifact.path.startswith(".artifacts/")
     assert artifact.sha256

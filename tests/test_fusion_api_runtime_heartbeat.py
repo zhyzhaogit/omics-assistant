@@ -32,9 +32,9 @@ def test_fusion_api_emits_runtime_heartbeat_during_slow_runtime_gap():
             runtime_heartbeat_seconds=0.01,
         )
     )
-    client.post("/chat/sessions", json={"session_id": "sess-heartbeat"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-heartbeat"})
 
-    response = client.post("/chat/sessions/sess-heartbeat/messages", json={"message": "long task"})
+    response = client.post("/api/v1/sessions/sess-heartbeat/messages", json={"message": "long task"})
 
     assert response.status_code == 200
     payloads = _sse_payloads(response.text)
@@ -51,8 +51,8 @@ def test_fusion_api_emits_runtime_heartbeat_during_slow_runtime_gap():
     assert heartbeat["metadata"]["source"] == "fusion_api"
     assert "long task" not in response.text
 
-    run = client.get("/chat/sessions/sess-heartbeat/runs").json()["runs"][0]
-    detail = client.get(f"/chat/sessions/sess-heartbeat/runs/{run['id']}").json()
+    run = client.get("/api/v1/sessions/sess-heartbeat/runs").json()["runs"][0]
+    detail = client.get(f"/api/v1/sessions/sess-heartbeat/runs/{run['id']}").json()
     persisted = [event["payload"] for event in detail["events"]]
     assert any(
         event["type"] == "trace" and event["metadata"].get("phase") == "runtime_heartbeat"
@@ -84,9 +84,9 @@ def test_fusion_api_terminates_runtime_stream_after_configured_wall_clock_budget
             runtime_max_seconds=0.02,
         )
     )
-    client.post("/chat/sessions", json={"session_id": "sess-timeout"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-timeout"})
 
-    response = client.post("/chat/sessions/sess-timeout/messages", json={"message": "realistic long analysis"})
+    response = client.post("/api/v1/sessions/sess-timeout/messages", json={"message": "realistic long analysis"})
 
     assert response.status_code == 200
     payloads = _sse_payloads(response.text)
@@ -97,13 +97,13 @@ def test_fusion_api_terminates_runtime_stream_after_configured_wall_clock_budget
     assert "realistic long analysis" not in response.text
     assert "late answer" not in response.text
 
-    run = client.get("/chat/sessions/sess-timeout/runs").json()["runs"][0]
+    run = client.get("/api/v1/sessions/sess-timeout/runs").json()["runs"][0]
     assert run["status"] == "running"
     assert run["ended_at"] is None
-    detail = client.get(f"/chat/sessions/sess-timeout/runs/{run['id']}").json()
+    detail = client.get(f"/api/v1/sessions/sess-timeout/runs/{run['id']}").json()
     assert any(event["metadata"].get("phase") == "cancellation_requested" for event in detail["events"])
-    assert client.post("/chat/sessions/sess-timeout/messages", json={"message": "try again"}).status_code == 409
+    assert client.post("/api/v1/sessions/sess-timeout/messages", json={"message": "try again"}).status_code == 409
     runtime.terminated = True
-    settled = client.get(f"/chat/sessions/sess-timeout/runs/{run['id']}").json()
+    settled = client.get(f"/api/v1/sessions/sess-timeout/runs/{run['id']}").json()
     assert settled["run"]["status"] == "cancelled"
     assert settled["events"][-1]["type"] == "run_cancelled"

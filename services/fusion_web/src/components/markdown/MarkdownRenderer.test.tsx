@@ -117,7 +117,7 @@ After execution
 
   it.each([
     'https://example.org/summary.csv', '//example.org/summary.csv',
-    '/chat/sessions/other/artifacts/artifact-original/content', '#summary.csv',
+    '/api/v1/sessions/other/artifacts/artifact-original/content', '#summary.csv',
     'mailto:help@example.org', '../summary.csv',
   ])('preserves %s as an ordinary link rather than opening a local namesake', (href) => {
     const previewSpy = vi.fn();

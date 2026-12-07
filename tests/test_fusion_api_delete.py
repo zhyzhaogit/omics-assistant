@@ -46,20 +46,20 @@ def _client(*, db_path=None, workspace_root=None):
 
 def _populate_session(client: TestClient, *, session_id: str = "sess-delete") -> dict[str, str]:
     create_response = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": session_id, "workspace_path": f"workspace/{session_id}"},
     )
     assert create_response.status_code == 200
     upload_response = client.post(
-        f"/chat/sessions/{session_id}/files/upload",
+        f"/api/v1/sessions/{session_id}/files/upload",
         params={"filename": "input.txt"},
         content=b"input",
         headers={"Content-Type": "text/plain"},
     )
     assert upload_response.status_code == 201
-    message_response = client.post(f"/chat/sessions/{session_id}/messages", json={"message": "hello"})
+    message_response = client.post(f"/api/v1/sessions/{session_id}/messages", json={"message": "hello"})
     assert message_response.status_code == 200
-    replay_response = client.post(f"/chat/sessions/{session_id}/replay")
+    replay_response = client.post(f"/api/v1/sessions/{session_id}/replay")
     assert replay_response.status_code == 201
     return {"share_id": replay_response.json()["id"]}
 
@@ -73,20 +73,20 @@ def test_delete_session_removes_owned_metadata_and_workspace_files_for_memory_st
     manual_workspace_file.write_text("preserve manual workspace data", encoding="utf-8")
     assert uploaded_file.read_bytes() == b"input"
 
-    response = client.delete("/chat/sessions/sess-delete")
+    response = client.delete("/api/v1/sessions/sess-delete")
 
     assert response.status_code == 204
     assert response.content == b""
     assert not uploaded_file.exists()
     assert not manual_workspace_file.exists()
-    assert client.get("/chat/sessions/sess-delete").status_code == 404
-    assert client.get("/chat/sessions/sess-delete/traces").status_code == 404
-    assert client.get("/chat/sessions/sess-delete/files").status_code == 404
-    assert client.get("/chat/sessions/sess-delete/artifacts").status_code == 404
-    assert client.get("/chat/sessions/sess-delete/plan").status_code == 404
-    assert client.get("/chat/sessions/sess-delete/tasks").status_code == 404
-    assert client.get(f"/replay/{ids['share_id']}").status_code == 404
-    assert client.delete("/chat/sessions/sess-delete").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete/traces").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete/files").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete/artifacts").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete/plan").status_code == 404
+    assert client.get("/api/v1/sessions/sess-delete/tasks").status_code == 404
+    assert client.get(f"/api/v1/replays/{ids['share_id']}").status_code == 404
+    assert client.delete("/api/v1/sessions/sess-delete").status_code == 404
 
 
 def test_delete_session_removes_all_session_owned_sqlite_rows_and_replays(tmp_path):
@@ -97,18 +97,18 @@ def test_delete_session_removes_all_session_owned_sqlite_rows_and_replays(tmp_pa
     uploaded_file = workspace_root / "workspace" / "sess-delete" / "uploads" / "input.txt"
     assert uploaded_file.exists()
 
-    response = client.delete("/chat/sessions/sess-delete")
+    response = client.delete("/api/v1/sessions/sess-delete")
 
     assert response.status_code == 204
     assert not uploaded_file.exists()
-    assert client.get(f"/replay/{ids['share_id']}").status_code == 404
+    assert client.get(f"/api/v1/replays/{ids['share_id']}").status_code == 404
     with sqlite3.connect(db_path) as conn:
         session_count = conn.execute("SELECT COUNT(*) FROM sessions WHERE id = ?", ("sess-delete",)).fetchone()[0]
         assert session_count == 0
         for table in ("messages", "traces", "files", "plan_steps", "replay_snapshots"):
             count = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", ("sess-delete",)).fetchone()[0]
             assert count == 0, table
-    assert client.delete("/chat/sessions/sess-delete").status_code == 404
+    assert client.delete("/api/v1/sessions/sess-delete").status_code == 404
 
 
 def test_delete_session_keeps_workspace_when_another_session_references_it(tmp_path):
@@ -117,14 +117,14 @@ def test_delete_session_keeps_workspace_when_another_session_references_it(tmp_p
     shared_path = "workspace/shared"
     for session_id in ("sess-delete-a", "sess-delete-b"):
         response = client.post(
-            "/chat/sessions",
+            "/api/v1/sessions",
             json={"session_id": session_id, "workspace_path": shared_path},
         )
         assert response.status_code == 200
     shared_file = workspace_root / shared_path / "keep.txt"
     shared_file.write_text("shared", encoding="utf-8")
 
-    response = client.delete("/chat/sessions/sess-delete-a")
+    response = client.delete("/api/v1/sessions/sess-delete-a")
 
     assert response.status_code == 204
     assert shared_file.read_text(encoding="utf-8") == "shared"
@@ -149,7 +149,7 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
     )
     client = TestClient(app)
     assert client.post(
-        "/chat/sessions", json={"session_id": "old-session", "workspace_path": "shared"},
+        "/api/v1/sessions", json={"session_id": "old-session", "workspace_path": "shared"},
     ).status_code == 200
     cleanup_entered = threading.Event()
     release_cleanup = threading.Event()
@@ -166,12 +166,12 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
     def replace_session():
         create_requested.set()
         return client.post(
-            "/chat/sessions", json={"session_id": replacement_id, "workspace_path": "shared"},
+            "/api/v1/sessions", json={"session_id": replacement_id, "workspace_path": "shared"},
         )
 
     monkeypatch.setattr(shutil, "rmtree", paused_rmtree)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        deleting = pool.submit(client.delete, "/chat/sessions/old-session")
+        deleting = pool.submit(client.delete, "/api/v1/sessions/old-session")
         assert cleanup_entered.wait(timeout=5)
         creating = pool.submit(replace_session)
         try:
@@ -204,14 +204,14 @@ def test_active_session_cannot_be_deleted_or_lose_its_workspace(tmp_path, sqlite
     (workspace / "input.txt").write_text("original input")
     client = TestClient(app)
 
-    response = client.delete(f"/chat/sessions/{session.id}")
+    response = client.delete(f"/api/v1/sessions/{session.id}")
 
     assert response.status_code == 409
     assert storage.get_session(session.id) is not None
     assert storage.get_run(session.id, "run-active-delete").status == "running"
     assert (workspace / "input.txt").read_text() == "original input"
     storage.cancel_run(session.id, "run-active-delete")
-    assert client.delete(f"/chat/sessions/{session.id}").status_code == 204
+    assert client.delete(f"/api/v1/sessions/{session.id}").status_code == 204
     assert not workspace.exists()
 
 

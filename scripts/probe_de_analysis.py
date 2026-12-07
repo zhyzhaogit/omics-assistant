@@ -24,11 +24,11 @@ BASE = "http://127.0.0.1:18002"
 c = FusionClient(BASE, chat_timeout=540)
 csrf = c.csrf_token()
 u = f"probe-{time.strftime('%H%M%S')}"
-r = c.request("POST", "/auth/register", {"username": u, "password": "Probe-Test-1234", "display_name": "Probe"}, csrf=csrf)
+r = c.request("POST", "/api/v1/auth/register", {"username": u, "password": "Probe-Test-1234", "display_name": "Probe"}, csrf=csrf)
 assert r.status == 200, r.body
-sess = c.request("POST", "/chat/sessions", {}, csrf=c.csrf_token()).json()["id"]
+sess = c.request("POST", "/api/v1/sessions", {}, csrf=c.csrf_token()).json()["id"]
 content = base64.b64encode(open("/tmp/counts.csv", "rb").read()).decode()
-up = c.request("POST", f"/chat/sessions/{sess}/files/upload", {
+up = c.request("POST", f"/api/v1/sessions/{sess}/files/upload", {
     "name": "counts.csv", "path": "counts.csv", "mime_type": "text/csv", "content_base64": content}, csrf=c.csrf_token())
 print("upload:", up.status, flush=True)
 
@@ -38,7 +38,7 @@ task = ("The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 
         "20 genes with log2FC and p-values, save the table as de_results.csv, and save a plot (MA plot or "
         "volcano plot) as an artifact image file. Then summarize the top findings in your reply.")
 t0 = time.time()
-events = c.stream_sse(f"/chat/sessions/{sess}/messages", {"message": task, "files": ["counts.csv"]}, csrf=c.csrf_token())
+events = c.stream_sse(f"/api/v1/sessions/{sess}/messages", {"message": task, "files": ["counts.csv"]}, csrf=c.csrf_token())
 print(f"--- stream done in {time.time()-t0:.1f}s, {len(events)} events:", flush=True)
 for e in events:
     et = e.get("type", "?")
@@ -47,9 +47,9 @@ for e in events:
     extra = f" | {et and meta.get('phase') or ''}" if meta else ""
     print(f"[{et}] {body}{extra}", flush=True)
 
-arts = c.request("GET", f"/chat/sessions/{sess}/artifacts").json().get("artifacts", [])
+arts = c.request("GET", f"/api/v1/sessions/{sess}/artifacts").json().get("artifacts", [])
 print(f"--- artifacts: {[(a.get('name'), a.get('mime_type') or a.get('mimeType'), a.get('size_bytes')) for a in arts]}")
-msgs = c.request("GET", f"/chat/sessions/{sess}/projection").json().get("messages", [])
+msgs = c.request("GET", f"/api/v1/sessions/{sess}/projection").json().get("messages", [])
 final = next((m for m in reversed(msgs) if m.get("role") == "assistant"), None)
 print("--- final assistant reply (first 600 chars):")
 print((final or {}).get("content", "(none)")[:600])

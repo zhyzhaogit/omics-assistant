@@ -106,7 +106,7 @@ def test_fusion_shadow_ui_streams_success_and_failure_paths_with_playwright(tmp_
             expect(page.locator("#artifact-tree")).to_contain_text("plot.png", timeout=5000)
             expect(page.locator("#connection-status")).to_have_text("Ready")
             page.locator("#create-replay-button").click()
-            expect(page.locator("#replay-link")).to_contain_text("/replay/share-", timeout=5000)
+            expect(page.locator("#replay-link")).to_contain_text("/api/v1/replays/share-", timeout=5000)
             expect(page.locator("#replay-link")).to_contain_text("/view", timeout=5000)
 
             page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
@@ -194,8 +194,8 @@ def test_fusion_shadow_ui_delete_archive_controls_are_guarded_and_console_clean(
             expect(page.locator("#plan-list")).to_contain_text("Check best practices", timeout=5000)
             expect(page.get_by_text("Delete/archive smoke complete.")).to_be_visible(timeout=5000)
 
-            page.route(re.compile(r".*/chat/sessions/[^/]+/tasks/[^/]+$"), lambda route: route.fulfill(status=204))
-            page.route(re.compile(r".*/chat/sessions/[^/]+$"), lambda route: route.fulfill(status=204))
+            page.route(re.compile(r".*/api/v1/sessions/[^/]+/tasks/[^/]+$"), lambda route: route.fulfill(status=204))
+            page.route(re.compile(r".*/api/v1/sessions/[^/]+$"), lambda route: route.fulfill(status=204))
             archive_button = page.get_by_role("button", name=re.compile("archive.*Check best practices", re.I))
             expect(archive_button).to_be_visible(timeout=5000)
             archive_button.click()
@@ -566,10 +566,10 @@ def test_fusion_react_app_replay_link_is_created_from_artifact_panel(tmp_path):
             expect(page.get_by_text("Replay smoke complete.")).to_be_visible(timeout=5000)
 
             page.get_by_test_id("right-pane").get_by_role("button", name="复现").click()
-            replay_link = page.locator('a[href*="/replay/share-"][href$="/view"]').first
+            replay_link = page.locator('a[href*="/api/v1/replays/share-"][href$="/view"]').first
             expect(replay_link).to_be_visible(timeout=5000)
             href = replay_link.get_attribute("href")
-            assert href and "/replay/share-" in href and href.endswith("/view")
+            assert href and "/api/v1/replays/share-" in href and href.endswith("/view")
             assert console_problems == []
             browser.close()
     finally:

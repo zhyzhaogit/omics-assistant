@@ -20,9 +20,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/auth': apiTarget,
-      '/chat': apiTarget,
-      '/projects': apiTarget,
+      '/api/v1': apiTarget,
       '/health': apiTarget,
       '/replay': apiTarget,
     },

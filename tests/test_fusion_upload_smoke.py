@@ -12,7 +12,7 @@ def test_fusion_upload_smoke_exercises_real_session_upload_and_duplicate_flow(tm
         calls.append((method, path, body))
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             assert isinstance(body, dict)
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and "/files/upload?" in path:
@@ -42,10 +42,10 @@ def test_fusion_upload_smoke_exercises_real_session_upload_and_duplicate_flow(tm
     assert result.file_bytes_verified is True
     assert [call[:2] for call in calls] == [
         ("GET", "/health"),
-        ("POST", "/chat/sessions"),
-        ("POST", "/chat/sessions/smoke-session/files/upload?filename=matrix.csv"),
-        ("POST", "/chat/sessions/smoke-session/files/upload?filename=matrix.csv"),
-        ("GET", "/chat/sessions/smoke-session/files"),
+        ("POST", "/api/v1/sessions"),
+        ("POST", "/api/v1/sessions/smoke-session/files/upload?filename=matrix.csv"),
+        ("POST", "/api/v1/sessions/smoke-session/files/upload?filename=matrix.csv"),
+        ("GET", "/api/v1/sessions/smoke-session/files"),
     ]
 
 
@@ -53,7 +53,7 @@ def test_fusion_upload_smoke_fails_when_uploaded_bytes_are_not_visible_in_worksp
     def fake_request(method: str, path: str, body: dict | bytes | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             assert isinstance(body, dict)
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and "/files/upload?" in path:
@@ -80,7 +80,7 @@ def test_fusion_upload_smoke_retries_transient_health_connection_reset(tmp_path)
             if health_attempts < 3:
                 raise ConnectionResetError("service is still accepting connections")
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             assert isinstance(body, dict)
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and "/files/upload?" in path:

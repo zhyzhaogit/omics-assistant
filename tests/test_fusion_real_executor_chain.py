@@ -108,11 +108,11 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
         )
     )
 
-    create_response = fusion_client.post("/chat/sessions", json={"session_id": "sess-real-chain"})
+    create_response = fusion_client.post("/api/v1/sessions", json={"session_id": "sess-real-chain"})
     assert create_response.status_code == 200
     assert create_response.json()["workspace_path"] == "sess-real-chain"
 
-    stream_response = fusion_client.post("/chat/sessions/sess-real-chain/messages", json={"message": "计算 pi"})
+    stream_response = fusion_client.post("/api/v1/sessions/sess-real-chain/messages", json={"message": "计算 pi"})
 
     assert stream_response.status_code == 200
     event_types = [
@@ -134,22 +134,22 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     assert "3.141592653589793" in stream_response.text
     assert "Executor workspace path is required" not in stream_response.text
 
-    artifacts = fusion_client.get("/chat/sessions/sess-real-chain/artifacts").json()["artifacts"]
+    artifacts = fusion_client.get("/api/v1/sessions/sess-real-chain/artifacts").json()["artifacts"]
     assert [(artifact["name"], artifact["path"].split("/")[-1], artifact["mime_type"]) for artifact in artifacts] == [
         ("pi.txt", "pi.txt", "text/plain")
     ]
-    preview = fusion_client.get(f"/chat/sessions/sess-real-chain/artifacts/{artifacts[0]['id']}/preview").json()
+    preview = fusion_client.get(f"/api/v1/sessions/sess-real-chain/artifacts/{artifacts[0]['id']}/preview").json()
     assert preview["content"] == "3.141592653589793"
 
-    runs = fusion_client.get("/chat/sessions/sess-real-chain/runs").json()["runs"]
+    runs = fusion_client.get("/api/v1/sessions/sess-real-chain/runs").json()["runs"]
     assert runs[0]["status"] == "completed"
-    run_detail = fusion_client.get(f"/chat/sessions/sess-real-chain/runs/{runs[0]['id']}").json()
+    run_detail = fusion_client.get(f"/api/v1/sessions/sess-real-chain/runs/{runs[0]['id']}").json()
     assert [event["type"] for event in run_detail["events"]] == event_types
     assert run_detail["events"][-3]["metadata"]["phase"] == "runtime_provenance"
     assert run_detail["run"]["metadata"]["provenance"]["retrieval"]["status"] == "not_reported"
     assert [event["sequence"] for event in run_detail["events"]] == list(range(1, len(event_types) + 1))
 
-    replay_response = fusion_client.post("/chat/sessions/sess-real-chain/replay")
-    replay = fusion_client.get(f"/replay/{replay_response.json()['id']}").json()
+    replay_response = fusion_client.post("/api/v1/sessions/sess-real-chain/replay")
+    replay = fusion_client.get(f"/api/v1/replays/{replay_response.json()['id']}").json()
     assert [artifact["path"] for artifact in replay["artifacts"]] == [artifacts[0]["path"]]
     assert [event["type"] for event in replay["run_events"]] == event_types

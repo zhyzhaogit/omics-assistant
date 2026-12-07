@@ -53,12 +53,12 @@ def run_upload_smoke(
         delay_seconds=health_delay_seconds,
     )
     _expect_status(
-        request("POST", "/chat/sessions", {"session_id": session_id, "workspace_path": session_id}),
+        request("POST", "/api/v1/sessions", {"session_id": session_id, "workspace_path": session_id}),
         200,
         "create session",
     )
 
-    upload_path = f"/chat/sessions/{session_id}/files/upload?filename=matrix.csv"
+    upload_path = f"/api/v1/sessions/{session_id}/files/upload?filename=matrix.csv"
     _expect_status(request("POST", upload_path, payload), 201, "upload file")
 
     uploaded_path = workspace_root / session_id / "uploads/matrix.csv"
@@ -70,7 +70,7 @@ def run_upload_smoke(
         raise SmokeFailure(f"duplicate upload expected 409, got {duplicate_status}: {duplicate_payload}")
 
     _status, files_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/files", None),
+        request("GET", f"/api/v1/sessions/{session_id}/files", None),
         200,
         "list files",
     )

@@ -22,7 +22,7 @@ def _client():
 
 def test_fusion_api_cancels_running_run_and_records_ordered_event():
     client = _client()
-    client.post("/chat/sessions", json={"session_id": "sess-cancel"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-cancel"})
     # Create a running run through the public storage-backed streaming entry point shape by direct API fixture.
     app_storage = client.app.state.fusion_storage
     app_storage.create_run(RunRecord(id="run-cancel", session_id="sess-cancel"))
@@ -37,35 +37,35 @@ def test_fusion_api_cancels_running_run_and_records_ordered_event():
         )
     )
 
-    response = client.post("/chat/sessions/sess-cancel/runs/run-cancel/cancel")
+    response = client.post("/api/v1/sessions/sess-cancel/runs/run-cancel/cancel")
 
     assert response.status_code == 202
     body = response.json()
     assert body["run"]["status"] == "cancelled"
     assert body["run"]["ended_at"] is not None
-    detail = client.get("/chat/sessions/sess-cancel/runs/run-cancel").json()
+    detail = client.get("/api/v1/sessions/sess-cancel/runs/run-cancel").json()
     assert [event["type"] for event in detail["events"]] == ["trace", "trace", "run_cancelled"]
     assert [event["sequence"] for event in detail["events"]] == [1, 2, 3]
     assert detail["events"][1]["payload"]["metadata"]["phase"] == "cancellation_requested"
     assert detail["events"][2]["payload"]["metadata"]["cancelled_by"] == "user"
     assert detail["events"][2]["payload"]["metadata"]["terminated"] is True
 
-    repeated = client.post("/chat/sessions/sess-cancel/runs/run-cancel/cancel")
+    repeated = client.post("/api/v1/sessions/sess-cancel/runs/run-cancel/cancel")
     assert repeated.status_code == 404
 
 
 def test_fusion_api_cancel_missing_or_completed_run_returns_404():
     client = _client()
-    client.post("/chat/sessions", json={"session_id": "sess-cancel"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-cancel"})
 
-    missing = client.post("/chat/sessions/sess-cancel/runs/missing/cancel")
+    missing = client.post("/api/v1/sessions/sess-cancel/runs/missing/cancel")
 
     assert missing.status_code == 404
     storage = client.app.state.fusion_storage
     storage.create_run(RunRecord(id="run-done", session_id="sess-cancel"))
     storage.complete_run("sess-cancel", "run-done", status="completed")
 
-    completed = client.post("/chat/sessions/sess-cancel/runs/run-done/cancel")
+    completed = client.post("/api/v1/sessions/sess-cancel/runs/run-done/cancel")
 
     assert completed.status_code == 404
 
@@ -83,10 +83,10 @@ def test_transport_only_cancellation_is_not_execution_termination():
 
     runtime = CancellableRuntimeClient()
     client = TestClient(create_app(runtime_client_factory=lambda: runtime))
-    client.post("/chat/sessions", json={"session_id": "sess-transport"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-transport"})
     client.app.state.fusion_storage.create_run(RunRecord(id="run-transport", session_id="sess-transport"))
 
-    response = client.post("/chat/sessions/sess-transport/runs/run-transport/cancel")
+    response = client.post("/api/v1/sessions/sess-transport/runs/run-transport/cancel")
 
     assert response.status_code == 503
     assert client.app.state.fusion_storage.get_run("sess-transport", "run-transport").status == "running"
@@ -134,19 +134,19 @@ def test_rejected_cancellation_preserves_normal_terminal_status(tmp_path, runtim
         workspace_root=str(tmp_path),
     )
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-rejected"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-rejected"})
     result = {}
     worker = threading.Thread(
         target=lambda: result.setdefault(
             "response",
-            client.post("/chat/sessions/sess-rejected/messages", json={"message": "finish normally"}),
+            client.post("/api/v1/sessions/sess-rejected/messages", json={"message": "finish normally"}),
         )
     )
     worker.start()
     assert entered.wait(timeout=1)
     run = app.state.storage.list_runs("sess-rejected")[0]
 
-    cancelled = client.post(f"/chat/sessions/sess-rejected/runs/{run.id}/cancel")
+    cancelled = client.post(f"/api/v1/sessions/sess-rejected/runs/{run.id}/cancel")
 
     worker.join(timeout=3)
     assert cancelled.status_code == 503
@@ -193,19 +193,19 @@ def test_concurrent_cancel_and_runtime_error_keep_contiguous_events_and_cancelle
         workspace_root=str(tmp_path),
     )
     client = TestClient(app, raise_server_exceptions=False)
-    client.post("/chat/sessions", json={"session_id": "sess-race"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-race"})
     result = {}
     worker = threading.Thread(
         target=lambda: result.setdefault(
             "response",
-            client.post("/chat/sessions/sess-race/messages", json={"message": "wait for cancellation"}),
+            client.post("/api/v1/sessions/sess-race/messages", json={"message": "wait for cancellation"}),
         )
     )
     worker.start()
     assert entered.wait(timeout=1)
     run = app.state.storage.list_runs("sess-race")[0]
 
-    cancelled = client.post(f"/chat/sessions/sess-race/runs/{run.id}/cancel")
+    cancelled = client.post(f"/api/v1/sessions/sess-race/runs/{run.id}/cancel")
 
     worker.join(timeout=3)
     assert cancelled.status_code == 202
@@ -258,19 +258,19 @@ def test_final_cancellation_ack_precedes_throwable_result_finalization(tmp_path,
         workspace_root=str(tmp_path),
     )
     client = TestClient(app, raise_server_exceptions=False)
-    client.post("/chat/sessions", json={"session_id": "sess-final-ack"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-final-ack"})
     result = {}
     worker = threading.Thread(
         target=lambda: result.setdefault(
             "response",
-            client.post("/chat/sessions/sess-final-ack/messages", json={"message": "finish cancellation"}),
+            client.post("/api/v1/sessions/sess-final-ack/messages", json={"message": "finish cancellation"}),
         )
     )
     worker.start()
     assert entered.wait(timeout=1)
     run = app.state.storage.list_runs("sess-final-ack")[0]
 
-    cancelled = client.post(f"/chat/sessions/sess-final-ack/runs/{run.id}/cancel")
+    cancelled = client.post(f"/api/v1/sessions/sess-final-ack/runs/{run.id}/cancel")
 
     worker.join(timeout=3)
     assert cancelled.status_code == 202
@@ -298,16 +298,16 @@ def test_storage_cancel_run_is_idempotent_for_running_only(tmp_path, storage_kin
 def test_fusion_api_cancels_interrupted_runs_only_after_runtime_confirmation(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     first = TestClient(create_app(runtime_client_factory=lambda: EmptyRuntimeClient(), storage_path=str(db_path)))
-    first.post("/chat/sessions", json={"session_id": "sess-stale"})
+    first.post("/api/v1/sessions", json={"session_id": "sess-stale"})
     first.app.state.fusion_storage.create_run(RunRecord(id="run-stale", session_id="sess-stale"))
-    assert first.get("/chat/sessions/sess-stale/runs").json()["runs"][0]["status"] == "running"
+    assert first.get("/api/v1/sessions/sess-stale/runs").json()["runs"][0]["status"] == "running"
 
     restarted = TestClient(create_app(runtime_client_factory=lambda: EmptyRuntimeClient(), storage_path=str(db_path)))
 
-    runs = restarted.get("/chat/sessions/sess-stale/runs").json()["runs"]
+    runs = restarted.get("/api/v1/sessions/sess-stale/runs").json()["runs"]
     assert runs[0]["status"] == "cancelled"
     assert runs[0]["ended_at"] is not None
-    detail = restarted.get("/chat/sessions/sess-stale/runs/run-stale").json()
+    detail = restarted.get("/api/v1/sessions/sess-stale/runs/run-stale").json()
     assert detail["events"][0]["metadata"]["cancelled_by"] == "api_restart"
     assert detail["events"][-1]["metadata"]["terminated"] is True
 
@@ -330,9 +330,14 @@ async def test_fusion_api_streaming_cancels_when_storage_marked_cancelled():
     storage.save_session(ChatSession(id="sess-step"))
     storage.save_research_contract("sess-step", {"primary_question": "Test"})
 
+    all_routes = [
+        sub
+        for r in app.routes
+        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+    ]
     route = next(
-        r for r in app.routes
-        if getattr(r, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in r.methods
+        r for r in all_routes
+        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(r, "methods", set())
     )
     response = route.endpoint("sess-step", ChatMessageRequest(message="test step"))
     gen = response.body_iterator
@@ -374,9 +379,14 @@ async def test_fusion_api_generator_exit_marks_run_cancelled():
     storage.save_session(ChatSession(id="sess-gen-exit"))
     storage.save_research_contract("sess-gen-exit", {"primary_question": "Test"})
 
+    all_routes = [
+        sub
+        for r in app.routes
+        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+    ]
     route = next(
-        r for r in app.routes
-        if getattr(r, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in r.methods
+        r for r in all_routes
+        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(r, "methods", set())
     )
     response = route.endpoint("sess-gen-exit", ChatMessageRequest(message="test exit"))
     gen = response.body_iterator
@@ -419,10 +429,15 @@ async def test_fusion_api_generator_exit_registers_workspace_results_created_bef
     storage = app.state.fusion_storage
     storage.save_session(ChatSession(id="sess-results", workspace_path="sess-results"))
     storage.save_research_contract("sess-results", {"primary_question": "Test"})
+    all_routes = [
+        sub
+        for r in app.routes
+        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+    ]
     route = next(
         route
-        for route in app.routes
-        if getattr(route, "path", None) == "/chat/sessions/{session_id}/messages" and "POST" in route.methods
+        for route in all_routes
+        if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(route, "methods", set())
     )
     response = route.endpoint("sess-results", ChatMessageRequest(message="create a result"))
     stream = response.body_iterator

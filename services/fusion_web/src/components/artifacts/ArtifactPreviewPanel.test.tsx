@@ -141,14 +141,14 @@ describe('ArtifactPreviewPanel', () => {
         preview={{
           kind: 'image',
           name: 'volcano.png',
-          contentUrl: '/chat/sessions/s1/artifacts/immutable-v2/content',
+          contentUrl: '/api/v1/sessions/s1/artifacts/immutable-v2/content',
         }}
         expanded
       />
     );
 
     const img = screen.getByRole('img');
-    expect(img).toHaveAttribute('src', '/chat/sessions/s1/artifacts/immutable-v2/content');
+    expect(img).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/immutable-v2/content');
 
     const zoomButton = screen.getByText('放大原图');
     fireEvent.click(zoomButton);
@@ -156,6 +156,6 @@ describe('ArtifactPreviewPanel', () => {
     // Lightbox modal contains second img
     const imgs = screen.getAllByRole('img');
     expect(imgs.length).toBe(2);
-    for (const image of imgs) expect(image).toHaveAttribute('src', '/chat/sessions/s1/artifacts/immutable-v2/content');
+    for (const image of imgs) expect(image).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/immutable-v2/content');
   });
 });

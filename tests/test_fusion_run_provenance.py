@@ -29,10 +29,10 @@ class _Runtime:
 def test_fusion_persists_runtime_provenance_in_run_snapshot_and_refreshes_from_sqlite(tmp_path):
     db = tmp_path / "fusion.sqlite3"
     client = TestClient(create_app(runtime_client_factory=_Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-provenance"})
-    response = client.post("/chat/sessions/sess-provenance/messages", json={"message": "hello"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-provenance"})
+    response = client.post("/api/v1/sessions/sess-provenance/messages", json={"message": "hello"})
     assert response.status_code == 200
-    run = client.get("/chat/sessions/sess-provenance/runs").json()["runs"][0]
+    run = client.get("/api/v1/sessions/sess-provenance/runs").json()["runs"][0]
     assert run["metadata"]["provenance"]["run_id"] == run["id"]
     assert run["metadata"]["provenance"]["environment"]["model"] == {
         "provider": "OpenAI",
@@ -43,7 +43,7 @@ def test_fusion_persists_runtime_provenance_in_run_snapshot_and_refreshes_from_s
     refreshed = TestClient(
         create_app(runtime_client_factory=_Runtime, storage_path=str(db), workspace_root=str(tmp_path))
     )
-    persisted = refreshed.get(f"/chat/sessions/sess-provenance/runs/{run['id']}").json()["run"]
+    persisted = refreshed.get(f"/api/v1/sessions/sess-provenance/runs/{run['id']}").json()["run"]
     assert persisted["metadata"]["provenance"] == run["metadata"]["provenance"]
 
 
@@ -67,10 +67,10 @@ def test_fusion_rejects_duplicate_runtime_provenance_without_overwriting_snapsho
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     client = TestClient(create_app(runtime_client_factory=DuplicateRuntime, workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-duplicate"})
-    response = client.post("/chat/sessions/sess-duplicate/messages", json={"message": "hello"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-duplicate"})
+    response = client.post("/api/v1/sessions/sess-duplicate/messages", json={"message": "hello"})
     assert response.status_code == 200
-    run = client.get("/chat/sessions/sess-duplicate/runs").json()["runs"][0]
+    run = client.get("/api/v1/sessions/sess-duplicate/runs").json()["runs"][0]
     assert run["metadata"]["provenance"]["environment"]["model"]["model"] == "first"
 
 
@@ -85,9 +85,9 @@ def test_fusion_whitelists_runtime_provenance_fields(tmp_path):
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     client = TestClient(create_app(runtime_client_factory=SecretRuntime, workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-secret"})
-    client.post("/chat/sessions/sess-secret/messages", json={"message": "hello"})
-    run = client.get("/chat/sessions/sess-secret/runs").json()["runs"][0]
+    client.post("/api/v1/sessions", json={"session_id": "sess-secret"})
+    client.post("/api/v1/sessions/sess-secret/messages", json={"message": "hello"})
+    run = client.get("/api/v1/sessions/sess-secret/runs").json()["runs"][0]
     assert "must-not-leak" not in str(run["metadata"]["provenance"])
-    detail = client.get(f"/chat/sessions/sess-secret/runs/{run['id']}").json()
+    detail = client.get(f"/api/v1/sessions/sess-secret/runs/{run['id']}").json()
     assert "must-not-leak" not in str(detail)

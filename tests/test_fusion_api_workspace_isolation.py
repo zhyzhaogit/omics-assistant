@@ -18,9 +18,9 @@ def _login(monkeypatch, client: TestClient, *, username: str = "alice", user_id:
     monkeypatch.setenv("BIOMNI_LOCAL_EMAIL", f"{username}@example.org")
     monkeypatch.setenv("BIOMNI_LOCAL_PASSWORD", "correct horse battery staple")
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", user_id)
-    csrf = client.get("/auth/csrf").json()["csrf_token"]
+    csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
     response = client.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": username, "password": "correct horse battery staple"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -30,7 +30,7 @@ def _login(monkeypatch, client: TestClient, *, username: str = "alice", user_id:
 
 def _create_project(client: TestClient, csrf: str, project_id: str) -> None:
     response = client.post(
-        "/chat/projects",
+        "/api/v1/projects",
         json={"project_id": project_id, "title": "Scoped Project"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -46,7 +46,7 @@ def test_local_auth_session_creation_ignores_client_workspace_and_scopes_runtime
     _create_project(client, csrf, "proj-alpha")
 
     response = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={
             "session_id": "sess-alpha",
             "project_id": "proj-alpha",
@@ -70,7 +70,7 @@ def test_disabled_auth_mode_preserves_explicit_workspace_path_for_dev_compatibil
     client = TestClient(app)
 
     response = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": "sess-dev", "workspace_path": "workspace/dev-session"},
     )
 
@@ -86,7 +86,7 @@ def test_session_delete_removes_scoped_workspace_files(monkeypatch, tmp_path):
     csrf = _login(monkeypatch, client)
     _create_project(client, csrf, "proj-delete")
     response = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": "sess-delete", "project_id": "proj-delete"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -96,7 +96,7 @@ def test_session_delete_removes_scoped_workspace_files(monkeypatch, tmp_path):
     marker.parent.mkdir(parents=True)
     marker.write_text("gene,score\nBRCA1,1\n", encoding="utf-8")
 
-    delete = client.delete("/chat/sessions/sess-delete", headers={"X-CSRF-Token": csrf})
+    delete = client.delete("/api/v1/sessions/sess-delete", headers={"X-CSRF-Token": csrf})
 
     assert delete.status_code == 204
     assert not marker.exists()

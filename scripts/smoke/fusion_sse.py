@@ -45,12 +45,12 @@ def run_fusion_sse_smoke(
 
     _expect_status(request("GET", "/health", None), 200, "health")
     _expect_status(
-        request("POST", "/chat/sessions", {"session_id": session_id, "workspace_path": workspace_path}),
+        request("POST", "/api/v1/sessions", {"session_id": session_id, "workspace_path": workspace_path}),
         200,
         "create session",
     )
     _status, raw_stream = _expect_status(
-        request("POST", f"/chat/sessions/{session_id}/messages", _message_body(message, orchestrator=orchestrator)),
+        request("POST", f"/api/v1/sessions/{session_id}/messages", _message_body(message, orchestrator=orchestrator)),
         200,
         "stream message",
     )
@@ -66,7 +66,7 @@ def run_fusion_sse_smoke(
         raise FusionSseSmokeFailure(f"SSE stream ended with an error: {event_types}")
 
     _trace_status, traces_payload = _expect_status(
-        request("GET", f"/chat/sessions/{session_id}/traces", None),
+        request("GET", f"/api/v1/sessions/{session_id}/traces", None),
         200,
         "get traces",
     )

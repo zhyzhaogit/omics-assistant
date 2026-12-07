@@ -16,9 +16,9 @@ def test_fusion_ui_smoke_prepares_session_upload_and_validates_browser_result(tm
         calls.append((method, path, body))
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
-        if method == "POST" and path == "/chat/sessions/ui-smoke/messages":
+        if method == "POST" and path == "/api/v1/sessions/ui-smoke/messages":
             return (
                 200,
                 "event: artifact_created\n"
@@ -65,7 +65,7 @@ def test_fusion_ui_smoke_prepares_session_upload_and_validates_browser_result(tm
         ("GET", "/health", None),
         (
             "POST",
-            "/chat/sessions",
+            "/api/v1/sessions",
             {
                 "session_id": "ui-smoke",
                 "workspace_path": "ui-smoke",
@@ -74,7 +74,7 @@ def test_fusion_ui_smoke_prepares_session_upload_and_validates_browser_result(tm
         ),
         (
             "POST",
-            "/chat/sessions/ui-smoke/messages",
+            "/api/v1/sessions/ui-smoke/messages",
             {
                 "message": "A marker table already exists at results/markers.csv. Return only that artifact path.",
                 "files": [],

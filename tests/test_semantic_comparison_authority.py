@@ -40,7 +40,7 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     saved = storage.get_research_contract("study")
     expected = "treated_1uM_18h_vs_untreated" if state == "current" else "unspecified"
     # Read projections must not destroy old bindings or historical contract fields.
-    current = client.get("/chat/sessions/study/contract").json()["contract"]
+    current = client.get("/api/v1/sessions/study/contract").json()["contract"]
     assert current["comparison"] == expected
     assert bool(current.get("design_confirmed_at")) == (state == "current")
     assert (current.get("contrast") is not None) == (state == "current")
@@ -75,9 +75,9 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
         },
     )
     storage.complete_run("study", run_id, status="completed")
-    report = client.get(f"/chat/sessions/study/scientific-report?run_id={run_id}").json()["report"]
+    report = client.get(f"/api/v1/sessions/study/scientific-report?run_id={run_id}").json()["report"]
     assert f"| 分析对比 | `{expected}` |" in report["markdown_content"]
-    response = client.get(f"/chat/sessions/study/export-dossier?run_id={run_id}")
+    response = client.get(f"/api/v1/sessions/study/export-dossier?run_id={run_id}")
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         metadata = json.loads(archive.read("METADATA.json"))
@@ -87,15 +87,15 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     queries, distilled = [], []
     from biomni.memory import GovernedMemoryService
     monkeypatch.setattr(GovernedMemoryService, "recall_memories", lambda self, query: queries.append(query) or [])
-    assert client.get("/chat/sessions/study/memories").status_code == 200
+    assert client.get("/api/v1/sessions/study/memories").status_code == 200
     assert queries[0].target_condition == expected
-    projection = client.get("/chat/sessions/study/projection").json()
+    projection = client.get("/api/v1/sessions/study/projection").json()
     assert projection["governance"]["contract"]["comparison"] == expected
     assert queries[-1].target_condition == expected
     monkeypatch.setattr(GovernedMemoryService, "distill_from_session", lambda self, **kwargs: distilled.append(kwargs))
     later_session_claim = {"claim_id": "claim-later", "statement": "Mutable session claim", "status": "SUPPORTED"}
     storage.save_claim("study", later_session_claim)
-    response = client.post("/chat/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Test Scientist"})
+    response = client.post("/api/v1/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Test Scientist"})
     assert response.status_code == 200
     assert len(distilled) == 1
     assert distilled[0]["contract"]["comparison"] == expected
@@ -110,7 +110,7 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
 def test_raw_contract_write_cannot_echo_unconfirmed_comparison_as_current(tmp_path):
     client, storage, _, _, _ = _client(tmp_path)
     raw = {"session_id": "study", "primary_question": "Question", "comparison": "WT_vs_KO"}
-    response = client.post("/chat/sessions/study/contract", json=raw)
+    response = client.post("/api/v1/sessions/study/contract", json=raw)
     assert response.status_code == 200
     assert response.json()["contract"]["comparison"] == "unspecified"
     assert storage.get_research_contract("study") == raw

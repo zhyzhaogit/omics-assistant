@@ -8,7 +8,7 @@ from services.fusion_api.app.main import _title_from_message, create_app
 def test_fusion_api_openapi_schema_builds_with_template_request_model():
     schema = create_app().openapi()
 
-    template_operation = schema["paths"]["/chat/templates"]["post"]
+    template_operation = schema["paths"]["/api/v1/templates"]["post"]
     request_schema = template_operation["requestBody"]["content"]["application/json"]["schema"]
     assert request_schema["$ref"].endswith("/CreateTemplateRequest")
 
@@ -38,7 +38,7 @@ def test_fusion_api_create_session_creates_runtime_session_and_stores_local_sess
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
 
-    response = client.post("/chat/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
+    response = client.post("/api/v1/sessions", json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"})
 
     assert response.status_code == 200
     body = response.json()
@@ -53,14 +53,14 @@ def test_fusion_api_rejects_duplicate_active_session_id():
             return {"session_id": session_id, "workspace_path": workspace_path}
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    first = client.post("/chat/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/original"})
+    first = client.post("/api/v1/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/original"})
     assert first.status_code == 200
 
-    duplicate = client.post("/chat/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/overwrite"})
+    duplicate = client.post("/api/v1/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/overwrite"})
 
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"] == "Session already exists"
-    assert client.get("/chat/sessions/sess-dup").json()["workspace_path"] == "workspace/original"
+    assert client.get("/api/v1/sessions/sess-dup").json()["workspace_path"] == "workspace/original"
 
 
 
@@ -74,7 +74,7 @@ def test_fusion_api_defaults_workspace_path_to_session_id_for_executor_ready_ses
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
 
-    response = client.post("/chat/sessions", json={"session_id": "sess-1"})
+    response = client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
     assert response.status_code == 200
     assert response.json()["workspace_path"] == "sess-1"
@@ -87,7 +87,7 @@ def test_fusion_api_rejects_path_unsafe_session_id_before_runtime_creation():
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
 
-    response = client.post("/chat/sessions", json={"session_id": "bad/session"})
+    response = client.post("/api/v1/sessions", json={"session_id": "bad/session"})
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe session id"
@@ -102,7 +102,7 @@ def test_fusion_api_rejects_workspace_path_that_collapses_to_workspace_root():
 
     for workspace_path in ("", "."):
         response = client.post(
-            "/chat/sessions",
+            "/api/v1/sessions",
             json={"session_id": f"sess-root-{workspace_path or 'empty'}", "workspace_path": workspace_path},
         )
         assert response.status_code == 400
@@ -118,7 +118,7 @@ def test_fusion_api_rejects_workspace_path_that_resolves_to_workspace_root(tmp_p
 
     for workspace_path in ("subdir/..", str(tmp_path)):
         response = client.post(
-            "/chat/sessions",
+            "/api/v1/sessions",
             json={"session_id": "sess-root-resolved", "workspace_path": workspace_path},
         )
         assert response.status_code == 400
@@ -131,14 +131,14 @@ def test_fusion_api_lists_sessions_ordered_by_recent_activity():
             return {"session_id": session_id, "workspace_path": workspace_path}
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-old", "workspace_path": "workspace/old"})
-    client.post("/chat/sessions", json={"session_id": "sess-new", "workspace_path": "workspace/new"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-old", "workspace_path": "workspace/old"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-new", "workspace_path": "workspace/new"})
     client.post(
-        "/chat/sessions/sess-old/files",
+        "/api/v1/sessions/sess-old/files",
         json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
     )
 
-    response = client.get("/chat/sessions")
+    response = client.get("/api/v1/sessions")
 
     assert response.status_code == 200
     sessions = response.json()["sessions"]
@@ -165,12 +165,12 @@ def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces(tmp_
     client = TestClient(
         create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path))
     )
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-1"})
     input_path = tmp_path / "sess-1" / "workspace" / "input.csv"
     input_path.parent.mkdir(parents=True, exist_ok=True)
     input_path.write_text("feature,value\nx,1\n")
     registered = client.post(
-        "/chat/sessions/sess-1/files",
+        "/api/v1/sessions/sess-1/files",
         json={
             "name": "input.csv",
             "path": "workspace/input.csv",
@@ -181,7 +181,7 @@ def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces(tmp_
     assert registered.status_code == 200
 
     response = client.post(
-        "/chat/sessions/sess-1/messages",
+        "/api/v1/sessions/sess-1/messages",
         json={"message": "hello", "files": ["workspace/input.csv"]},
     )
 
@@ -190,19 +190,19 @@ def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces(tmp_
     assert "event: final_answer" in response.text
     assert "event: done" in response.text
 
-    session = client.get("/chat/sessions/sess-1").json()
+    session = client.get("/api/v1/sessions/sess-1").json()
     assert [message["role"] for message in session["messages"]] == ["user", "assistant"]
     assert session["messages"][0]["content"] == "hello"
     assert session["messages"][1]["content"] == "done"
 
-    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    traces = client.get("/api/v1/sessions/sess-1/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == ["assistant_delta", "final_answer", "done"]
 
 
 def test_fusion_api_unknown_session_returns_404():
     client = TestClient(create_app())
 
-    response = client.post("/chat/sessions/missing/messages", json={"message": "hello"})
+    response = client.post("/api/v1/sessions/missing/messages", json={"message": "hello"})
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Session not found"
@@ -218,13 +218,13 @@ def test_fusion_api_runtime_error_event_is_persisted_as_trace():
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
-    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
+    response = client.post("/api/v1/sessions/sess-1/messages", json={"message": "hello"})
 
     assert response.status_code == 200
     assert "event: error" in response.text
-    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    traces = client.get("/api/v1/sessions/sess-1/traces").json()["traces"]
     failure = next(trace for trace in traces if trace["type"] == "error")
     assert failure["payload"]["metadata"]["error_code"] == "runtime_unavailable"
     assert any(trace["payload"]["metadata"].get("phase") == "cancellation_requested" for trace in traces)
@@ -239,7 +239,7 @@ def test_fusion_api_create_session_creates_workspace_directory_for_executor(tmp_
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
 
-    response = client.post("/chat/sessions", json={"session_id": "sess-1"})
+    response = client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
     assert response.status_code == 200
     assert (tmp_path / "sess-1").is_dir()
@@ -255,9 +255,9 @@ def test_fusion_api_stream_emits_runtime_started_trace_before_runtime_events():
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
-    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
+    response = client.post("/api/v1/sessions/sess-1/messages", json={"message": "hello"})
 
     assert response.text.index("event: trace") < response.text.index("event: final_answer")
     assert "Runtime request started" in response.text
@@ -275,13 +275,13 @@ def test_fusion_api_sets_session_title_from_first_user_message():
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     client = TestClient(create_app(runtime_client_factory=lambda: TitleRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-title"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-title"})
 
-    client.post("/chat/sessions/sess-title/messages", json={"message": "Analyze tumor counts and report top markers"})
+    client.post("/api/v1/sessions/sess-title/messages", json={"message": "Analyze tumor counts and report top markers"})
 
-    session = client.get("/chat/sessions/sess-title").json()
+    session = client.get("/api/v1/sessions/sess-title").json()
     assert session["title"] == "Analyze tumor counts and report top markers"
-    sessions = client.get("/chat/sessions").json()["sessions"]
+    sessions = client.get("/api/v1/sessions").json()["sessions"]
     assert sessions[0]["title"] == "Analyze tumor counts and report top markers"
 
 
@@ -299,7 +299,7 @@ def test_fusion_api_retires_guessed_gene_expression_lookup(tmp_path):
 
     app = create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path))
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "sess-gene"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-gene"})
     workspace = tmp_path / "sess-gene"
     # Neither tutorial filenames nor arbitrary matrices grant an API permission to
     # infer experimental roles; shared batches are not paired donor identities.
@@ -308,9 +308,9 @@ def test_fusion_api_retires_guessed_gene_expression_lookup(tmp_path):
     for name in ("airway_metadata.csv", "study_metadata.csv", "samples.csv"):
         (workspace / name).write_text("id,condition,batch\nS1,WT,B1\nS2,KO,B1\n")
 
-    response = client.get("/chat/sessions/sess-gene/bio/gene-expression?gene=GENE1")
+    response = client.get("/api/v1/sessions/sess-gene/bio/gene-expression?gene=GENE1")
     assert response.status_code == 404
-    assert "/chat/sessions/{session_id}/bio/gene-expression" not in app.openapi()["paths"]
+    assert "/api/v1/sessions/{session_id}/bio/gene-expression" not in app.openapi()["paths"]
 
 
 def test_validation_primers_endpoint(tmp_path):
@@ -319,10 +319,10 @@ def test_validation_primers_endpoint(tmp_path):
             return {"session_id": session_id, "workspace_path": workspace_path}
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-primer", "workspace_path": "workspace/primer"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-primer", "workspace_path": "workspace/primer"})
     workspace = tmp_path / "workspace/primer"
 
-    missing = client.get("/chat/sessions/sess-primer/bio/validation-primers").json()
+    missing = client.get("/api/v1/sessions/sess-primer/bio/validation-primers").json()
     assert missing == {"query": "", "status": "NOT_RUN", "source": None, "total": 0, "targets": []}
 
     (workspace / "validation_primers.json").write_text(
@@ -343,12 +343,12 @@ def test_validation_primers_endpoint(tmp_path):
         encoding="utf-8",
     )
 
-    res_all = client.get("/chat/sessions/sess-primer/bio/validation-primers").json()
+    res_all = client.get("/api/v1/sessions/sess-primer/bio/validation-primers").json()
     assert res_all["status"] == "READY"
     assert res_all["source"] == "validation_primers.json"
     assert [target["gene"] for target in res_all["targets"]] == ["GENE1"]
 
-    res_gene = client.get("/chat/sessions/sess-primer/bio/validation-primers?gene=GENE1").json()
+    res_gene = client.get("/api/v1/sessions/sess-primer/bio/validation-primers?gene=GENE1").json()
     assert res_gene["total"] == 1
     t = res_gene["targets"][0]
     assert t["gene"] == "GENE1"

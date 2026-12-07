@@ -630,7 +630,7 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     username = f"eval-{time.strftime('%H%M%S')}-{random.randint(100, 999)}"
     resp = client.request(
         "POST",
-        "/auth/register",
+        "/api/v1/auth/register",
         {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"},
         csrf=csrf,
     )
@@ -642,7 +642,7 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
             [Check("register", False, f"HTTP {resp.status}")],
             category=category,
         )
-    session_id = client.request("POST", "/chat/sessions", {}, csrf=client.csrf_token()).json()["id"]
+    session_id = client.request("POST", "/api/v1/sessions", {}, csrf=client.csrf_token()).json()["id"]
 
     upload_specs: list[tuple[str, bytes, str]] = []
     if "bundle" in task:
@@ -657,7 +657,7 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
         encoded_name = urllib.parse.quote(filename, safe="")
         up = client.request(
             "POST",
-            f"/chat/sessions/{session_id}/files/upload?filename={encoded_name}",
+            f"/api/v1/sessions/{session_id}/files/upload?filename={encoded_name}",
             content,
             csrf=client.csrf_token(),
             content_type=mime,
@@ -675,13 +675,13 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
 
     prompt = PROMPTS[task["name"]]
     events = client.stream_sse(
-        f"/chat/sessions/{session_id}/messages", {"message": prompt, "files": files}, csrf=client.csrf_token()
+        f"/api/v1/sessions/{session_id}/messages", {"message": prompt, "files": files}, csrf=client.csrf_token()
     )
     telemetry = extract_telemetry(events)
-    artifacts = client.request("GET", f"/chat/sessions/{session_id}/artifacts").json().get("artifacts", [])
+    artifacts = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts").json().get("artifacts", [])
 
     def fetch(artifact: dict) -> bytes:
-        return client.request("GET", f"/chat/sessions/{session_id}/artifacts/{artifact['id']}/content").body
+        return client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact['id']}/content").body
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
     checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, truth)]

@@ -11,14 +11,14 @@ ROUTE_MATRIX = SECURITY_DIR / "auth-route-resource-matrix.md"
 FRONTEND_SRC = Path("services/fusion_web/src")
 
 AUTH_ENDPOINTS = {
-    ("GET", "/auth/config"),
-    ("GET", "/auth/session"),
-    ("GET", "/auth/me"),
-    ("GET", "/auth/csrf"),
-    ("POST", "/auth/login"),
-    ("POST", "/auth/register"),
-    ("POST", "/auth/logout"),
-    ("POST", "/auth/logout-all"),
+    ("GET", "/api/v1/auth/config"),
+    ("GET", "/api/v1/auth/session"),
+    ("GET", "/api/v1/auth/me"),
+    ("GET", "/api/v1/auth/csrf"),
+    ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/register"),
+    ("POST", "/api/v1/auth/logout"),
+    ("POST", "/api/v1/auth/logout-all"),
 }
 
 STATIC_OR_APP_SHELL_ROUTES = {
@@ -101,9 +101,9 @@ def test_route_resource_matrix_marks_chat_routes_owner_scoped_and_mutations_csrf
 
     for (method, path), row in rows.items():
         lower_row = row.lower()
-        if path.startswith("/chat/"):
+        if path.startswith("/api/v1/") and not path.startswith(("/api/v1/auth/", "/api/v1/replays/")):
             assert "owner-scoped" in lower_row
-        if method in {"POST", "PATCH", "PUT", "DELETE"} and path.startswith(("/chat/", "/auth/")):
+        if method in {"POST", "PATCH", "PUT", "DELETE"} and path.startswith("/api/v1/"):
             assert "csrf" in lower_row
 
 

@@ -25,7 +25,7 @@ def _client(tmp_path, *, executes=False):
 
     app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path))
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "study"})
+    client.post("/api/v1/sessions", json={"session_id": "study"})
     workspace = tmp_path / "study"
     workspace.mkdir(exist_ok=True)
     # Neither filename nor column is an implicit gate alias.
@@ -51,7 +51,7 @@ def _send(client, design=None, message="请按确认设计检查输入，不必�
     body = {"message": message}
     if design is not None:
         body["design_context"] = design
-    return client.post("/chat/sessions/study/messages", json=body)
+    return client.post("/api/v1/sessions/study/messages", json=body)
 
 
 def test_contract_keeps_exact_role_fields():
@@ -162,7 +162,7 @@ def test_unrelated_upload_does_not_expire_selected_binding(tmp_path):
 
 def test_raw_contract_endpoint_cannot_forge_confirmation(tmp_path):
     client, storage, _, _, _ = _client(tmp_path)
-    response = client.post("/chat/sessions/study/contract", json={
+    response = client.post("/api/v1/sessions/study/contract", json={
         "design_confirmed_at": "2026-01-01", "design_input_hashes": {"matrix": "fake"},
     })
     assert response.status_code == 422
@@ -258,7 +258,7 @@ def test_new_attachment_does_not_reuse_historical_confirmed_design(tmp_path):
     )
 
     response = client.post(
-        "/chat/sessions/study/messages",
+        "/api/v1/sessions/study/messages",
         json={"message": "分析这次新上传的数据", "files": [new_path.name]},
     )
     assert response.status_code == 200
@@ -293,7 +293,7 @@ def test_unknown_message_attachment_is_rejected_before_run(tmp_path):
     client, storage, contexts, _, _ = _client(tmp_path)
 
     response = client.post(
-        "/chat/sessions/study/messages",
+        "/api/v1/sessions/study/messages",
         json={"message": "分析附件", "files": ["uploads/from-another-session.csv"]},
     )
 
@@ -320,7 +320,7 @@ def test_explicit_design_with_new_attachments_must_bind_those_attachments(tmp_pa
     )
 
     response = client.post(
-        "/chat/sessions/study/messages",
+        "/api/v1/sessions/study/messages",
         json={"message": "分析附件", "files": [new_path.name], "design_context": design},
     )
 

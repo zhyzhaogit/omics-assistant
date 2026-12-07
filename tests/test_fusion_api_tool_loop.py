@@ -127,7 +127,7 @@ def _register_input(client, tmp_path, session_id):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("feature,value\nx,1\n")
     response = client.post(
-        f"/chat/sessions/{session_id}/files",
+        f"/api/v1/sessions/{session_id}/files",
         json={
             "name": "input.csv",
             "path": "uploads/input.csv",
@@ -143,11 +143,11 @@ def test_fusion_api_tool_loop_mode_is_explicit_opt_in_and_persists_replayable_ev
     client = TestClient(
         create_app(runtime_client_factory=lambda: RuntimeClientThatMustNotStream(), workspace_root=str(tmp_path))
     )
-    client.post("/chat/sessions", json={"session_id": "sess-tool", "workspace_path": "workspace/sess-tool"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-tool", "workspace_path": "workspace/sess-tool"})
     _register_input(client, tmp_path, "sess-tool")
 
     response = client.post(
-        "/chat/sessions/sess-tool/messages",
+        "/api/v1/sessions/sess-tool/messages",
         json={"message": "使用 Python 计算 pi", "files": ["uploads/input.csv"], "tool_loop": True},
     )
 
@@ -166,17 +166,17 @@ def test_fusion_api_tool_loop_mode_is_explicit_opt_in_and_persists_replayable_ev
     assert "Runtime request started" not in response.text
     assert "Runtime request accepted" not in response.text
 
-    session = client.get("/chat/sessions/sess-tool").json()
+    session = client.get("/api/v1/sessions/sess-tool").json()
     assert [message["role"] for message in session["messages"]] == ["user", "assistant"]
     assert session["messages"][1]["content"] == "pi is 3.141592653589793"
 
-    run = client.get("/chat/sessions/sess-tool/runs").json()["runs"][0]
-    detail_events = client.get(f"/chat/sessions/sess-tool/runs/{run['id']}").json()["events"]
+    run = client.get("/api/v1/sessions/sess-tool/runs").json()["runs"][0]
+    detail_events = client.get(f"/api/v1/sessions/sess-tool/runs/{run['id']}").json()["events"]
     assert [event["type"] for event in detail_events] == [payload["type"] for payload in payloads]
     assert [event["sequence"] for event in detail_events] == list(range(1, len(detail_events) + 1))
 
-    replay_id = client.post("/chat/sessions/sess-tool/replay").json()["id"]
-    replay = client.get(f"/replay/{replay_id}").json()
+    replay_id = client.post("/api/v1/sessions/sess-tool/replay").json()["id"]
+    replay = client.get(f"/api/v1/replays/{replay_id}").json()
     assert [trace["type"] for trace in replay["traces"]] == [payload["type"] for payload in payloads]
     assert [event["type"] for event in replay["run_events"]] == [payload["type"] for payload in payloads]
     assert replay["messages"][1]["content"] == "pi is 3.141592653589793"
@@ -194,13 +194,13 @@ def test_fusion_api_tool_loop_mode_alias_does_not_change_default_a1_route(tmp_pa
 
     monkeypatch.setattr(fusion_main, "FusionAgentOrchestrator", CountingToolLoop)
     client = TestClient(create_app(runtime_client_factory=lambda: DefaultRuntimeClient(), workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-default"})
-    client.post("/chat/sessions", json={"session_id": "sess-mode", "workspace_path": "workspace/sess-mode"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-default"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-mode", "workspace_path": "workspace/sess-mode"})
     _register_input(client, tmp_path, "sess-mode")
 
-    default_response = client.post("/chat/sessions/sess-default/messages", json={"message": "hello"})
+    default_response = client.post("/api/v1/sessions/sess-default/messages", json={"message": "hello"})
     mode_response = client.post(
-        "/chat/sessions/sess-mode/messages",
+        "/api/v1/sessions/sess-mode/messages",
         json={"message": "使用 Python 计算 pi", "mode": "tool_loop", "files": ["uploads/input.csv"]},
     )
 
@@ -219,10 +219,10 @@ def test_fusion_api_tool_loop_uses_executor_tool_factory_for_opt_in_mode(tmp_pat
             orchestrator_tools_factory=lambda: {"execute_python": executor},
         )
     )
-    client.post("/chat/sessions", json={"session_id": "sess-exec-tool-loop"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-exec-tool-loop"})
 
     response = client.post(
-        "/chat/sessions/sess-exec-tool-loop/messages",
+        "/api/v1/sessions/sess-exec-tool-loop/messages",
         json={"message": "run a reproducible synthetic analysis", "tool_loop": True},
     )
 
@@ -235,7 +235,7 @@ def test_fusion_api_tool_loop_uses_executor_tool_factory_for_opt_in_mode(tmp_pat
     assert "wrote results/synthetic_task.csv" in response.text
     assert [payload["type"] for payload in payloads][-3:] == ["plan_step_completed", "final_answer", "done"]
 
-    artifacts = client.get("/chat/sessions/sess-exec-tool-loop/artifacts").json()["artifacts"]
+    artifacts = client.get("/api/v1/sessions/sess-exec-tool-loop/artifacts").json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["path"].startswith(".artifacts/")
     assert artifacts[0]["path"].endswith("results/synthetic_task.csv")

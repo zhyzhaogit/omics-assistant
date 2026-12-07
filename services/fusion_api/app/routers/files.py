@@ -1,0 +1,226 @@
+"""Session uploaded files and verified artifacts routes (/api/v1)."""
+
+
+import inspect
+import json
+import logging
+import mimetypes
+import os
+import queue
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
+from biomni.agent.executor_client import ExecutorClient
+from biomni.agent.failure_tracker import sanitize_failure_message
+from biomni.agent.orchestrator import FusionAgentOrchestrator
+from biomni.agent.runtime_client import BiomniRuntimeClient
+from biomni.governance.contract import StudyDesign
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from services.fusion_api.app.artifact_helpers import (
+    _artifact_preview,
+    _artifact_tree,
+    _cleanup_session_workspace,
+    _ensure_workspace_dir,
+    _file_content_url,
+    _has_analysis_evidence,
+    _is_safe_identifier,
+    _is_safe_relative_path,
+    _reconcile_workspace_artifacts,
+    _safe_artifact_file,
+    _safe_workspace_write_file,
+    _snapshot_run_artifact,
+    _stored_file_preview,
+    _workspace_file_snapshot,
+)
+from services.fusion_api.app.artifact_policy import is_core_dump
+from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
+from services.fusion_api.app.capabilities import build_capabilities
+from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.governance_pipeline import (
+    compute_file_sha256,
+    ensure_session_contract,
+    finalize_session_governance,
+    persist_session_evidence,
+    prepare_confirmed_design,
+)
+from services.fusion_api.app.main_models import (
+    DEFAULT_PROJECT_ID,
+    AuthenticatedUser,
+    ChatSession,
+    EventRecord,
+    ProjectRecord,
+    RunRecord,
+    StoredFile,
+    StoredMessage,
+    StoredTrace,
+    default_project_id_for_user,
+)
+from services.fusion_api.app.plan_sync import (
+    _active_plan_steps,
+    _apply_plan_event,
+    _plan_to_dict,
+)
+from services.fusion_api.app.projections import build_session_projection
+from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
+from services.fusion_api.app.run_evidence import (
+    latest_analysis_run,
+)
+from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
+from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+from fastapi import APIRouter
+from services.fusion_api.app.schemas import (
+    ChatMessageRequest,
+    CreateChatSessionRequest,
+    FileMetadataRequest,
+    PlanApprovalDecisionRequest,
+)
+
+_logger = logging.getLogger("biomni.fusion")
+
+
+def build_files_router(
+    *,
+    storage: FusionStorage,
+    artifact_workspace_root: Path,
+    upload_limit_bytes: int,
+    main_helpers: dict[str, Any],
+) -> APIRouter:
+    router = APIRouter(tags=["files"])
+    _current_user = main_helpers["_current_user"]
+    _get_session_or_404 = main_helpers["_get_session_or_404"]
+    _get_file_or_404 = main_helpers["_get_file_or_404"]
+    _get_artifact_or_404 = main_helpers["_get_artifact_or_404"]
+    _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
+    _is_safe_relative_path = main_helpers["_is_safe_relative_path"]
+    _safe_workspace_write_file = main_helpers["_safe_workspace_write_file"]
+    _safe_artifact_file = main_helpers["_safe_artifact_file"]
+    _stored_file_preview = main_helpers["_stored_file_preview"]
+    _artifact_preview = main_helpers["_artifact_preview"]
+    _stream_request_body_to_file = main_helpers["_stream_request_body_to_file"]
+
+    @router.post("/api/v1/sessions/{session_id}/files")
+    def register_file(session_id: str, request: FileMetadataRequest) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        if not _is_safe_relative_path(request.path):
+            raise HTTPException(status_code=400, detail="Unsafe path")
+        stored = StoredFile(
+            id=f"file-{uuid4().hex}",
+            name=request.name,
+            path=request.path,
+            mime_type=request.mime_type,
+            size_bytes=request.size_bytes,
+        )
+        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        return stored.to_dict()
+
+    @router.post("/api/v1/sessions/{session_id}/files/upload", status_code=201)
+    async def upload_file(session_id: str, request: Request, filename: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        clean_filename = filename.strip()
+        if (
+            not clean_filename
+            or clean_filename in {".", ".."}
+            or "/" in clean_filename
+            or "\\" in clean_filename
+            or "\x00" in clean_filename
+        ):
+            raise HTTPException(status_code=400, detail="Unsafe filename")
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > upload_limit_bytes:
+                    raise HTTPException(status_code=413, detail="Upload exceeds size limit")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid content length") from None
+
+        relative_path = f"uploads/{clean_filename}"
+        path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
+        if path.exists():
+            raise HTTPException(status_code=409, detail="File already exists")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
+        mime_type = request.headers.get("content-type") or mimetypes.guess_type(clean_filename)[0] or "application/octet-stream"
+        stored = StoredFile(
+            id=f"file-{uuid4().hex}",
+            name=clean_filename,
+            path=relative_path,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+        )
+        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        return stored.to_dict()
+
+    @router.get("/api/v1/sessions/{session_id}/files")
+    def list_files(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"files": [file.to_dict() for file in session.files]}
+
+    @router.get("/api/v1/sessions/{session_id}/files/{file_id}/preview")
+    def get_file_preview(session_id: str, file_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        stored_file = _get_file_or_404(session, file_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        return _stored_file_preview(
+            stored_file,
+            path,
+            content_url=_file_content_url(session_id, stored_file.id),
+        )
+
+    @router.get("/api/v1/sessions/{session_id}/files/{file_id}/content")
+    def get_file_content(session_id: str, file_id: str) -> FileResponse:
+        session = _get_session_or_404(storage, session_id)
+        stored_file = _get_file_or_404(session, file_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        return FileResponse(path, media_type=stored_file.mime_type, filename=stored_file.name)
+
+    @router.get("/api/v1/sessions/{session_id}/artifacts")
+    def list_artifacts(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"artifacts": [artifact.to_dict() for artifact in session.artifacts]}
+
+    @router.get("/api/v1/sessions/{session_id}/artifacts/tree")
+    def list_artifact_tree(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"tree": _artifact_tree(session.artifacts)}
+
+    @router.get("/api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview")
+    def get_artifact_preview(session_id: str, artifact_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        if is_core_dump(path):
+            raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
+        return _artifact_preview(session_id, artifact, path)
+
+    @router.get("/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content")
+    def get_artifact_content(session_id: str, artifact_id: str) -> FileResponse:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        if is_core_dump(path):
+            raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
+        return FileResponse(path, media_type=artifact.mime_type, filename=artifact.name)
+
+
+    return router

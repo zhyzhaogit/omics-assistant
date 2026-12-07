@@ -93,7 +93,7 @@ class LocalAuthUser:
 def install_auth_routes(app: FastAPI) -> None:
     app.state.auth_csrf_tokens = set()
     app.state.auth_login_failures = {}
-    router = APIRouter(prefix="/auth", tags=["auth"])
+    router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
     @router.get("/config")
     def auth_config() -> dict[str, Any]:

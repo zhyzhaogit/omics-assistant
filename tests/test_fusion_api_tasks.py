@@ -96,8 +96,8 @@ def _client_with_runtime(runtime_client, db_path=None):
 
 
 def _create_and_run(client: TestClient) -> None:
-    client.post("/chat/sessions", json={"session_id": "sess-plan", "workspace_path": "workspace/sess-plan"})
-    response = client.post("/chat/sessions/sess-plan/messages", json={"message": "analyze multiomics"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-plan", "workspace_path": "workspace/sess-plan"})
+    response = client.post("/api/v1/sessions/sess-plan/messages", json={"message": "analyze multiomics"})
     assert response.status_code == 200
     assert "event: plan_created" in response.text
     assert "event: plan_step_completed" in response.text
@@ -108,8 +108,8 @@ def test_fusion_api_derives_plan_and_tasks_from_plan_events():
     client = _client()
     _create_and_run(client)
 
-    plan = client.get("/chat/sessions/sess-plan/plan").json()
-    tasks = client.get("/chat/sessions/sess-plan/tasks").json()
+    plan = client.get("/api/v1/sessions/sess-plan/plan").json()
+    tasks = client.get("/api/v1/sessions/sess-plan/tasks").json()
 
     assert [step["id"] for step in plan["steps"]] == ["step-qc", "step-atlas"]
     assert [step["title"] for step in plan["steps"]] == ["Check input quality", "Build scRNA atlas"]
@@ -117,7 +117,7 @@ def test_fusion_api_derives_plan_and_tasks_from_plan_events():
     assert plan["steps"][1]["error"] == "missing matrix"
     assert tasks["tasks"] == plan["steps"]
 
-    traces = client.get("/chat/sessions/sess-plan/traces").json()["traces"]
+    traces = client.get("/api/v1/sessions/sess-plan/traces").json()["traces"]
     assert [trace["type"] for trace in traces][:5] == [
         "plan_created",
         "plan_step_started",
@@ -133,7 +133,7 @@ def test_fusion_api_plan_persists_across_sqlite_app_restarts(tmp_path):
     _create_and_run(client)
 
     restarted = _client(db_path)
-    plan = restarted.get("/chat/sessions/sess-plan/plan").json()
+    plan = restarted.get("/api/v1/sessions/sess-plan/plan").json()
 
     assert [step["status"] for step in plan["steps"]] == ["completed", "failed"]
     assert plan["steps"][0]["completed_at"] is not None
@@ -143,9 +143,9 @@ def test_fusion_api_plan_persists_across_sqlite_app_restarts(tmp_path):
 def test_fusion_api_replay_snapshot_includes_plan_steps():
     client = _client()
     _create_and_run(client)
-    created = client.post("/chat/sessions/sess-plan/replay").json()
+    created = client.post("/api/v1/sessions/sess-plan/replay").json()
 
-    replay = client.get(f"/replay/{created['id']}").json()
+    replay = client.get(f"/api/v1/replays/{created['id']}").json()
 
     assert [step["id"] for step in replay["plan"]["steps"]] == ["step-qc", "step-atlas"]
     assert [step["status"] for step in replay["plan"]["steps"]] == ["completed", "failed"]
@@ -153,9 +153,9 @@ def test_fusion_api_replay_snapshot_includes_plan_steps():
 
 def test_fusion_api_empty_plan_for_session_without_plan_events():
     client = _client()
-    client.post("/chat/sessions", json={"session_id": "sess-plan"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-plan"})
 
-    response = client.get("/chat/sessions/sess-plan/plan")
+    response = client.get("/api/v1/sessions/sess-plan/plan")
 
     assert response.status_code == 200
     assert response.json() == {"steps": []}
@@ -165,65 +165,65 @@ def test_fusion_api_archives_task_from_active_plan_and_tasks_but_keeps_traces_re
     client = _client()
     _create_and_run(client)
 
-    response = client.delete("/chat/sessions/sess-plan/tasks/step-qc")
+    response = client.delete("/api/v1/sessions/sess-plan/tasks/step-qc")
 
     assert response.status_code == 204
     assert response.content == b""
-    plan = client.get("/chat/sessions/sess-plan/plan").json()
-    tasks = client.get("/chat/sessions/sess-plan/tasks").json()
+    plan = client.get("/api/v1/sessions/sess-plan/plan").json()
+    tasks = client.get("/api/v1/sessions/sess-plan/tasks").json()
     assert [step["id"] for step in plan["steps"]] == ["step-atlas"]
     assert tasks["tasks"] == plan["steps"]
-    traces = client.get("/chat/sessions/sess-plan/traces").json()["traces"]
+    traces = client.get("/api/v1/sessions/sess-plan/traces").json()["traces"]
     assert "plan_step_completed" in [trace["type"] for trace in traces]
-    assert client.delete("/chat/sessions/sess-plan/tasks/step-qc").status_code == 404
-    assert client.delete("/chat/sessions/sess-plan/tasks/missing").status_code == 404
+    assert client.delete("/api/v1/sessions/sess-plan/tasks/step-qc").status_code == 404
+    assert client.delete("/api/v1/sessions/sess-plan/tasks/missing").status_code == 404
 
 
 def test_fusion_api_archived_task_stays_hidden_after_sqlite_restart(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(db_path)
     _create_and_run(client)
-    assert client.delete("/chat/sessions/sess-plan/tasks/step-qc").status_code == 204
+    assert client.delete("/api/v1/sessions/sess-plan/tasks/step-qc").status_code == 204
 
     restarted = _client(db_path)
 
-    plan = restarted.get("/chat/sessions/sess-plan/plan").json()
-    tasks = restarted.get("/chat/sessions/sess-plan/tasks").json()
+    plan = restarted.get("/api/v1/sessions/sess-plan/plan").json()
+    tasks = restarted.get("/api/v1/sessions/sess-plan/tasks").json()
     assert [step["id"] for step in plan["steps"]] == ["step-atlas"]
     assert tasks["tasks"] == plan["steps"]
-    assert restarted.delete("/chat/sessions/sess-plan/tasks/step-qc").status_code == 404
+    assert restarted.delete("/api/v1/sessions/sess-plan/tasks/step-qc").status_code == 404
 
 
 def test_fusion_api_successful_done_terminalizes_running_todo_steps(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client_with_runtime(SuccessfulTodoRuntimeClient(), db_path)
-    client.post("/chat/sessions", json={"session_id": "sess-todo-success"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-todo-success"})
 
-    response = client.post("/chat/sessions/sess-todo-success/messages", json={"message": "run todo"})
+    response = client.post("/api/v1/sessions/sess-todo-success/messages", json={"message": "run todo"})
 
     assert response.status_code == 200
     assert "event: done" in response.text
-    plan = client.get("/chat/sessions/sess-todo-success/plan").json()
+    plan = client.get("/api/v1/sessions/sess-todo-success/plan").json()
     assert [step["status"] for step in plan["steps"]] == ["completed", "completed", "completed"]
 
     restarted = _client_with_runtime(SuccessfulTodoRuntimeClient(), db_path)
-    persisted_plan = restarted.get("/chat/sessions/sess-todo-success/plan").json()
+    persisted_plan = restarted.get("/api/v1/sessions/sess-todo-success/plan").json()
     assert [step["status"] for step in persisted_plan["steps"]] == ["completed", "completed", "completed"]
 
 
 def test_fusion_api_todo_writes_append_new_run_steps_without_overwriting_history(tmp_path):
     runtime = IncrementalTodoRuntimeClient()
     client = _client_with_runtime(runtime, tmp_path / "fusion.sqlite3")
-    client.post("/chat/sessions", json={"session_id": "sess-todo-incremental"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-todo-incremental"})
 
     assert client.post(
-        "/chat/sessions/sess-todo-incremental/messages", json={"message": "first request"}
+        "/api/v1/sessions/sess-todo-incremental/messages", json={"message": "first request"}
     ).status_code == 200
     assert client.post(
-        "/chat/sessions/sess-todo-incremental/messages", json={"message": "follow-up request"}
+        "/api/v1/sessions/sess-todo-incremental/messages", json={"message": "follow-up request"}
     ).status_code == 200
 
-    steps = client.get("/chat/sessions/sess-todo-incremental/plan").json()["steps"]
+    steps = client.get("/api/v1/sessions/sess-todo-incremental/plan").json()["steps"]
     assert [step["title"] for step in steps] == [
         "第 1 轮分析",
         "第 1 轮报告",
@@ -258,12 +258,12 @@ def test_successful_followup_without_plan_does_not_complete_interrupted_prior_ru
 
     db_path = tmp_path / "fusion.sqlite3"
     client = _client_with_runtime(InterruptedThenNoPlanRuntime(), db_path)
-    assert client.post("/chat/sessions", json={"session_id": "sess-history"}).status_code == 200
-    assert client.post("/chat/sessions/sess-history/messages", json={"message": "analysis"}).status_code == 200
-    before = client.get("/chat/sessions/sess-history/projection").json()["plan"]["steps"]
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-history"}).status_code == 200
+    assert client.post("/api/v1/sessions/sess-history/messages", json={"message": "analysis"}).status_code == 200
+    before = client.get("/api/v1/sessions/sess-history/projection").json()["plan"]["steps"]
     assert [step["status"] for step in before] == ["in_progress", "pending"]
 
-    assert client.post("/chat/sessions/sess-history/messages", json={"message": "short follow-up"}).status_code == 200
+    assert client.post("/api/v1/sessions/sess-history/messages", json={"message": "short follow-up"}).status_code == 200
 
     restarted = _client_with_runtime(InterruptedThenNoPlanRuntime(), db_path)
-    assert restarted.get("/chat/sessions/sess-history/projection").json()["plan"]["steps"] == before
+    assert restarted.get("/api/v1/sessions/sess-history/projection").json()["plan"]["steps"] == before

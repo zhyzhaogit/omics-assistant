@@ -20,14 +20,14 @@ class ExecutorStreamRuntimeClient:
 
 def test_fusion_api_persists_executor_stream_events_in_sse_order():
     client = TestClient(create_app(runtime_client_factory=lambda: ExecutorStreamRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-stream-order"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-stream-order"})
 
-    response = client.post("/chat/sessions/sess-stream-order/messages", json={"message": "stream"})
+    response = client.post("/api/v1/sessions/sess-stream-order/messages", json={"message": "stream"})
 
     assert response.status_code == 200
     sse_types = [line.removeprefix("event: ").strip() for line in response.text.splitlines() if line.startswith("event: ")]
-    run = client.get("/chat/sessions/sess-stream-order/runs").json()["runs"][0]
-    events = client.get(f"/chat/sessions/sess-stream-order/runs/{run['id']}").json()["events"]
+    run = client.get("/api/v1/sessions/sess-stream-order/runs").json()["runs"][0]
+    events = client.get(f"/api/v1/sessions/sess-stream-order/runs/{run['id']}").json()["events"]
 
     assert [event["type"] for event in events] == sse_types
     assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))

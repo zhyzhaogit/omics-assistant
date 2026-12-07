@@ -29,9 +29,9 @@ def _client(workspace_root, db_path=None):
 
 
 def _populate_session(client: TestClient, workspace_root) -> None:
-    client.post("/chat/sessions", json={"session_id": "sess-replay", "workspace_path": "workspace/sess-replay"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-replay", "workspace_path": "workspace/sess-replay"})
     client.post(
-        "/chat/sessions/sess-replay/files",
+        "/api/v1/sessions/sess-replay/files",
         json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
     )
     result = workspace_root / "workspace/sess-replay/artifacts/result.csv"
@@ -40,7 +40,7 @@ def _populate_session(client: TestClient, workspace_root) -> None:
     source = workspace_root / "workspace/sess-replay/uploads/input.csv"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(b"a,b\n3,4\n")
-    response = client.post("/chat/sessions/sess-replay/messages", json={"message": "summarize"})
+    response = client.post("/api/v1/sessions/sess-replay/messages", json={"message": "summarize"})
     assert response.status_code == 200
     assert '"ok": true' in response.text
 
@@ -54,7 +54,7 @@ def test_fusion_api_creates_replay_snapshot_with_session_activity(tmp_path):
     client = _client(tmp_path)
     _populate_session(client, tmp_path)
 
-    create_response = client.post("/chat/sessions/sess-replay/replay")
+    create_response = client.post("/api/v1/sessions/sess-replay/replay")
 
     assert create_response.status_code == 201
     created = create_response.json()
@@ -62,7 +62,7 @@ def test_fusion_api_creates_replay_snapshot_with_session_activity(tmp_path):
     assert created["replay_id"].startswith("replay-")
     assert created["session_id"] == "sess-replay"
 
-    replay = client.get(f"/replay/{created['id']}").json()
+    replay = client.get(f"/api/v1/replays/{created['id']}").json()
     assert replay["id"] == created["id"]
     assert replay["session_id"] == "sess-replay"
     assert replay["session"]["workspace_path"] == "workspace/sess-replay"
@@ -82,10 +82,10 @@ def test_fusion_api_replay_persists_across_sqlite_app_restarts(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(tmp_path, db_path)
     _populate_session(client, tmp_path)
-    created = client.post("/chat/sessions/sess-replay/replay").json()
+    created = client.post("/api/v1/sessions/sess-replay/replay").json()
 
     restarted = _client(tmp_path, db_path)
-    replay_response = restarted.get(f"/replay/{created['id']}")
+    replay_response = restarted.get(f"/api/v1/replays/{created['id']}")
 
     assert replay_response.status_code == 200
     replay = replay_response.json()
@@ -98,8 +98,8 @@ def test_fusion_api_replay_persists_across_sqlite_app_restarts(tmp_path):
 def test_fusion_api_replay_returns_404_for_missing_session_or_share(tmp_path):
     client = _client(tmp_path)
 
-    missing_session = client.post("/chat/sessions/missing/replay")
-    missing_share = client.get("/replay/share-missing")
+    missing_session = client.post("/api/v1/sessions/missing/replay")
+    missing_share = client.get("/api/v1/replays/share-missing")
 
     assert missing_session.status_code == 404
     assert missing_session.json()["detail"] == "Session not found"
@@ -110,7 +110,7 @@ def test_fusion_api_replay_returns_404_for_missing_session_or_share(tmp_path):
 def test_fusion_api_serves_replay_html_view_for_browser_sharing(tmp_path):
     client = _client(tmp_path)
     _populate_session(client, tmp_path)
-    created = client.post("/chat/sessions/sess-replay/replay").json()
+    created = client.post("/api/v1/sessions/sess-replay/replay").json()
 
     response = client.get(f"/replay/{created['id']}/view")
 
@@ -119,5 +119,5 @@ def test_fusion_api_serves_replay_html_view_for_browser_sharing(tmp_path):
     assert "Omics Assistant 组学助手 Replay" in response.text
     assert "answer: summarize" in response.text
     assert "artifact_created" in response.text
-    run_id = client.get("/chat/sessions/sess-replay/runs").json()["runs"][0]["id"]
+    run_id = client.get("/api/v1/sessions/sess-replay/runs").json()["runs"][0]["id"]
     assert _result_snapshot_path(run_id) in response.text

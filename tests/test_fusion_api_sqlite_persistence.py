@@ -36,11 +36,11 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
     client = _client(db_path, tmp_path)
 
     create_response = client.post(
-        "/chat/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"}
+        "/api/v1/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"}
     )
     assert create_response.status_code == 200
     file_response = client.post(
-        "/chat/sessions/sess-persist/files",
+        "/api/v1/sessions/sess-persist/files",
         json={"name": "input.csv", "path": "uploads/input.csv", "mime_type": "text/csv", "size_bytes": 12},
     )
     assert file_response.status_code == 200
@@ -50,32 +50,32 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
     source = tmp_path / "workspace/sess-persist/uploads/input.csv"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(b"a,b\n3,4\n")
-    stream_response = client.post("/chat/sessions/sess-persist/messages", json={"message": "hello"})
+    stream_response = client.post("/api/v1/sessions/sess-persist/messages", json={"message": "hello"})
     assert stream_response.status_code == 200
     assert "event: final_answer" in stream_response.text
     assert '"ok": true' in stream_response.text
 
     restarted = _client(db_path, tmp_path)
 
-    session = restarted.get("/chat/sessions/sess-persist").json()
+    session = restarted.get("/api/v1/sessions/sess-persist").json()
     assert session["id"] == "sess-persist"
     assert session["workspace_path"] == "workspace/sess-persist"
     assert [message["role"] for message in session["messages"]] == ["user", "assistant"]
     assert session["messages"][0]["content"] == "hello"
     assert session["messages"][1]["content"] == "persisted answer"
 
-    traces = restarted.get("/chat/sessions/sess-persist/traces").json()["traces"]
+    traces = restarted.get("/api/v1/sessions/sess-persist/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == ["assistant_delta", "artifact_created", "final_answer", "done"]
 
-    files = restarted.get("/chat/sessions/sess-persist/files").json()["files"]
+    files = restarted.get("/api/v1/sessions/sess-persist/files").json()["files"]
     assert len(files) == 1
     assert files[0]["name"] == "input.csv"
     assert files[0]["path"] == "uploads/input.csv"
 
-    artifacts = restarted.get("/chat/sessions/sess-persist/artifacts").json()["artifacts"]
+    artifacts = restarted.get("/api/v1/sessions/sess-persist/artifacts").json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["name"] == "plot.png"
-    run_id = restarted.get("/chat/sessions/sess-persist/runs").json()["runs"][0]["id"]
+    run_id = restarted.get("/api/v1/sessions/sess-persist/runs").json()["runs"][0]["id"]
     digest = hashlib.sha256(b"plotdata").hexdigest()
     assert artifacts[0]["path"] == f".artifacts/{run_id}/{digest}/artifacts/plot.png"
 
@@ -83,13 +83,13 @@ def test_sqlite_storage_persists_session_messages_traces_files_and_artifacts_acr
 def test_sqlite_storage_lists_sessions_after_restart(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(db_path, tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-a", "workspace_path": "workspace/a"})
-    client.post("/chat/sessions", json={"session_id": "sess-b", "workspace_path": "workspace/b"})
-    client.post("/chat/sessions/sess-a/messages", json={"message": "hello"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-a", "workspace_path": "workspace/a"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-b", "workspace_path": "workspace/b"})
+    client.post("/api/v1/sessions/sess-a/messages", json={"message": "hello"})
 
     restarted = _client(db_path, tmp_path)
 
-    response = restarted.get("/chat/sessions")
+    response = restarted.get("/api/v1/sessions")
 
     assert response.status_code == 200
     sessions = response.json()["sessions"]
@@ -100,22 +100,22 @@ def test_sqlite_storage_lists_sessions_after_restart(tmp_path):
 
 def test_sqlite_storage_keeps_unsafe_path_rejection(tmp_path):
     client = _client(tmp_path / "fusion.sqlite3", tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-persist"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-persist"})
 
     response = client.post(
-        "/chat/sessions/sess-persist/files",
+        "/api/v1/sessions/sess-persist/files",
         json={"name": "bad.csv", "path": "../bad.csv", "mime_type": "text/csv", "size_bytes": 1},
     )
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe path"
-    assert client.get("/chat/sessions/sess-persist/files").json()["files"] == []
+    assert client.get("/api/v1/sessions/sess-persist/files").json()["files"] == []
 
 
 def test_sqlite_archive_task_updates_only_active_projection_and_keeps_trace_history(tmp_path):
     db_path = tmp_path / "fusion.sqlite3"
     client = _client(db_path, tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-persist", "workspace_path": "workspace/sess-persist"})
 
     from services.fusion_api.app.main_models import StoredPlanStep, StoredTrace
     from services.fusion_api.app.storage import SQLiteFusionStorage
@@ -132,11 +132,11 @@ def test_sqlite_archive_task_updates_only_active_projection_and_keeps_trace_hist
         "sess-persist", StoredTrace(type="plan_step_completed", payload={"metadata": {"step_id": "task-a"}})
     )
 
-    response = client.delete("/chat/sessions/sess-persist/tasks/task-a")
+    response = client.delete("/api/v1/sessions/sess-persist/tasks/task-a")
 
     assert response.status_code == 204
-    assert [step["id"] for step in client.get("/chat/sessions/sess-persist/tasks").json()["tasks"]] == ["task-b"]
-    assert client.get("/chat/sessions/sess-persist/traces").json()["traces"][0]["type"] == "plan_step_completed"
+    assert [step["id"] for step in client.get("/api/v1/sessions/sess-persist/tasks").json()["tasks"]] == ["task-b"]
+    assert client.get("/api/v1/sessions/sess-persist/traces").json()["traces"][0]["type"] == "plan_step_completed"
     with sqlite3.connect(db_path) as conn:
         archived_at = conn.execute(
             "SELECT archived_at FROM plan_steps WHERE session_id = ? AND id = ?",
@@ -172,10 +172,10 @@ def test_fusion_api_recovers_persisted_session_when_runtime_shadow_session_was_l
 
     runtime = RestartedRuntimeClient()
     client = TestClient(create_app(runtime_client_factory=lambda: runtime, storage_path=str(db_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-restart", "workspace_path": "workspace/sess-restart"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-restart", "workspace_path": "workspace/sess-restart"})
 
     restarted = TestClient(create_app(runtime_client_factory=lambda: runtime, storage_path=str(db_path)))
-    response = restarted.post("/chat/sessions/sess-restart/messages", json={"message": "continue"})
+    response = restarted.post("/api/v1/sessions/sess-restart/messages", json={"message": "continue"})
 
     assert response.status_code == 200
     assert "event: error" not in response.text
@@ -184,6 +184,6 @@ def test_fusion_api_recovers_persisted_session_when_runtime_shadow_session_was_l
         ("sess-restart", "workspace/sess-restart"),
         ("sess-restart", "workspace/sess-restart"),
     ]
-    traces = restarted.get("/chat/sessions/sess-restart/traces").json()["traces"]
+    traces = restarted.get("/api/v1/sessions/sess-restart/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == ["trace", "final_answer", "done"]
     assert traces[0]["payload"]["metadata"]["phase"] == "runtime_session_recovered"

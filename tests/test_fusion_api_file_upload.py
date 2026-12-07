@@ -69,7 +69,7 @@ def _upload(
     mime_type: str = "text/csv",
 ):
     return client.post(
-        "/chat/sessions/sess-upload/files/upload",
+        "/api/v1/sessions/sess-upload/files/upload",
         params={"filename": filename},
         content=content,
         headers={"Content-Type": mime_type},
@@ -78,7 +78,7 @@ def _upload(
 
 def test_fusion_api_streams_cloud_file_into_session_workspace(tmp_path):
     client = _client(tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
     payload = b"gene,count\nA,2\n"
 
     response = _upload(client, "matrix.csv", payload)
@@ -91,24 +91,24 @@ def test_fusion_api_streams_cloud_file_into_session_workspace(tmp_path):
     assert body["mime_type"] == "text/csv"
     assert body["size_bytes"] == len(payload)
     assert (tmp_path / "sess-upload/uploads/matrix.csv").read_bytes() == payload
-    assert client.get("/chat/sessions/sess-upload/files").json()["files"] == [body]
+    assert client.get("/api/v1/sessions/sess-upload/files").json()["files"] == [body]
 
 
 def test_fusion_api_stream_upload_rejects_payloads_over_configured_limit(tmp_path):
     client = _limited_client(tmp_path, max_upload_bytes=4)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
 
     response = _upload(client, "too-large.csv", b"12345")
 
     assert response.status_code == 413
     assert response.json()["detail"] == "Upload exceeds size limit"
     assert not (tmp_path / "sess-upload/uploads/too-large.csv").exists()
-    assert client.get("/chat/sessions/sess-upload/files").json()["files"] == []
+    assert client.get("/api/v1/sessions/sess-upload/files").json()["files"] == []
 
 
 def test_fusion_api_stream_upload_rejects_existing_file_without_overwrite(tmp_path):
     client = _client(tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
 
     assert _upload(client, "matrix.csv", b"first").status_code == 201
     response = _upload(client, "matrix.csv", b"second")
@@ -116,26 +116,26 @@ def test_fusion_api_stream_upload_rejects_existing_file_without_overwrite(tmp_pa
     assert response.status_code == 409
     assert response.json()["detail"] == "File already exists"
     assert (tmp_path / "sess-upload/uploads/matrix.csv").read_bytes() == b"first"
-    files = client.get("/chat/sessions/sess-upload/files").json()["files"]
+    files = client.get("/api/v1/sessions/sess-upload/files").json()["files"]
     assert len(files) == 1
     assert files[0]["size_bytes"] == len(b"first")
 
 
 def test_fusion_api_stream_upload_rejects_path_traversal(tmp_path):
     client = _client(tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
 
     response = _upload(client, "../bad.csv", b"bad")
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe filename"
     assert not (tmp_path / "bad.csv").exists()
-    assert client.get("/chat/sessions/sess-upload/files").json()["files"] == []
+    assert client.get("/api/v1/sessions/sess-upload/files").json()["files"] == []
 
 
 def test_fusion_api_stream_upload_rejects_dangling_symlink_escape(tmp_path):
     client = _client(tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
     upload_dir = tmp_path / "sess-upload/uploads"
     upload_dir.mkdir(parents=True)
     outside = tmp_path / "outside-created.csv"
@@ -146,12 +146,12 @@ def test_fusion_api_stream_upload_rejects_dangling_symlink_escape(tmp_path):
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe path"
     assert not outside.exists()
-    assert client.get("/chat/sessions/sess-upload/files").json()["files"] == []
+    assert client.get("/api/v1/sessions/sess-upload/files").json()["files"] == []
 
 
 def test_fusion_api_previews_streamed_csv_with_bounded_rows_columns_and_cells(tmp_path):
     client = _client(tmp_path)
-    client.post("/chat/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-upload", "workspace_path": "sess-upload"})
     columns = [f"column_{index}" for index in range(35)]
     rows = [[f"r{row}c{column}" for column in range(35)] for row in range(55)]
     rows[0][0] = "x" * 700
@@ -159,7 +159,7 @@ def test_fusion_api_previews_streamed_csv_with_bounded_rows_columns_and_cells(tm
 
     uploaded = _upload(client, "wide.csv", payload).json()
 
-    preview = client.get(f"/chat/sessions/sess-upload/files/{uploaded['id']}/preview")
+    preview = client.get(f"/api/v1/sessions/sess-upload/files/{uploaded['id']}/preview")
     assert preview.status_code == 200
     body = preview.json()
     assert body["kind"] == "table"
@@ -168,6 +168,6 @@ def test_fusion_api_previews_streamed_csv_with_bounded_rows_columns_and_cells(tm
     assert len(body["rows"][0][0]) == 500
     assert body["truncated"] is True
 
-    content = client.get(f"/chat/sessions/sess-upload/files/{uploaded['id']}/content")
+    content = client.get(f"/api/v1/sessions/sess-upload/files/{uploaded['id']}/content")
     assert content.status_code == 200
     assert content.content == payload

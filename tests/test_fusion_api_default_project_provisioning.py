@@ -14,7 +14,7 @@ class ProvisioningRuntimeClient:
 
 
 def _csrf(client: TestClient) -> str:
-    return client.get("/auth/csrf").json()["csrf_token"]
+    return client.get("/api/v1/auth/csrf").json()["csrf_token"]
 
 
 def test_local_login_provisions_one_usable_default_project(monkeypatch, tmp_path):
@@ -32,17 +32,17 @@ def test_local_login_provisions_one_usable_default_project(monkeypatch, tmp_path
 
     for _ in range(2):
         response = client.post(
-            "/auth/login",
+            "/api/v1/auth/login",
             json={"username": "researcher", "password": "correct horse battery staple"},
             headers={"X-CSRF-Token": csrf},
         )
         assert response.status_code == 200
 
-    projects = client.get("/chat/projects").json()["projects"]
+    projects = client.get("/api/v1/projects").json()["projects"]
     assert len(projects) == 1
 
     session = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": "sess-first-login"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -50,7 +50,7 @@ def test_local_login_provisions_one_usable_default_project(monkeypatch, tmp_path
     assert session.json()["project_id"] == projects[0]["id"]
 
     legacy_frontend_session = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": "sess-legacy-project", "project_id": DEFAULT_PROJECT_ID},
         headers={"X-CSRF-Token": csrf},
     )
@@ -71,16 +71,16 @@ def test_registration_uses_application_storage_and_provisions_default_project(mo
 
     assert app.state.storage is app.state.fusion_storage
     response = client.post(
-        "/auth/register",
+        "/api/v1/auth/register",
         json={"username": "new-user", "password": "StrongPass1", "display_name": "New User"},
         headers={"X-CSRF-Token": csrf},
     )
 
     assert response.status_code == 200, response.text
-    projects = client.get("/chat/projects").json()["projects"]
+    projects = client.get("/api/v1/projects").json()["projects"]
     assert len(projects) == 1
     assert client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": "sess-new-user"},
         headers={"X-CSRF-Token": csrf},
     ).status_code == 200
@@ -110,7 +110,7 @@ def test_default_projects_are_isolated_between_users(monkeypatch, tmp_path):
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", "user-alice")
     alice_csrf = _csrf(alice)
     assert alice.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": "alice", "password": "correct horse battery staple"},
         headers={"X-CSRF-Token": alice_csrf},
     ).status_code == 200
@@ -119,13 +119,13 @@ def test_default_projects_are_isolated_between_users(monkeypatch, tmp_path):
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", "user-bob")
     bob_csrf = _csrf(bob)
     assert bob.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": "bob", "password": "correct horse battery staple"},
         headers={"X-CSRF-Token": bob_csrf},
     ).status_code == 200
 
-    alice_projects = alice.get("/chat/projects").json()["projects"]
-    bob_projects = bob.get("/chat/projects").json()["projects"]
+    alice_projects = alice.get("/api/v1/projects").json()["projects"]
+    bob_projects = bob.get("/api/v1/projects").json()["projects"]
     assert len(alice_projects) == len(bob_projects) == 1
     assert alice_projects[0]["id"] != bob_projects[0]["id"]
     assert app.state.fusion_storage.get_project_for_user(alice_projects[0]["id"], "user-bob") is None

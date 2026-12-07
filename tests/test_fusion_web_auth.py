@@ -30,8 +30,8 @@ def test_frontend_auth_mode_routing_contract_is_explicit():
     source = read_frontend_sources()
 
     for token in [
-        "/auth/config",
-        "/auth/me",
+        "/api/v1/auth/config",
+        "/api/v1/auth/me",
         "authMode",
         "disabled",
         "local",
@@ -78,7 +78,7 @@ def test_frontend_authenticated_fetch_wrapper_contract_is_represented():
     for token in [
         "credentials: 'same-origin'",
         "X-CSRF-Token",
-        "/auth/csrf",
+        "/api/v1/auth/csrf",
         "authenticatedFetch",
     ]:
         assert token in source
@@ -95,7 +95,7 @@ def test_logout_broadcast_and_user_scoped_localstorage_contract_is_represented()
 
     for token in [
         "BroadcastChannel('biomni_auth')",
-        "/auth/logout",
+        "/api/v1/auth/logout",
         "logout",
         "userId",
         "localStorage",
@@ -109,7 +109,10 @@ def test_logout_broadcast_and_user_scoped_localstorage_contract_is_represented()
 
 
 def test_phase_three_endpoint_authorization_retrofit_is_active_in_fusion_api_main():
-    main = API_MAIN.read_text(encoding="utf-8")
+    api_sources = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [API_MAIN, *sorted((API_MAIN.parent / "routers").glob("*.py"))]
+    )
 
     required_phase_three_markers = [
         "current_user_from_request",
@@ -121,7 +124,7 @@ def test_phase_three_endpoint_authorization_retrofit_is_active_in_fusion_api_mai
     ]
 
     for marker in required_phase_three_markers:
-        assert marker in main
+        assert marker in api_sources
 
 
 def test_session_expiration_modal_contract_is_represented():

@@ -119,10 +119,10 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
         create_fusion_app(runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client), workspace_root=str(tmp_path))
     )
 
-    fusion_client.post("/chat/sessions", json={"session_id": "sess-bio-workflow"})
+    fusion_client.post("/api/v1/sessions", json={"session_id": "sess-bio-workflow"})
     counts_csv = "gene,sample,group,count\nEPCAM,S1,tumor,30\nEPCAM,S2,tumor,34\nEPCAM,S3,normal,5\nEPCAM,S4,normal,7\nPTPRC,S1,tumor,8\nPTPRC,S2,tumor,9\nPTPRC,S3,normal,15\nPTPRC,S4,normal,14\n"
     upload = fusion_client.post(
-        "/chat/sessions/sess-bio-workflow/files/upload",
+        "/api/v1/sessions/sess-bio-workflow/files/upload",
         params={"filename": "counts.csv"},
         content=counts_csv.encode("utf-8"),
         headers={"Content-Type": "text/csv"},
@@ -130,25 +130,25 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     assert upload.status_code == 201
 
     stream = fusion_client.post(
-        "/chat/sessions/sess-bio-workflow/messages",
+        "/api/v1/sessions/sess-bio-workflow/messages",
         json={"message": "run synthetic differential expression", "files": ["uploads/counts.csv"]},
     )
 
     assert stream.status_code == 200
     assert "top marker EPCAM 26.00" in stream.text
     assert "Synthetic differential expression workflow completed." in stream.text
-    artifacts = fusion_client.get("/chat/sessions/sess-bio-workflow/artifacts").json()["artifacts"]
+    artifacts = fusion_client.get("/api/v1/sessions/sess-bio-workflow/artifacts").json()["artifacts"]
     run_id = fusion_client.app.state.storage.list_runs("sess-bio-workflow")[0].id
     output_paths = [artifact["path"] for artifact in artifacts]
     assert [path.rsplit("/", 1)[-1] for path in output_paths] == ["markers.csv", "summary.txt"]
     assert all(path.startswith(f".artifacts/{run_id}/") for path in output_paths)
     assert [artifact["path"] for artifact in artifacts] == output_paths
     markers = next(artifact for artifact in artifacts if artifact["name"] == "markers.csv")
-    preview = fusion_client.get(f"/chat/sessions/sess-bio-workflow/artifacts/{markers['id']}/preview").json()
+    preview = fusion_client.get(f"/api/v1/sessions/sess-bio-workflow/artifacts/{markers['id']}/preview").json()
     assert preview["kind"] == "table"
     assert preview["columns"] == ["gene", "tumor_mean", "normal_mean", "delta"]
     assert preview["rows"][0] == ["EPCAM", "32.00", "6.00", "26.00"]
 
-    replay_id = fusion_client.post("/chat/sessions/sess-bio-workflow/replay").json()["id"]
-    replay = fusion_client.get(f"/replay/{replay_id}").json()
+    replay_id = fusion_client.post("/api/v1/sessions/sess-bio-workflow/replay").json()["id"]
+    replay = fusion_client.get(f"/api/v1/replays/{replay_id}").json()
     assert [artifact["path"] for artifact in replay["artifacts"]] == output_paths

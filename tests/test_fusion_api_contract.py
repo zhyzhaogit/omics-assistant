@@ -30,23 +30,23 @@ def test_fusion_openapi_snapshot_fixture_exists_and_documents_phase_1_routes():
     snapshot = json.loads(fixture.read_text())
     assert snapshot["info"]["title"] == _client().app.title
     paths = snapshot["paths"]
-    assert "/chat/sessions/{session_id}/projection" in paths
-    assert "/chat/sessions/{session_id}/events" in paths
-    assert "/chat/capabilities" in paths
-    assert "/chat/projects" in paths
-    assert "/chat/projects/{project_id}/tasks" in paths
-    assert "/chat/sessions/{session_id}/messages" in paths
-    message_responses = paths["/chat/sessions/{session_id}/messages"]["post"]["responses"]
+    assert "/api/v1/sessions/{session_id}/projection" in paths
+    assert "/api/v1/sessions/{session_id}/events" in paths
+    assert "/api/v1/capabilities" in paths
+    assert "/api/v1/projects" in paths
+    assert "/api/v1/projects/{project_id}/tasks" in paths
+    assert "/api/v1/sessions/{session_id}/messages" in paths
+    message_responses = paths["/api/v1/sessions/{session_id}/messages"]["post"]["responses"]
     assert "text/event-stream" in message_responses["200"]["content"]
 
 
 def test_projection_route_returns_compact_ui_hydration_shape_with_active_run_and_archived_tasks_hidden():
     client = _client()
-    client.post("/chat/sessions", json={"session_id": "sess-contract"})
-    client.post("/chat/sessions/sess-contract/messages", json={"message": "hello"})
-    client.delete("/chat/sessions/sess-contract/tasks/step-1")
+    client.post("/api/v1/sessions", json={"session_id": "sess-contract"})
+    client.post("/api/v1/sessions/sess-contract/messages", json={"message": "hello"})
+    client.delete("/api/v1/sessions/sess-contract/tasks/step-1")
 
-    response = client.get("/chat/sessions/sess-contract/projection")
+    response = client.get("/api/v1/sessions/sess-contract/projection")
 
     assert response.status_code == 200
     body = response.json()
@@ -64,18 +64,18 @@ def test_projection_route_returns_compact_ui_hydration_shape_with_active_run_and
 
 def test_events_route_paginates_after_sequence_and_rejects_missing_run():
     client = _client()
-    client.post("/chat/sessions", json={"session_id": "sess-events"})
-    client.post("/chat/sessions/sess-events/messages", json={"message": "hello"})
-    run_id = client.get("/chat/sessions/sess-events/runs").json()["runs"][0]["id"]
+    client.post("/api/v1/sessions", json={"session_id": "sess-events"})
+    client.post("/api/v1/sessions/sess-events/messages", json={"message": "hello"})
+    run_id = client.get("/api/v1/sessions/sess-events/runs").json()["runs"][0]["id"]
 
-    response = client.get(f"/chat/sessions/sess-events/events?run_id={run_id}&after_sequence=2&limit=2")
+    response = client.get(f"/api/v1/sessions/sess-events/events?run_id={run_id}&after_sequence=2&limit=2")
 
     assert response.status_code == 200
     body = response.json()
     assert [event["sequence"] for event in body["events"]] == [3, 4]
     assert body["pagination"] == {"after_sequence": 2, "limit": 2, "next_after_sequence": 4, "has_more": True}
 
-    missing = client.get("/chat/sessions/sess-events/events?run_id=run-missing")
+    missing = client.get("/api/v1/sessions/sess-events/events?run_id=run-missing")
     assert missing.status_code == 404
     assert missing.json()["detail"] == "Run not found"
 
@@ -84,7 +84,7 @@ def test_capabilities_route_is_browser_safe_and_hides_internal_executor_url(monk
     monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
     client = _client()
 
-    response = client.get("/chat/capabilities")
+    response = client.get("/api/v1/capabilities")
 
     assert response.status_code == 200
     body = response.json()

@@ -47,10 +47,10 @@ def _create_session_artifacts_and_files(client: TestClient, workspace_root: Path
     (workspace / "results/figures/plot.png").write_bytes(b"PNGDATA")
     (workspace / "results/tables/markers.csv").write_text("gene,score\nA,1\n", encoding="utf-8")
 
-    client.post("/chat/sessions", json={"session_id": "sess-content", "workspace_path": "sess-content"})
-    response = client.post("/chat/sessions/sess-content/messages", json={"message": "create outputs"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-content", "workspace_path": "sess-content"})
+    response = client.post("/api/v1/sessions/sess-content/messages", json={"message": "create outputs"})
     assert response.status_code == 200
-    return client.get("/chat/sessions/sess-content/artifacts").json()["artifacts"]
+    return client.get("/api/v1/sessions/sess-content/artifacts").json()["artifacts"]
 
 
 def test_fusion_api_serves_artifact_content_from_session_workspace(tmp_path):
@@ -58,7 +58,7 @@ def test_fusion_api_serves_artifact_content_from_session_workspace(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     plot = next(artifact for artifact in artifacts if artifact["name"] == "plot.png")
 
-    response = client.get(f"/chat/sessions/sess-content/artifacts/{plot['id']}/content")
+    response = client.get(f"/api/v1/sessions/sess-content/artifacts/{plot['id']}/content")
 
     assert response.status_code == 200
     assert response.content == b"PNGDATA"
@@ -71,7 +71,7 @@ def test_fusion_api_serves_text_artifact_with_declared_mime_type(tmp_path):
     artifacts = _create_session_artifacts_and_files(client, tmp_path)
     csv = next(artifact for artifact in artifacts if artifact["name"] == "markers.csv")
 
-    response = client.get(f"/chat/sessions/sess-content/artifacts/{csv['id']}/content")
+    response = client.get(f"/api/v1/sessions/sess-content/artifacts/{csv['id']}/content")
 
     assert response.status_code == 200
     assert response.text == "gene,score\nA,1\n"
@@ -88,7 +88,7 @@ def test_fusion_api_artifact_content_rejects_symlink_escape(tmp_path):
     artifact_path.unlink()
     artifact_path.symlink_to(outside)
 
-    response = client.get(f"/chat/sessions/sess-content/artifacts/{plot['id']}/content")
+    response = client.get(f"/api/v1/sessions/sess-content/artifacts/{plot['id']}/content")
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Unsafe artifact path"
@@ -100,8 +100,8 @@ def test_fusion_api_artifact_content_returns_404_for_missing_artifact_or_file(tm
     plot = next(artifact for artifact in artifacts if artifact["name"] == "plot.png")
     (tmp_path / "sess-content" / plot["path"]).unlink()
 
-    missing_file = client.get(f"/chat/sessions/sess-content/artifacts/{plot['id']}/content")
-    missing_artifact = client.get("/chat/sessions/sess-content/artifacts/artifact-missing/content")
+    missing_file = client.get(f"/api/v1/sessions/sess-content/artifacts/{plot['id']}/content")
+    missing_artifact = client.get("/api/v1/sessions/sess-content/artifacts/artifact-missing/content")
 
     assert missing_file.status_code == 404
     assert missing_file.json()["detail"] == "Artifact file not found"

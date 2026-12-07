@@ -23,7 +23,7 @@ def test_fusion_api_uses_db_path_from_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("BIOMNI_FUSION_DB_PATH", str(db_path))
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    response = client.post("/chat/sessions", json={"session_id": "sess-env-db"})
+    response = client.post("/api/v1/sessions", json={"session_id": "sess-env-db"})
 
     assert response.status_code == 200
     assert db_path.exists()

@@ -241,11 +241,11 @@ def _stored_file_preview(artifact: StoredFile, path: Path, *, content_url: str) 
 
 
 def _artifact_content_url(session_id: str, artifact_id: str) -> str:
-    return f"/chat/sessions/{session_id}/artifacts/{artifact_id}/content"
+    return f"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content"
 
 
 def _file_content_url(session_id: str, file_id: str) -> str:
-    return f"/chat/sessions/{session_id}/files/{file_id}/content"
+    return f"/api/v1/sessions/{session_id}/files/{file_id}/content"
 
 
 def _table_preview(name: str, path: Path, *, delimiter: str) -> dict[str, Any]:

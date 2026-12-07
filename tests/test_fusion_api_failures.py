@@ -26,14 +26,14 @@ class FakeRuntimeClient:
 
 def test_fusion_api_forwards_and_persists_failure_converged_trace():
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
-    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
+    response = client.post("/api/v1/sessions/sess-1/messages", json={"message": "hello"})
 
     assert response.status_code == 200
     assert "event: failure_converged" in response.text
     assert "Stop retrying" in response.text
-    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    traces = client.get("/api/v1/sessions/sess-1/traces").json()["traces"]
     assert [trace["type"] for trace in traces] == ["error", "failure_converged", "done"]
     failure_trace = traces[1]["payload"]
     assert failure_trace["type"] == "failure_converged"
@@ -53,10 +53,10 @@ def test_fusion_api_redacts_secrets_in_failure_sse_and_trace():
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
 
     client = TestClient(create_app(runtime_client_factory=lambda: SecretRuntimeClient()))
-    client.post("/chat/sessions", json={"session_id": "sess-1"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-1"})
 
-    response = client.post("/chat/sessions/sess-1/messages", json={"message": "hello"})
-    traces = client.get("/chat/sessions/sess-1/traces").json()["traces"]
+    response = client.post("/api/v1/sessions/sess-1/messages", json={"message": "hello"})
+    traces = client.get("/api/v1/sessions/sess-1/traces").json()["traces"]
     serialized = response.text + repr(traces)
 
     assert "hunter2" not in serialized

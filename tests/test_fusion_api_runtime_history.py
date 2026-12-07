@@ -33,10 +33,10 @@ def test_sqlite_runtime_receives_completed_conversation_separate_from_current_pr
     client = TestClient(
         create_app(runtime_client_factory=lambda: runtime, storage_path=str(tmp_path / "fusion.sqlite3"))
     )
-    assert client.post("/chat/sessions", json={"session_id": "sess-history"}).status_code == 200
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-history"}).status_code == 200
 
-    assert client.post("/chat/sessions/sess-history/messages", json={"message": "first"}).status_code == 200
-    assert client.post("/chat/sessions/sess-history/messages", json={"message": "second"}).status_code == 200
+    assert client.post("/api/v1/sessions/sess-history/messages", json={"message": "first"}).status_code == 200
+    assert client.post("/api/v1/sessions/sess-history/messages", json={"message": "second"}).status_code == 200
 
     assert runtime.histories == [
         [],
@@ -49,9 +49,9 @@ def test_sqlite_runtime_receives_completed_conversation_separate_from_current_pr
 
 def test_legacy_runtime_without_history_keyword_still_streams():
     client = TestClient(create_app(runtime_client_factory=LegacyRuntimeClient))
-    assert client.post("/chat/sessions", json={"session_id": "sess-legacy"}).status_code == 200
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-legacy"}).status_code == 200
 
-    response = client.post("/chat/sessions/sess-legacy/messages", json={"message": "hello"})
+    response = client.post("/api/v1/sessions/sess-legacy/messages", json={"message": "hello"})
 
     assert response.status_code == 200
     assert '"type": "final_answer"' in response.text
@@ -93,17 +93,17 @@ def test_failed_stream_drafts_are_kept_as_events_not_conversation_history(tmp_pa
         workspace_root=str(tmp_path),
     )
     client = TestClient(app)
-    client.post("/chat/sessions", json={"session_id": "failed-draft", "workspace_path": "failed-draft"})
+    client.post("/api/v1/sessions", json={"session_id": "failed-draft", "workspace_path": "failed-draft"})
 
-    failed = client.post("/chat/sessions/failed-draft/messages", json={"message": "first"})
-    projection = client.get("/chat/sessions/failed-draft/projection").json()
+    failed = client.post("/api/v1/sessions/failed-draft/messages", json={"message": "first"})
+    projection = client.get("/api/v1/sessions/failed-draft/projection").json()
 
     assert failed.status_code == 200
     # A broken transport is cancelled only after its matching termination receipt.
     assert projection["runs"][0]["status"] == ("cancelled" if failure == "exception" else "failed")
     assert [(m["role"], m["content"]) for m in projection["messages"]] == [("user", "first")]
     run_id = projection["runs"][0]["id"]
-    events = client.get("/chat/sessions/failed-draft/events", params={"run_id": run_id}).json()["events"]
+    events = client.get("/api/v1/sessions/failed-draft/events", params={"run_id": run_id}).json()["events"]
     assert any(e["type"] == "assistant_delta" for e in events)
     artifacts = projection["artifacts"]
     assert len(artifacts) == 1
@@ -111,7 +111,7 @@ def test_failed_stream_drafts_are_kept_as_events_not_conversation_history(tmp_pa
     assert artifacts[0]["path"].endswith("/results/partial.csv")
     assert (workspace / artifacts[0]["path"]).read_bytes() == partial_result.read_bytes()
 
-    continued = client.post("/chat/sessions/failed-draft/messages", json={"message": "second"})
+    continued = client.post("/api/v1/sessions/failed-draft/messages", json={"message": "second"})
 
     assert continued.status_code == 200
     assert runtime.histories[-1] == [{"role": "user", "content": "first"}]
@@ -131,10 +131,10 @@ def test_failed_execution_can_persist_a_genuine_committed_explanation(tmp_path):
     client = TestClient(
         create_app(runtime_client_factory=ExplainingRuntime, storage_path=str(tmp_path / "fusion.sqlite3"))
     )
-    client.post("/chat/sessions", json={"session_id": "explained-failure"})
+    client.post("/api/v1/sessions", json={"session_id": "explained-failure"})
 
-    client.post("/chat/sessions/explained-failure/messages", json={"message": "analyze"})
-    messages = client.get("/chat/sessions/explained-failure/projection").json()["messages"]
+    client.post("/api/v1/sessions/explained-failure/messages", json={"message": "analyze"})
+    messages = client.get("/api/v1/sessions/explained-failure/projection").json()["messages"]
 
     assert [(m["role"], m["content"]) for m in messages] == [
         ("user", "analyze"),

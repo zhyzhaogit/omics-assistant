@@ -44,26 +44,26 @@ def test_restart_keeps_interrupted_run_occupied_until_termination_is_confirmed(t
             raise AssertionError("Interrupted work must never be replayed")
 
     client = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
-    interrupted = client.get("/chat/sessions/sess-restart/runs/interrupted").json()
+    interrupted = client.get("/api/v1/sessions/sess-restart/runs/interrupted").json()
     assert interrupted["run"]["status"] == "running"
     assert interrupted["run"]["ended_at"] is None
     assert calls and all(call == ("sess-restart", "interrupted") for call in calls)
     phases = [item["metadata"].get("phase") for item in interrupted["events"]]
     assert phases.count("cancellation_requested") == 1
     assert [item["sequence"] for item in interrupted["events"]] == list(range(1, len(interrupted["events"]) + 1))
-    assert client.post("/chat/sessions/sess-restart/messages", json={"message": "new work"}).status_code == 409
+    assert client.post("/api/v1/sessions/sess-restart/messages", json={"message": "new work"}).status_code == 409
 
     # A second restart must not duplicate the durable cancellation request or release the session.
     second = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
-    assert second.get("/chat/sessions/sess-restart/runs/interrupted").json()["run"]["status"] == "running"
+    assert second.get("/api/v1/sessions/sess-restart/runs/interrupted").json()["run"]["status"] == "running"
     terminated = True
-    projection = second.get("/chat/sessions/sess-restart/projection").json()
+    projection = second.get("/api/v1/sessions/sess-restart/projection").json()
     runs = {run["id"]: run for run in projection["runs"]}
     assert runs["interrupted"]["status"] == "cancelled"
     assert runs["interrupted"]["ended_at"] is not None
     assert runs["old-done"]["status"] == "completed"
     assert projection["plan"]["steps"][0]["status"] == "pending"
-    detail = second.get("/chat/sessions/sess-restart/runs/interrupted").json()
+    detail = second.get("/api/v1/sessions/sess-restart/runs/interrupted").json()
     assert [item["metadata"].get("phase") for item in detail["events"]].count("cancellation_requested") == 1
     assert detail["events"][-1]["type"] == "run_cancelled"
     assert detail["events"][-1]["metadata"]["terminated"] is True
@@ -91,11 +91,11 @@ def test_interruption_retains_one_shot_termination_proof(tmp_path):
             return {"accepted": len(calls) == 1, "terminated": len(calls) == 1, "namespace_reset": len(calls) == 1}
 
     client = TestClient(create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-proof"})
-    response = client.post("/chat/sessions/sess-proof/messages", json={"message": "compute"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-proof"})
+    response = client.post("/api/v1/sessions/sess-proof/messages", json={"message": "compute"})
     run = client.app.state.storage.list_runs("sess-proof")[0]
     assert run.status == "cancelled"
-    detail = client.get(f"/chat/sessions/sess-proof/runs/{run.id}").json()
+    detail = client.get(f"/api/v1/sessions/sess-proof/runs/{run.id}").json()
     cancellation = next(event for event in detail["events"] if event["type"] == "run_cancelled")
     assert cancellation["metadata"]["terminated"] is True
     assert cancellation["metadata"]["cancelled_by"] == "runtime_interruption"
@@ -127,18 +127,18 @@ def test_executor_interruption_does_not_release_fusion_before_exact_termination(
 
     db = tmp_path / "executor-interruption.sqlite3"
     client = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
-    client.post("/chat/sessions", json={"session_id": "sess-executor-interruption"})
-    response = client.post("/chat/sessions/sess-executor-interruption/messages", json={"message": "compute"})
+    client.post("/api/v1/sessions", json={"session_id": "sess-executor-interruption"})
+    response = client.post("/api/v1/sessions/sess-executor-interruption/messages", json={"message": "compute"})
     run = client.app.state.storage.list_runs("sess-executor-interruption")[0]
     assert run.status == "running"
     assert calls and all(call == ("sess-executor-interruption", run.id) for call in calls)
     assert "event: done" not in response.text
-    assert client.post("/chat/sessions/sess-executor-interruption/messages", json={"message": "new work"}).status_code == 409
+    assert client.post("/api/v1/sessions/sess-executor-interruption/messages", json={"message": "new work"}).status_code == 409
     restarted = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
-    detail = restarted.get(f"/chat/sessions/sess-executor-interruption/runs/{run.id}").json()
+    detail = restarted.get(f"/api/v1/sessions/sess-executor-interruption/runs/{run.id}").json()
     assert detail["run"]["status"] == "running"
     assert sum(event["metadata"].get("phase") == "cancellation_requested" for event in detail["events"]) == 1
     terminated = True
-    detail = restarted.get(f"/chat/sessions/sess-executor-interruption/runs/{run.id}").json()
+    detail = restarted.get(f"/api/v1/sessions/sess-executor-interruption/runs/{run.id}").json()
     assert detail["run"]["status"] == "cancelled"
     assert detail["events"][-1]["metadata"]["terminated"] is True

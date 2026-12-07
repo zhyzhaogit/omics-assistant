@@ -25,9 +25,9 @@ def _login(monkeypatch, client: TestClient, *, username: str, user_id: str) -> s
     monkeypatch.setenv("BIOMNI_LOCAL_EMAIL", f"{username}@example.org")
     monkeypatch.setenv("BIOMNI_LOCAL_PASSWORD", "correct horse battery staple")
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", user_id)
-    csrf = client.get("/auth/csrf").json()["csrf_token"]
+    csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
     response = client.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": username, "password": "correct horse battery staple"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -37,7 +37,7 @@ def _login(monkeypatch, client: TestClient, *, username: str, user_id: str) -> s
 
 def _create_project(client: TestClient, csrf: str, project_id: str) -> None:
     response = client.post(
-        "/chat/projects",
+        "/api/v1/projects",
         json={"project_id": project_id, "title": project_id},
         headers={"X-CSRF-Token": csrf},
     )
@@ -46,7 +46,7 @@ def _create_project(client: TestClient, csrf: str, project_id: str) -> None:
 
 def _create_session(client: TestClient, csrf: str, *, session_id: str, project_id: str) -> dict:
     response = client.post(
-        "/chat/sessions",
+        "/api/v1/sessions",
         json={"session_id": session_id, "project_id": project_id, "workspace_path": f"workspace/{session_id}"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -57,9 +57,9 @@ def _create_session(client: TestClient, csrf: str, *, session_id: str, project_i
 def test_chat_routes_require_authenticated_user_in_local_mode(monkeypatch):
     client = _client(_app(monkeypatch))
 
-    assert client.get("/chat/sessions").status_code == 401
-    assert client.get("/chat/projects").status_code == 401
-    assert client.get("/chat/sessions/sess-missing").status_code == 401
+    assert client.get("/api/v1/sessions").status_code == 401
+    assert client.get("/api/v1/projects").status_code == 401
+    assert client.get("/api/v1/sessions/sess-missing").status_code == 401
 
 
 def test_chat_mutations_require_csrf_after_login(monkeypatch):
@@ -67,11 +67,11 @@ def test_chat_mutations_require_csrf_after_login(monkeypatch):
     client = _client(app)
     csrf = _login(monkeypatch, client, username="alice", user_id="user-alice")
 
-    no_csrf = client.post("/chat/projects", json={"project_id": "proj-a", "title": "A"})
+    no_csrf = client.post("/api/v1/projects", json={"project_id": "proj-a", "title": "A"})
     assert no_csrf.status_code == 403
 
     with_csrf = client.post(
-        "/chat/projects",
+        "/api/v1/projects",
         json={"project_id": "proj-a", "title": "A"},
         headers={"X-CSRF-Token": csrf},
     )
@@ -87,7 +87,7 @@ def test_chat_sessions_are_owner_scoped_for_list_get_delete_and_files(monkeypatc
     _create_project(alice, alice_csrf, "proj-alice")
     _create_session(alice, alice_csrf, session_id="sess-alice", project_id="proj-alice")
     register = alice.post(
-        "/chat/sessions/sess-alice/files",
+        "/api/v1/sessions/sess-alice/files",
         json={"name": "input.txt", "path": "uploads/input.txt", "mime_type": "text/plain", "size_bytes": 5},
         headers={"X-CSRF-Token": alice_csrf},
     )
@@ -95,14 +95,14 @@ def test_chat_sessions_are_owner_scoped_for_list_get_delete_and_files(monkeypatc
 
     bob_csrf = _login(monkeypatch, bob, username="bob", user_id="user-bob")
 
-    assert [item["id"] for item in alice.get("/chat/sessions").json()["sessions"]] == ["sess-alice"]
-    assert bob.get("/chat/sessions").json()["sessions"] == []
-    assert bob.get("/chat/sessions/sess-alice").status_code == 404
-    assert bob.get("/chat/sessions/sess-alice/files").status_code == 404
-    assert bob.delete("/chat/sessions/sess-alice", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
+    assert [item["id"] for item in alice.get("/api/v1/sessions").json()["sessions"]] == ["sess-alice"]
+    assert bob.get("/api/v1/sessions").json()["sessions"] == []
+    assert bob.get("/api/v1/sessions/sess-alice").status_code == 404
+    assert bob.get("/api/v1/sessions/sess-alice/files").status_code == 404
+    assert bob.delete("/api/v1/sessions/sess-alice", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
 
-    assert alice.get("/chat/sessions/sess-alice").status_code == 200
-    assert alice.get("/chat/sessions/sess-alice/files").json()["files"][0]["name"] == "input.txt"
+    assert alice.get("/api/v1/sessions/sess-alice").status_code == 200
+    assert alice.get("/api/v1/sessions/sess-alice/files").json()["files"][0]["name"] == "input.txt"
 
 
 def test_chat_projects_are_owner_scoped_for_tasks_update_and_archive(monkeypatch):
@@ -116,19 +116,19 @@ def test_chat_projects_are_owner_scoped_for_tasks_update_and_archive(monkeypatch
 
     bob_csrf = _login(monkeypatch, bob, username="bob", user_id="user-bob")
 
-    bob_projects = bob.get("/chat/projects").json()["projects"]
+    bob_projects = bob.get("/api/v1/projects").json()["projects"]
     assert len(bob_projects) == 1
     assert bob_projects[0]["title"] == "Omics Assistant Research"
     assert all(project["id"] != "proj-secret" for project in bob_projects)
-    assert bob.get("/chat/projects/proj-secret/tasks").status_code == 404
+    assert bob.get("/api/v1/projects/proj-secret/tasks").status_code == 404
     assert bob.patch(
-        "/chat/projects/proj-secret",
+        "/api/v1/projects/proj-secret",
         json={"title": "takeover"},
         headers={"X-CSRF-Token": bob_csrf},
     ).status_code == 404
-    assert bob.delete("/chat/projects/proj-secret", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
+    assert bob.delete("/api/v1/projects/proj-secret", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
 
-    assert alice.get("/chat/projects/proj-secret/tasks").status_code == 200
+    assert alice.get("/api/v1/projects/proj-secret/tasks").status_code == 200
 
 
 def test_chat_artifacts_runs_events_replay_and_tasks_are_owner_scoped(monkeypatch, tmp_path):
@@ -174,31 +174,31 @@ def test_chat_artifacts_runs_events_replay_and_tasks_are_owner_scoped(monkeypatc
     bob_csrf = _login(monkeypatch, bob, username="bob", user_id="user-bob")
 
     private_routes = [
-        "/chat/sessions/sess-alice/artifacts",
-        "/chat/sessions/sess-alice/artifacts/tree",
-        "/chat/sessions/sess-alice/artifacts/artifact-alice/preview",
-        "/chat/sessions/sess-alice/artifacts/artifact-alice/content",
-        "/chat/sessions/sess-alice/runs",
-        "/chat/sessions/sess-alice/runs/run-alice",
-        "/chat/sessions/sess-alice/events",
-        "/chat/sessions/sess-alice/events?run_id=run-alice",
-        "/chat/sessions/sess-alice/plan",
-        "/chat/sessions/sess-alice/tasks",
-        "/chat/sessions/sess-alice/projection",
+        "/api/v1/sessions/sess-alice/artifacts",
+        "/api/v1/sessions/sess-alice/artifacts/tree",
+        "/api/v1/sessions/sess-alice/artifacts/artifact-alice/preview",
+        "/api/v1/sessions/sess-alice/artifacts/artifact-alice/content",
+        "/api/v1/sessions/sess-alice/runs",
+        "/api/v1/sessions/sess-alice/runs/run-alice",
+        "/api/v1/sessions/sess-alice/events",
+        "/api/v1/sessions/sess-alice/events?run_id=run-alice",
+        "/api/v1/sessions/sess-alice/plan",
+        "/api/v1/sessions/sess-alice/tasks",
+        "/api/v1/sessions/sess-alice/projection",
     ]
     for route in private_routes:
         assert bob.get(route).status_code == 404, route
 
     assert bob.delete(
-        "/chat/sessions/sess-alice/tasks/task-alice",
+        "/api/v1/sessions/sess-alice/tasks/task-alice",
         headers={"X-CSRF-Token": bob_csrf},
     ).status_code == 404
-    assert bob.post("/chat/sessions/sess-alice/replay", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
+    assert bob.post("/api/v1/sessions/sess-alice/replay", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
 
-    assert alice.get("/chat/sessions/sess-alice/artifacts/artifact-alice/preview").status_code == 200
-    assert alice.get("/chat/sessions/sess-alice/runs/run-alice").json()["run"]["id"] == "run-alice"
+    assert alice.get("/api/v1/sessions/sess-alice/artifacts/artifact-alice/preview").status_code == 200
+    assert alice.get("/api/v1/sessions/sess-alice/runs/run-alice").json()["run"]["id"] == "run-alice"
     assert alice.delete(
-        "/chat/sessions/sess-alice/tasks/task-alice",
+        "/api/v1/sessions/sess-alice/tasks/task-alice",
         headers={"X-CSRF-Token": alice_csrf},
     ).status_code == 204
 
@@ -206,8 +206,8 @@ def test_chat_artifacts_runs_events_replay_and_tasks_are_owner_scoped(monkeypatc
 def test_phase_three_protected_endpoint_bodies_use_owner_scoped_storage_methods():
     app_dir = Path("services/fusion_api/app")
     source = "\n".join(
-        (app_dir / name).read_text(encoding="utf-8")
-        for name in ("main.py", "routes_projects.py", "routes_governance.py")
+        p.read_text(encoding="utf-8")
+        for p in [app_dir / "main.py", *sorted((app_dir / "routers").glob("*.py"))]
     )
 
     for marker in [

@@ -25,7 +25,7 @@ def _app(monkeypatch, db_path, *, password="correct horse battery staple"):
 
 
 def _csrf(client: TestClient) -> str:
-    response = client.get("/auth/csrf")
+    response = client.get("/api/v1/auth/csrf")
     assert response.status_code == 200
     return response.json()["csrf_token"]
 
@@ -33,7 +33,7 @@ def _csrf(client: TestClient) -> str:
 def _login(client: TestClient, username: str, password: str) -> str:
     csrf = _csrf(client)
     response = client.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": username, "password": password},
         headers={"X-CSRF-Token": csrf},
     )
@@ -51,7 +51,7 @@ def test_sqlite_auth_session_survives_application_restart(monkeypatch, tmp_path)
     restarted = TestClient(_app(monkeypatch, db_path))
     restarted.cookies.set("biomni_session", raw_session_token)
 
-    response = restarted.get("/auth/me")
+    response = restarted.get("/api/v1/auth/me")
     assert response.status_code == 200
     assert response.json()["user"]["id"] == "user-researcher"
 
@@ -83,12 +83,12 @@ def test_logout_after_restart_durably_revokes_current_session(monkeypatch, tmp_p
     restarted = TestClient(_app(monkeypatch, db_path))
     restarted.cookies.set("biomni_session", raw_session_token)
     csrf = _csrf(restarted)
-    logout = restarted.post("/auth/logout", headers={"X-CSRF-Token": csrf})
+    logout = restarted.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf})
     assert logout.status_code == 204
 
     third = TestClient(_app(monkeypatch, db_path))
     third.cookies.set("biomni_session", raw_session_token)
-    assert third.get("/auth/me").status_code == 401
+    assert third.get("/api/v1/auth/me").status_code == 401
 
 
 def test_logout_all_revokes_only_current_users_sessions(monkeypatch, tmp_path):
@@ -110,11 +110,11 @@ def test_logout_all_revokes_only_current_users_sessions(monkeypatch, tmp_path):
     _login(alice_other, "alice", "StrongPass1")
     _login(bob, "bob", "StrongPass1")
 
-    response = alice_primary.post("/auth/logout-all", headers={"X-CSRF-Token": alice_csrf})
+    response = alice_primary.post("/api/v1/auth/logout-all", headers={"X-CSRF-Token": alice_csrf})
     assert response.status_code == 204
-    assert alice_primary.get("/auth/me").status_code == 401
-    assert alice_other.get("/auth/me").status_code == 401
-    assert bob.get("/auth/me").status_code == 200
+    assert alice_primary.get("/api/v1/auth/me").status_code == 401
+    assert alice_other.get("/api/v1/auth/me").status_code == 401
+    assert bob.get("/api/v1/auth/me").status_code == 200
 
 
 def test_expired_sqlite_auth_session_is_rejected(monkeypatch, tmp_path):
@@ -125,7 +125,7 @@ def test_expired_sqlite_auth_session_is_rejected(monkeypatch, tmp_path):
     with app.state.fusion_storage._connection_context() as conn:
         conn.execute("UPDATE user_sessions SET expires_at = '2000-01-01T00:00:00+00:00'")
 
-    assert client.get("/auth/me").status_code == 401
+    assert client.get("/api/v1/auth/me").status_code == 401
 
 
 def test_configured_local_password_rotation_uses_current_environment(monkeypatch, tmp_path):
@@ -136,7 +136,7 @@ def test_configured_local_password_rotation_uses_current_environment(monkeypatch
     restarted = TestClient(_app(monkeypatch, db_path, password="new correct horse battery staple"))
     new_csrf = _csrf(restarted)
     accepted = restarted.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": "researcher", "password": "new correct horse battery staple"},
         headers={"X-CSRF-Token": new_csrf},
     )
@@ -144,7 +144,7 @@ def test_configured_local_password_rotation_uses_current_environment(monkeypatch
     old_password_client = TestClient(_app(monkeypatch, db_path, password="new correct horse battery staple"))
     old_csrf = _csrf(old_password_client)
     rejected = old_password_client.post(
-        "/auth/login",
+        "/api/v1/auth/login",
         json={"username": "researcher", "password": "correct horse battery staple"},
         headers={"X-CSRF-Token": old_csrf},
     )

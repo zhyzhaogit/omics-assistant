@@ -8,7 +8,7 @@ def test_fusion_sse_smoke_creates_session_streams_and_checks_traces():
         calls.append((method, path, body))
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             return (
@@ -34,9 +34,9 @@ def test_fusion_sse_smoke_creates_session_streams_and_checks_traces():
     assert result.done_ok is True
     assert [call[:2] for call in calls] == [
         ("GET", "/health"),
-        ("POST", "/chat/sessions"),
-        ("POST", "/chat/sessions/sse-smoke/messages"),
-        ("GET", "/chat/sessions/sse-smoke/traces"),
+        ("POST", "/api/v1/sessions"),
+        ("POST", "/api/v1/sessions/sse-smoke/messages"),
+        ("GET", "/api/v1/sessions/sse-smoke/traces"),
     ]
     assert calls[2][2] == {"message": "Fusion SSE smoke: respond with a short health check.", "files": []}
 
@@ -47,7 +47,7 @@ def test_fusion_sse_smoke_can_use_deterministic_orchestrator_mode():
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             message_bodies.append(body)
@@ -79,7 +79,7 @@ def test_fusion_sse_smoke_rejects_error_stream_without_allow_error():
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             return (
@@ -103,7 +103,7 @@ def test_fusion_sse_smoke_accepts_error_stream_when_allow_error_is_true():
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             return (

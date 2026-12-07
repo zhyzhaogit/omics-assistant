@@ -1,0 +1,864 @@
+"""Plan, tasks, runs, plan-approval, and SSE message streaming routes (/api/v1)."""
+
+
+import inspect
+import json
+import logging
+import mimetypes
+import os
+import queue
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
+from biomni.agent.executor_client import ExecutorClient
+from biomni.agent.failure_tracker import sanitize_failure_message
+from biomni.agent.orchestrator import FusionAgentOrchestrator
+from biomni.agent.runtime_client import BiomniRuntimeClient
+from biomni.governance.contract import StudyDesign
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from services.fusion_api.app.artifact_helpers import (
+    _artifact_preview,
+    _artifact_tree,
+    _cleanup_session_workspace,
+    _ensure_workspace_dir,
+    _file_content_url,
+    _has_analysis_evidence,
+    _is_safe_identifier,
+    _is_safe_relative_path,
+    _reconcile_workspace_artifacts,
+    _safe_artifact_file,
+    _safe_workspace_write_file,
+    _snapshot_run_artifact,
+    _stored_file_preview,
+    _workspace_file_snapshot,
+)
+from services.fusion_api.app.artifact_policy import is_core_dump
+from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
+from services.fusion_api.app.capabilities import build_capabilities
+from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.governance_pipeline import (
+    compute_file_sha256,
+    ensure_session_contract,
+    finalize_session_governance,
+    persist_session_evidence,
+    prepare_confirmed_design,
+)
+from services.fusion_api.app.main_models import (
+    DEFAULT_PROJECT_ID,
+    AuthenticatedUser,
+    ChatSession,
+    EventRecord,
+    ProjectRecord,
+    RunRecord,
+    StoredFile,
+    StoredMessage,
+    StoredTrace,
+    default_project_id_for_user,
+)
+from services.fusion_api.app.plan_sync import (
+    _active_plan_steps,
+    _apply_plan_event,
+    _plan_to_dict,
+)
+from services.fusion_api.app.projections import build_session_projection
+from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
+from services.fusion_api.app.run_evidence import (
+    latest_analysis_run,
+)
+from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
+from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+from fastapi import APIRouter
+from services.fusion_api.app.schemas import (
+    ChatMessageRequest,
+    CreateChatSessionRequest,
+    FileMetadataRequest,
+    PlanApprovalDecisionRequest,
+)
+
+_logger = logging.getLogger("biomni.fusion")
+
+
+def build_runs_router(
+    *,
+    storage: FusionStorage,
+    artifact_workspace_root: Path,
+    runtime_budget_seconds: float,
+    heartbeat_seconds: float,
+    make_runtime_client: Callable[[], Any],
+    make_orchestrator_tools: Callable[[ChatSession], dict[str, Any]],
+    cancel_active_runtime_stream: Callable[[str, str], dict[str, bool]],
+    settle_requested_cancellations: Callable[[ChatSession], None],
+    request_interrupted_run_cancellation: Callable[[str, str, str, str], None],
+    main_helpers: dict[str, Any],
+) -> APIRouter:
+    router = APIRouter(tags=["runs"])
+    _current_user = main_helpers["_current_user"]
+    _get_session_or_404 = main_helpers["_get_session_or_404"]
+    _append_control_event = main_helpers["_append_control_event"]
+    _has_cancellation_request = main_helpers["_has_cancellation_request"]
+    _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
+    _use_fusion_orchestrator = main_helpers["_use_fusion_orchestrator"]
+    _use_model_tool_loop = main_helpers["_use_model_tool_loop"]
+    _suppress_lifecycle_noise = main_helpers["_suppress_lifecycle_noise"]
+    _format_sse = main_helpers["_format_sse"]
+    _active_plan_steps = main_helpers["_active_plan_steps"]
+    _artifact_from_event = main_helpers["_artifact_from_event"]
+    _event_with_run_id = main_helpers["_event_with_run_id"]
+    _has_analysis_evidence = main_helpers["_has_analysis_evidence"]
+    _is_lifecycle_noise_event = main_helpers["_is_lifecycle_noise_event"]
+    _is_registered_input_artifact = main_helpers["_is_registered_input_artifact"]
+    _is_runtime_provenance_event = main_helpers["_is_runtime_provenance_event"]
+    _plan_to_dict = main_helpers["_plan_to_dict"]
+    _safe_artifact_file = main_helpers["_safe_artifact_file"]
+    _sanitize_runtime_event = main_helpers["_sanitize_runtime_event"]
+    _snapshot_run_artifact = main_helpers["_snapshot_run_artifact"]
+    _stream_runtime_events_with_recovery = main_helpers["_stream_runtime_events_with_recovery"]
+    _stream_with_runtime_heartbeats = main_helpers["_stream_with_runtime_heartbeats"]
+    _title_from_message = main_helpers["_title_from_message"]
+    _workspace_file_snapshot = main_helpers["_workspace_file_snapshot"]
+    _run_workspace_snapshot = main_helpers["_run_workspace_snapshot"]
+
+    @router.get("/api/v1/sessions/{session_id}/plan")
+    def get_plan(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return _plan_to_dict(session)
+
+    @router.get("/api/v1/sessions/{session_id}/tasks")
+    def get_tasks(session_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        return {"tasks": [step.to_dict() for step in _active_plan_steps(session)]}
+
+    @router.delete("/api/v1/sessions/{session_id}/tasks/{task_id}", status_code=204)
+    def archive_task(session_id: str, task_id: str) -> Response:
+        _get_session_or_404(storage, session_id)
+        if not storage.archive_task_for_user(session_id, task_id, _current_user()):
+            raise HTTPException(status_code=404, detail="Task not found")
+        return Response(status_code=204)
+
+    @router.get("/api/v1/sessions/{session_id}/runs")
+    def list_runs(session_id: str) -> dict[str, Any]:
+        settle_requested_cancellations(_get_session_or_404(storage, session_id))
+        return {"runs": [run.to_dict() for run in storage.list_runs(session_id)]}
+
+    @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/cancel", status_code=202)
+    def cancel_run(session_id: str, run_id: str) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        run = storage.get_run(session_id, run_id)
+        if run is None or run.status != "running":
+            raise HTTPException(status_code=404, detail="Running run not found")
+        requested_event = AgentEvent(
+            type="trace",
+            session_id=session_id,
+            run_id=run_id,
+            content="Cancellation requested; waiting for execution termination.",
+            metadata={"cancelled_by": "user", "phase": "cancellation_requested"},
+        )
+        _append_control_event(storage, session_id, run_id, requested_event)
+        storage.add_trace(session_id, StoredTrace(type=requested_event.type, payload=requested_event.to_dict()))
+        acknowledgement = cancel_active_runtime_stream(session_id, run_id)
+        if not acknowledgement["accepted"]:
+            rejected_event = AgentEvent(
+                type="trace",
+                session_id=session_id,
+                run_id=run_id,
+                content="Runtime did not confirm cancellation; the run remains active.",
+                metadata={"cancelled_by": "user", "phase": "cancellation_rejected", **acknowledgement},
+            )
+            _append_control_event(storage, session_id, run_id, rejected_event)
+            storage.add_trace(session_id, StoredTrace(type=rejected_event.type, payload=rejected_event.to_dict()))
+            raise HTTPException(status_code=503, detail="Runtime did not confirm cancellation; the run remains active.")
+        if acknowledgement["terminated"]:
+            run = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.") or run
+            _reconcile_workspace_artifacts(
+                storage, session, artifact_workspace_root, _run_workspace_snapshot(run.metadata), run_id=run_id,
+            )
+            event = AgentEvent(
+                type="run_cancelled",
+                session_id=session_id,
+                run_id=run_id,
+                content="Run cancelled by user.",
+                metadata={"cancelled_by": "user", **acknowledgement},
+            )
+            _append_control_event(storage, session_id, run_id, event)
+            storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+        else:
+            event = AgentEvent(
+                type=requested_event.type,
+                session_id=session_id,
+                run_id=run_id,
+                content=requested_event.content,
+                metadata={**requested_event.metadata, **acknowledgement},
+            )
+        return {"run": run.to_dict(), "event": event.to_dict(),
+                "runtime_terminated": acknowledgement["terminated"], **acknowledgement}
+
+    @router.get("/api/v1/sessions/{session_id}/runs/{run_id}")
+    def get_run(session_id: str, run_id: str) -> dict[str, Any]:
+        settle_requested_cancellations(_get_session_or_404(storage, session_id))
+        run = storage.get_run_for_user(session_id, run_id, _current_user())
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return {
+            "run": run.to_dict(),
+            "events": [event.to_dict() for event in storage.list_events_for_user(session_id, _current_user(), run_id)],
+        }
+
+    @router.get("/api/v1/sessions/{session_id}/plan-approval")
+    def get_plan_approval(session_id: str) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        approval = storage.get_plan_approval(session_id)
+        return {"approval": approval.to_dict() if approval is not None else {"status": "idle"}}
+
+    @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval")
+    def decide_plan_approval(session_id: str, run_id: str, request: PlanApprovalDecisionRequest) -> dict[str, Any]:
+        _get_session_or_404(storage, session_id)
+        if storage.get_run_for_user(session_id, run_id, _current_user()) is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        decision = "approved" if request.decision in {"approve", "approved"} else "rejected"
+        approval = storage.decide_plan_approval(
+            session_id,
+            request.approval_id,
+            status=decision,
+            reason=sanitize_failure_message(request.reason) if request.reason else None,
+        )
+        if approval is None:
+            current = storage.get_plan_approval(session_id)
+            if current is not None and current.approval_id == request.approval_id:
+                raise HTTPException(status_code=409, detail="Plan approval is not pending")
+            raise HTTPException(status_code=404, detail="Plan approval not found")
+        event = (
+            plan_approved(request.approval_id, session_id=session_id, run_id=run_id)
+            if decision == "approved"
+            else plan_rejected(
+                request.approval_id,
+                reason=sanitize_failure_message(request.reason) if request.reason else None,
+                session_id=session_id,
+                run_id=run_id,
+            )
+        )
+        record = _append_control_event(storage, session_id, run_id, event)
+        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+        return {"approval": approval.to_dict(), "event": record.to_dict()}
+
+
+    @router.post("/api/v1/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
+    def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
+        session = _get_session_or_404(storage, session_id)
+        available_by_path = {item.path: item for item in session.files}
+        if len(set(request.files)) != len(request.files) or any(
+            path not in available_by_path for path in request.files
+        ):
+            raise HTTPException(status_code=422, detail="Every message attachment must belong to this session.")
+        request_inputs = [available_by_path[path] for path in request.files]
+        reusable_input_context = None
+        if not request_inputs and request.design_context is None:
+            reusable_input_context = next(
+                (
+                    run.metadata["input_context"]
+                    for run in reversed(storage.list_runs(session_id))
+                    if isinstance(run.metadata.get("input_context"), dict)
+                ),
+                None,
+            )
+        confirmed_design = None
+        if request.design_context is not None:
+            workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+            try:
+                confirmed_design = prepare_confirmed_design(
+                    request.design_context, session, workspace, user_id=_current_user().id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if request_inputs:
+                selected_ids = {item.id for item in request_inputs}
+                design_ids = {confirmed_design["matrix_file_id"], confirmed_design["metadata_file_id"]}
+                if not design_ids.issubset(selected_ids):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="An explicit design must bind the inputs attached to this message.",
+                    )
+        settle_requested_cancellations(session)
+        run_id = f"run-{uuid4().hex}"
+        workspace_before = _workspace_file_snapshot(artifact_workspace_root, session)
+        try:
+            storage.create_run(
+                RunRecord(
+                    id=run_id,
+                    session_id=session_id,
+                    metadata={"files": list(request.files), "workspace_snapshot": workspace_before},
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            contract = ensure_session_contract(
+                storage, session, request.message, confirmed_design=confirmed_design,
+            )
+            if not session.messages and not session.title:
+                storage.update_session_title(session_id, _title_from_message(request.message))
+            history = [{"role": message.role, "content": message.content} for message in session.messages]
+            storage.add_message(session_id, StoredMessage(role="user", content=request.message))
+        except Exception as exc:
+            summary = sanitize_failure_message(str(exc)) or "Run preparation failed."
+            storage.complete_run(session_id, run_id, status="failed", error_summary=summary)
+            raise HTTPException(status_code=500, detail=summary) from exc
+
+        def generate() -> Iterator[str]:
+            final_content: str | None = None
+            assistant_delta_parts: list[str] = []
+            ok = True
+            error_summary: str | None = None
+            pending_done: AgentEvent | None = None
+            finalization_error: AgentEvent | None = None
+            cancellation_event: AgentEvent | None = None
+            cache_warning: AgentEvent | None = None
+            interrupted = False
+            rejected_executor_action_ids: set[str] = set()
+            executor_recovery_confirmed = False
+            executor_recovery_blocked = False
+            suppress_lifecycle_noise = _suppress_lifecycle_noise(request)
+            try:
+                workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                # Reuse server-owned digests within this request, not client hashes or a cross-run cache.
+                prepared_hashes = (confirmed_design or {}).get("design_input_hashes", {})
+                validation_inputs = request_inputs or list(session.files)
+                input_hashes = {
+                    item.id: prepared_hashes.get(item.id) or compute_file_sha256(
+                        _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
+                    )
+                    for item in validation_inputs
+                }
+                run_contract = dict(contract)
+                expected_design = (
+                    {key: value for key, value in confirmed_design.items() if key != "design_confirmed_by"}
+                    if confirmed_design is not None
+                    else None
+                )
+                admission_context = None
+                validation_context_invalidated = False
+                if reusable_input_context is not None:
+                    prior_items = reusable_input_context.get("inputs") or []
+                    current_by_id = {item.id: item for item in session.files}
+                    reusable_inputs = [current_by_id.get(item.get("id")) for item in prior_items]
+                    context_matches = len(reusable_inputs) == len(prior_items) and all(
+                        current is not None
+                        and current.path == prior.get("path")
+                        and input_hashes.get(current.id) == prior.get("sha256")
+                        for current, prior in zip(reusable_inputs, prior_items, strict=True)
+                    )
+                    validation_inputs = [
+                        current
+                        for current, prior in zip(reusable_inputs, prior_items, strict=True)
+                        if current is not None
+                        and current.path == prior.get("path")
+                        and bool(input_hashes.get(current.id))
+                    ]
+                    input_hashes = {item.id: input_hashes[item.id] for item in validation_inputs}
+                    run_contract = dict(reusable_input_context.get("contract") or contract)
+                    if context_matches:
+                        expected_design = reusable_input_context.get("confirmed_design")
+                    else:
+                        expected_design = None
+                        validation_context_invalidated = True
+                        run_contract["comparison"] = "unspecified"
+                    admission_context = {
+                        "contract": run_contract,
+                        "confirmed_design": expected_design,
+                        "inputs": [
+                            {**item.to_dict(), "sha256": input_hashes[item.id]}
+                            for item in validation_inputs
+                        ],
+                    }
+                elif request_inputs:
+                    if confirmed_design is None:
+                        for key in (
+                            *StudyDesign.model_fields,
+                            "design_input_hashes",
+                            "design_input_paths",
+                            "design_confirmed_at",
+                            "design_confirmed_by",
+                        ):
+                            if key not in ("modality", "organism"):
+                                run_contract.pop(key, None)
+                        run_contract["comparison"] = "unspecified"
+                    admission_context = {
+                        "contract": run_contract,
+                        "confirmed_design": expected_design,
+                        "inputs": [
+                            {**item.to_dict(), "sha256": input_hashes[item.id]}
+                            for item in validation_inputs
+                        ],
+                    }
+                admission = finalize_session_governance(
+                    storage,
+                    session_id,
+                    workspace_dir=workspace,
+                    run_id=run_id,
+                    input_hashes=input_hashes,
+                    input_context=admission_context,
+                    persist=latest_analysis_run(storage, session_id) is None,
+                )
+                current_design = admission["confirmed_design"]
+                available_inputs = []
+                for item in session.files:
+                    digest = input_hashes.get(item.id)
+                    if digest is None:
+                        digest = compute_file_sha256(
+                            _safe_artifact_file(
+                                artifact_workspace_root,
+                                session.workspace_path or session.id,
+                                item.path,
+                            )
+                        )
+                    available_inputs.append({**item.to_dict(), "sha256": digest})
+                input_context = {
+                    "contract": {
+                        **run_contract,
+                        "comparison": (
+                            f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
+                            if current_design
+                            else "unspecified"
+                        ),
+                    },
+                    "confirmed_design": current_design,
+                    "inputs": [
+                        {**item.to_dict(), "sha256": input_hashes[item.id]}
+                        for item in validation_inputs
+                    ],
+                    "available_inputs": available_inputs,
+                    "validation_context_invalidated": validation_context_invalidated,
+                    "manifest": admission["manifest"],
+                    "validation_results": admission["validation_results"],
+                }
+                storage.save_run_snapshot(session_id, run_id, key="input_context", snapshot=input_context)
+                task_context = {
+                    "modality_hint": contract.get("modality", "unspecified"),
+                    "comparison_hint": (
+                        f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
+                        if current_design
+                        else "unspecified"
+                    ),
+                    "hint_source": "keyword_hint_not_confirmed_design",
+                    "confirmed_design": current_design,
+                    "inputs": input_context["inputs"],
+                    "input_validation": input_context["validation_results"],
+                }
+                if not suppress_lifecycle_noise:
+                    started = AgentEvent(
+                        type="trace",
+                        session_id=session_id,
+                        run_id=run_id,
+                        content="Runtime request started.",
+                        metadata={"phase": "runtime_started", "task_context": task_context},
+                    )
+                    storage.append_next_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=0,
+                            type=started.type,
+                            payload=started.to_dict(),
+                            metadata=dict(started.metadata or {}),
+                            created_at=started.timestamp,
+                        )
+                    )
+                    yield _format_sse(started)
+                if _use_fusion_orchestrator(request):
+                    workspace = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                    if _use_model_tool_loop(request):
+                        orchestrator_tools = make_orchestrator_tools(session)
+                        try:
+                            orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace, tools=orchestrator_tools)
+                        except TypeError as exc:
+                            if "tools" not in str(exc):
+                                raise
+                            orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
+                    else:
+                        orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
+                    runtime_events = orchestrator.stream_task(
+                        request.message,
+                        session_id=session_id,
+                        run_id=run_id,
+                        files=request.files,
+                    )
+                else:
+                    runtime_client = make_runtime_client()
+                    runtime_events = _stream_runtime_events_with_recovery(
+                        runtime_client,
+                        session=session,
+                        message=request.message,
+                        files=request.files,
+                        history=history,
+                        run_id=run_id,
+                        task_context=task_context,
+                    )
+                for event in _stream_with_runtime_heartbeats(
+                    runtime_events,
+                    session_id=session_id,
+                    run_id=run_id,
+                    heartbeat_seconds=heartbeat_seconds,
+                    max_seconds=runtime_budget_seconds,
+                ):
+                    cancelled_event = None
+                    if _has_cancellation_request(storage, session_id, run_id):
+                        acknowledgement = cancel_active_runtime_stream(session_id, run_id)
+                        if acknowledgement["terminated"]:
+                            cancelled = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+                            if cancelled is not None:
+                                cancelled_event = AgentEvent(
+                                    type="run_cancelled", session_id=session_id, run_id=run_id,
+                                    content="Run cancelled by user.",
+                                    metadata={"cancelled_by": "user", **acknowledgement},
+                                )
+                                _append_control_event(storage, session_id, run_id, cancelled_event)
+                                storage.add_trace(session_id, StoredTrace(
+                                    type=cancelled_event.type, payload=cancelled_event.to_dict(),
+                                ))
+                    current_run = storage.get_run(session_id, run_id)
+                    if current_run and current_run.status == "cancelled":
+                        ok = False
+                        error_summary = current_run.error_summary or "Run cancelled by user."
+                        cancel_active_runtime_stream(session_id, run_id)
+                        # A control endpoint may already own the stored receipt;
+                        # still notify this stream without inventing another proof.
+                        yield _format_sse(cancelled_event or AgentEvent(
+                            type="run_cancelled", session_id=session_id, run_id=run_id,
+                            content=error_summary, metadata={"cancelled_by": "user"},
+                        ))
+                        break
+                    runtime_metadata_run_id = event.metadata.get("run_id")
+                    event = _sanitize_runtime_event(event)
+                    event = _event_with_run_id(event, run_id)
+                    if _is_runtime_provenance_event(event):
+                        provenance = normalize_runtime_provenance(event.metadata.get("provenance"), run_id=run_id)
+                        event_metadata = dict(event.metadata)
+                        if provenance is None:
+                            event_metadata.pop("provenance", None)
+                            event_metadata["provenance_status"] = "not_reported"
+                        else:
+                            event_metadata["provenance"] = provenance
+                        event = AgentEvent(
+                            type=event.type,
+                            session_id=event.session_id,
+                            run_id=event.run_id,
+                            content=event.content,
+                            metadata=event_metadata,
+                            timestamp=event.timestamp,
+                        )
+                        current_run = storage.get_run(session_id, run_id)
+                        if (
+                            provenance is not None
+                            and current_run is not None
+                            and "provenance" not in current_run.metadata
+                        ):
+                            storage.save_run_snapshot(
+                                session_id,
+                                run_id,
+                                key="provenance",
+                                snapshot=provenance,
+                            )
+                    if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
+                        continue
+                    event_metadata = event.metadata or {}
+                    error_code = event_metadata.get("error_code")
+                    if event.type == "error" and error_code == "executor_execution_rejected":
+                        rejected_action_id = event_metadata.get("action_id")
+                        if isinstance(rejected_action_id, str) and rejected_action_id.strip():
+                            rejected_executor_action_ids.add(rejected_action_id)
+                        else:
+                            executor_recovery_blocked = True
+                        executor_recovery_confirmed = False
+                    elif event.type in {"error", "failure_converged"}:
+                        executor_recovery_blocked = True
+                    elif event.type == "execution_completed" and rejected_executor_action_ids:
+                        completed_action_id = event_metadata.get("action_id")
+                        executor_recovery_confirmed = bool(
+                            runtime_metadata_run_id == run_id
+                            and isinstance(completed_action_id, str)
+                            and completed_action_id.strip()
+                            and completed_action_id not in rejected_executor_action_ids
+                            and type(event_metadata.get("exit_code")) is int
+                            and event_metadata.get("exit_code") == 0
+                            and event_metadata.get("timed_out") is False
+                            and event_metadata.get("cancelled") is False
+                        )
+                    if event.type == "done":
+                        pending_done = event
+                        if event.metadata.get("ok") is False:
+                            ok = False
+                        elif (
+                            event.metadata.get("ok") is True
+                            and rejected_executor_action_ids
+                            and executor_recovery_confirmed
+                            and not executor_recovery_blocked
+                            and not interrupted
+                            and not _has_cancellation_request(storage, session_id, run_id)
+                        ):
+                            ok = True
+                            error_summary = None
+                        continue
+                    _apply_plan_event(storage, session_id, event)
+                    if event.type == "artifact_created":
+                        stored_session = storage.get_session(session_id) or session
+                        if _is_registered_input_artifact(event, stored_session):
+                            continue
+                        artifact = _artifact_from_event(event)
+                        if artifact is None:
+                            executor_recovery_blocked = True
+                            unsafe = error_event(
+                                "unsafe_artifact_path",
+                                "Runtime produced an unsafe artifact path.",
+                                session_id=session_id,
+                                run_id=run_id,
+                                details={"retryable": False},
+                            )
+                            unsafe = _event_with_run_id(_sanitize_runtime_event(unsafe), run_id)
+                            ok = False
+                            error_summary = unsafe.content
+                            storage.append_next_event(
+                                EventRecord(
+                                    event_id=f"event-{uuid4().hex}",
+                                    run_id=run_id,
+                                    session_id=session_id,
+                                    sequence=0,
+                                    type=unsafe.type,
+                                    payload=unsafe.to_dict(),
+                                    error_summary=error_summary,
+                                    metadata=dict(unsafe.metadata or {}),
+                                    created_at=unsafe.timestamp,
+                                )
+                            )
+                            storage.add_trace(session_id, StoredTrace(type="error", payload=unsafe.to_dict()))
+                            yield _format_sse(unsafe)
+                            continue
+                        source_path = artifact.path
+                        artifact = _snapshot_run_artifact(artifact_workspace_root, session, artifact, run_id)
+                        if artifact is None:
+                            # Reconciliation can register an early announcement once the bytes exist.
+                            continue
+                        existing = next((item for item in stored_session.artifacts if item.path == artifact.path), None)
+                        if existing is not None:
+                            continue
+                        storage.add_file(session_id, artifact, kind="artifact")
+                        event = AgentEvent(
+                            type=event.type,
+                            session_id=event.session_id,
+                            run_id=run_id,
+                            content=event.content,
+                            metadata={**(event.metadata or {}), **artifact.to_dict(), "source_path": source_path},
+                            timestamp=event.timestamp,
+                        )
+                    payload = event.to_dict()
+                    if event.type in {"error", "failure_converged"}:
+                        ok = False
+                        error_summary = (
+                            event.content or event.metadata.get("error_code")
+                            if isinstance(event.metadata, dict)
+                            else event.content
+                        )
+                        if event.metadata.get("error_code") in {
+                            "runtime_unavailable", "protocol_error", "runtime_stream_timeout",
+                            "executor_stream_incomplete", "executor_execution_failed",
+                            "executor_profile_runner_unavailable",
+                        } or (
+                            event.metadata.get("error_code") == "run_cancelled"
+                            and not _has_cancellation_request(storage, session_id, run_id)
+                        ):
+                            interrupted = True
+                            request_interrupted_run_cancellation(
+                                session_id, run_id, error_summary or "Runtime stream interrupted.", "runtime_interruption",
+                            )
+                    if event.type == "done" and event.metadata.get("ok") is False:
+                        ok = False
+                    storage.append_next_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=0,
+                            type=event.type,
+                            payload=payload,
+                            error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
+                            metadata=dict(event.metadata or {}),
+                            created_at=event.timestamp,
+                        )
+                    )
+                    storage.add_trace(session_id, StoredTrace(type=event.type, payload=payload))
+                    if event.type == "final_answer" and event.content:
+                        final_content = event.content
+                    if event.type == "assistant_delta" and event.content:
+                        assistant_delta_parts.append(event.content)
+                    yield _format_sse(event)
+                if ok and not final_content and not assistant_delta_parts:
+                    raise RuntimeError("Runtime ended without an answer.")
+            except GeneratorExit:
+                ok = False
+                error_summary = "Client disconnected or aborted."
+                interrupted = True
+                request_interrupted_run_cancellation(session_id, run_id, error_summary, "client_disconnect")
+                acknowledgement = cancel_active_runtime_stream(session_id, run_id)
+                cancelled = (
+                    storage.cancel_run(session_id, run_id, error_summary=error_summary)
+                    if acknowledgement["terminated"] else None
+                )
+                if cancelled is not None or not acknowledgement["terminated"]:
+                    cancelled_event = AgentEvent(
+                        type="run_cancelled" if cancelled is not None else "trace",
+                        session_id=session_id,
+                        run_id=run_id,
+                        content=error_summary,
+                        metadata={"cancelled_by": "client_disconnect", **acknowledgement},
+                    )
+                    storage.append_next_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=0,
+                            type=cancelled_event.type,
+                            payload=cancelled_event.to_dict(),
+                            metadata=dict(cancelled_event.metadata or {}),
+                            created_at=cancelled_event.timestamp,
+                        )
+                    )
+                    storage.add_trace(session_id, StoredTrace(type=cancelled_event.type, payload=cancelled_event.to_dict()))
+                raise
+            except Exception as exc:
+                ok = False
+                error_summary = sanitize_failure_message(str(exc)) or "Runtime execution failed."
+                interrupted = True
+                request_interrupted_run_cancellation(session_id, run_id, error_summary, "runtime_interruption")
+                _logger.exception("Runtime failed for run %s", run_id)
+                failed = error_event("runtime_exception", error_summary, session_id=session_id, run_id=run_id)
+                storage.append_next_event(EventRecord(
+                    event_id=f"event-{uuid4().hex}", run_id=run_id, session_id=session_id,
+                    sequence=0, type=failed.type, payload=failed.to_dict(), error_summary=error_summary,
+                    metadata=dict(failed.metadata or {}), created_at=failed.timestamp,
+                ))
+                storage.add_trace(session_id, StoredTrace(type=failed.type, payload=failed.to_dict()))
+                yield _format_sse(failed)
+            finally:
+                preliminary_ack = cancel_active_runtime_stream(session_id, run_id) if not ok else None
+                cancellation_requested = _has_cancellation_request(storage, session_id, run_id)
+                final_cancellation_ack = (
+                    cancel_active_runtime_stream(session_id, run_id)
+                    if cancellation_requested
+                    else None
+                )
+                if final_cancellation_ack is not None and preliminary_ack is not None:
+                    # A later registry miss cannot erase an earlier exact-run
+                    # termination proof (e.g. the Executor removed its entry).
+                    final_cancellation_ack = {
+                        key: final_cancellation_ack[key] or preliminary_ack[key]
+                        for key in final_cancellation_ack
+                    }
+                try:
+                    assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
+                    if assistant_content:
+                        storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
+                    _reconcile_workspace_artifacts(storage, session, artifact_workspace_root, workspace_before, run_id=run_id)
+                    cancellation_rejected = bool(
+                        final_cancellation_ack is not None
+                        and not final_cancellation_ack["accepted"]
+                        and not final_cancellation_ack["terminated"]
+                    )
+                    if ok and (not cancellation_requested or cancellation_rejected):
+                        workspace_dir = _ensure_workspace_dir(artifact_workspace_root, session.workspace_path or session.id)
+                        if storage.get_run(session_id, run_id).status != "cancelled" and _has_analysis_evidence(
+                            storage,
+                            session_id,
+                            run_id,
+                        ):
+                            evidence = finalize_session_governance(
+                                storage,
+                                session_id,
+                                workspace_dir=workspace_dir,
+                                run_id=run_id,
+                                input_context=storage.get_run(session_id, run_id).metadata["input_context"],
+                                persist=False,
+                            )
+                            storage.save_run_snapshot(session_id, run_id, key="governance", snapshot=evidence)
+                except Exception as exc:
+                    ok = False
+                    error_summary = sanitize_failure_message(str(exc)) or "Result finalization failed."
+                    _logger.exception("Failed to finalize run %s", run_id)
+                    finalization_error = error_event(
+                        "finalization_failed", error_summary, session_id=session_id, run_id=run_id
+                    )
+                finally:
+                    current_run = storage.get_run(session_id, run_id)
+                    if current_run and current_run.status == "running":
+                        if cancellation_requested and final_cancellation_ack is not None:
+                            if final_cancellation_ack["terminated"]:
+                                cancellation_summary = error_summary if interrupted else "Cancelled by user."
+                                storage.cancel_run(session_id, run_id, error_summary=cancellation_summary)
+                                cancellation_event = AgentEvent(
+                                    type="run_cancelled", session_id=session_id, run_id=run_id,
+                                    content=cancellation_summary,
+                                    metadata={"cancelled_by": "runtime_interruption" if interrupted else "user", **final_cancellation_ack},
+                                )
+                            elif not final_cancellation_ack["accepted"] and not interrupted:
+                                storage.complete_run(
+                                    session_id,
+                                    run_id,
+                                    status="completed" if ok else "failed",
+                                    error_summary=error_summary,
+                                )
+                        else:
+                            storage.complete_run(session_id, run_id, status="completed" if ok else "failed", error_summary=error_summary)
+                    completed_run = storage.get_run(session_id, run_id)
+                    if completed_run and completed_run.status == "completed" and "governance" in completed_run.metadata:
+                        try:
+                            persist_session_evidence(storage, session_id, completed_run.metadata["governance"])
+                        except Exception:
+                            _logger.exception("Secondary session summary sync failed for run %s", run_id)
+                            cache_warning = AgentEvent(
+                                type="trace",
+                                session_id=session_id,
+                                run_id=run_id,
+                                content="Analysis completed; session summary sync failed. Frozen run evidence remains available.",
+                                metadata={"phase": "session_cache_sync_failed", "non_authoritative": True},
+                            )
+
+            terminal_events: list[AgentEvent] = []
+            if finalization_error is not None:
+                terminal_events.append(finalization_error)
+            if cancellation_event is not None:
+                terminal_events.append(cancellation_event)
+            if cache_warning is not None:
+                terminal_events.append(cache_warning)
+            if (pending_done is not None or not ok) and storage.get_run(session_id, run_id).status != "running":
+                current_run = storage.get_run(session_id, run_id)
+                terminal_events.append(AgentEvent(
+                    type="done", session_id=session_id, run_id=run_id,
+                    metadata={**(pending_done.metadata if pending_done else {}),
+                              "ok": bool(current_run and current_run.status == "completed" and ok)},
+                ))
+            for event in terminal_events:
+                _apply_plan_event(storage, session_id, event)
+                _append_control_event(storage, session_id, run_id, event)
+                storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
+                yield _format_sse(event)
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+
+    return router

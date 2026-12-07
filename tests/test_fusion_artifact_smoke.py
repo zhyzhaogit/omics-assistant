@@ -24,7 +24,7 @@ def test_fusion_artifact_smoke_verifies_artifact_listing_tree_preview_and_conten
         calls.append((method, path, body))
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             return 200, ARTIFACT_SSE
@@ -56,12 +56,12 @@ def test_fusion_artifact_smoke_verifies_artifact_listing_tree_preview_and_conten
     assert result.content_bytes == b"gene,score\nA,1\n"
     assert [call[:2] for call in calls] == [
         ("GET", "/health"),
-        ("POST", "/chat/sessions"),
-        ("POST", "/chat/sessions/artifact-smoke/messages"),
-        ("GET", "/chat/sessions/artifact-smoke/artifacts"),
-        ("GET", "/chat/sessions/artifact-smoke/artifacts/tree"),
-        ("GET", "/chat/sessions/artifact-smoke/artifacts/artifact-1/preview"),
-        ("GET", "/chat/sessions/artifact-smoke/artifacts/artifact-1/content"),
+        ("POST", "/api/v1/sessions"),
+        ("POST", "/api/v1/sessions/artifact-smoke/messages"),
+        ("GET", "/api/v1/sessions/artifact-smoke/artifacts"),
+        ("GET", "/api/v1/sessions/artifact-smoke/artifacts/tree"),
+        ("GET", "/api/v1/sessions/artifact-smoke/artifacts/artifact-1/preview"),
+        ("GET", "/api/v1/sessions/artifact-smoke/artifacts/artifact-1/content"),
     ]
     assert calls[2][2] == {
         "message": "A marker table already exists at results/markers.csv. Return only that artifact path.",
@@ -82,7 +82,7 @@ def test_fusion_artifact_smoke_can_use_deterministic_orchestrator_mode():
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             message_bodies.append(body)
@@ -118,7 +118,7 @@ def test_fusion_artifact_smoke_can_seed_workspace_file_before_stream(tmp_path):
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         if method == "POST" and path.endswith("/messages"):
             assert (tmp_path / "artifact-smoke/results/markers.csv").read_text() == "gene,score\nA,1\n"
@@ -148,7 +148,7 @@ def test_fusion_artifact_smoke_fails_when_stream_has_no_artifact_event():
     def fake_request(method: str, path: str, body: dict | None = None):
         if method == "GET" and path == "/health":
             return 200, {"status": "ok"}
-        if method == "POST" and path == "/chat/sessions":
+        if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
         return 200, "event: done\n" 'data: {"type":"done","metadata":{"ok":true}}\n\n'
 
