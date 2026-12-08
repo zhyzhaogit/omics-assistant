@@ -1385,7 +1385,7 @@ Each library is listed with its description to help you understand its functiona
                         f"{result}\n\n"
                         "[Self-Healing Directive: Execution encountered an implementation error. "
                         "Analyze the traceback above, locate and fix the root cause (inspect actual array dimensions, verify input index alignment and column names), "
-                        "and emit a revised execute block to rerun. DO NOT emit a final solution until execution succeeds.]"
+                        "and emit a revised <execute> block to rerun. DO NOT emit a final solution until execution succeeds.]"
                     )
 
             observation = append_a1_execution_observation(
