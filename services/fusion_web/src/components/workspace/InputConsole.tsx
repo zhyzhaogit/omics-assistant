@@ -947,7 +947,10 @@ export function InputConsole() {
               role="group"
               aria-label={t("executionModeGroupAria")}
               data-testid="execution-mode-toggle"
-              className="inline-flex items-center rounded-full border border-[#E6E4DD] bg-[#FAF9F6] p-0.5 text-[11.5px]"
+              data-streaming={isStreaming ? "true" : "false"}
+              className={`inline-flex items-center rounded-full border border-[#E6E4DD] bg-[#FAF9F6] p-0.5 text-[11.5px] transition-opacity ${
+                isStreaming ? "opacity-50 hover:opacity-90" : ""
+              }`}
             >
               <button
                 type="button"

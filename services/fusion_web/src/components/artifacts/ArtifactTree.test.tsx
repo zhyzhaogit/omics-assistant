@@ -77,7 +77,7 @@ describe('ArtifactTree action isolation', () => {
 });
 
 describe('ArtifactTree core result actions', () => {
-  it('keeps replay access without rendering the retired dossier export control and disables ZIP export when empty', () => {
+  it('keeps replay access and hides ZIP export button until artifacts exist', () => {
     useOmicsStore.setState({
       activeSessionId: 'session-actions',
       artifacts: [],
@@ -88,8 +88,7 @@ describe('ArtifactTree core result actions', () => {
     render(<ArtifactTree />);
     expect(screen.getByRole('button', { name: '复现' })).toBeInTheDocument();
     expect(screen.queryByText('导出卷宗')).not.toBeInTheDocument();
-    expect(screen.getByTestId('export-dossier-button')).toBeDisabled();
-    expect(screen.getByTestId('export-dossier-button')).toHaveTextContent('打包归档');
+    expect(screen.queryByTestId('export-dossier-button')).not.toBeInTheDocument();
   });
 
   it('triggers dossier ZIP export when artifacts are present', async () => {

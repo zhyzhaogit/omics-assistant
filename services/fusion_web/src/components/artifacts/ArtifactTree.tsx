@@ -1554,26 +1554,32 @@ export function ArtifactTree() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[14px] font-semibold text-slate-900">{t("results")}</h2>
         <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            data-testid="export-dossier-button"
-            aria-label={t("exportDossierAria")}
-            title={t("exportDossierTooltip")}
-            disabled={!canExportDossier}
-            className="inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
-            onClick={() => void handleExportDossier()}
-          >
-            <Archive className="h-3.5 w-3.5 text-slate-500" />
-            <span>{isExportingDossier ? t("exportingDossier") : t("exportDossier")}</span>
-          </Button>
+          {artifacts.length > 0 ? (
+            <Button
+              type="button"
+              data-testid="export-dossier-button"
+              aria-label={t("exportDossierAria")}
+              title={t("exportDossierTooltip")}
+              disabled={!canExportDossier}
+              className="inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs disabled:opacity-50"
+              onClick={() => void handleExportDossier()}
+            >
+              <Archive className="h-3.5 w-3.5 text-slate-500" />
+              <span>{isExportingDossier ? t("exportingDossier") : t("exportDossier")}</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             aria-label="复现"
             title={t("replayTooltip")}
-            className="inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
+            className={`inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium transition ${
+              artifacts.length > 0
+                ? "text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
+                : "text-slate-400 hover:text-slate-700 border border-transparent bg-transparent hover:bg-[#F4F3EE] shadow-none"
+            }`}
             onClick={() => void createReplayLink()}
           >
-            <Share2 className="h-3.5 w-3.5 text-slate-500" />
+            <Share2 className="h-3.5 w-3.5" />
             <span>{t("replay")}</span>
           </Button>
         </div>

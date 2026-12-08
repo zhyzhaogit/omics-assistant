@@ -75,4 +75,23 @@ describe('LeftNavigation product branding', () => {
     expect(dots[1].className).toContain('bg-amber-500');
     expect(dots[2].className).toContain('bg-rose-500');
   });
+
+  it('syncs active session message count live with streamed messages while ignoring empty pending placeholders', () => {
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-live',
+      isStreaming: true,
+      sessions: [
+        { id: 'session-live', title: '找数据', message_count: 1 },
+      ],
+      messages: [
+        { id: 'u1', role: 'user', content: '你能帮我找数据吗' },
+        { id: 'u2', role: 'user', content: '再试一次' },
+        { id: 'a-pending', role: 'assistant', content: '', isPending: true },
+      ],
+    });
+
+    render(<LeftNavigation />);
+    expect(screen.getByText(/2 条消息/)).toBeInTheDocument();
+  });
 });

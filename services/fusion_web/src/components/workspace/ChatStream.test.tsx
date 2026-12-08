@@ -980,5 +980,66 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(group).not.toHaveTextContent('执行中');
       expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
     });
+
+    it('auto-collapses superseded turn errors once a newer turn begins and hides trace toolbar when only standalone errors exist', () => {
+      const errorTrace = {
+        id: 'err-turn-1',
+        title: '执行出错',
+        status: 'failed' as const,
+        duration: '0.0s',
+        eventType: 'error',
+        rawContent: "Error code: 401 - {'error': {'message': 'Encountered invalidated oauth token'}}",
+        metadata: { error_code: 'runtime_error', retryable: false },
+        details: JSON.stringify({
+          type: 'error',
+          content: "Error code: 401 - {'error': {'message': 'Encountered invalidated oauth token'}}",
+          metadata: { error_code: 'runtime_error', retryable: false },
+        }),
+        createdAt: '2026-12-08T10:00:02Z',
+      };
+
+      useOmicsStore.setState({
+        locale: 'zh',
+        isStreaming: false,
+        messages: [
+          { id: 'u-1', role: 'user', content: '你能帮我找数据吗', createdAt: '2026-12-08T10:00:00Z' },
+        ],
+        traces: [errorTrace],
+        focusedStepId: null,
+      });
+
+      const { rerender } = render(<ChatStream />);
+
+      // Standalone error without code/tool execution should NOT show the 4-button trace toolbar
+      expect(screen.queryByTestId('trace-toolbar')).not.toBeInTheDocument();
+      // In single-turn view, the latest unrecovered error is expanded with human-readable diagnosis & no retry CTA
+      expect(screen.getByTestId('trace-error-summary')).toHaveTextContent('模型服务鉴权失败 (401)');
+      expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+
+      // User starts Turn 2 (now streaming): Turn 1 error auto-collapses and yields focus
+      act(() => {
+        useOmicsStore.setState({
+          isStreaming: true,
+          messages: [
+            { id: 'u-1', role: 'user', content: '你能帮我找数据吗', createdAt: '2026-12-08T10:00:00Z' },
+            { id: 'u-2', role: 'user', content: '你能帮我找数据吗', createdAt: '2026-12-08T10:01:00Z' },
+            {
+              id: 'a-2',
+              role: 'assistant',
+              content: '',
+              isPending: true,
+              pendingLabel: '正在生成回答…',
+              createdAt: '2026-12-08T10:01:01Z',
+            },
+          ],
+          traces: [errorTrace],
+        });
+      });
+      rerender(<ChatStream />);
+
+      expect(screen.queryByTestId('trace-error-summary')).not.toBeInTheDocument();
+      expect(screen.getByTestId('trace-superseded-badge')).toHaveTextContent('上次失败');
+      expect(screen.getByText('正在生成回答…')).toBeInTheDocument();
+    });
   });
 });

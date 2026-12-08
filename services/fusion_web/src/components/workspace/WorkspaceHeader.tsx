@@ -69,6 +69,7 @@ export function WorkspaceHeader() {
   const capabilities = useOmicsStore((state) => state.capabilities);
   const telemetry = useOmicsStore((state) => state.telemetry);
   const latestStopProof = useOmicsStore((state) => state.latestStopProof);
+  const artifacts = useOmicsStore((state) => state.artifacts);
   const exportDossier = useOmicsStore((state) => state.exportDossier);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
 
@@ -239,6 +240,9 @@ export function WorkspaceHeader() {
     toggleRightSidebar();
   };
 
+  const showHeaderExportDossier =
+    (rightSidebarCollapsed || isFocusMode) && Boolean(activeSessionId) && artifacts.length > 0;
+
   return (
     <header className="relative z-20 shrink-0 border-b border-[#E6E4DD] bg-white/95 backdrop-blur-xs">
       {/* Main Compact Telemetry Strip (<= 44px) */}
@@ -390,18 +394,22 @@ export function WorkspaceHeader() {
             <span className="whitespace-nowrap text-slate-600" data-testid="telemetry-steps">
               {t("telemetryStepLabel")} {liveStepCount}/{maxSteps}
             </span>
-            <span className="text-[#D4D1C7]" aria-hidden="true">|</span>
-            <span
-              className={`whitespace-nowrap ${
-                contextPercent !== null && contextPercent >= 75
-                  ? "font-semibold text-amber-700"
-                  : "text-slate-600"
-              }`}
-              data-testid="telemetry-tokens"
-            >
-              {formatCompactTokens(totalTokens)}
-              {contextPercent !== null ? ` (${contextPercent}%)` : ""}
-            </span>
+            {totalTokens > 0 ? (
+              <>
+                <span className="text-[#D4D1C7]" aria-hidden="true">|</span>
+                <span
+                  className={`whitespace-nowrap ${
+                    contextPercent !== null && contextPercent >= 75
+                      ? "font-semibold text-amber-700"
+                      : "text-slate-600"
+                  }`}
+                  data-testid="telemetry-tokens"
+                >
+                  {formatCompactTokens(totalTokens)}
+                  {contextPercent !== null ? ` (${contextPercent}%)` : ""}
+                </span>
+              </>
+            ) : null}
           </div>
 
           {/* 2. Read-Only Env & MCP Popover Trigger */}
@@ -430,25 +438,27 @@ export function WorkspaceHeader() {
             />
           </div>
 
-          {/* 3. One-Click Export Dossier Button */}
-          <button
-            type="button"
-            data-testid="header-export-dossier-button"
-            disabled={!activeSessionId || isExportingDossier}
-            aria-label={t("exportDossierAria")}
-            title={t("exportDossierTooltip")}
-            onClick={() => void handleExportDossier()}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 text-[11.5px] font-medium text-slate-700 transition hover:bg-[#FAF9F6] hover:text-slate-950 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-          >
-            {isExportingDossier ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
-            ) : (
-              <Archive className="h-3.5 w-3.5 text-slate-500" />
-            )}
-            <span className="hidden xl:inline">
-              {isExportingDossier ? t("exportingDossier") : t("exportDossier")}
-            </span>
-          </button>
+          {/* 3. Contextual Export Dossier Button (shown only when right pane is hidden and artifacts exist) */}
+          {showHeaderExportDossier ? (
+            <button
+              type="button"
+              data-testid="header-export-dossier-button"
+              disabled={!activeSessionId || isExportingDossier}
+              aria-label={t("exportDossierAria")}
+              title={t("exportDossierTooltip")}
+              onClick={() => void handleExportDossier()}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 text-[11.5px] font-medium text-slate-700 transition hover:bg-[#FAF9F6] hover:text-slate-950 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              {isExportingDossier ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+              ) : (
+                <Archive className="h-3.5 w-3.5 text-slate-500" />
+              )}
+              <span className="hidden xl:inline">
+                {isExportingDossier ? t("exportingDossier") : t("exportDossier")}
+              </span>
+            </button>
+          ) : null}
 
           {/* 4. Focus Mode & Right Workspace Toggle Cluster */}
           <div className="inline-flex items-center rounded-md border border-[#E6E4DD] bg-white p-0.5">

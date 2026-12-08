@@ -104,11 +104,17 @@ function OmicsAssistantLogo() {
 function formatSidebarTaskTitle(task: SidebarTask): string {
   return summarizeTaskTitle(task.title, task.id);
 }
-function formatTaskMeta(task: SidebarTask, locale: Locale, t: (key: I18nKey, values?: Record<string, string | number>) => string): string {
-  const messageCount = task.message_count ?? 0;
-  const messageLabel = locale === "zh"
-    ? `${messageCount} ${t(messageCount === 1 ? "message" : "messages")}`
-    : `${messageCount} ${t(messageCount === 1 ? "message" : "messages")}`;
+function formatTaskMeta(
+  task: SidebarTask,
+  locale: Locale,
+  t: (key: I18nKey, values?: Record<string, string | number>) => string,
+  liveMessageCount?: number,
+): string {
+  const messageCount =
+    typeof liveMessageCount === "number"
+      ? Math.max(task.message_count ?? 0, liveMessageCount)
+      : (task.message_count ?? 0);
+  const messageLabel = `${messageCount} ${t(messageCount === 1 ? "message" : "messages")}`;
   if (!task.updated_at) return messageLabel;
   const updatedAt = new Date(task.updated_at);
   if (Number.isNaN(updatedAt.getTime())) return messageLabel;
@@ -130,6 +136,7 @@ export function LeftNavigation() {
   );
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const sessions = useOmicsStore((state) => state.sessions);
+  const messages = useOmicsStore((state) => state.messages);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const planApproval = useOmicsStore((state) => state.planApproval);
   const switchSession = useOmicsStore((state) => state.switchSession);
@@ -218,6 +225,9 @@ export function LeftNavigation() {
     if (!trimmed) return;
     void renameSession(sessionId, trimmed);
   }
+  const liveActiveMessageCount = messages.filter(
+    (msg) => !msg.isPending || msg.content.trim().length > 0,
+  ).length;
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
   const normalizedQuery = sessionSearchQuery.trim().toLowerCase();
@@ -500,7 +510,12 @@ export function LeftNavigation() {
                           {displayTitle}
                         </p>
                         <p className="font-mono text-[11px] text-slate-400">
-                          {formatTaskMeta(task, locale, t)}
+                          {formatTaskMeta(
+                            task,
+                            locale,
+                            t,
+                            isActive ? liveActiveMessageCount : undefined,
+                          )}
                         </p>
                       </button>
                       {indicatorStatus !== "idle" ? (

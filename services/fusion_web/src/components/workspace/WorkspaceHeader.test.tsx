@@ -27,6 +27,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
       isStreaming: false,
       activeRunId: null,
       errorMessage: null,
+      artifacts: [],
       isExportingDossier: false,
       planApproval: { status: 'idle' },
       latestStopProof: null,
@@ -168,6 +169,16 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     useOmicsStore.setState({
       renameSession,
       exportDossier,
+      artifacts: [
+        {
+          id: 'art-1',
+          filename: 'results.csv',
+          path: 'results/results.csv',
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '10:00',
+        },
+      ],
       telemetry: EMPTY_SESSION_TELEMETRY,
       runs: [
         { id: 'run-prev', status: 'completed', rawStatus: 'completed', startedAt: '2026-09-08T10:00:00Z' },
@@ -190,7 +201,10 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     expect(pill).toHaveTextContent('已终止');
     expect(pill.getAttribute('title')).toContain('持久停止证明');
 
-    // Focus mode toggle wired to uiStore
+    // In standard 3-pane mode (right sidebar open), header export button stays hidden to avoid duplicating ArtifactTree's button
+    expect(screen.queryByTestId('header-export-dossier-button')).not.toBeInTheDocument();
+
+    // Focus mode toggle wired to uiStore; once right pane is hidden, contextual export button appears
     fireEvent.click(screen.getByTestId('toggle-focus-mode-button'));
     expect(useUiStore.getState().isFocusMode).toBe(true);
 
@@ -231,5 +245,20 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     const pill = screen.getByTestId('workspace-run-status-pill');
     expect(pill).toHaveAttribute('data-status', 'idle');
     expect(pill).toHaveTextContent('就绪');
+  });
+
+  it('hides zero token count in telemetry capsule and hides header export dossier when right pane is collapsed with 0 artifacts', () => {
+    useUiStore.setState({ rightSidebarCollapsed: true, isFocusMode: false });
+    useOmicsStore.setState({
+      artifacts: [],
+      telemetry: EMPTY_SESSION_TELEMETRY,
+    });
+
+    render(<WorkspaceHeader />);
+
+    expect(screen.getByTestId('telemetry-model')).toHaveTextContent('claude-3-7-sonnet');
+    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('步数 0/20');
+    expect(screen.queryByTestId('telemetry-tokens')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('header-export-dossier-button')).not.toBeInTheDocument();
   });
 });

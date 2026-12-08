@@ -982,6 +982,7 @@ export function ChatStream() {
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const autoExpandedStepsRef = useRef<Set<string>>(new Set());
+  const autoCollapsedSupersededRef = useRef<Set<string>>(new Set());
 
   const turns = useMemo(
     () => buildConversationTurns(messages, traces, planSteps, t),
@@ -995,6 +996,21 @@ export function ChatStream() {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const visibleTraceCount = turns.reduce((count, turn) => count + turn.traces.length, 0);
+  const hasExecutionTrace = useMemo(
+    () =>
+      turns.some((turn) =>
+        turn.traces.some(
+          (tr) =>
+            !tr.stopProof &&
+            (Boolean(tr.code) ||
+              Boolean(tr.toolName) ||
+              Boolean(tr.language) ||
+              tr.eventType !== "error"),
+        ),
+      ),
+    [turns],
+  );
+  const showTraceToolbar = visibleTraceCount > 0 && hasExecutionTrace;
   const traceIds = useMemo(
     () => turns.flatMap((turn) => turn.traces.map((trace) => trace.id)),
     [turns],
@@ -1009,20 +1025,44 @@ export function ChatStream() {
     [turns],
   );
 
-  // Auto-expand individual steps that are currently running or unrecovered failed
+  // Auto-expand active or unrecovered failed steps in the latest turn;
+  // auto-collapse superseded turn errors once the user moves on to a newer turn.
   useEffect(() => {
     const activeIds: string[] = [];
-    for (const turn of turns) {
+    const supersededIdsToCollapse: string[] = [];
+    const supersededGroupIdsToCollapse: string[] = [];
+
+    turns.forEach((turn, turnIndex) => {
+      const isSupersededTurn = turnIndex < turns.length - 1;
       const turnCompleted = hasCompletedAssistantReply(turn);
       const turnTraces = turn.traces.filter((tr) => !tr.stopProof);
       const turnHasRunning = turnTraces.some((tr) => tr.status === "in_progress");
+
+      if (isSupersededTurn) {
+        for (const trace of turnTraces) {
+          if (trace.status === "failed" && !autoCollapsedSupersededRef.current.has(trace.id)) {
+            autoCollapsedSupersededRef.current.add(trace.id);
+            supersededIdsToCollapse.push(trace.id);
+          }
+        }
+        for (const node of turn.groupedNodes) {
+          if (node.kind === "trace-group" && !autoCollapsedSupersededRef.current.has(node.id)) {
+            autoCollapsedSupersededRef.current.add(node.id);
+            supersededGroupIdsToCollapse.push(node.id);
+          }
+        }
+      }
+
       for (let i = 0; i < turnTraces.length; i += 1) {
         const trace = turnTraces[i];
         const recovered = isFailedTraceRecovered(trace, turnTraces, i, {
           turnCompleted,
           hasRunning: turnHasRunning,
         });
-        if (trace.status === "in_progress" || (trace.status === "failed" && !recovered)) {
+        const shouldAutoExpand =
+          trace.status === "in_progress" ||
+          (trace.status === "failed" && !recovered && !isSupersededTurn);
+        if (shouldAutoExpand) {
           const stateKey = `${trace.id}:${trace.status}`;
           if (!autoExpandedStepsRef.current.has(stateKey)) {
             autoExpandedStepsRef.current.add(stateKey);
@@ -1030,13 +1070,33 @@ export function ChatStream() {
           }
         }
       }
-    }
-    if (activeIds.length > 0) {
+    });
+
+    if (activeIds.length > 0 || supersededIdsToCollapse.length > 0) {
       setExpandedTraceIds((prev) => {
-        if (activeIds.every((id) => prev.includes(id))) return prev;
-        const merged = new Set(prev);
-        for (const id of activeIds) merged.add(id);
-        return Array.from(merged);
+        const collapseSet = new Set(supersededIdsToCollapse);
+        const next = prev.filter((id) => !collapseSet.has(id));
+        for (const id of activeIds) {
+          if (!next.includes(id)) next.push(id);
+        }
+        if (next.length === prev.length && next.every((id, idx) => id === prev[idx])) {
+          return prev;
+        }
+        return next;
+      });
+    }
+
+    if (supersededGroupIdsToCollapse.length > 0) {
+      setGroupExpandedOverrides((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const gid of supersededGroupIdsToCollapse) {
+          if (next[gid] === true) {
+            delete next[gid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
       });
     }
   }, [turns]);
@@ -1157,8 +1217,8 @@ export function ChatStream() {
     <div className="relative flex min-h-0 flex-1 flex-col">
     <ScrollArea ref={scrollViewportRef} onScroll={handleScroll} className="flex-1 px-4 py-4 md:px-6">
       <div className="w-full space-y-6">
-        {visibleTraceCount > 0 ? (
-          <div className="flex items-center justify-end">
+        {showTraceToolbar ? (
+          <div data-testid="trace-toolbar" className="flex items-center justify-end">
             <div className="inline-flex items-center gap-1 rounded-full border border-[#E6E4DD] bg-white/90 px-2 py-1 text-[12px] text-slate-600 shadow-2xs">
               <button
                 type="button"
@@ -1278,7 +1338,9 @@ export function ChatStream() {
           )
         ) : null}
         <Accordion type="multiple" value={expandedTraceIds} onValueChange={setExpandedTraceIds} className="space-y-6">
-          {turns.map((turn) => (
+          {turns.map((turn, turnIndex) => {
+            const isSupersededTurn = turnIndex < turns.length - 1;
+            return (
             <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
                 <article className="group rounded-2xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3 shadow-2xs">
@@ -1327,10 +1389,20 @@ export function ChatStream() {
                       const summary = summarizeTraceGroup(item.traces, { turnCompleted });
                       const hasFocused = item.traces.some((tr) => matchesFocusedStep(tr, focusedStepId));
                       const defaultExpanded =
-                        summary.hasRunning || summary.hasUnrecoveredFailed || hasFocused;
+                        summary.hasRunning ||
+                        (summary.hasUnrecoveredFailed && !isSupersededTurn) ||
+                        hasFocused;
                       const isExpanded = hasFocused
                         ? true
                         : (groupExpandedOverrides[item.id] ?? defaultExpanded);
+                      const hasRetryableFailure = item.traces.some(
+                        (tr) => tr.status === "failed" && tr.metadata?.retryable !== false,
+                      );
+                      const showGroupRetryButton =
+                        summary.hasUnrecoveredFailed &&
+                        !isSupersededTurn &&
+                        hasRetryableFailure &&
+                        Boolean(turn.user?.content.trim());
 
                       const primaryLabel = summary.hasRunning
                         ? t("traceGroupRunning", {
@@ -1393,11 +1465,23 @@ export function ChatStream() {
                                   {summary.hasRunning ? (
                                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
                                   ) : summary.hasUnrecoveredFailed ? (
-                                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                    <AlertCircle
+                                      className={`h-3.5 w-3.5 shrink-0 ${
+                                        isSupersededTurn ? "text-slate-400" : "text-rose-600"
+                                      }`}
+                                    />
                                   ) : (
                                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                                   )}
-                                  <span className="font-medium text-slate-800">{primaryLabel}</span>
+                                  <span
+                                    className={`font-medium ${
+                                      summary.hasUnrecoveredFailed && isSupersededTurn
+                                        ? "text-slate-500"
+                                        : "text-slate-800"
+                                    }`}
+                                  >
+                                    {primaryLabel}
+                                  </span>
                                   {metaSegments.length > 0 ? (
                                     <span className="truncate font-mono text-[11.5px] text-slate-500">
                                       · {metaSegments.join(" · ")}
@@ -1410,7 +1494,7 @@ export function ChatStream() {
                                   <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                                 )}
                               </button>
-                              {summary.hasUnrecoveredFailed && turn.user?.content.trim() ? (
+                              {showGroupRetryButton ? (
                                 <button
                                   type="button"
                                   data-testid="turn-retry-button"
@@ -1438,6 +1522,7 @@ export function ChatStream() {
                                       key={trace.id}
                                       trace={trace}
                                       recovered={recovered}
+                                      superseded={isSupersededTurn}
                                       focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
                                       onRetry={
                                         turn.user?.content.trim()
@@ -1474,6 +1559,7 @@ export function ChatStream() {
                           <TracePanel
                             trace={trace}
                             recovered={recovered}
+                            superseded={isSupersededTurn}
                             focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
                             onRetry={
                               turn.user?.content.trim()
@@ -1545,7 +1631,8 @@ export function ChatStream() {
                 })()}
               </div>
             </section>
-          ))}
+            );
+          })}
         </Accordion>
       </div>
     </ScrollArea>

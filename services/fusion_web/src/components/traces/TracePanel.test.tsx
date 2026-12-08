@@ -169,4 +169,73 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     expect(screen.getByTestId('trace-stderr-block')).toHaveTextContent('AttributeError: old API');
     expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('Step started');
   });
+
+  it('renders human-readable 401 error summary, tucks raw JSON in disclosure, and hides retry banner when retryable=false', () => {
+    const onRetry = vi.fn();
+    const rawJson = JSON.stringify(
+      {
+        type: 'error',
+        content: "Error code: 401 - {'error': {'message': 'Encountered invalidated oauth token for user'}}",
+        metadata: { error_code: 'runtime_error', retryable: false },
+      },
+      null,
+      2,
+    );
+
+    render(
+      <Accordion type="multiple" value={['trace-401']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-401',
+            title: '执行出错',
+            status: 'failed',
+            duration: '0.0s',
+            eventType: 'error',
+            rawContent: "Error code: 401 - {'error': {'message': 'Encountered invalidated oauth token for user'}}",
+            metadata: { error_code: 'runtime_error', retryable: false },
+            details: rawJson,
+          }}
+          focused={false}
+          setRef={() => {}}
+          onRetry={onRetry}
+        />
+      </Accordion>,
+    );
+
+    const summary = screen.getByTestId('trace-error-summary');
+    expect(summary).toHaveTextContent('模型服务鉴权失败 (401)');
+    expect(summary).toHaveTextContent('更新后端 .env');
+    const techDetails = screen.getByTestId('trace-error-technical-details');
+    expect(techDetails).not.toHaveAttribute('open');
+    expect(techDetails).toHaveTextContent('invalidated oauth token');
+    // Respects retryable: false — no misleading retry CTA
+    expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+  });
+
+  it('renders muted superseded styling and hides retry banner when superseded=true', () => {
+    const onRetry = vi.fn();
+    render(
+      <Accordion type="multiple" value={['trace-old-err']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-old-err',
+            title: '执行出错',
+            status: 'failed',
+            duration: '0.0s',
+            eventType: 'error',
+            rawContent: 'Upstream request timed out (504)',
+            metadata: { retryable: true },
+            details: '{"type":"error","content":"Upstream request timed out (504)"}',
+          }}
+          superseded={true}
+          focused={false}
+          setRef={() => {}}
+          onRetry={onRetry}
+        />
+      </Accordion>,
+    );
+
+    expect(screen.getByTestId('trace-superseded-badge')).toHaveTextContent('上次失败');
+    expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+  });
 });

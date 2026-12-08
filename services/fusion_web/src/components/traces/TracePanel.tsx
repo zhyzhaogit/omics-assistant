@@ -64,7 +64,15 @@ export interface TracePanelRecord {
   stopProof?: StopProofReceipt;
 }
 
-function StatusIcon({ status, recovered = false }: { status: TaskStatus; recovered?: boolean }) {
+function StatusIcon({
+  status,
+  recovered = false,
+  superseded = false,
+}: {
+  status: TaskStatus;
+  recovered?: boolean;
+  superseded?: boolean;
+}) {
   if (status === "completed") {
     return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
   }
@@ -74,11 +82,132 @@ function StatusIcon({ status, recovered = false }: { status: TaskStatus; recover
   if (status === "failed") {
     return (
       <AlertCircle
-        className={`h-4 w-4 shrink-0 ${recovered ? "text-amber-500" : "text-rose-600"}`}
+        className={`h-4 w-4 shrink-0 ${
+          superseded ? "text-slate-400" : recovered ? "text-amber-500" : "text-rose-600"
+        }`}
       />
     );
   }
   return <Circle className="h-4 w-4 text-slate-400 shrink-0" />;
+}
+
+export interface DiagnosedTraceError {
+  headline: string;
+  guidance: string | null;
+  rawText: string;
+  technicalDetails: string | null;
+}
+
+function extractRawErrorText(trace: TracePanelRecord): string {
+  const fromRaw = trace.rawContent?.trim();
+  if (fromRaw) return fromRaw;
+  const details = trace.details?.trim() ?? "";
+  if (details.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(details) as Record<string, unknown>;
+      for (const key of ["content", "message", "error"]) {
+        const value = parsed[key];
+        if (typeof value === "string" && value.trim()) {
+          return value.trim();
+        }
+      }
+    } catch {
+      // Fall through to raw details text.
+    }
+  }
+  return details;
+}
+
+export function diagnoseTraceError(
+  trace: TracePanelRecord,
+  isZh: boolean,
+): DiagnosedTraceError {
+  const rawText = extractRawErrorText(trace);
+  const lower = rawText.toLowerCase();
+  const isNonRetryable = trace.metadata?.retryable === false;
+  const detailsTrimmed = trace.details?.trim() ?? "";
+  const technicalDetails = detailsTrimmed || rawText || null;
+
+  if (
+    /\b401\b/.test(lower) ||
+    lower.includes("unauthorized") ||
+    lower.includes("invalidated oauth") ||
+    lower.includes("invalid_api_key") ||
+    lower.includes("authentication")
+  ) {
+    return {
+      headline: isZh ? "模型服务鉴权失败 (401)" : "Model authentication failed (401)",
+      guidance: isZh
+        ? "上游 API Key 或 OAuth Token 已失效，请更新后端 .env 凭据配置并重启运行时服务。"
+        : "Upstream API key or OAuth token is invalid. Update backend .env credentials and restart the runtime service.",
+      rawText,
+      technicalDetails,
+    };
+  }
+
+  if (/\b403\b/.test(lower) || lower.includes("forbidden") || lower.includes("permission denied")) {
+    return {
+      headline: isZh ? "模型服务访问被拒绝 (403)" : "Model access denied (403)",
+      guidance: isZh
+        ? "当前凭据无权访问所配置的模型，请检查权限或模型配置。"
+        : "Current credentials do not have access to the configured model. Verify permissions or model settings.",
+      rawText,
+      technicalDetails,
+    };
+  }
+
+  if (
+    /\b429\b/.test(lower) ||
+    lower.includes("rate limit") ||
+    lower.includes("rate_limit") ||
+    lower.includes("too many requests") ||
+    lower.includes("insufficient_quota")
+  ) {
+    return {
+      headline: isZh ? "模型请求触发限流或配额不足 (429)" : "Model rate limit or quota exceeded (429)",
+      guidance: isZh
+        ? "上游模型服务暂时繁忙或配额受限，请稍候片刻后再重试。"
+        : "Upstream model service is temporarily rate-limited or out of quota. Wait briefly and try again.",
+      rawText,
+      technicalDetails,
+    };
+  }
+
+  if (
+    /\b(502|503|504)\b/.test(lower) ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("connection refused") ||
+    lower.includes("connection error")
+  ) {
+    return {
+      headline: isZh ? "上游服务响应超时或连接中断" : "Upstream service timed out or disconnected",
+      guidance: isZh
+        ? "可能是网络波动或模型服务临时不可用，可稍后重试本轮分析。"
+        : "This may be a transient network or service interruption. You can retry this turn shortly.",
+      rawText,
+      technicalDetails,
+    };
+  }
+
+  const firstLine = rawText
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  const compactSummary =
+    firstLine && firstLine.length > 220 ? `${firstLine.slice(0, 217)}…` : firstLine;
+
+  return {
+    headline: compactSummary || (isZh ? "运行时发生未预期错误" : "An unexpected runtime error occurred"),
+    guidance: isNonRetryable
+      ? isZh
+        ? "该错误无法通过直接重试解决，请先排查后端配置或输入条件。"
+        : "This error cannot be resolved by retrying directly. Check backend configuration or inputs first."
+      : null,
+    rawText,
+    technicalDetails:
+      technicalDetails && technicalDetails !== compactSummary ? technicalDetails : null,
+  };
 }
 
 function CategoryIcon({ trace }: { trace: TracePanelRecord }) {
@@ -196,6 +325,7 @@ export function TracePanel({
   onRetry,
   retryDisabled = false,
   recovered = false,
+  superseded = false,
 }: {
   trace: TracePanelRecord;
   focused: boolean;
@@ -203,6 +333,7 @@ export function TracePanel({
   onRetry?: () => void;
   retryDisabled?: boolean;
   recovered?: boolean;
+  superseded?: boolean;
 }) {
   const { t, locale } = useI18n();
   const isZh = locale === "zh";
@@ -214,10 +345,30 @@ export function TracePanel({
     [trace.code, trace.language, displayLanguage],
   );
   const isRecoveredFailure = trace.status === "failed" && recovered;
+  const isSupersededFailure = trace.status === "failed" && superseded && !isRecoveredFailure;
+  const isNonRetryable = trace.metadata?.retryable === false;
   const hasStderr = Boolean(trace.stderr && trace.stderr.trim().length > 0);
   const hasStdout = Boolean(trace.stdout && trace.stdout.trim().length > 0);
   const hasFallbackDetails =
     !hasStderr && !hasStdout && Boolean(trace.details && trace.details.trim().length > 0);
+  const isStandaloneError =
+    trace.status === "failed" &&
+    !trace.code &&
+    !hasStderr &&
+    !hasStdout &&
+    (trace.eventType === "error" ||
+      Boolean(trace.rawContent?.trim()) ||
+      Boolean(trace.details?.trim().startsWith("{")));
+  const diagnosedError = useMemo(
+    () => (isStandaloneError ? diagnoseTraceError(trace, isZh) : null),
+    [isStandaloneError, trace, isZh],
+  );
+  const displayTitle =
+    diagnosedError && (trace.title === "执行出错" || trace.title === "error")
+      ? diagnosedError.headline
+      : trace.title;
+  const showRetryBanner =
+    trace.status === "failed" && !recovered && !isSupersededFailure && !isNonRetryable && Boolean(onRetry);
 
   if (trace.stopProof) {
     return <DurableStopProofCard proof={trace.stopProof} focused={focused} setRef={setRef} />;
@@ -299,20 +450,40 @@ export function TracePanel({
       data-trace-id={trace.id}
       data-focused={focused ? "true" : "false"}
       data-recovered={isRecoveredFailure ? "true" : "false"}
+      data-superseded={isSupersededFailure ? "true" : "false"}
       className={`rounded-xl border border-[#E6E4DD] border-l-2 ${
-        isRecoveredFailure ? "border-l-amber-400 text-amber-700" : statusTone[trace.status]
-      } bg-white mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
+        isSupersededFailure
+          ? "border-l-slate-300 bg-[#FAF9F6]/75 text-slate-500"
+          : isRecoveredFailure
+            ? "border-l-amber-400 bg-white text-amber-700"
+            : `${statusTone[trace.status]} bg-white`
+      } mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
         focused ? "ring-2 ring-emerald-500/50 bg-emerald-50/15" : ""
       }`}
     >
       <AccordionTrigger className="hover:no-underline py-2 px-3 hover:bg-[#FAF9F6] rounded-xl transition-colors">
         <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-          <StatusIcon status={trace.status} recovered={isRecoveredFailure} />
-          <CategoryIcon trace={trace} />
-          <span className="truncate font-medium text-[13px] text-slate-800">
-            {trace.title}
+          <StatusIcon
+            status={trace.status}
+            recovered={isRecoveredFailure}
+            superseded={isSupersededFailure}
+          />
+          {!diagnosedError ? <CategoryIcon trace={trace} /> : null}
+          <span
+            className={`truncate font-medium text-[13px] ${
+              isSupersededFailure ? "text-slate-500" : "text-slate-800"
+            }`}
+          >
+            {displayTitle}
           </span>
-          {isRecoveredFailure ? (
+          {isSupersededFailure ? (
+            <span
+              data-testid="trace-superseded-badge"
+              className="rounded-full border border-[#E6E4DD] bg-white px-2 py-0.5 text-[10.5px] font-medium text-slate-500 shrink-0"
+            >
+              {isZh ? "上次失败" : "Earlier error"}
+            </span>
+          ) : isRecoveredFailure ? (
             <span
               data-testid="trace-recovered-badge"
               className="rounded-full border border-amber-200/90 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 shrink-0"
@@ -416,12 +587,43 @@ export function TracePanel({
           </div>
         ) : hasStderr || hasStdout ? (
           <div className="space-y-2.5">{renderOutputBlocks()}</div>
+        ) : diagnosedError ? (
+          <div
+            data-testid="trace-error-summary"
+            className={`rounded-lg border px-3 py-2.5 text-[12.5px] ${
+              isSupersededFailure
+                ? "border-[#E6E4DD] bg-[#FAF9F6] text-slate-600"
+                : "border-rose-200/80 bg-rose-50/45 text-rose-950"
+            }`}
+          >
+            <p className={`font-medium leading-5 ${isSupersededFailure ? "text-slate-700" : "text-rose-900"}`}>
+              {diagnosedError.headline}
+            </p>
+            {diagnosedError.guidance ? (
+              <p className="mt-1 text-[12px] leading-5 text-slate-600">
+                {diagnosedError.guidance}
+              </p>
+            ) : null}
+            {diagnosedError.technicalDetails ? (
+              <details
+                data-testid="trace-error-technical-details"
+                className="mt-2 group"
+              >
+                <summary className="cursor-pointer select-none text-[11.5px] font-medium text-slate-500 hover:text-slate-800">
+                  {isZh ? "查看技术详情" : "View technical details"}
+                </summary>
+                <pre className="mt-1.5 max-h-56 overflow-auto rounded-md bg-slate-100 p-2.5 font-mono text-[11px] leading-5 whitespace-pre-wrap text-slate-700">
+                  {diagnosedError.technicalDetails}
+                </pre>
+              </details>
+            ) : null}
+          </div>
         ) : (
           <pre className="overflow-auto rounded-md bg-slate-100 p-3 font-mono text-[12px] leading-5 text-slate-700">
             {trace.details}
           </pre>
         )}
-        {trace.status === "failed" && !recovered && onRetry ? (
+        {showRetryBanner ? (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200/80 bg-rose-50/70 px-3 py-2 text-[12px] text-rose-900">
             <span className="text-[11.5px]">
               {isZh

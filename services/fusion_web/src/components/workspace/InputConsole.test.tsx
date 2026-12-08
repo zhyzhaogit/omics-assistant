@@ -33,6 +33,9 @@ describe('InputConsole Stop Generating UX', () => {
     const stopButton = screen.getByRole('button', { name: /停止|stop/i });
     expect(stopButton).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /发送|send/i })).not.toBeInTheDocument();
+    const modeToggle = screen.getByTestId('execution-mode-toggle');
+    expect(modeToggle).toHaveAttribute('data-streaming', 'true');
+    expect(modeToggle.className).toContain('opacity-50');
   });
 
   it('clicking Stop button triggers stopStreaming', () => {
