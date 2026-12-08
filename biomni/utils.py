@@ -14,10 +14,16 @@ from urllib.parse import urljoin
 import pandas as pd
 import requests
 import tqdm  # Add tqdm for progress bar
-from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages.base import get_msg_title_repr
-from langchain_core.tools import StructuredTool
-from langchain_core.utils.interactive_env import is_interactive_env
+try:
+    from langchain_core.callbacks import BaseCallbackHandler
+    from langchain_core.messages.base import get_msg_title_repr
+    from langchain_core.tools import StructuredTool
+    from langchain_core.utils.interactive_env import is_interactive_env
+except ImportError:  # Isolated executor containers omit langchain_core
+    BaseCallbackHandler = object  # type: ignore[assignment,misc]
+    get_msg_title_repr = None  # type: ignore[assignment]
+    StructuredTool = None  # type: ignore[assignment,misc]
+    is_interactive_env = None  # type: ignore[assignment]
 from pydantic import BaseModel, Field, ValidationError
 
 

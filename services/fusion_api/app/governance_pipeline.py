@@ -137,7 +137,17 @@ def ensure_session_contract(
         return updated
 
     lines = [line.strip() for line in user_prompt.splitlines() if line.strip()]
-    primary_question = (lines[0] if lines else "Untitled analysis")[:100]
+    first_line = lines[0] if lines else "Untitled analysis"
+    if len(first_line) > 240:
+        clipped = first_line[:240]
+        for sep in ("。", "；", "！", "？", ". ", "; ", "，", ", ", " "):
+            cut = clipped.rfind(sep)
+            if cut >= 120:
+                clipped = clipped[: cut + (1 if sep in ("。", "！", "？") else 0)]
+                break
+        primary_question = clipped.rstrip("，,;； ") + ("" if clipped.endswith(("。", "！", "？", ".")) else "…")
+    else:
+        primary_question = first_line
     contract = ResearchContract(
         session_id=session.id,
         project_id=session.project_id,

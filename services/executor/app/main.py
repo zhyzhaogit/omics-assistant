@@ -774,6 +774,7 @@ def _stream_local_execute(
             lease.release()
         raise
     try:
+        started_mono = time.monotonic()
         yield _format_sse(
             "execution_started",
             {"type": "execution_started", "content": request.code, "metadata": metadata},
@@ -854,6 +855,7 @@ def _stream_local_execute(
             thread.join(timeout=0.2)
         exit_code = -1 if timed_out else int(process.wait(timeout=0.1))
         cancelled = local.was_cancelled(request.run_id)
+        duration_ms = max(0, int(round((time.monotonic() - started_mono) * 1000)))
         yield _format_sse(
             "execution_completed",
             {
@@ -863,6 +865,7 @@ def _stream_local_execute(
                     "exit_code": exit_code,
                     "timed_out": timed_out,
                     "ok": exit_code == 0 and not timed_out,
+                    "duration_ms": duration_ms,
                     "stdout_truncated": stdout_truncated,
                     "stderr_truncated": stderr_truncated,
                     "cancelled": cancelled,
@@ -899,6 +902,7 @@ def _stream_session_execute(
         return
     started = False
     execution_finished = False
+    started_mono = time.monotonic()
     steps = sessions.execute_steps(
         request.session_key or "", request.code, workspace, request.timeout_seconds,
         output_limit, _truncate_output, run_id=request.run_id,
@@ -910,6 +914,7 @@ def _stream_session_execute(
             result = stopped.value
         else:
             started = True
+            started_mono = time.monotonic()
             yield _format_sse(
                 "execution_started",
                 {"type": "execution_started", "content": request.code, "metadata": metadata},
@@ -946,6 +951,7 @@ def _stream_session_execute(
                     "metadata": {"stream": stream_name, **metadata},
                 },
             )
+    duration_ms = max(0, int(round((time.monotonic() - started_mono) * 1000)))
     yield _format_sse(
         "execution_completed",
         {
@@ -955,6 +961,7 @@ def _stream_session_execute(
                 "exit_code": result["exit_code"],
                 "timed_out": result["timed_out"],
                 "ok": result["exit_code"] == 0 and not result["timed_out"],
+                "duration_ms": duration_ms,
                 "stdout_truncated": result["stdout_truncated"],
                 "stderr_truncated": result["stderr_truncated"],
                 "cancelled": result.get("cancelled", False),

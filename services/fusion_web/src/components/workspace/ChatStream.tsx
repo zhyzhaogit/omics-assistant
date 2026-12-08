@@ -579,8 +579,13 @@ export function compactToolInvocationTraces(
     }
 
     if (trace.eventType === "tool_call_started") {
+      // Drop legacy empty placeholder stubs (e.g. "..." extracted from self-healing directives)
+      const trimmedRaw = (trace.rawContent ?? "").trim();
       const callId = getToolCallId(trace);
       const actionId = getActionId(trace);
+      if (trimmedRaw === "..." && !callId && !actionId) {
+        continue;
+      }
       const existing =
         (callId ? byToolCallId.get(scopedKey(trace.runId, callId)) : undefined) ??
         (actionId ? byActionId.get(scopedKey(trace.runId, actionId)) : undefined);
@@ -739,11 +744,13 @@ export function compactToolInvocationTraces(
           const spanMs = computeDurationMs(target.startedAt, target.completedAt);
           const metaDurationMs = computeDurationMs(undefined, undefined, trace.metadata);
           const durationMs =
-            typeof trace.durationMs === "number" && trace.durationMs > 0
-              ? trace.durationMs
-              : typeof metaDurationMs === "number" && metaDurationMs > 0
-                ? metaDurationMs
-                : spanMs;
+            typeof metaDurationMs === "number" && metaDurationMs > 0
+              ? metaDurationMs
+              : typeof spanMs === "number" && spanMs > 0
+                ? spanMs
+                : typeof trace.durationMs === "number" && trace.durationMs > 0
+                  ? trace.durationMs
+                  : null;
           target.trace = {
             ...target.trace,
             status: nextStatus,
@@ -784,19 +791,21 @@ export function compactToolInvocationTraces(
     const detectedArtifacts = Array.from(
       new Set([
         ...inv.artifacts,
-        ...extractArtifactFilenames(combinedStdout),
-        ...extractArtifactFilenames(combinedStderr),
-        ...(inv.trace.rawContent ? extractArtifactFilenames(inv.trace.rawContent) : []),
+        ...(inv.trace.status === "completed" && inv.artifacts.size === 0
+          ? extractArtifactFilenames(combinedStdout)
+          : []),
       ]),
     );
     const spanMs = computeDurationMs(inv.startedAt, inv.completedAt);
     const metaDurationMs = computeDurationMs(undefined, undefined, inv.trace.metadata);
     const durationMs =
-      typeof inv.trace.durationMs === "number" && inv.trace.durationMs > 0
-        ? inv.trace.durationMs
-        : typeof metaDurationMs === "number" && metaDurationMs > 0
-          ? metaDurationMs
-          : spanMs;
+      typeof metaDurationMs === "number" && metaDurationMs > 0
+        ? metaDurationMs
+        : typeof spanMs === "number" && spanMs > 0
+          ? spanMs
+          : typeof inv.trace.durationMs === "number" && inv.trace.durationMs > 0
+            ? inv.trace.durationMs
+            : null;
     return {
       ...inv.trace,
       title: inv.trace.title || deriveActionTitle(inv.trace, planSteps, inv.code),
@@ -1608,7 +1617,7 @@ export function ChatStream() {
                       if (summary.selfHealCount > 0) {
                         metaSegments.push(t("traceGroupSelfHeal", { count: summary.selfHealCount }));
                       }
-                      if (summary.totalDurationMs !== null) {
+                      if (summary.totalDurationMs !== null && summary.totalDurationMs >= 50) {
                         metaSegments.push(
                           t("traceGroupDuration", {
                             duration: formatDurationMs(summary.totalDurationMs),

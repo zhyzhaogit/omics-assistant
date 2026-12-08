@@ -284,3 +284,34 @@ def test_adapter_does_not_rewrite_plain_non_execution_requests():
     list(adapter.stream_message("你好"))
 
     assert FakeA1CapturesPrompt.prompts == ["你好"]
+
+
+class FakeA1ObservationWithEmbeddedExecuteTag:
+    def go_stream(self, prompt):
+        yield {"output": "<execute>import numpy as np\nnp.math.erfc(1)</execute>"}
+        yield {
+            "output": (
+                "<observation>AttributeError: module 'numpy' has no attribute 'math'\n\n"
+                "[Self-Healing Directive: emit a revised <execute>...</execute> block to rerun. "
+                "DO NOT emit <solution> until execution succeeds.]</observation>"
+            )
+        }
+        yield {"output": "<solution>已修复并完成。</solution>"}
+
+
+def test_adapter_maps_observation_before_embedded_execute_or_solution_tags():
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1ObservationWithEmbeddedExecuteTag,
+        session_id="sess-1",
+        run_id="run-1",
+    )
+
+    events = list(adapter.stream_message("计算 erfc"))
+
+    tool_starts = [e for e in events if e.type == "tool_call_started"]
+    tool_results = [e for e in events if e.type == "tool_result"]
+    assert len(tool_starts) == 1
+    assert tool_starts[0].content == "import numpy as np\nnp.math.erfc(1)"
+    assert len(tool_results) == 1
+    assert "AttributeError" in (tool_results[0].content or "")
+    assert all(e.content != "..." for e in events)

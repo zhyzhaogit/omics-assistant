@@ -1250,6 +1250,16 @@ class BiomniRuntimeAdapter:
                 details={"retryable": False},
             )
 
+        observation = extract_legacy_observation(text)
+        if observation is not None:
+            return AgentEvent(
+                type="tool_result",
+                session_id=self.session_id,
+                run_id=self.run_id,
+                content=observation,
+                metadata={"tool_name": "legacy_execute", "ok": True},
+            )
+
         solution = extract_legacy_solution(text)
         if solution is not None:
             return final_answer(solution, session_id=self.session_id, run_id=self.run_id)
@@ -1262,16 +1272,6 @@ class BiomniRuntimeAdapter:
                 run_id=self.run_id,
                 content=execute,
                 metadata={"tool_name": "legacy_execute", "legacy_protocol": "xml_execute"},
-            )
-
-        observation = extract_legacy_observation(text)
-        if observation is not None:
-            return AgentEvent(
-                type="tool_result",
-                session_id=self.session_id,
-                run_id=self.run_id,
-                content=observation,
-                metadata={"tool_name": "legacy_execute", "ok": True},
             )
 
         return AgentEvent(

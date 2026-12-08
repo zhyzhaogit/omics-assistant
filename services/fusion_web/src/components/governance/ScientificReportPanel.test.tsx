@@ -181,4 +181,32 @@ describe("ScientificReportPanel", () => {
       }),
     ).toBe(false);
   });
+
+  it("hides empty dataset dimensions row when manifest has 0 samples/features/groups (public API analysis)", () => {
+    const loadScientificReport = vi.fn().mockResolvedValue(useOmicsStore.getState().scientificReport);
+    useOmicsStore.setState({
+      loadScientificReport,
+      governance: {
+        analysis_run_id: "run-api-only",
+        contract: {
+          primary_question: "Fetch TCGA-LUAD driver mutations from cBioPortal",
+          modality: "unspecified",
+          inference_level: "exploratory",
+        },
+        manifest: {
+          sample_count: 0,
+          feature_count: 0,
+          groups: {},
+          file_hashes: { "km_tp53.png": "b563320e0b123456" },
+        },
+        validation_results: [],
+        claims: [],
+      },
+    });
+
+    render(<ScientificReportPanel onBack={vi.fn()} />);
+
+    expect(screen.queryByTestId("report-dataset-summary")).not.toBeInTheDocument();
+    expect(screen.getByTestId("report-provenance-section")).toHaveTextContent("km_tp53.png");
+  });
 });

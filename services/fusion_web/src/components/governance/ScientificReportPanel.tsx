@@ -288,9 +288,16 @@ export function ScientificReportPanel({
     ? contract.inference_level
     : null;
 
+  const hasDatasetMetrics = Boolean(
+    manifestSummary &&
+      (manifestSummary.sampleCount !== null ||
+        manifestSummary.featureCount !== null ||
+        manifestSummary.groups.length > 0),
+  );
+
   const hasStructuredContent = Boolean(
     primaryQuestion ||
-      manifestSummary ||
+      hasDatasetMetrics ||
       executedValidations.length > 0 ||
       claims.length > 0 ||
       criticReview ||
@@ -391,7 +398,7 @@ export function ScientificReportPanel({
             ) : null}
 
             {/* Dataset Metric Pills */}
-            {manifestSummary ? (
+            {hasDatasetMetrics && manifestSummary ? (
               <div
                 data-testid="report-dataset-summary"
                 className="mb-3 flex flex-wrap items-center gap-2 border-t border-[#EAE7DF] pt-3"

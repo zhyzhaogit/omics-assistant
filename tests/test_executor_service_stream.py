@@ -157,3 +157,29 @@ def test_executor_service_stream_profile_runner_unavailable_emits_sanitized_erro
     assert "executor-r-base" not in response.text
     assert "secret_token" not in response.text
     assert not any(event["type"] == "execution_completed" for event in events)
+
+
+def test_executor_stream_includes_non_negative_duration_ms(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    client = TestClient(create_app(workspace_root=tmp_path))
+
+    response = client.post(
+        "/execute/stream",
+        json={
+            "language": "python",
+            "profile_id": "python-general",
+            "code": "print('timed')",
+            "workspace_path": str(workspace),
+            "timeout_seconds": 10,
+            "session_key": "sess-dur",
+            "run_id": "run-dur",
+        },
+    )
+
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    completed = next(e for e in events if e["type"] == "execution_completed")
+    assert completed["metadata"]["ok"] is True
+    assert isinstance(completed["metadata"]["duration_ms"], int)
+    assert completed["metadata"]["duration_ms"] >= 0

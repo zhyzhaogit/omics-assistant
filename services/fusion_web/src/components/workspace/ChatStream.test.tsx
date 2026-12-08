@@ -1113,5 +1113,71 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(compacted[1].title).not.toContain('负二项模型拟合');
       expect(compacted[1].duration).toBe('0.8s');
     });
+
+    it('drops legacy "..." placeholder tool_call_started, uses real wall-clock span over 1ms buffered diff, and never credits source-code filenames as step artifacts', () => {
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-km',
+            content:
+              '# 整理突变-OS队列并绘图\nfiles = ["km_tp53.png", "egfr_kras_fisher.csv", "tp53_logrank.csv"]\nimport numpy as np\nnp.math.erfc(1)',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T16:21:10.780Z',
+          },
+          createdAt: '2026-12-08T16:21:10.780Z',
+        },
+        {
+          // Buffered execution_started emitted right before completion (1ms apart)
+          event: {
+            type: 'execution_started',
+            run_id: 'run-km',
+            content: '# 整理突变-OS队列并绘图',
+            metadata: { action_id: 'act-km-1', language: 'python' },
+            timestamp: '2026-12-08T16:21:35.783Z',
+          },
+          createdAt: '2026-12-08T16:21:35.783Z',
+        },
+        {
+          event: {
+            type: 'execution_stderr',
+            run_id: 'run-km',
+            content: "AttributeError: module 'numpy' has no attribute 'math'\n",
+            metadata: { action_id: 'act-km-1', stream: 'stderr' },
+            timestamp: '2026-12-08T16:21:35.784Z',
+          },
+          createdAt: '2026-12-08T16:21:35.784Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-km',
+            metadata: { action_id: 'act-km-1', ok: false, exit_code: 1 },
+            timestamp: '2026-12-08T16:21:35.785Z',
+          },
+          createdAt: '2026-12-08T16:21:35.785Z',
+        },
+        {
+          // Legacy ghost placeholder from pre-fix self-healing directive
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-km',
+            content: '...',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T16:21:35.786Z',
+          },
+          createdAt: '2026-12-08T16:21:35.786Z',
+        },
+      ]);
+
+      const compacted = compactToolInvocationTraces(rawTraces, undefined, (k) => k);
+      expect(compacted).toHaveLength(1);
+      expect(compacted[0].title).toBe('整理突变-OS队列并绘图');
+      // Uses real 25s span from tool_call_started to execution_completed, not the 2ms buffered diff
+      expect(compacted[0].durationMs).toBeGreaterThan(20_000);
+      expect(compacted[0].duration).toBe('25s');
+      // Failed step must NOT falsely claim source-code filenames as produced artifacts
+      expect(compacted[0].artifactNames).toEqual([]);
+    });
   });
 });

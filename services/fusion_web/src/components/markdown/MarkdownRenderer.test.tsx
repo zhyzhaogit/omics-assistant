@@ -250,4 +250,32 @@ ls -la
     expect(screen.getByTestId('inline-text-block')).toHaveTextContent('~ cell_line + treatment');
     expect(screen.queryByTestId('collapsible-code-block')).not.toBeInTheDocument();
   });
+
+  it('renders .py script deliverables as clickable ArtifactFilePill only when present in session artifacts', () => {
+    useOmicsStore.setState({
+      artifacts: [
+        {
+          id: 'art-py',
+          filename: 'analyze_luad_driver_mutations.py',
+          path: 'results/luad_driver_mutations/analyze_luad_driver_mutations.py',
+          size: '4 KB',
+          type: 'data',
+          generatedAt: '00:24',
+        },
+      ],
+      cloudFiles: [],
+    });
+
+    render(
+      <MarkdownRenderer
+        content={'已保存 `analyze_luad_driver_mutations.py`，不会修改 `other_helper.py`。'}
+        density="chat"
+      />,
+    );
+
+    const pills = screen.getAllByTestId('artifact-file-pill');
+    expect(pills).toHaveLength(1);
+    expect(pills[0]).toHaveTextContent('analyze_luad_driver_mutations.py');
+    expect(screen.getByText('other_helper.py').tagName).toBe('CODE');
+  });
 });

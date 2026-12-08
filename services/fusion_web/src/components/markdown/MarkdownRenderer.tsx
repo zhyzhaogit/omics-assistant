@@ -34,16 +34,23 @@ function densityClass(density: MarkdownDensity): string {
 }
 
 const ARTIFACT_EXT_REGEX =
-  /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html)$/i;
+  /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html|ipynb)$/i;
+
+const SCRIPT_ARTIFACT_EXT_REGEX = /^[\w\-.]+\.(py|r|sh)$/i;
 
 const MarkdownLinkContext = createContext(false);
 
-function isArtifactReference(text: string): boolean {
+function isArtifactReference(text: string, knownFilenames?: Set<string>): boolean {
   const trimmed = text.trim();
   if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|[\/#])/i.test(trimmed)) return false;
   if (trimmed.split("/").includes("..")) return false;
   const filename = trimmed.split("/").pop() || "";
-  return filename.length <= 80 && ARTIFACT_EXT_REGEX.test(filename);
+  if (filename.length > 80) return false;
+  if (ARTIFACT_EXT_REGEX.test(filename)) return true;
+  if (SCRIPT_ARTIFACT_EXT_REGEX.test(filename) && knownFilenames?.has(filename.toLowerCase())) {
+    return true;
+  }
+  return false;
 }
 
 function getArtifactFileType(filename: string): "image" | "table" | "data" {
@@ -356,6 +363,19 @@ export function MarkdownRenderer({
   density = "chat",
   className = "",
 }: MarkdownRendererProps) {
+  const artifacts = useOmicsStore((state) => state.artifacts);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
+  const knownArtifactNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const item of artifacts) {
+      if (item.filename) names.add(item.filename.toLowerCase());
+    }
+    for (const item of cloudFiles) {
+      if (item.filename) names.add(item.filename.toLowerCase());
+    }
+    return names;
+  }, [artifacts, cloudFiles]);
+
   const rootClassName = ["omics-markdown", densityClass(density), className]
     .filter(Boolean)
     .join(" ");
@@ -402,7 +422,7 @@ export function MarkdownRenderer({
 
         if (isInline) {
           const trimmed = codeText.trim();
-          if (isArtifactReference(trimmed)) {
+          if (isArtifactReference(trimmed, knownArtifactNames)) {
             return <ArtifactFilePill filename={trimmed} />;
           }
           return (
@@ -432,8 +452,8 @@ export function MarkdownRenderer({
           } catch {
             // Malformed URL escapes cannot identify a different local file.
           }
-          if (isArtifactReference(reference)) {
-            const label = isArtifactReference(text) ? text : reference.split("/").pop()!;
+          if (isArtifactReference(reference, knownArtifactNames)) {
+            const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split("/").pop()!;
             return <ArtifactFilePill filename={label} reference={reference} />;
           }
         }
@@ -451,7 +471,7 @@ export function MarkdownRenderer({
         );
       },
     }),
-    [density]
+    [density, knownArtifactNames]
   );
 
   return (

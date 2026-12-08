@@ -7,10 +7,6 @@ from typing import Any
 import requests
 from Bio.Blast import NCBIWWW, NCBIXML
 from Bio.Seq import Seq
-from langchain_core.messages import HumanMessage, SystemMessage
-
-from biomni.llm import get_llm
-from biomni.utils import parse_hpo_obo
 
 
 # Function to map HPO terms to names
@@ -24,6 +20,8 @@ def get_hpo_names(hpo_terms: list[str], data_lake_path: str) -> list[str]:
         List[str]: A list of corresponding HPO term names.
 
     """
+    from biomni.utils import parse_hpo_obo
+
     hp_dict = parse_hpo_obo(data_lake_path + "/hp.obo")
 
     hpo_names = []
@@ -67,7 +65,12 @@ def _query_llm_for_api(prompt, schema, system_template):
         else:
             system_prompt = system_template
 
-        # Get LLM instance using the unified interface with config
+        # Get LLM instance using the unified interface with config (lazy import so
+        # isolated executors without langchain_core can still call direct HTTP helpers)
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from biomni.llm import get_llm
+
         try:
             from biomni.config import default_config
 
