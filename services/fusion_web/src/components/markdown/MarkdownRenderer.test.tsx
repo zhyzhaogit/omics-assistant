@@ -242,4 +242,12 @@ ls -la
     expect(screen.getByText('THINKING')).toBeInTheDocument();
     expect(container.textContent).not.toContain('<think>');
   });
+
+  it('renders short plain-text formula blocks directly inline instead of collapsing them as code', () => {
+    const md = '合理的设计应为：\n```text\n~ cell_line + treatment\n```';
+    render(<MarkdownRenderer content={md} density="chat" />);
+
+    expect(screen.getByTestId('inline-text-block')).toHaveTextContent('~ cell_line + treatment');
+    expect(screen.queryByTestId('collapsible-code-block')).not.toBeInTheDocument();
+  });
 });

@@ -178,19 +178,70 @@ function extractLeadingCommentTitle(code: string): string | null {
   return null;
 }
 
+function extractLeadingPrintIntent(code: string): string | null {
+  const lines = code.split("\n");
+  for (let i = 0; i < Math.min(lines.length, 15); i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const match = line.match(/^(?:print|cat)\(\s*["']([^"'\n]{8,140})["']\s*\)/);
+    if (!match?.[1]) continue;
+    const cleaned = match[1]
+      .replace(/^step\s*\d+\s*(?:recovery|retry|fix)?\s*[:：\-]\s*/i, "")
+      .replace(/\\n$/g, "")
+      .trim();
+    if (cleaned.length >= 6 && !/^(ok|done|hello|test|true|false|\d+)$/i.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+function extractPrimaryAccession(code: string): string | null {
+  const match = code.match(/\b(GSE\d+|GSM\d+|SRP\d+|PRJNA\d+|TCGA-[A-Z0-9-]+|CHEMBL\d+)\b/);
+  return match?.[1] ?? null;
+}
+
+function extractReferencedFilenames(code: string): string[] {
+  const regex = /["'](?:[^"'\n]*\/)?([\w.\-]+\.(?:txt\.gz|soft\.gz|diff\.gz|tsv\.gz|csv\.gz|csv|tsv|xlsx?|parquet|h5ad|rds|png|pdf|svg|html|py|r|json))["']/gi;
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(code)) !== null) {
+    const fn = match[1];
+    if (fn && !fn.startsWith(".")) {
+      seen.add(fn);
+    }
+  }
+  return Array.from(seen);
+}
+
 function detectBioinformaticsHeuristics(code: string): string | null {
   const lower = code.toLowerCase();
-  if (lower.includes("pydeseq2") || lower.includes("deseqdataset") || lower.includes("deseqstats")) {
+  const accession = extractPrimaryAccession(code);
+  const accTag = accession ? ` ${accession}` : "";
+  const files = extractReferencedFilenames(code);
+
+  // Only match actual PyDESeq2 execution/imports, NOT importlib.util.find_spec("pydeseq2") probes
+  if (
+    /\b(?:from\s+pydeseq2|import\s+pydeseq2)\b/.test(lower) ||
+    /\bdeseqdataset\s*\(/.test(lower) ||
+    /\bdeseqstats\s*\(/.test(lower)
+  ) {
     return "差异表达分析：运行 PyDESeq2 负二项模型拟合";
   }
-  if (lower.includes("deseq2") || lower.includes("deseq(")) {
+  if (/\blibrary\s*\(\s*["']?deseq2["']?\s*\)/.test(lower) || /\bdeseqdatasetfrommatrix\s*\(/.test(lower)) {
     return "差异表达分析：运行 DESeq2 广义线性模型";
   }
   if (lower.includes("volcano") || (lower.includes("log2foldchange") && lower.includes("pvalue") && lower.includes("scatter"))) {
     return "绘制差异表达火山图 (Volcano Plot)";
   }
-  if (lower.includes("clustermap") || (lower.includes("heatmap") && lower.includes("seaborn"))) {
+  if (lower.includes("clustermap") || (lower.includes("heatmap") && (lower.includes("seaborn") || lower.includes("pheatmap")))) {
     return "绘制基因表达聚类热图 (Heatmap)";
+  }
+  if (lower.includes("kaplanmeier") || lower.includes("lifelines") || lower.includes("logrank") || lower.includes("survfit")) {
+    return "执行生存分析与 Kaplan-Meier 曲线绘制";
+  }
+  if (/\bpca\s*\(/.test(lower) || lower.includes("pca_plot") || lower.includes("prcomp(")) {
+    return "执行主成分分析 (PCA) 降维与质控绘图";
   }
   if (lower.includes("scanpy") || lower.includes("sc.pp.") || lower.includes("anndata")) {
     return "单细胞转录组数据处理 (Scanpy)";
@@ -198,12 +249,91 @@ function detectBioinformaticsHeuristics(code: string): string | null {
   if (lower.includes("gsea") || lower.includes("enrichr") || lower.includes("clusterprofiler")) {
     return "基因功能与通路富集分析 (GSEA / ORA)";
   }
+  if (/\b(?:from\s+rdkit|import\s+rdkit)\b/.test(lower) || lower.includes("molfromsmiles")) {
+    return "使用 RDKit 计算小分子理化性质与成药性筛选";
+  }
   if (lower.includes("negative_binomial") || (lower.includes("np.random") && lower.includes("count"))) {
     return "构建 Bulk RNA-seq 模拟表达量矩阵与样本元数据";
   }
   if (lower.includes("fastqc") || lower.includes("trimmomatic") || lower.includes("hisat2")) {
     return "生信高通量测序质控与序列比对";
   }
+
+  // Concrete public database retrieval & validation steps
+  if (lower.includes("query_geo")) {
+    return accession
+      ? `通过 GEO 工具检索 ${accession} 数据集与样本元数据`
+      : "通过 GEO 工具检索公开数据集与样本元数据";
+  }
+  if (lower.includes("geo/query/acc.cgi")) {
+    return `直连 NCBI GEO 页面核查${accTag} 元数据`;
+  }
+  if (lower.includes("ftp.ncbi.nlm.nih.gov/geo")) {
+    const writesFile = lower.includes(".write(") || lower.includes("urlretrieve");
+    if (writesFile) {
+      const hasMatrixOrDiff = files.some(
+        (f) =>
+          /fpkm|count|diff|expr/i.test(f) ||
+          (/matrix/i.test(f) && !/series_matrix/i.test(f)),
+      );
+      const hasMeta = files.some((f) => /series_matrix|family\.soft/i.test(f));
+      if (hasMeta && !hasMatrixOrDiff) {
+        return `下载${accTag} 样本元数据与系列矩阵 (${files.length} 个文件)`;
+      }
+      if (hasMatrixOrDiff) {
+        return `下载${accTag} 表达矩阵与差异补充文件 (${files.length} 个文件)`;
+      }
+      if (files.length > 0) {
+        return `下载 ${files[0]}${files.length > 1 ? ` 等 ${files.length} 个文件` : ""}`;
+      }
+      return `从 NCBI GEO FTP 下载${accTag} 数据文件`;
+    }
+    if (lower.includes("validat") || lower.includes("feasib") || lower.includes("find_spec")) {
+      return `校验${accTag} 矩阵类型、样本配对与分析可行性`;
+    }
+    return `探测 NCBI GEO FTP / E-utilities 目录${accession ? ` (${accession})` : ""}`;
+  }
+  if (lower.includes("cbioportal.org")) {
+    return "调用 cBioPortal API 获取肿瘤队列突变与临床数据";
+  }
+  if (lower.includes("ebi.ac.uk/chembl")) {
+    return "调用 ChEMBL API 检索靶点小分子活性数据";
+  }
+  if (lower.includes("rest.uniprot.org")) {
+    return "调用 UniProt API 获取蛋白功能与序列注释";
+  }
+  if (lower.includes("string-db.org")) {
+    return "调用 STRING API 获取蛋白互作网络与通路富集";
+  }
+  if (lower.includes("eutils.ncbi.nlm.nih.gov")) {
+    return lower.includes("pubmed")
+      ? "调用 NCBI PubMed API 检索并统计相关文献"
+      : `调用 NCBI E-utilities 检索${accTag || "生物医学"}数据库`;
+  }
+
+  // Concrete file parsing / inspection / export
+  if (files.length > 0) {
+    const primaryFile = files[0];
+    if (lower.includes("delimiter") || lower.includes("tab_count") || lower.includes("repr(") || lower.includes("next(f)")) {
+      return `检查 ${primaryFile} 的分隔符与表头结构`;
+    }
+    if (lower.includes("to_csv(")) {
+      const outMatch = code.match(/to_csv\(\s*["'](?:[^"'\n]*\/)?([\w.\-]+\.csv)["']/i);
+      if (outMatch?.[1]) {
+        return `整理并导出结果表 ${outMatch[1]}`;
+      }
+    }
+    if (lower.includes("read_csv") || lower.includes("read_table") || lower.includes("gzip.open")) {
+      return `读取并解析 ${primaryFile}`;
+    }
+  }
+
+  // Descriptive print statement fallback before generic label
+  const printIntent = extractLeadingPrintIntent(code);
+  if (printIntent) {
+    return printIntent;
+  }
+
   if (lower.includes("to_csv") || lower.includes("read_csv") || lower.includes("dataframe")) {
     return "数据处理与表格解析导出";
   }
@@ -312,6 +442,7 @@ export function compactToolInvocationTraces(
   const byToolCallId = new Map<string, OpenInvocation>();
   const byActionId = new Map<string, OpenInvocation>();
   const byStepId = new Map<string, OpenInvocation>();
+  const lastInvocationByRun = new Map<string, OpenInvocation>();
 
   const registerAliases = (inv: OpenInvocation, trace: TracePanelRecord) => {
     inv.sourceTraceIds.add(trace.id);
@@ -366,6 +497,7 @@ export function compactToolInvocationTraces(
     appendSection(inv.sections, t("inputSection"), trace.rawContent ?? trace.details);
     registerAliases(inv, trace);
     openInvocations.push(inv);
+    lastInvocationByRun.set(trace.runId ?? "_", inv);
     orderedSlots.push({ kind: "invocation", inv });
     return inv;
   };
@@ -404,6 +536,14 @@ export function compactToolInvocationTraces(
       const matched = byActionId.get(scopedKey(runId, actionId));
       if (matched && (!matched.closed || options.allowClosedByExactId)) {
         return matched;
+      }
+      // Pair with the most recent open invocation in the same run that hasn't bound an actionId yet
+      for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
+        const candidate = openInvocations[i];
+        if (runId && candidate.trace.runId && candidate.trace.runId !== runId) continue;
+        if (!getActionId(candidate.trace)) {
+          return candidate;
+        }
       }
       return undefined;
     }
@@ -523,7 +663,11 @@ export function compactToolInvocationTraces(
         trace.eventType === "tool_result" ||
         trace.eventType === "tool_call_completed" ||
         trace.eventType === "artifact_created";
-      const target = findMatchingInvocation(trace, { allowClosedByExactId: allowClosed });
+      const target =
+        findMatchingInvocation(trace, { allowClosedByExactId: allowClosed }) ??
+        (trace.eventType === "artifact_created"
+          ? lastInvocationByRun.get(trace.runId ?? "_")
+          : undefined);
       if (target) {
         if (trace.eventType === "execution_stdout") {
           const out = trace.rawContent ?? trace.stdout;
@@ -592,9 +736,14 @@ export function compactToolInvocationTraces(
             target.trace.status === "failed" || trace.status === "failed"
               ? "failed"
               : "completed";
+          const spanMs = computeDurationMs(target.startedAt, target.completedAt);
+          const metaDurationMs = computeDurationMs(undefined, undefined, trace.metadata);
           const durationMs =
-            trace.durationMs ??
-            computeDurationMs(target.startedAt, target.completedAt, trace.metadata);
+            typeof trace.durationMs === "number" && trace.durationMs > 0
+              ? trace.durationMs
+              : typeof metaDurationMs === "number" && metaDurationMs > 0
+                ? metaDurationMs
+                : spanMs;
           target.trace = {
             ...target.trace,
             status: nextStatus,
@@ -613,8 +762,22 @@ export function compactToolInvocationTraces(
     orderedSlots.push({ kind: "standalone", trace });
   }
 
-  return orderedSlots.map((slot) => {
-    if (slot.kind === "standalone") return slot.trace;
+  const compactedRecords = orderedSlots.map((slot) => {
+    if (slot.kind === "standalone") {
+      if (slot.trace.eventType === "artifact_created") {
+        const fn =
+          (typeof slot.trace.metadata?.filename === "string" ? slot.trace.metadata.filename : null) ||
+          (typeof slot.trace.metadata?.name === "string" ? slot.trace.metadata.name : null);
+        if (fn) {
+          return {
+            ...slot.trace,
+            title: `生成文件 ${fn}`,
+            artifactNames: Array.from(new Set([...(slot.trace.artifactNames ?? []), fn])),
+          };
+        }
+      }
+      return slot.trace;
+    }
     const { inv } = slot;
     const combinedStdout = inv.stdout.join("");
     const combinedStderr = inv.stderr.join("");
@@ -626,9 +789,14 @@ export function compactToolInvocationTraces(
         ...(inv.trace.rawContent ? extractArtifactFilenames(inv.trace.rawContent) : []),
       ]),
     );
+    const spanMs = computeDurationMs(inv.startedAt, inv.completedAt);
+    const metaDurationMs = computeDurationMs(undefined, undefined, inv.trace.metadata);
     const durationMs =
-      inv.trace.durationMs ??
-      computeDurationMs(inv.startedAt, inv.completedAt, inv.trace.metadata);
+      typeof inv.trace.durationMs === "number" && inv.trace.durationMs > 0
+        ? inv.trace.durationMs
+        : typeof metaDurationMs === "number" && metaDurationMs > 0
+          ? metaDurationMs
+          : spanMs;
     return {
       ...inv.trace,
       title: inv.trace.title || deriveActionTitle(inv.trace, planSteps, inv.code),
@@ -643,6 +811,19 @@ export function compactToolInvocationTraces(
       artifactNames: detectedArtifacts,
       sourceTraceIds: Array.from(inv.sourceTraceIds),
       details: inv.sections.length > 0 ? inv.sections.join("\n\n---\n\n") : inv.trace.details,
+    };
+  });
+
+  // Deduplicate identical titles within the same run so users never see repeated vague rows
+  const titleSeenCounts = new Map<string, number>();
+  return compactedRecords.map((record) => {
+    const key = `${record.runId ?? "_"}::${record.title}`;
+    const count = (titleSeenCounts.get(key) ?? 0) + 1;
+    titleSeenCounts.set(key, count);
+    if (count === 1) return record;
+    return {
+      ...record,
+      title: `${record.title}（第 ${count} 次）`,
     };
   });
 }
@@ -726,7 +907,7 @@ export function summarizeTraceGroup(
       artifacts.add(fn);
     }
 
-    if (typeof trace.durationMs === "number" && Number.isFinite(trace.durationMs) && trace.durationMs >= 0) {
+    if (typeof trace.durationMs === "number" && Number.isFinite(trace.durationMs) && trace.durationMs > 0) {
       durationSum += trace.durationMs;
       hasDuration = true;
     }

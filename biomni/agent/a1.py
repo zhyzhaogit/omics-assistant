@@ -1119,6 +1119,7 @@ After that, you have two options:
 
 1) Interact with a programming environment and receive the corresponding output within <observe></observe>. Your code should be enclosed using "<execute>" tag, for example: <execute> print("Hello World!") </execute>. IMPORTANT: You must end the code block with </execute> tag.
    - For Python code (default): Write standard Python code directly inside <execute>...</execute> (e.g. `import numpy as np; import pandas as pd`). Do NOT import or call `run_python_repl`.
+   - Start every <execute> block with a single concise first-line comment describing the specific scientific goal of this step in the user's language (e.g. `# 下载 GSE52778 样本元数据并检查分组配对`), rather than leaving it untitled.
    - For R code: <execute> #!R\nlibrary(ggplot2)\nprint("Hello from R") </execute>
    - For Bash scripts and commands: <execute> #!BASH\necho "Hello from Bash"\nls -la </execute>
    - For CLI softwares, use Bash scripts.

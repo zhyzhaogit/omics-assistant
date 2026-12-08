@@ -121,6 +121,25 @@ function CollapsibleCodeBlock({
   const cleanCode = code.replace(/\n$/, "");
   const lines = cleanCode.split("\n");
   const lineCount = lines.length;
+  const normalizedLang = (language ?? "").trim().toLowerCase();
+
+  const isShortPlainTextBlock =
+    lineCount <= 3 &&
+    (normalizedLang === "text" ||
+      normalizedLang === "plaintext" ||
+      normalizedLang === "txt" ||
+      normalizedLang === "formula");
+
+  if (isShortPlainTextBlock) {
+    return (
+      <pre
+        data-testid="inline-text-block"
+        className="my-2 overflow-x-auto rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3.5 py-2 font-mono text-[12.5px] leading-relaxed text-slate-800"
+      >
+        <code>{cleanCode}</code>
+      </pre>
+    );
+  }
 
   const isObservation = language?.toLowerCase() === "observation";
   const isThought = language?.toLowerCase() === "thought" || language?.toLowerCase() === "think";

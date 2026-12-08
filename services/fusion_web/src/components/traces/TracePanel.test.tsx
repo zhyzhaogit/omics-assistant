@@ -4,7 +4,7 @@ import { Accordion } from '../ui/accordion';
 import { TracePanel } from './TracePanel';
 
 describe('TracePanel syntax highlighting and line numbers', () => {
-  it('renders python code blocks with lightweight syntax highlighting and line numbers', () => {
+  it('hides code & logs by default, leads with outcome summary, and reveals syntax-highlighted python code on demand', () => {
     render(
       <Accordion type="multiple" value={['trace-py-1']} onValueChange={() => {}}>
         <TracePanel
@@ -26,15 +26,26 @@ describe('TracePanel syntax highlighting and line numbers', () => {
       </Accordion>,
     );
 
+    // Researcher-first outcome summary is shown immediately; code & raw logs are collapsed by default
+    expect(screen.getByTestId('trace-step-outcome')).toHaveTextContent('1200 rows');
+    expect(screen.queryByTestId('trace-code-block')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('trace-stdout-block')).not.toBeInTheDocument();
+
+    // Clicking "查看代码" reveals syntax-highlighted code with line numbers
+    fireEvent.click(screen.getByTestId('trace-code-toggle'));
     const codeBlock = screen.getByTestId('trace-code-block');
     expect(codeBlock).toBeInTheDocument();
     const lineNumbers = screen.getAllByTestId('trace-code-line-number');
     expect(lineNumbers.map((el) => el.textContent)).toEqual(['1', '2', '3']);
     expect(codeBlock.querySelector('.hljs-keyword')).not.toBeNull();
     expect(codeBlock.textContent).toContain('summarize');
+
+    // Clicking "查看执行日志" reveals raw stdout block
+    fireEvent.click(screen.getByTestId('trace-logs-toggle'));
+    expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('1200 rows');
   });
 
-  it('renders R code blocks with line numbers and syntax highlighting', () => {
+  it('renders R code blocks with line numbers and syntax highlighting when user opens code disclosure', () => {
     render(
       <Accordion type="multiple" value={['trace-r-1']} onValueChange={() => {}}>
         <TracePanel
@@ -53,6 +64,8 @@ describe('TracePanel syntax highlighting and line numbers', () => {
       </Accordion>,
     );
 
+    expect(screen.queryByTestId('trace-code-block')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('trace-code-toggle'));
     const lineNumbers = screen.getAllByTestId('trace-code-line-number');
     expect(lineNumbers.map((el) => el.textContent)).toEqual(['1', '2']);
     expect(screen.getByTestId('trace-code-block').querySelector('.hljs-')).toBeNull();
@@ -105,7 +118,7 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     expect(screen.getByTestId('trace-retry-button')).toBeDisabled();
   });
 
-  it('renders BOTH stderr (first, rose-tinted) and stdout simultaneously without swallowing stderr', () => {
+  it('shows stderr immediately on unrecovered failures and preserves stdout inside opt-in logs disclosure', () => {
     render(
       <Accordion type="multiple" value={['trace-both-1']} onValueChange={() => {}}>
         <TracePanel
@@ -127,9 +140,13 @@ describe('TracePanel syntax highlighting and line numbers', () => {
       </Accordion>,
     );
 
+    // Unrecovered failure shows STDERR immediately while keeping raw STDOUT & code collapsed until requested
     const stderrBlock = screen.getByTestId('trace-stderr-block');
-    const stdoutBlock = screen.getByTestId('trace-stdout-block');
     expect(stderrBlock).toHaveTextContent("AttributeError: 'DataFrame' object has no attribute 'bad_attr'");
+    expect(screen.queryByTestId('trace-stdout-block')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('trace-logs-toggle'));
+    const stdoutBlock = screen.getByTestId('trace-stdout-block');
     expect(stdoutBlock).toHaveTextContent('Loaded 1000 genes');
     expect(stdoutBlock).toHaveTextContent('Fitting dispersion...');
     // stderr appears prominently BEFORE stdout in DOM order
@@ -138,7 +155,7 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     ).toBeTruthy();
   });
 
-  it('shows subtle amber recovered badge and hides retry banner when recovered=true', () => {
+  it('shows subtle amber recovered badge, concise recovery summary, hides retry banner, and keeps code/logs collapsed until clicked', () => {
     const onRetry = vi.fn();
     render(
       <Accordion type="multiple" value={['trace-rec-1']} onValueChange={() => {}}>
@@ -166,6 +183,13 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     expect(badge.textContent).toMatch(/已自愈|Recovered/);
     expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
     expect(screen.queryByText(/执行失败/)).not.toBeInTheDocument();
+    // Outcome summary explains the recovered issue without dumping raw code/logs by default
+    expect(screen.getByTestId('trace-step-outcome')).toHaveTextContent('AttributeError: old API');
+    expect(screen.queryByTestId('trace-stderr-block')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('trace-stdout-block')).not.toBeInTheDocument();
+
+    // Expanding logs shows BOTH stderr and stdout
+    fireEvent.click(screen.getByTestId('trace-logs-toggle'));
     expect(screen.getByTestId('trace-stderr-block')).toHaveTextContent('AttributeError: old API');
     expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('Step started');
   });

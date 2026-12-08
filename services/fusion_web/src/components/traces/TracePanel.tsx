@@ -21,6 +21,9 @@ import {
   Table2,
   ShieldCheck,
   RotateCcw,
+  ChevronDown,
+  ChevronRight,
+  Paperclip,
 } from "lucide-react";
 import type { StopProofReceipt, TaskStatus } from "../../store/useOmicsStore";
 import { formatDurationMs } from "../../store/reducers/traceReducer";
@@ -318,6 +321,100 @@ export function DurableStopProofCard({
   );
 }
 
+function extractLastErrorLine(stderr: string): string {
+  const lines = stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line.startsWith("^") && !line.startsWith("~") && !line.startsWith("File ")) {
+      return line.length > 160 ? `${line.slice(0, 157)}…` : line;
+    }
+  }
+  const fallback = lines[lines.length - 1] ?? "";
+  return fallback.length > 160 ? `${fallback.slice(0, 157)}…` : fallback;
+}
+
+function summarizeStepOutcome(
+  trace: TracePanelRecord,
+  options: { isZh: boolean; isRecoveredFailure: boolean },
+): string[] {
+  const { isZh, isRecoveredFailure } = options;
+
+  if (isRecoveredFailure && trace.stderr?.trim()) {
+    const errLine = extractLastErrorLine(trace.stderr);
+    return [
+      isZh
+        ? `首次执行遇到异常（${errLine}），后续步骤已自动修复。`
+        : `First attempt encountered an error (${errLine}) and recovered in a later step.`,
+    ];
+  }
+
+  const rawOut = trace.stdout?.trim() ?? "";
+  if (rawOut) {
+    const usefulLines: string[] = [];
+    for (const rawLine of rawOut.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      // Skip raw HTML / boilerplate / step echo / giant single-line repr dumps
+      if (/^(?:<!doctype|<\/?(?:html|head|body|meta|link|script|style|title|h[1-6]|pre|hr|table|tr|td|div|span|a\b))/i.test(line)) {
+        continue;
+      }
+      if (/^step\s*\d+\s*(?:recovery|retry|fix)?\s*[:：\-]/i.test(line)) {
+        continue;
+      }
+      if (/^line\s+\d+\s+repr\s+prefix:/i.test(line)) {
+        continue;
+      }
+      if (line.startsWith("^DATABASE") || line.startsWith("!Database_")) {
+        continue;
+      }
+      const cleaned = line.length > 160 ? `${line.slice(0, 157)}…` : line;
+      usefulLines.push(cleaned);
+      if (usefulLines.length >= 3) break;
+    }
+    if (usefulLines.length > 0) {
+      return usefulLines;
+    }
+    return [
+      isZh
+        ? "已获取返回结果并完成处理（需要核对原始文本时可展开下方执行日志）。"
+        : "Completed request and processed output (expand execution logs below for raw text).",
+    ];
+  }
+
+  const plainDetails =
+    !rawOut && trace.details?.trim() && !trace.details.trim().startsWith("{")
+      ? trace.details.trim()
+      : "";
+  if (plainDetails) {
+    const detailLines = plainDetails
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((line) => (line.length > 160 ? `${line.slice(0, 157)}…` : line));
+    if (detailLines.length > 0) {
+      return detailLines;
+    }
+  }
+
+  if (trace.artifactNames && trace.artifactNames.length > 0) {
+    return [
+      isZh
+        ? `已生成 ${trace.artifactNames.length} 个文件，可直接点击下方预览。`
+        : `Generated ${trace.artifactNames.length} file(s); click below to preview.`,
+    ];
+  }
+
+  if (trace.status === "in_progress") {
+    return [isZh ? "正在执行该步骤…" : "Executing this step…"];
+  }
+
+  return [isZh ? "该步骤已执行完成。" : "Step completed."];
+}
+
 export function TracePanel({
   trace,
   focused,
@@ -338,11 +435,17 @@ export function TracePanel({
   const { t, locale } = useI18n();
   const isZh = locale === "zh";
   const [copied, setCopied] = useState(false);
+  const [showCode, setShowCode] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
   const displayLanguage = getDisplayLanguage(trace);
   const displayDuration = useLiveTraceDuration(trace);
+  const showDuration =
+    Boolean(displayDuration) &&
+    displayDuration !== "—" &&
+    (trace.status === "in_progress" || displayDuration !== "0.0s");
   const highlightedCode = useMemo(
-    () => (trace.code ? highlightCode(trace.code, trace.language ?? displayLanguage) : null),
-    [trace.code, trace.language, displayLanguage],
+    () => (showCode && trace.code ? highlightCode(trace.code, trace.language ?? displayLanguage) : null),
+    [showCode, trace.code, trace.language, displayLanguage],
   );
   const isRecoveredFailure = trace.status === "failed" && recovered;
   const isSupersededFailure = trace.status === "failed" && superseded && !isRecoveredFailure;
@@ -351,6 +454,10 @@ export function TracePanel({
   const hasStdout = Boolean(trace.stdout && trace.stdout.trim().length > 0);
   const hasFallbackDetails =
     !hasStderr && !hasStdout && Boolean(trace.details && trace.details.trim().length > 0);
+  const showStderrByDefault =
+    hasStderr && trace.status === "failed" && !isRecoveredFailure && !isSupersededFailure;
+  const hasExpandableLogs =
+    hasStdout || (hasStderr && !showStderrByDefault) || (Boolean(trace.code) && hasFallbackDetails);
   const isStandaloneError =
     trace.status === "failed" &&
     !trace.code &&
@@ -362,6 +469,13 @@ export function TracePanel({
   const diagnosedError = useMemo(
     () => (isStandaloneError ? diagnoseTraceError(trace, isZh) : null),
     [isStandaloneError, trace, isZh],
+  );
+  const outcomeLines = useMemo(
+    () =>
+      !diagnosedError && (Boolean(trace.code) || hasStdout || hasStderr || Boolean(trace.artifactNames?.length))
+        ? summarizeStepOutcome(trace, { isZh, isRecoveredFailure })
+        : [],
+    [diagnosedError, trace, hasStdout, hasStderr, isZh, isRecoveredFailure],
   );
   const displayTitle =
     diagnosedError && (trace.title === "执行出错" || trace.title === "error")
@@ -386,61 +500,61 @@ export function TracePanel({
     }
   };
 
-  const renderOutputBlocks = () => (
-    <>
-      {hasStderr ? (
-        <div
-          data-testid="trace-stderr-block"
-          className="overflow-hidden rounded-md border border-rose-200/90 bg-rose-50/40 shadow-xs"
-        >
-          <div className="flex items-center justify-between border-b border-rose-200/80 bg-rose-100/70 px-3 py-1 text-[11px] font-medium text-rose-800">
-            <div className="flex items-center gap-1.5">
-              <AlertCircle className="h-3.5 w-3.5 text-rose-600" />
-              <span>{t("stderrSection")}</span>
-            </div>
-            <span className="rounded bg-rose-200/80 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-800">
-              STDERR
-            </span>
+  const renderStderrBlock = () =>
+    hasStderr ? (
+      <div
+        data-testid="trace-stderr-block"
+        className="overflow-hidden rounded-md border border-rose-200/90 bg-rose-50/40 shadow-xs"
+      >
+        <div className="flex items-center justify-between border-b border-rose-200/80 bg-rose-100/70 px-3 py-1 text-[11px] font-medium text-rose-800">
+          <div className="flex items-center gap-1.5">
+            <AlertCircle className="h-3.5 w-3.5 text-rose-600" />
+            <span>{t("stderrSection")}</span>
           </div>
-          <pre className="max-h-60 overflow-auto bg-rose-50/50 p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-rose-900">
-            {trace.stderr}
-          </pre>
+          <span className="rounded bg-rose-200/80 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-800">
+            STDERR
+          </span>
         </div>
-      ) : null}
+        <pre className="max-h-60 overflow-auto bg-rose-50/50 p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-rose-900">
+          {trace.stderr}
+        </pre>
+      </div>
+    ) : null;
 
-      {hasStdout || hasFallbackDetails ? (
-        <div
-          data-testid="trace-stdout-block"
-          className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 shadow-xs"
-        >
-          <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-100/80 px-3 py-1 text-[11px] text-slate-600 font-medium">
-            <div className="flex items-center gap-1.5">
-              <Terminal className="h-3.5 w-3.5 text-slate-500" />
-              <span>{hasStdout && hasStderr ? t("stdoutSection") : t("consoleOutput")}</span>
-            </div>
-            {!hasStderr && trace.status === "failed" && !isRecoveredFailure ? (
-              <span className="rounded bg-rose-100 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-700">
-                ERROR
-              </span>
-            ) : (
-              <span className="font-mono text-[10px] text-slate-400">
-                {hasStdout ? "STDOUT" : "LOGS"}
-              </span>
-            )}
+  const renderStdoutBlock = () =>
+    hasStdout || hasFallbackDetails ? (
+      <div
+        data-testid="trace-stdout-block"
+        className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 shadow-xs"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-100/80 px-3 py-1 text-[11px] text-slate-600 font-medium">
+          <div className="flex items-center gap-1.5">
+            <Terminal className="h-3.5 w-3.5 text-slate-500" />
+            <span>{hasStdout && hasStderr ? t("stdoutSection") : t("consoleOutput")}</span>
           </div>
-          <pre
-            className={`max-h-60 overflow-auto p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap ${
-              !hasStderr && trace.status === "failed" && !isRecoveredFailure
-                ? "bg-rose-50/50 text-rose-900"
-                : "text-slate-700"
-            }`}
-          >
-            {hasStdout ? trace.stdout : trace.details}
-          </pre>
+          {!hasStderr && trace.status === "failed" && !isRecoveredFailure ? (
+            <span className="rounded bg-rose-100 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-700">
+              ERROR
+            </span>
+          ) : (
+            <span className="font-mono text-[10px] text-slate-400">
+              {hasStdout ? "STDOUT" : "LOGS"}
+            </span>
+          )}
         </div>
-      ) : null}
-    </>
-  );
+        <pre
+          className={`max-h-60 overflow-auto p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap ${
+            !hasStderr && trace.status === "failed" && !isRecoveredFailure
+              ? "bg-rose-50/50 text-rose-900"
+              : "text-slate-700"
+          }`}
+        >
+          {hasStdout ? trace.stdout : trace.details}
+        </pre>
+      </div>
+    ) : null;
+
+  const artifactCount = trace.artifactNames?.length ?? 0;
 
   return (
     <AccordionItem
@@ -491,103 +605,24 @@ export function TracePanel({
               {isZh ? "已自愈" : "Recovered"}
             </span>
           ) : null}
-          {displayLanguage ? (
-            <span className="rounded-md bg-[#F4F3EE] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 uppercase border border-[#E6E4DD] shrink-0">
-              {displayLanguage}
-            </span>
-          ) : null}
-          {trace.codeLineCount && trace.codeLineCount > 0 ? (
-            <span className="hidden sm:inline-block rounded-md bg-[#FAF9F6] px-1.5 py-0.5 font-mono text-[11px] text-slate-500 border border-[#E6E4DD]/80 shrink-0">
-              {t("codeLines", { count: trace.codeLineCount })}
+          {artifactCount > 0 ? (
+            <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2 py-0.5 text-[10.5px] font-medium text-emerald-800 shrink-0">
+              <Paperclip className="h-2.5 w-2.5" />
+              <span>{isZh ? `产出 ${artifactCount} 文件` : `${artifactCount} file(s)`}</span>
             </span>
           ) : null}
         </div>
-        <span
-          data-testid="trace-duration"
-          className="ml-2 mr-1 font-mono text-[11px] text-slate-500 shrink-0"
-        >
-          {displayDuration}
-        </span>
+        {showDuration ? (
+          <span
+            data-testid="trace-duration"
+            className="ml-2 mr-1 font-mono text-[11px] text-slate-500 shrink-0"
+          >
+            {displayDuration}
+          </span>
+        ) : null}
       </AccordionTrigger>
       <AccordionContent className="px-3 pb-3 pt-1">
-        {trace.code ? (
-          <div className="space-y-2.5">
-            {/* Executed Code Box (Light Editorial + Syntax Highlight + Line Numbers) */}
-            <div
-              data-testid="trace-code-block"
-              className="overflow-hidden rounded-lg border border-[#E6E4DD] bg-white text-slate-800 shadow-2xs"
-            >
-              <div className="flex items-center justify-between border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
-                <div className="flex items-center gap-2 font-mono text-slate-600">
-                  <Code2 className="h-3.5 w-3.5 text-emerald-700" />
-                  <span className="font-semibold uppercase tracking-wider text-slate-700">
-                    {displayLanguage ?? "CODE"}
-                  </span>
-                  {trace.codeLineCount ? (
-                    <span className="text-slate-500">
-                      · {t("codeLines", { count: trace.codeLineCount })}
-                    </span>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyCode}
-                  className="flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] text-slate-500 hover:bg-stone-200/70 hover:text-slate-800 transition-colors cursor-pointer"
-                  title={t("copyCode")}
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-600" />
-                      <span className="text-emerald-700">{t("codeCopied")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      <span>{t("copyCode")}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <div className="max-h-80 overflow-auto bg-white py-2 font-mono text-[12px] leading-5">
-                <table className="w-full border-collapse">
-                  <tbody>
-                    {(highlightedCode?.lines ?? []).map((lineHtml, idx) => (
-                      <tr key={idx} className="hover:bg-[#FAF9F6]/80">
-                        <td
-                          data-testid="trace-code-line-number"
-                          className="w-10 select-none border-r border-[#EFECE5] bg-[#FAF9F6]/70 px-2.5 text-right align-top text-[11px] text-slate-400 tabular-nums"
-                        >
-                          {idx + 1}
-                        </td>
-                        <td className="px-3 align-top whitespace-pre text-slate-800">
-                          <code
-                            className="hljs !bg-transparent !p-0"
-                            dangerouslySetInnerHTML={{ __html: lineHtml || " " }}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Output / Logs (stderr shown prominently first, stdout preserved separately) */}
-            {renderOutputBlocks()}
-
-            {/* Artifact Pills */}
-            {trace.artifactNames && trace.artifactNames.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-blue-100 bg-blue-50/50 px-3 py-2 text-[12px]">
-                <span className="font-medium text-slate-600">{t("generatedArtifacts")}</span>
-                {trace.artifactNames.map((name) => (
-                  <ArtifactFilePill key={name} filename={name} />
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : hasStderr || hasStdout ? (
-          <div className="space-y-2.5">{renderOutputBlocks()}</div>
-        ) : diagnosedError ? (
+        {diagnosedError ? (
           <div
             data-testid="trace-error-summary"
             className={`rounded-lg border px-3 py-2.5 text-[12.5px] ${
@@ -616,6 +651,180 @@ export function TracePanel({
                   {diagnosedError.technicalDetails}
                 </pre>
               </details>
+            ) : null}
+          </div>
+        ) : trace.code || hasStderr || hasStdout || artifactCount > 0 ? (
+          <div className="space-y-2.5">
+            {/* Concise Outcome Summary (Researcher-first) */}
+            {outcomeLines.length > 0 ? (
+              <div
+                data-testid="trace-step-outcome"
+                className={`rounded-lg border px-3 py-2 text-[12.5px] leading-relaxed ${
+                  isRecoveredFailure
+                    ? "border-amber-200/80 bg-amber-50/40 text-amber-950"
+                    : "border-[#EAE8E1] bg-[#FAF9F6]/80 text-slate-700"
+                }`}
+              >
+                {outcomeLines.map((line, index) => (
+                  <p key={index} className={index > 0 ? "mt-1 text-[12px] text-slate-600" : ""}>
+                    {line}
+                  </p>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Artifact Pills */}
+            {trace.artifactNames && trace.artifactNames.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-emerald-100 bg-emerald-50/40 px-3 py-2 text-[12px]">
+                <span className="font-medium text-slate-600">{t("generatedArtifacts")}</span>
+                {trace.artifactNames.map((name) => (
+                  <ArtifactFilePill key={name} filename={name} />
+                ))}
+              </div>
+            ) : null}
+
+            {/* Unrecovered failures keep STDERR visible immediately for troubleshooting */}
+            {showStderrByDefault ? renderStderrBlock() : null}
+
+            {/* On-demand Technical Details Toggles (Code & Logs collapsed by default) */}
+            {trace.code || hasExpandableLogs ? (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {trace.code ? (
+                  <button
+                    type="button"
+                    data-testid="trace-code-toggle"
+                    aria-expanded={showCode}
+                    onClick={() => setShowCode((open) => !open)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
+                      showCode
+                        ? "border-emerald-300 bg-emerald-50/70 text-emerald-900"
+                        : "border-[#E6E4DD] bg-[#FAF9F6] text-slate-600 hover:bg-[#F1EFE9] hover:text-slate-900"
+                    }`}
+                  >
+                    {showCode ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                    <Code2 className="h-3.5 w-3.5 text-slate-500" />
+                    <span>{showCode ? (isZh ? "收起代码" : "Hide code") : (isZh ? "查看代码" : "View code")}</span>
+                    {displayLanguage || trace.codeLineCount ? (
+                      <span className="font-mono text-[10.5px] text-slate-400">
+                        {[
+                          displayLanguage,
+                          trace.codeLineCount ? t("codeLines", { count: trace.codeLineCount }) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    ) : null}
+                  </button>
+                ) : null}
+
+                {hasExpandableLogs ? (
+                  <button
+                    type="button"
+                    data-testid="trace-logs-toggle"
+                    aria-expanded={showLogs}
+                    onClick={() => setShowLogs((open) => !open)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition cursor-pointer ${
+                      showLogs
+                        ? "border-slate-300 bg-slate-100 text-slate-900"
+                        : "border-[#E6E4DD] bg-[#FAF9F6] text-slate-600 hover:bg-[#F1EFE9] hover:text-slate-900"
+                    }`}
+                  >
+                    {showLogs ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                    <Terminal className="h-3.5 w-3.5 text-slate-500" />
+                    <span>
+                      {showLogs
+                        ? isZh
+                          ? "收起执行日志"
+                          : "Hide logs"
+                        : hasStderr && !showStderrByDefault
+                          ? isZh
+                            ? "查看详细日志（含异常）"
+                            : "View logs & stderr"
+                          : isZh
+                            ? "查看执行日志"
+                            : "View logs"}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Collapsible Executed Code Box (Opt-in) */}
+            {showCode && trace.code ? (
+              <div
+                data-testid="trace-code-block"
+                className="overflow-hidden rounded-lg border border-[#E6E4DD] bg-white text-slate-800 shadow-2xs"
+              >
+                <div className="flex items-center justify-between border-b border-[#E6E4DD] bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
+                  <div className="flex items-center gap-2 font-mono text-slate-600">
+                    <Code2 className="h-3.5 w-3.5 text-emerald-700" />
+                    <span className="font-semibold uppercase tracking-wider text-slate-700">
+                      {displayLanguage ?? "CODE"}
+                    </span>
+                    {trace.codeLineCount ? (
+                      <span className="text-slate-500">
+                        · {t("codeLines", { count: trace.codeLineCount })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="flex items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] text-slate-500 hover:bg-stone-200/70 hover:text-slate-800 transition-colors cursor-pointer"
+                    title={t("copyCode")}
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-600" />
+                        <span className="text-emerald-700">{t("codeCopied")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>{t("copyCode")}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div className="max-h-80 overflow-auto bg-white py-2 font-mono text-[12px] leading-5">
+                  <table className="w-full border-collapse">
+                    <tbody>
+                      {(highlightedCode?.lines ?? []).map((lineHtml, idx) => (
+                        <tr key={idx} className="hover:bg-[#FAF9F6]/80">
+                          <td
+                            data-testid="trace-code-line-number"
+                            className="w-10 select-none border-r border-[#EFECE5] bg-[#FAF9F6]/70 px-2.5 text-right align-top text-[11px] text-slate-400 tabular-nums"
+                          >
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 align-top whitespace-pre text-slate-800">
+                            <code
+                              className="hljs !bg-transparent !p-0"
+                              dangerouslySetInnerHTML={{ __html: lineHtml || " " }}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Collapsible Raw Output / Logs (Opt-in; stderr shown first if present) */}
+            {showLogs ? (
+              <div className="space-y-2">
+                {!showStderrByDefault ? renderStderrBlock() : null}
+                {renderStdoutBlock()}
+              </div>
             ) : null}
           </div>
         ) : (

@@ -799,11 +799,14 @@ describe('ChatStream Timeline Interleaving', () => {
       // Step content was NOT auto-expanded
       expect(screen.queryByTestId('trace-stderr-block')).not.toBeInTheDocument();
 
-      // Manually expanding the recovered failed step shows BOTH stderr and stdout, with no retry banner
+      // Manually expanding the recovered failed step shows concise outcome summary, with raw logs opt-in and no retry banner
       fireEvent.click(screen.getByText('首次拟合（参数报错）'));
+      expect(screen.getByTestId('trace-step-outcome')).toHaveTextContent('AttributeError: bad');
+      expect(screen.queryByTestId('trace-stderr-block')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('trace-logs-toggle'));
       expect(screen.getByTestId('trace-stderr-block')).toHaveTextContent('AttributeError: bad');
       expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('Loading');
-      expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
     });
 
     it('treats a failed trace group as recovered when the turn already has a completed assistant reply', () => {
@@ -1040,6 +1043,75 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(screen.queryByTestId('trace-error-summary')).not.toBeInTheDocument();
       expect(screen.getByTestId('trace-superseded-badge')).toHaveTextContent('上次失败');
       expect(screen.getByText('正在生成回答…')).toBeInTheDocument();
+    });
+
+    it('derives concrete non-repetitive step titles, avoids find_spec PyDESeq2 false positives, attaches orphan artifact_created events, and computes real wall-clock duration', () => {
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-geo',
+            content:
+              'import requests\nbase="https://ftp.ncbi.nlm.nih.gov/geo/series/GSE52nnn/GSE52778/"\nfiles=["matrix/GSE52778_series_matrix.txt.gz","soft/GSE52778_family.soft.gz"]\nopen("GSE52778_series_matrix.txt.gz","wb").write(b"x")',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T15:41:59.621Z',
+          },
+          createdAt: '2026-12-08T15:41:59.621Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-geo',
+            metadata: { action_id: 'act-1', ok: true, duration_ms: 0 },
+            timestamp: '2026-12-08T15:42:01.003Z',
+          },
+          createdAt: '2026-12-08T15:42:01.003Z',
+        },
+        {
+          // Arrives after invocation closed, with no action_id
+          event: {
+            type: 'artifact_created',
+            run_id: 'run-geo',
+            metadata: { name: 'GSE52778_series_matrix.txt.gz' },
+            timestamp: '2026-12-08T15:42:01.006Z',
+          },
+          createdAt: '2026-12-08T15:42:01.006Z',
+        },
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-geo',
+            content:
+              'import requests, importlib.util\nprint("Step 2: validating matrix type and DESeq2 feasibility")\nftp_index=requests.get("https://ftp.ncbi.nlm.nih.gov/geo/series/GSE52nnn/GSE52778/suppl/").text\nhas_pydeseq2 = importlib.util.find_spec("pydeseq2") is not None',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T15:42:55.360Z',
+          },
+          createdAt: '2026-12-08T15:42:55.360Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-geo',
+            metadata: { action_id: 'act-2', ok: true },
+            timestamp: '2026-12-08T15:42:56.140Z',
+          },
+          createdAt: '2026-12-08T15:42:56.140Z',
+        },
+      ]);
+
+      const compacted = compactToolInvocationTraces(rawTraces, undefined, (k) => k);
+      // Orphan artifact_created was attached to step 1 instead of becoming a fake "生成结果文件" step
+      expect(compacted).toHaveLength(2);
+      expect(compacted[0].title).toContain('GSE52778');
+      expect(compacted[0].title).toContain('下载');
+      expect(compacted[0].artifactNames).toContain('GSE52778_series_matrix.txt.gz');
+      expect(compacted[0].durationMs).toBeGreaterThan(1000);
+      expect(compacted[0].duration).toBe('1.4s');
+
+      // find_spec("pydeseq2") must NOT be misclassified as running PyDESeq2 model fitting
+      expect(compacted[1].title).toContain('校验');
+      expect(compacted[1].title).not.toContain('负二项模型拟合');
+      expect(compacted[1].duration).toBe('0.8s');
     });
   });
 });
