@@ -99,6 +99,7 @@ function Dashboard() {
   const rightSidebarCollapsed = useUiStore((state) => state.rightSidebarCollapsed);
   const setRightSidebarCollapsed = useUiStore((state) => state.setRightSidebarCollapsed);
   const isFocusMode = useUiStore((state) => state.isFocusMode);
+  const isScientificReportOpen = useUiStore((state) => state.isScientificReportOpen);
   const setFocusMode = useUiStore((state) => state.setFocusMode);
   const toggleFocusMode = useUiStore((state) => state.toggleFocusMode);
   const isMobileNavOpen = useUiStore((state) => state.isMobileNavOpen);
@@ -126,7 +127,7 @@ function Dashboard() {
   }, [toggleFocusMode]);
 
   // Auto-collapse left navigation and expand unified right workspace in-place for Golden 2-col split.
-  const isPreviewOpen = artifactPreview.kind !== "empty";
+  const isPreviewOpen = artifactPreview.kind !== "empty" || isScientificReportOpen;
   useEffect(() => {
     if (isPreviewOpen && !prevPreviewOpenRef.current) {
       const ui = useUiStore.getState();

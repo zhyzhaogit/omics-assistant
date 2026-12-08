@@ -5,7 +5,6 @@ import {
   ChevronUp,
   FileCheck2,
   ShieldAlert,
-  ShieldCheck,
 } from "lucide-react";
 import type {
   ClaimState,
@@ -300,12 +299,6 @@ export function GovernanceCaveatBanner({
           >
             {isZh ? `${summary.items.length} 项提示` : `${summary.items.length} caveats`}
           </span>
-          {summary.signoffDecision ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-800">
-              <ShieldCheck className="h-3 w-3" />
-              {isZh ? "已签审" : "Signed off"}
-            </span>
-          ) : null}
         </div>
 
         <button
@@ -315,7 +308,7 @@ export function GovernanceCaveatBanner({
           className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium shadow-2xs transition cursor-pointer ${buttonClasses}`}
         >
           <FileCheck2 className="h-3.5 w-3.5" />
-          <span>{isZh ? "科研报告与签审" : "Scientific Report & Signoff"}</span>
+          <span>{isZh ? "分析报告与溯源" : "Analysis Report & Provenance"}</span>
         </button>
       </div>
 

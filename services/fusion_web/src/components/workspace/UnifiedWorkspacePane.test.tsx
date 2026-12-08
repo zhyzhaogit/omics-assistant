@@ -235,8 +235,9 @@ describe('UnifiedWorkspacePane', () => {
     expect(screen.getByTestId('run-duration-run-done-1')).toHaveTextContent('18s');
   });
 
-  it('shows conditional Scientific Report & Signoff entry only when governance evidence exists and switches into report mode', () => {
+  it('shows conditional Analysis Report & Provenance entry only when governance evidence exists and switches into report mode', () => {
     const loadScientificReport = vi.fn().mockResolvedValue(null);
+    useUiStore.setState({ isScientificReportOpen: false, scientificReportRunId: undefined });
     useOmicsStore.setState({ loadScientificReport, governance: null });
 
     const { rerender } = render(<UnifiedWorkspacePane />);
@@ -265,16 +266,18 @@ describe('UnifiedWorkspacePane', () => {
     rerender(<UnifiedWorkspacePane />);
 
     const entryBtn = screen.getByTestId('open-scientific-report-button');
-    expect(entryBtn).toHaveTextContent('科研报告与签审');
+    expect(entryBtn).toHaveTextContent('分析报告与溯源');
     fireEvent.click(entryBtn);
 
     expect(screen.getByTestId('unified-workspace-pane')).toHaveAttribute('data-mode', 'report');
     expect(screen.getByTestId('scientific-report-panel')).toBeInTheDocument();
+    expect(useUiStore.getState().isScientificReportOpen).toBe(true);
     expect(loadScientificReport).toHaveBeenCalledWith('run-gov-9');
 
     // Back returns to list mode
     fireEvent.click(screen.getByTestId('scientific-report-back-button'));
     expect(screen.getByTestId('right-pane')).toHaveAttribute('data-mode', 'list');
+    expect(useUiStore.getState().isScientificReportOpen).toBe(false);
 
     // Opening via banner custom event switches cleanly to report mode
     act(() => {

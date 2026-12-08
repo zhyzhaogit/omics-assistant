@@ -26,6 +26,8 @@ interface UiStoreState {
   rightSidebarCollapsed: boolean;
   isFocusMode: boolean;
   rightTab: RightWorkspaceTab;
+  isScientificReportOpen: boolean;
+  scientificReportRunId: string | undefined;
   isMobileNavOpen: boolean;
   isMobileWorkspaceOpen: boolean;
   sessionSearchQuery: string;
@@ -38,6 +40,8 @@ interface UiStoreState {
   toggleFocusMode: () => void;
   setFocusMode: (focusMode: boolean) => void;
   setRightTab: (tab: RightWorkspaceTab) => void;
+  openScientificReport: (runId?: string) => void;
+  closeScientificReport: () => void;
   setMobileNavOpen: (open: boolean) => void;
   setMobileWorkspaceOpen: (open: boolean) => void;
   setSessionSearchQuery: (query: string) => void;
@@ -54,6 +58,8 @@ export const useUiStore = create<UiStoreState>((set) => ({
   rightSidebarCollapsed: false,
   isFocusMode: false,
   rightTab: 'files',
+  isScientificReportOpen: false,
+  scientificReportRunId: undefined,
   isMobileNavOpen: false,
   isMobileWorkspaceOpen: false,
   sessionSearchQuery: '',
@@ -87,6 +93,17 @@ export const useUiStore = create<UiStoreState>((set) => ({
         : { isFocusMode: false },
     ),
   setRightTab: (rightTab) => set({ rightTab }),
+  openScientificReport: (runId) =>
+    set({
+      isScientificReportOpen: true,
+      scientificReportRunId: runId,
+      rightSidebarCollapsed: false,
+    }),
+  closeScientificReport: () =>
+    set({
+      isScientificReportOpen: false,
+      scientificReportRunId: undefined,
+    }),
   setMobileNavOpen: (isMobileNavOpen) => set({ isMobileNavOpen }),
   setMobileWorkspaceOpen: (isMobileWorkspaceOpen) => set({ isMobileWorkspaceOpen }),
   setSessionSearchQuery: (query) => set({ sessionSearchQuery: query }),

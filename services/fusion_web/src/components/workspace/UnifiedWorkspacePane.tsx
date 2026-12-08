@@ -7,7 +7,6 @@ import {
   Files,
   ListChecks,
   ShieldAlert,
-  ShieldCheck,
 } from "lucide-react";
 import { ArtifactTree } from "../artifacts/ArtifactTree";
 import { ArtifactPreviewPane } from "../artifacts/ArtifactPreviewPane";
@@ -39,9 +38,11 @@ export function UnifiedWorkspacePane() {
   const rightTab = useUiStore((state) => state.rightTab);
   const setRightTab = useUiStore((state) => state.setRightTab);
   const setRightSidebarCollapsed = useUiStore((state) => state.setRightSidebarCollapsed);
+  const isScientificReportOpen = useUiStore((state) => state.isScientificReportOpen);
+  const scientificReportRunId = useUiStore((state) => state.scientificReportRunId);
+  const openScientificReport = useUiStore((state) => state.openScientificReport);
+  const closeScientificReport = useUiStore((state) => state.closeScientificReport);
 
-  const [showScientificReport, setShowScientificReport] = useState(false);
-  const [reportRunId, setReportRunId] = useState<string | undefined>(undefined);
   const [runsExpandedOverride, setRunsExpandedOverride] = useState<boolean | null>(null);
 
   const isPreviewActive = artifactPreview.kind !== "empty";
@@ -65,16 +66,15 @@ export function UnifiedWorkspacePane() {
 
   // Reset report view when switching sessions or opening an artifact preview
   useEffect(() => {
-    setShowScientificReport(false);
-    setReportRunId(undefined);
+    closeScientificReport();
     setRunsExpandedOverride(null);
-  }, [activeSessionId]);
+  }, [activeSessionId, closeScientificReport]);
 
   useEffect(() => {
     if (isPreviewActive) {
-      setShowScientificReport(false);
+      closeScientificReport();
     }
-  }, [isPreviewActive]);
+  }, [isPreviewActive, closeScientificReport]);
 
   // Allow GovernanceCaveatBanner in ChatStream to smoothly open the report view
   useEffect(() => {
@@ -82,12 +82,11 @@ export function UnifiedWorkspacePane() {
       const detail = (event as CustomEvent<{ runId?: string }>).detail;
       clearArtifactPreview();
       setRightSidebarCollapsed(false);
-      setReportRunId(detail?.runId);
-      setShowScientificReport(true);
+      openScientificReport(detail?.runId);
     };
     window.addEventListener(OPEN_SCIENTIFIC_REPORT_EVENT, handler);
     return () => window.removeEventListener(OPEN_SCIENTIFIC_REPORT_EVENT, handler);
-  }, [clearArtifactPreview, setRightSidebarCollapsed]);
+  }, [clearArtifactPreview, setRightSidebarCollapsed, openScientificReport]);
 
   if (isPreviewActive) {
     return (
@@ -101,7 +100,7 @@ export function UnifiedWorkspacePane() {
     );
   }
 
-  if (showScientificReport) {
+  if (isScientificReportOpen) {
     return (
       <div
         data-testid="unified-workspace-pane"
@@ -109,8 +108,8 @@ export function UnifiedWorkspacePane() {
         className="flex h-full min-h-0 flex-col bg-white text-[14px] text-slate-600"
       >
         <ScientificReportPanel
-          runId={reportRunId}
-          onBack={() => setShowScientificReport(false)}
+          runId={scientificReportRunId}
+          onBack={() => closeScientificReport()}
         />
       </div>
     );
@@ -121,10 +120,7 @@ export function UnifiedWorkspacePane() {
       <button
         type="button"
         data-testid="open-scientific-report-button"
-        onClick={() => {
-          setReportRunId(governance?.analysis_run_id ?? undefined);
-          setShowScientificReport(true);
-        }}
+        onClick={() => openScientificReport(governance?.analysis_run_id ?? undefined)}
         className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition shadow-2xs cursor-pointer ${
           caveats.highestSeverity === "critical"
             ? "border-rose-200/90 bg-rose-50/75 text-rose-950 hover:bg-rose-50"
@@ -145,31 +141,22 @@ export function UnifiedWorkspacePane() {
           )}
           <div className="min-w-0">
             <p className="truncate text-[12.5px] font-semibold leading-tight">
-              {isZh ? "科研报告与签审" : "Scientific Report & Signoff"}
+              {isZh ? "分析报告与溯源" : "Analysis Report & Provenance"}
             </p>
             <p className="truncate text-[11px] opacity-80">
-              {governance?.signoff
+              {caveats.hasCaveats
                 ? isZh
-                  ? "已完成科学家签审"
-                  : "Scientist sign-off recorded"
-                : caveats.hasCaveats
-                  ? isZh
-                    ? `含 ${caveats.items.length} 项统计边界或复核提示`
-                    : `${caveats.items.length} statistical caveat(s) to review`
-                  : isZh
-                    ? "查看方法、质量门禁与证据链"
-                    : "Review methods, quality gates & evidence"}
+                  ? `含 ${caveats.items.length} 项统计边界或复核提示`
+                  : `${caveats.items.length} statistical caveat(s) to review`
+                : isZh
+                  ? "查看数据概览、质控与文件指纹"
+                  : "Review data summary, QC & file hashes"}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {governance?.signoff ? (
-            <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
-              <ShieldCheck className="h-3 w-3" />
-              {isZh ? "已签审" : "Signed"}
-            </span>
-          ) : caveats.hasCaveats ? (
+          {caveats.hasCaveats ? (
             <span
               className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                 caveats.highestSeverity === "critical"

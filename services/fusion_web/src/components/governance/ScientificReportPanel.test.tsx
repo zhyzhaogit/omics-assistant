@@ -1,16 +1,15 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ScientificReportPanel } from "./ScientificReportPanel";
+import { hasScientificReportEvidence, ScientificReportPanel } from "./ScientificReportPanel";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 
 describe("ScientificReportPanel", () => {
   const originalLoadReport = useOmicsStore.getState().loadScientificReport;
-  const originalSubmitSignoff = useOmicsStore.getState().submitScientistSignoff;
   const originalPreviewByName = useOmicsStore.getState().previewArtifactByName;
 
   beforeEach(() => {
-    useUiStore.setState({ toasts: [] });
+    useUiStore.setState({ toasts: [], isScientificReportOpen: false, scientificReportRunId: undefined });
     useOmicsStore.setState({
       locale: "zh",
       activeSessionId: "session-gov-1",
@@ -18,7 +17,7 @@ describe("ScientificReportPanel", () => {
         report_id: "rep-1",
         run_id: "run-gov-1",
         session_id: "session-gov-1",
-        title: "RNA-seq Differential Expression Governance Report",
+        title: "RNA-seq Differential Expression Report",
         abstract: "DESeq2 identified 42 significant DEGs with sample-size caveats.",
         markdown_content: "## Methods\n\nPyDESeq2 Wald test with BH-FDR control.",
         signoff: null,
@@ -28,12 +27,20 @@ describe("ScientificReportPanel", () => {
       governance: {
         analysis_run_id: "run-gov-1",
         contract: {
-          primary_question: "Identify DEGs between treated and control samples",
+          primary_question: "│ Identify DEGs between treated and control samples",
           modality: "bulk_rna_seq",
           comparison: "treated_vs_control",
           inference_level: "exploratory",
         },
-        manifest: null,
+        manifest: {
+          sample_count: 6,
+          feature_count: 20,
+          groups: { control: 3, treated: 3 },
+          file_hashes: {
+            "de_results.csv": "56acc59d6358ea9dccefbbdcea588223",
+            "volcano_plot.png": "02ccfbc024424e69daf700e9bfde2bcb",
+          },
+        },
         validation_results: [
           {
             gate_type: "statistical",
@@ -48,6 +55,14 @@ describe("ScientificReportPanel", () => {
             passed: true,
             severity: "INFO",
             message: "Non-negative integer counts verified.",
+          },
+          {
+            gate_type: "statistical",
+            check_name: "dual_engine_consensus_concordance",
+            passed: false,
+            severity: "INFO",
+            message: "Dual-engine consensus was not run.",
+            details: { status: "NOT_RUN" },
           },
         ],
         claims: [
@@ -87,14 +102,13 @@ describe("ScientificReportPanel", () => {
   afterEach(() => {
     useOmicsStore.setState({
       loadScientificReport: originalLoadReport,
-      submitScientistSignoff: originalSubmitSignoff,
       previewArtifactByName: originalPreviewByName,
       scientificReport: null,
       governance: null,
     });
   });
 
-  it("loads scientific report on mount and displays methods, gates, caveats, claims, and markdown", () => {
+  it("renders clean dataset overview, executed quality checks, provenance ledger, collapsible raw markdown, and no signoff approval form", () => {
     const loadScientificReport = vi.fn().mockResolvedValue(useOmicsStore.getState().scientificReport);
     const previewArtifactByName = vi.fn().mockResolvedValue(true);
     const onBack = vi.fn();
@@ -104,15 +118,39 @@ describe("ScientificReportPanel", () => {
     render(<ScientificReportPanel onBack={onBack} />);
 
     expect(loadScientificReport).toHaveBeenCalledWith("run-gov-1");
-    expect(screen.getByTestId("report-methods-card")).toHaveTextContent("bulk_rna_seq");
-    expect(screen.getByTestId("report-quality-gates")).toHaveTextContent("1/2 通过");
-    expect(screen.getByTestId("report-caveats-section")).toHaveTextContent("APPROVED_WITH_WARNINGS");
-    expect(screen.getByTestId("report-document-section")).toHaveTextContent(
-      "PyDESeq2 Wald test with BH-FDR control.",
-    );
 
-    // Clicking supporting artifact pill previews the artifact
-    fireEvent.click(screen.getByRole("button", { name: "de_results.csv" }));
+    // Cleaned question & formatted dataset overview (no raw Python dict string)
+    const methodsCard = screen.getByTestId("report-methods-card");
+    expect(methodsCard).toHaveTextContent("Identify DEGs between treated and control samples");
+    expect(methodsCard).toHaveTextContent("Bulk RNA-seq 转录组");
+    expect(screen.getByTestId("report-dataset-summary")).toHaveTextContent("control (3)");
+    expect(screen.getByTestId("report-dataset-summary")).toHaveTextContent("treated (3)");
+
+    // Executed checks displayed cleanly; NOT_RUN collapsed into toggle
+    const gatesCard = screen.getByTestId("report-quality-gates");
+    expect(gatesCard).toHaveTextContent("1/2 通过");
+    expect(gatesCard).toHaveTextContent("生物学重复数核查");
+    expect(gatesCard).not.toHaveTextContent("Dual-engine consensus was not run.");
+
+    fireEvent.click(screen.getByTestId("toggle-not-run-checks"));
+    expect(gatesCard).toHaveTextContent("双引擎一致性核验");
+
+    // Caveats & provenance files
+    expect(screen.getByTestId("report-caveats-section")).toHaveTextContent("APPROVED_WITH_WARNINGS");
+    expect(screen.getByTestId("report-provenance-section")).toHaveTextContent("sha256:56acc59d63");
+
+    // Raw markdown is collapsed by default when structured cards exist, and expands on demand
+    const docSection = screen.getByTestId("report-document-section");
+    expect(docSection).not.toHaveTextContent("PyDESeq2 Wald test with BH-FDR control.");
+    fireEvent.click(screen.getByTestId("toggle-raw-report-markdown"));
+    expect(docSection).toHaveTextContent("PyDESeq2 Wald test with BH-FDR control.");
+
+    // Signoff approval workflow form has been removed
+    expect(screen.queryByTestId("scientist-signoff-section")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("scientist-signoff-form")).not.toBeInTheDocument();
+
+    // Clicking artifact button previews the artifact
+    fireEvent.click(screen.getAllByRole("button", { name: "de_results.csv" })[0]);
     expect(previewArtifactByName).toHaveBeenCalledWith("de_results.csv");
 
     // Back button returns to right pane list
@@ -120,58 +158,27 @@ describe("ScientificReportPanel", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("submits interactive scientist signoff and renders the sealed signoff certificate", async () => {
-    const loadScientificReport = vi.fn().mockResolvedValue(useOmicsStore.getState().scientificReport);
-    const signoffRecord = {
-      signoff_id: "sign-1234",
-      run_id: "run-gov-1",
-      session_id: "session-gov-1",
-      signer_name: "Dr. Lin",
-      signer_role: "Lead Bioinformatician",
-      decision: "REVISE_REQUIRED",
-      review_notes: "Please rerun with n>=3 replicates.",
-      signature_hash: "abcdef1234567890abcdef",
-      signed_at: "2026-12-08T10:30:00Z",
-    };
-    const submitScientistSignoff = vi.fn().mockResolvedValue({
-      status: "ok",
-      signoff: signoffRecord,
-      report: {
-        ...useOmicsStore.getState().scientificReport!,
-        signoff: signoffRecord,
-      },
-      warnings: [],
-    });
-
-    useOmicsStore.setState({ loadScientificReport, submitScientistSignoff });
-
-    render(<ScientificReportPanel onBack={vi.fn()} />);
-
-    fireEvent.click(screen.getByTestId("signoff-decision-REVISE_REQUIRED"));
-    fireEvent.change(screen.getByTestId("signoff-signer-name"), {
-      target: { value: "Dr. Lin" },
-    });
-    fireEvent.change(screen.getByTestId("signoff-signer-role"), {
-      target: { value: "Lead Bioinformatician" },
-    });
-    fireEvent.change(screen.getByTestId("signoff-review-notes"), {
-      target: { value: "Please rerun with n>=3 replicates." },
-    });
-
-    fireEvent.submit(screen.getByTestId("scientist-signoff-form"));
-
-    await waitFor(() => {
-      expect(submitScientistSignoff).toHaveBeenCalledWith({
-        run_id: "run-gov-1",
-        signer_name: "Dr. Lin",
-        signer_role: "Lead Bioinformatician",
-        decision: "REVISE_REQUIRED",
-        review_notes: "Please rerun with n>=3 replicates.",
-      });
-    });
-
-    expect(screen.getByTestId("scientist-signoff-history")).toHaveTextContent("Dr. Lin");
-    expect(screen.getByTestId("scientist-signoff-history")).toHaveTextContent("abcdef123456");
-    expect(screen.queryByTestId("scientist-signoff-form")).not.toBeInTheDocument();
+  it("hides report entry when governance only contains empty unspecified contract and NOT_RUN checks", () => {
+    expect(
+      hasScientificReportEvidence({
+        analysis_run_id: "run-empty",
+        contract: {
+          primary_question: "hello",
+          modality: "unspecified",
+        },
+        manifest: null,
+        validation_results: [
+          {
+            gate_type: "computational",
+            check_name: "modality_specific_input_validation",
+            passed: false,
+            severity: "INFO",
+            message: "Not run",
+            details: { status: "NOT_RUN" },
+          },
+        ],
+        claims: [],
+      }),
+    ).toBe(false);
   });
 });
