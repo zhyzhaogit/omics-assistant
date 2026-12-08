@@ -11,6 +11,7 @@ import {
   type ApiPlanStep,
   type ApiProject,
   type ApiRun,
+  type ApiTemplate,
   type ApiTrace,
   type ArtifactPreview as ApiArtifactPreview,
   fusionClient,
@@ -330,7 +331,22 @@ export interface RunSummary {
   status: TaskStatus;
   rawStatus?: string;
   startedAt?: string;
+  endedAt?: string | null;
   errorSummary?: string | null;
+}
+
+export interface ComposerPrefill {
+  text: string;
+  nonce: number;
+}
+
+export interface PromptTemplate {
+  id: string;
+  title: string;
+  description: string;
+  prompt: string;
+  category: string;
+  isBuiltin: boolean;
 }
 
 export interface ArtifactPreviewState {
@@ -366,8 +382,13 @@ export interface OmicsState {
   runs: RunSummary[];
   capabilities: ApiCapabilities | null;
   composerDraft: string;
+  composerPrefill: ComposerPrefill | null;
   composerHistory: string[];
   composerHistoryCursor: number | null;
+  templates: PromptTemplate[];
+  isLoadingTemplates: boolean;
+  isLoadingExample: boolean;
+  isCompactingContext: boolean;
   statusText: string;
   isLoading: boolean;
   isStreaming: boolean;
@@ -382,6 +403,8 @@ export interface OmicsState {
   planApproval: PlanApprovalState;
   focusedStepId: string | null;
   governance: GovernanceState | null;
+  scientificReport: ScientificReportState | null;
+  isLoadingScientificReport: boolean;
   telemetry: SessionTelemetry;
   telemetryByRun: Record<string, RunUsageTelemetry>;
   latestStopProof: StopProofReceipt | null;
@@ -393,8 +416,23 @@ export interface OmicsState {
   renameProject: (projectId: string, title: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
   setComposerDraft: (draft: string) => void;
+  prefillComposer: (text: string) => void;
+  clearComposerPrefill: () => void;
+  retryMessage: (content: string) => Promise<void>;
   recallPreviousComposerHistory: () => void;
   recallNextComposerHistory: () => void;
+  loadTemplates: () => Promise<void>;
+  createCustomTemplate: (payload: {
+    title: string;
+    prompt: string;
+    description?: string;
+    category?: string;
+  }) => Promise<PromptTemplate | null>;
+  deleteCustomTemplate: (templateId: string) => Promise<boolean>;
+  loadExampleIntoSession: (exampleId?: string, options?: { autoRun?: boolean }) => Promise<void>;
+  loadExampleAndRun: (exampleId?: string) => Promise<void>;
+  compactCurrentSession: (keepRecentMessages?: number) => Promise<boolean>;
+  loadScientificReport: (runId?: string) => Promise<ScientificReportState | null>;
   focusPlanStep: (stepId: string) => void;
   setFocusedStepId: (stepId: string | null) => void;
   focusStepForArtifact: (
@@ -675,7 +713,24 @@ export function mapRun(run: ApiRun): RunSummary {
     status: asTaskStatus(run.status),
     rawStatus: run.status,
     startedAt: run.started_at,
+    endedAt: run.ended_at,
     errorSummary: run.error_summary,
+  };
+}
+
+export function mapTemplate(template: ApiTemplate): PromptTemplate {
+  const isBuiltin =
+    template.is_builtin === true
+    || template.is_builtin === 'true'
+    || template.is_builtin === 1
+    || template.is_builtin === '1';
+  return {
+    id: template.id,
+    title: template.title,
+    description: template.description ?? '',
+    prompt: template.prompt,
+    category: template.category ?? 'custom',
+    isBuiltin,
   };
 }
 

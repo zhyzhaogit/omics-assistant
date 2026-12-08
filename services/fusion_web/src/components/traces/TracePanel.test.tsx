@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { Accordion } from '../ui/accordion';
 import { TracePanel } from './TracePanel';
 
@@ -57,5 +57,51 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     expect(lineNumbers.map((el) => el.textContent)).toEqual(['1', '2']);
     expect(screen.getByTestId('trace-code-block').querySelector('.hljs-')).toBeNull();
     expect(screen.getByTestId('trace-code-block').querySelector('[class*="hljs-"]')).not.toBeNull();
+    expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+  });
+
+  it('renders one-click retry button on failed trace cards and respects retryDisabled', () => {
+    const onRetry = vi.fn();
+    const { rerender } = render(
+      <Accordion type="multiple" value={['trace-fail-1']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-fail-1',
+            title: 'Execute Python',
+            status: 'failed',
+            duration: '1.2s',
+            details: 'ValueError: invalid threshold',
+          }}
+          focused={false}
+          setRef={() => {}}
+          onRetry={onRetry}
+          retryDisabled={false}
+        />
+      </Accordion>,
+    );
+
+    const retryBtn = screen.getByTestId('trace-retry-button');
+    expect(retryBtn).not.toBeDisabled();
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Accordion type="multiple" value={['trace-fail-1']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-fail-1',
+            title: 'Execute Python',
+            status: 'failed',
+            duration: '1.2s',
+            details: 'ValueError: invalid threshold',
+          }}
+          focused={false}
+          setRef={() => {}}
+          onRetry={onRetry}
+          retryDisabled={true}
+        />
+      </Accordion>,
+    );
+    expect(screen.getByTestId('trace-retry-button')).toBeDisabled();
   });
 });

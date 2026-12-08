@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnifiedWorkspacePane } from './UnifiedWorkspacePane';
+import { requestOpenScientificReport } from '../governance/GovernanceCaveatBanner';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
 
@@ -9,6 +10,7 @@ describe('UnifiedWorkspacePane', () => {
   const originalPreviewCloudFile = useOmicsStore.getState().previewCloudFile;
   const originalClearPreview = useOmicsStore.getState().clearArtifactPreview;
   const originalFocusPlanStep = useOmicsStore.getState().focusPlanStep;
+  const originalLoadScientificReport = useOmicsStore.getState().loadScientificReport;
 
   beforeEach(() => {
     useUiStore.setState({
@@ -55,6 +57,10 @@ describe('UnifiedWorkspacePane', () => {
         },
       ],
       artifactPreview: { kind: 'empty' },
+      governance: null,
+      scientificReport: null,
+      runs: [],
+      activeRunId: null,
     });
   });
 
@@ -64,6 +70,10 @@ describe('UnifiedWorkspacePane', () => {
       previewCloudFile: originalPreviewCloudFile,
       clearArtifactPreview: originalClearPreview,
       focusPlanStep: originalFocusPlanStep,
+      loadScientificReport: originalLoadScientificReport,
+      governance: null,
+      scientificReport: null,
+      runs: [],
     });
   });
 
@@ -197,5 +207,80 @@ describe('UnifiedWorkspacePane', () => {
       },
     ]);
     expect(useOmicsStore.getState().inputFocusNonce).toBe(1);
+  });
+
+  it('mounts collapsible RunList in Plan & Runs tab and expands on toggle', () => {
+    useUiStore.setState({ rightTab: 'plan' });
+    useOmicsStore.setState({
+      runs: [
+        {
+          id: 'run-done-1',
+          status: 'completed',
+          rawStatus: 'completed',
+          startedAt: '2026-12-08T10:00:00Z',
+          endedAt: '2026-12-08T10:00:18Z',
+        },
+      ],
+    });
+
+    render(<UnifiedWorkspacePane />);
+
+    const toggle = screen.getByTestId('run-list-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('run-row-run-done-1')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('run-row-run-done-1')).toBeInTheDocument();
+    expect(screen.getByTestId('run-duration-run-done-1')).toHaveTextContent('18s');
+  });
+
+  it('shows conditional Scientific Report & Signoff entry only when governance evidence exists and switches into report mode', () => {
+    const loadScientificReport = vi.fn().mockResolvedValue(null);
+    useOmicsStore.setState({ loadScientificReport, governance: null });
+
+    const { rerender } = render(<UnifiedWorkspacePane />);
+    // Zero idle noise when no governance evidence exists
+    expect(screen.queryByTestId('open-scientific-report-button')).not.toBeInTheDocument();
+
+    act(() => {
+      useOmicsStore.setState({
+        governance: {
+          analysis_run_id: 'run-gov-9',
+          contract: { primary_question: 'DEG analysis' },
+          manifest: null,
+          validation_results: [
+            {
+              gate_type: 'statistical',
+              check_name: 'biological_replication',
+              passed: false,
+              severity: 'WARN',
+              message: 'Low replicate count',
+            },
+          ],
+          claims: [],
+        },
+      });
+    });
+    rerender(<UnifiedWorkspacePane />);
+
+    const entryBtn = screen.getByTestId('open-scientific-report-button');
+    expect(entryBtn).toHaveTextContent('科研报告与签审');
+    fireEvent.click(entryBtn);
+
+    expect(screen.getByTestId('unified-workspace-pane')).toHaveAttribute('data-mode', 'report');
+    expect(screen.getByTestId('scientific-report-panel')).toBeInTheDocument();
+    expect(loadScientificReport).toHaveBeenCalledWith('run-gov-9');
+
+    // Back returns to list mode
+    fireEvent.click(screen.getByTestId('scientific-report-back-button'));
+    expect(screen.getByTestId('right-pane')).toHaveAttribute('data-mode', 'list');
+
+    // Opening via banner custom event switches cleanly to report mode
+    act(() => {
+      requestOpenScientificReport('run-gov-9');
+    });
+    rerender(<UnifiedWorkspacePane />);
+    expect(screen.getByTestId('unified-workspace-pane')).toHaveAttribute('data-mode', 'report');
   });
 });

@@ -759,6 +759,67 @@
         }
       }
     },
+    "/api/v1/sessions/{session_id}/compact": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Compact Session",
+        "operationId": "compact_session_api_v1_sessions__session_id__compact_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CompactSessionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Compact Session Api V1 Sessions  Session Id  Compact Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects": {
       "get": {
         "summary": "List Projects",
@@ -1171,6 +1232,67 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Upload File Api V1 Sessions  Session Id  Files Upload Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/load-example": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Load Example Dataset",
+        "operationId": "load_example_dataset_api_v1_sessions__session_id__load_example_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LoadExampleRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Load Example Dataset Api V1 Sessions  Session Id  Load Example Post"
                 }
               }
             }
@@ -2727,6 +2849,19 @@
         ],
         "title": "ChatMessageRequest"
       },
+      "CompactSessionRequest": {
+        "properties": {
+          "keep_recent_messages": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Keep Recent Messages",
+            "default": 4
+          }
+        },
+        "type": "object",
+        "title": "CompactSessionRequest"
+      },
       "CreateChatSessionRequest": {
         "properties": {
           "session_id": {
@@ -2883,6 +3018,19 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "LoadExampleRequest": {
+        "properties": {
+          "example_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Example Id",
+            "default": "rna_seq_mini"
+          }
+        },
+        "type": "object",
+        "title": "LoadExampleRequest"
       },
       "LoginRequest": {
         "properties": {

@@ -286,6 +286,68 @@ data: <AgentEvent JSON>
 - **Cursor parameters**: accepts optional query parameter `after_sequence` (non-negative integer, default `0`) and/or standard HTTP header `Last-Event-ID` (non-negative integer). When both are supplied, the effective cursor is `max(after_sequence, Last-Event-ID)`. Invalid values return `400 Bad Request`.
 - **Replay + live tail**: emits every persisted event for `run_id` with `sequence > cursor` in strictly increasing sequence order, then seamlessly tails live events as they are persisted until the run finishes (`completed`, `failed`, or `cancelled`, or worker exit on pending unconfirmed cancellation). If the run is already finished when the client connects, all remaining events with `sequence > cursor` are replayed and the stream closes cleanly.
 
+## Example Dataset Loader & Session Context Compaction
+
+### One-Click Example Dataset Loader
+
+`POST /api/v1/sessions/{session_id}/load-example`
+
+Request JSON (body optional):
+```json
+{
+  "example_id": "rna_seq_mini"
+}
+```
+
+- `example_id`: defaults to `"rna_seq_mini"`; unknown identifiers return `404 Not Found`.
+- Copies the bundled dataset files safely into `uploads/<filename>` inside the owner's session workspace (atomic overwrite-safe when invoked repeatedly) and registers each file via session file storage.
+- Response JSON (`200 OK`):
+```json
+{
+  "example_id": "rna_seq_mini",
+  "files": [
+    {
+      "id": "file-...",
+      "name": "counts.csv",
+      "path": "uploads/counts.csv",
+      "mime_type": "text/csv",
+      "size_bytes": 664,
+      "sha256": "<sha256>",
+      "created_at": "..."
+    }
+  ],
+  "suggested_prompt": "..."
+}
+```
+
+### Session Context Compaction
+
+`POST /api/v1/sessions/{session_id}/compact`
+
+Request JSON (body optional):
+```json
+{
+  "keep_recent_messages": 4
+}
+```
+
+- `keep_recent_messages`: integer in `[0, 50]` (default `4`).
+- Rejects with `409 Conflict` if the session currently has an active run (`queued`, `running`, or `awaiting_approval`).
+- Deterministically summarizes older conversation turns offline into a single structured `role: "assistant"` Research Memo message (preserving research goals, datasets/filenames, statistical methods/findings, and active artifact paths) while keeping the most recent `keep_recent_messages` turns intact.
+- Records a `context_compacted` session trace entry and MUST NOT modify or delete workspace files, uploaded inputs (`files`), run records (`runs`), persisted events (`events`), or the SHA-256 artifact ledger (`artifacts`).
+- Response JSON (`200 OK`):
+```json
+{
+  "compacted": true,
+  "summary": "## 研究上下文备忘（早期对话已压缩）\n...",
+  "compacted_message_count": 6,
+  "remaining_message_count": 5,
+  "estimated_tokens_before": 3200,
+  "estimated_tokens_after": 780
+}
+```
+When the session has no eligible older turns to compact, returns `compacted: false`, `summary: ""`, `compacted_message_count: 0`, and unchanged token counts.
+
 ## REST / SSE API v1 Namespace & Unified Error Envelope
 
 All control-plane API endpoints are served under `/api/v1/`:
@@ -293,7 +355,7 @@ All control-plane API endpoints are served under `/api/v1/`:
 - Auth: `/api/v1/auth/{config,me,session,csrf,login,register,logout,logout-all}`
 - Capabilities: `/api/v1/capabilities`
 - Projects & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/memories`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
-- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
+- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/compact`, `/load-example`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
 - Governance & Replay: `/api/v1/sessions/{session_id}/{contract,governance/finalize,bio/validation-primers,scientific-report,export-dossier,signoff,memories,replay}` (`POST .../replay` returns authoritative `view_url: "/replay/{share_id}/view"`), `/api/v1/memories/{memory_id}/approve`, `/api/v1/replays/{share_id}`
 - Health & SPA Shell (unversioned): `/health`, `/`, `/app`, `/app/{path:path}`, `/login`, `/login/{path:path}`, `/replay/{share_id}/view`, `/favicon.ico`
 

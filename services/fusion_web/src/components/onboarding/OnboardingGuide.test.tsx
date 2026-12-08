@@ -1,14 +1,20 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { OnboardingGuide } from './OnboardingGuide';
 import { useOmicsStore } from '../../store/useOmicsStore';
 
 describe('OnboardingGuide', () => {
+  const originalState = useOmicsStore.getInitialState();
+
   beforeEach(() => {
+    vi.restoreAllMocks();
     useOmicsStore.setState({
+      ...originalState,
       messages: [],
       composerDraft: '',
       locale: 'zh',
+      isLoadingExample: false,
+      isStreaming: false,
     });
   });
 
@@ -58,5 +64,35 @@ describe('OnboardingGuide', () => {
     fireEvent.click(closeButton);
     expect(useOmicsStore.getState().hasSeenOnboarding).toBe(true);
     expect(screen.queryByTestId('onboarding-guide')).not.toBeInTheDocument();
+  });
+
+  it('renders primary featured rna_seq_mini one-click card and calls loadExampleAndRun on click', () => {
+    const loadExampleAndRunMock = vi.fn().mockResolvedValue(undefined);
+    useOmicsStore.setState({ loadExampleAndRun: loadExampleAndRunMock });
+
+    render(<OnboardingGuide />);
+    const card = screen.getByTestId('onboarding-rna-seq-mini-card');
+    expect(card).toBeInTheDocument();
+    expect(card).toHaveTextContent('一键载入 rna_seq_mini 示例数据并运行差异表达与火山图');
+    expect(card).toHaveTextContent('counts.csv + metadata.csv');
+
+    fireEvent.click(card);
+    expect(loadExampleAndRunMock).toHaveBeenCalledTimes(1);
+    expect(loadExampleAndRunMock).toHaveBeenCalledWith('rna_seq_mini');
+  });
+
+  it('disables rna_seq_mini card and shows loading label while example is loading', () => {
+    const loadExampleAndRunMock = vi.fn();
+    useOmicsStore.setState({
+      isLoadingExample: true,
+      loadExampleAndRun: loadExampleAndRunMock,
+    });
+
+    render(<OnboardingGuide />);
+    const card = screen.getByTestId('onboarding-rna-seq-mini-card');
+    expect(card).toBeDisabled();
+    expect(card).toHaveTextContent('正在载入示例…');
+    fireEvent.click(card);
+    expect(loadExampleAndRunMock).not.toHaveBeenCalled();
   });
 });

@@ -163,6 +163,22 @@ class MemoryFusionStorage(FusionStorage):
         session.messages.append(message)
         session.updated_at = _now()
 
+    def replace_messages_for_user(
+        self, session_id: str, messages: list[StoredMessage], user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._run_lock:
+            session = self.sessions.get(session_id)
+            if session is None or session.owner_user_id != owner_user_id:
+                raise KeyError(session_id)
+            if any(
+                run.session_id == session_id and run.status in {"queued", "running", "awaiting_approval"}
+                for run in self.runs.values()
+            ):
+                raise ValueError("Session has an active run; wait for it to finish or cancel it before compacting.")
+            session.messages = [deepcopy(message) for message in messages]
+            session.updated_at = _now()
+
     def add_trace(self, session_id: str, trace: StoredTrace) -> None:
         self.sessions[session_id].traces.append(trace)
 
@@ -582,7 +598,7 @@ class MemoryFusionStorage(FusionStorage):
         if not hasattr(self, '_templates'):
             self._templates: dict[str, dict[str, str]] = {}
         t = self._templates.get(template_id)
-        if t is None or t['owner_user_id'] != owner_user_id:
+        if t is None or t['owner_user_id'] != owner_user_id or t.get('is_builtin') == 'true':
             return False
         del self._templates[template_id]
         return True

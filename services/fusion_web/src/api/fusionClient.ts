@@ -318,6 +318,32 @@ export interface ValidationPrimerTarget {
   status: string;
 }
 
+export interface ApiTemplate {
+  id: string;
+  title: string;
+  description: string;
+  prompt: string;
+  category: string;
+  is_builtin?: boolean | string | number;
+  owner_user_id?: string;
+  created_at?: string;
+}
+
+export interface ApiLoadExampleResponse {
+  example_id: string;
+  files: ApiFile[];
+  suggested_prompt?: string;
+}
+
+export interface ApiCompactSessionResponse {
+  compacted: boolean;
+  summary: string;
+  compacted_message_count: number;
+  remaining_message_count: number;
+  estimated_tokens_before?: number;
+  estimated_tokens_after?: number;
+}
+
 export interface ValidationPrimersResponse {
   query: string;
   total: number;
@@ -413,22 +439,27 @@ export class FusionClient {
     return (await readJson(response)) as unknown as ApiCapabilities;
   }
 
-  async listTemplates(): Promise<Array<{id: string; title: string; description: string; prompt: string; category: string}>> {
+  async listTemplates(): Promise<ApiTemplate[]> {
     const response = await requireOk(await authenticatedFetch(this.url('/api/v1/templates')), 'Template list');
     const data = await readJson(response);
-    return Array.isArray((data as Record<string, unknown>).templates) ? (data as Record<string, unknown>).templates as Array<{id: string; title: string; description: string; prompt: string; category: string}> : [];
+    return Array.isArray(data.templates) ? (data.templates as ApiTemplate[]) : [];
   }
 
-  async createTemplate(title: string, prompt: string, description?: string, category?: string): Promise<{id: string}> {
+  async createTemplate(
+    title: string,
+    prompt: string,
+    description?: string,
+    category?: string,
+  ): Promise<{ id: string; title?: string }> {
     const response = await requireOk(
       await authenticatedFetch(this.url('/api/v1/templates'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders,
         body: JSON.stringify({ title, prompt, description: description ?? '', category }),
       }),
       'Create template',
     );
-    return readJson(response) as Promise<{id: string}>;
+    return readJson(response) as Promise<{ id: string; title?: string }>;
   }
 
   async deleteTemplate(templateId: string): Promise<void> {
@@ -436,6 +467,49 @@ export class FusionClient {
       await authenticatedFetch(this.url('/api/v1/templates/' + encodePathPart(templateId)), { method: 'DELETE' }),
       'Delete template',
     );
+  }
+
+  async loadExampleDataset(sessionId: string, exampleId = 'rna_seq_mini'): Promise<ApiLoadExampleResponse> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/load-example`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ example_id: exampleId }),
+      }),
+      'Load example dataset',
+    );
+    const data = await readJson(response);
+    return {
+      example_id: typeof data.example_id === 'string' ? data.example_id : exampleId,
+      files: requireArray<ApiFile>(data, 'files'),
+      suggested_prompt: typeof data.suggested_prompt === 'string' ? data.suggested_prompt : undefined,
+    };
+  }
+
+  async compactSession(sessionId: string, keepRecentMessages?: number): Promise<ApiCompactSessionResponse> {
+    const payload: Record<string, unknown> = {};
+    if (typeof keepRecentMessages === 'number' && Number.isFinite(keepRecentMessages)) {
+      payload.keep_recent_messages = Math.max(0, Math.floor(keepRecentMessages));
+    }
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/compact`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Compact session',
+    );
+    const data = await readJson(response);
+    return {
+      compacted: Boolean(data.compacted),
+      summary: typeof data.summary === 'string' ? data.summary : '',
+      compacted_message_count: Number(data.compacted_message_count ?? 0) || 0,
+      remaining_message_count: Number(data.remaining_message_count ?? 0) || 0,
+      estimated_tokens_before:
+        typeof data.estimated_tokens_before === 'number' ? data.estimated_tokens_before : undefined,
+      estimated_tokens_after:
+        typeof data.estimated_tokens_after === 'number' ? data.estimated_tokens_after : undefined,
+    };
   }
 
   async createSession(projectId?: string): Promise<SessionDetail> {

@@ -15,10 +15,13 @@ import {
   EyeOff,
   FileSpreadsheet,
   Loader2,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   User,
 } from "lucide-react";
 import { Accordion } from "../ui/accordion";
+import { GovernanceCaveatBanner } from "../governance/GovernanceCaveatBanner";
 import { OnboardingGuide } from "../onboarding/OnboardingGuide";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
@@ -874,7 +877,8 @@ function matchesFocusedStep(trace: TracePanelRecord, focusedStepId: string | nul
 }
 
 export function ChatStream() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === "zh";
   const messages = useOmicsStore((state) => state.messages);
   const traces = useOmicsStore((state) => state.traces);
   const planSteps = useOmicsStore((state) => state.planSteps);
@@ -883,6 +887,8 @@ export function ChatStream() {
   const sessions = useOmicsStore((state) => state.sessions);
   const hasSeenOnboarding = useOmicsStore((state) => state.hasSeenOnboarding);
   const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
+  const prefillComposer = useOmicsStore((state) => state.prefillComposer);
+  const retryMessage = useOmicsStore((state) => state.retryMessage);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const pushToast = useUiStore((state) => state.pushToast);
   const traceRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1104,6 +1110,7 @@ export function ChatStream() {
             </div>
           </div>
         ) : null}
+        <GovernanceCaveatBanner />
         {turns.length === 0 ? (
           isLoading ? (
             <div
@@ -1180,14 +1187,33 @@ export function ChatStream() {
           {turns.map((turn) => (
             <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
-                <article className="rounded-2xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3 shadow-2xs">
-                  <div className="mb-1.5 flex items-center gap-2">
-                    <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
-                      <User className="h-3 w-3" />
+                <article className="group rounded-2xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3 shadow-2xs">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
+                        <User className="h-3 w-3" />
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+                        {t("user")}
+                      </span>
                     </div>
-                    <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                      {t("user")}
-                    </span>
+                    {turn.user.content.trim() ? (
+                      <button
+                        type="button"
+                        data-testid="tweak-rerun-button"
+                        aria-label={isZh ? "微调重跑" : "Edit & Re-run"}
+                        title={
+                          isZh
+                            ? "回填到输入框微调参数后线性重跑"
+                            : "Prefill composer to tweak parameters and re-run linearly"
+                        }
+                        onClick={() => prefillComposer(turn.user!.content)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-500 opacity-0 transition hover:bg-white/90 hover:text-slate-800 focus-visible:opacity-100 group-hover:opacity-100 cursor-pointer"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span>{isZh ? "微调重跑" : "Edit & Re-run"}</span>
+                      </button>
+                    ) : null}
                   </div>
                   <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-emerald-100">
                     {turn.user.content}
@@ -1249,40 +1275,54 @@ export function ChatStream() {
                         className="my-2 pl-2 sm:pl-3"
                       >
                         <div className="overflow-hidden rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/90 shadow-2xs">
-                          <button
-                            type="button"
-                            data-testid="turn-trace-group-toggle"
-                            aria-expanded={isExpanded}
-                            aria-label={t("traceGroupToggleAria")}
-                            onClick={() =>
-                              setGroupExpandedOverrides((prev) => ({
-                                ...prev,
-                                [item.id]: !isExpanded,
-                              }))
-                            }
-                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F3F1EB] cursor-pointer"
-                          >
-                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]">
-                              {summary.hasRunning ? (
-                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
-                              ) : summary.hasFailed ? (
-                                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              data-testid="turn-trace-group-toggle"
+                              aria-expanded={isExpanded}
+                              aria-label={t("traceGroupToggleAria")}
+                              onClick={() =>
+                                setGroupExpandedOverrides((prev) => ({
+                                  ...prev,
+                                  [item.id]: !isExpanded,
+                                }))
+                              }
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F3F1EB] cursor-pointer"
+                            >
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]">
+                                {summary.hasRunning ? (
+                                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+                                ) : summary.hasFailed ? (
+                                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                )}
+                                <span className="font-medium text-slate-800">{primaryLabel}</span>
+                                {metaSegments.length > 0 ? (
+                                  <span className="truncate font-mono text-[11.5px] text-slate-500">
+                                    · {metaSegments.join(" · ")}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                               ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                               )}
-                              <span className="font-medium text-slate-800">{primaryLabel}</span>
-                              {metaSegments.length > 0 ? (
-                                <span className="truncate font-mono text-[11.5px] text-slate-500">
-                                  · {metaSegments.join(" · ")}
-                                </span>
-                              ) : null}
-                            </div>
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            )}
-                          </button>
+                            </button>
+                            {summary.hasFailed && turn.user?.content.trim() ? (
+                              <button
+                                type="button"
+                                data-testid="turn-retry-button"
+                                disabled={isStreaming}
+                                onClick={() => void retryMessage(turn.user!.content)}
+                                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-300/90 bg-white px-2 py-1 text-[11px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>{isZh ? "一键重试" : "Retry"}</span>
+                              </button>
+                            ) : null}
+                          </div>
 
                           {isExpanded ? (
                             <div className="border-t border-[#E6E4DD]/80 bg-white/60 px-2.5 pt-2.5 pb-1">
@@ -1291,6 +1331,12 @@ export function ChatStream() {
                                   key={trace.id}
                                   trace={trace}
                                   focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
+                                  onRetry={
+                                    turn.user?.content.trim()
+                                      ? () => void retryMessage(turn.user!.content)
+                                      : undefined
+                                  }
+                                  retryDisabled={isStreaming}
                                   setRef={(node) => {
                                     traceRefs.current[trace.id] = node;
                                   }}
@@ -1311,6 +1357,12 @@ export function ChatStream() {
                         <TracePanel
                           trace={trace}
                           focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
+                          onRetry={
+                            turn.user?.content.trim()
+                              ? () => void retryMessage(turn.user!.content)
+                              : undefined
+                          }
+                          retryDisabled={isStreaming}
                           setRef={(node) => {
                             traceRefs.current[trace.id] = node;
                           }}

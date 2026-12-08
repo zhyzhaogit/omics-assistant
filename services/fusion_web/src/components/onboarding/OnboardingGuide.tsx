@@ -1,5 +1,18 @@
 import { useState } from 'react';
-import { Activity, ArrowUpRight, Beaker, Dna, FileText, FlaskConical, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  Activity,
+  ArrowUpRight,
+  Beaker,
+  Database,
+  Dna,
+  FileText,
+  FlaskConical,
+  Loader2,
+  Play,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 
@@ -92,7 +105,11 @@ export function OnboardingGuide() {
   const { t, locale } = useI18n();
   const messages = useOmicsStore((s) => s.messages);
   const setComposerDraft = useOmicsStore((s) => s.setComposerDraft);
+  const prefillComposer = useOmicsStore((s) => s.prefillComposer);
   const dismissOnboarding = useOmicsStore((s) => s.dismissOnboarding);
+  const loadExampleAndRun = useOmicsStore((s) => s.loadExampleAndRun);
+  const isLoadingExample = useOmicsStore((s) => s.isLoadingExample);
+  const isStreaming = useOmicsStore((s) => s.isStreaming);
 
   if (dismissed || messages.length > 0) return null;
 
@@ -100,12 +117,18 @@ export function OnboardingGuide() {
     dismissOnboarding();
     const prompt = locale === 'en' ? template.promptEn : template.promptZh;
     setComposerDraft(prompt);
+    prefillComposer(prompt);
     const textarea = document.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="' + t('inputAria') + '"]',
     );
     if (textarea) {
       textarea.focus();
     }
+  };
+
+  const handleLoadExample = () => {
+    if (isLoadingExample || isStreaming) return;
+    void loadExampleAndRun('rna_seq_mini');
   };
 
   const handleDismiss = () => {
@@ -134,11 +157,41 @@ export function OnboardingGuide() {
           type="button"
           onClick={handleDismiss}
           aria-label={t('closePreviewAria')}
-          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Primary Featured One-Click Example Dataset Card */}
+      <button
+        type="button"
+        data-testid="onboarding-rna-seq-mini-card"
+        disabled={isLoadingExample || isStreaming}
+        onClick={handleLoadExample}
+        className="group mb-4 flex w-full flex-col gap-3 rounded-xl border border-emerald-600/35 bg-gradient-to-br from-emerald-50/70 via-white to-[#FAF9F6] p-4 text-left shadow-xs transition hover:border-emerald-700/60 hover:shadow-md disabled:cursor-wait disabled:opacity-75 cursor-pointer sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-white/90 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
+            <Database className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+            <span className="font-mono">{t('exampleCardBadge')}</span>
+          </div>
+          <h3 className="text-[14px] font-semibold text-slate-900">
+            {t('exampleCardTitle')}
+          </h3>
+          <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
+            {t('exampleCardDesc')}
+          </p>
+        </div>
+        <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-[12px] font-medium text-white shadow-2xs transition group-hover:bg-emerald-800">
+          {isLoadingExample ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          )}
+          <span>{isLoadingExample ? t('exampleCardLoading') : t('exampleCardCta')}</span>
+        </span>
+      </button>
 
       <div className="grid gap-3 sm:grid-cols-2">
         {TEMPLATES.map((template) => {

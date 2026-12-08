@@ -334,6 +334,35 @@ class WorkspaceRepoMixin:
             )
             self._touch(conn, session_id)
 
+    def replace_messages_for_user(
+        self, session_id: str, messages: list[StoredMessage], user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn, conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND owner_user_id = ?",
+                (session_id, owner_user_id),
+            ).fetchone()
+            if existing is None:
+                raise KeyError(session_id)
+            if (
+                conn.execute(
+                    "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('queued', 'running', 'awaiting_approval')",
+                    (session_id,),
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError("Session has an active run; wait for it to finish or cancel it before compacting.")
+            conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            for message in messages:
+                conn.execute(
+                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                    (session_id, message.role, message.content, message.created_at),
+                )
+            self._touch(conn, session_id)
+
     def add_trace(self, session_id: str, trace: StoredTrace) -> None:
         with self._connection_context() as conn:
             conn.execute(

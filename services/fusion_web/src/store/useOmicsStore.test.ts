@@ -3,21 +3,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const client = vi.hoisted(() => ({
   disconnectActiveStream: vi.fn(),
   cancelRun: vi.fn(),
+  compactSession: vi.fn(),
   createProject: vi.fn(),
   createSession: vi.fn(),
+  createTemplate: vi.fn(),
   decidePlanApproval: vi.fn(),
   deleteSession: vi.fn(),
+  deleteTemplate: vi.fn(),
   downloadResearchDossier: vi.fn(),
   getCapabilities: vi.fn(),
   getPlanApproval: vi.fn(),
   getProjection: vi.fn(),
+  getScientificReport: vi.fn(),
   listEvents: vi.fn(),
+  listFiles: vi.fn(),
   listRuns: vi.fn(),
   listArtifacts: vi.fn(),
   listPlan: vi.fn(),
   listProjectTasks: vi.fn(),
   listProjects: vi.fn(),
   listSessions: vi.fn(),
+  listTemplates: vi.fn(),
+  loadExampleDataset: vi.fn(),
   streamMessage: vi.fn(),
   streamRunEvents: vi.fn(),
   submitScientistSignoff: vi.fn(),
@@ -32,6 +39,7 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
 });
 
 import { useOmicsStore } from './useOmicsStore';
+import { useUiStore } from './uiStore';
 import { ApiStatusError } from '../api/fusionClient';
 
 const storageValues = new Map<string, string>();
@@ -2243,5 +2251,273 @@ describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anch
     });
     expect(useOmicsStore.getState().isStreaming).toBe(false);
     expect(useOmicsStore.getState().activeRunId).toBeNull();
+  });
+});
+
+describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example, compaction)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    useUiStore.setState({ toasts: [] });
+    client.listProjectTasks.mockResolvedValue([]);
+    client.listRuns.mockResolvedValue([]);
+    client.listArtifacts.mockResolvedValue([]);
+    client.listPlan.mockResolvedValue([]);
+    client.listEvents.mockResolvedValue({ events: [] });
+    client.getPlanApproval.mockResolvedValue({ status: 'idle' });
+    client.streamMessage.mockResolvedValue(undefined);
+    useOmicsStore.setState({
+      activeProjectId: 'proj-1',
+      activeSessionId: 'sess-p3',
+      locale: 'zh',
+      messages: [],
+      cloudFiles: [],
+      pendingMessageFiles: [],
+      artifacts: [],
+      templates: [],
+      composerDraft: '',
+      composerPrefill: null,
+      isStreaming: false,
+      isLoadingExample: false,
+      isCompactingContext: false,
+      telemetry: {
+        generateCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        executionCount: 0,
+        executionFailures: 0,
+        selfHealRecovered: false,
+        selfHealCount: 0,
+        lastRunUsage: null,
+      },
+      telemetryByRun: {},
+      scientificReport: null,
+    });
+  });
+
+  it('prefillComposer sets composerPrefill with monotonic nonce and updates composerDraft', () => {
+    useOmicsStore.getState().prefillComposer('Rerun with padj < 0.01');
+    const first = useOmicsStore.getState().composerPrefill;
+    expect(first?.text).toBe('Rerun with padj < 0.01');
+    expect(useOmicsStore.getState().composerDraft).toBe('Rerun with padj < 0.01');
+
+    useOmicsStore.getState().prefillComposer('Rerun with padj < 0.01');
+    const second = useOmicsStore.getState().composerPrefill;
+    expect(second?.nonce).toBeGreaterThan(first?.nonce ?? 0);
+
+    useOmicsStore.getState().clearComposerPrefill();
+    expect(useOmicsStore.getState().composerPrefill).toBeNull();
+  });
+
+  it('retryMessage linearly submits prompt when idle and ignores calls while streaming', async () => {
+    client.getProjection.mockResolvedValue({
+      session: { id: 'sess-p3', messages: [{ role: 'user', content: 'Retry DE analysis' }] },
+      messages: [{ role: 'user', content: 'Retry DE analysis' }],
+      runs: [],
+      files: [],
+      artifacts: [],
+      plan: { steps: [] },
+    });
+
+    await useOmicsStore.getState().retryMessage('  Retry DE analysis  ');
+    expect(client.streamMessage).toHaveBeenCalledTimes(1);
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'sess-p3',
+      'Retry DE analysis',
+      [],
+      expect.any(Function),
+      undefined,
+      undefined,
+      'run',
+    );
+
+    client.streamMessage.mockClear();
+    useOmicsStore.setState({ isStreaming: true });
+    await useOmicsStore.getState().retryMessage('Blocked while streaming');
+    expect(client.streamMessage).not.toHaveBeenCalled();
+  });
+
+  it('loads, creates, and deletes prompt templates via /api/v1/templates', async () => {
+    client.listTemplates.mockResolvedValueOnce([
+      {
+        id: 'tpl-builtin',
+        title: 'RNA-seq QC',
+        description: 'Inspect RNA-seq',
+        prompt: 'Check counts.csv',
+        category: 'rna_seq',
+        is_builtin: 'true',
+      },
+    ]);
+
+    await useOmicsStore.getState().loadTemplates();
+    expect(useOmicsStore.getState().templates).toEqual([
+      {
+        id: 'tpl-builtin',
+        title: 'RNA-seq QC',
+        description: 'Inspect RNA-seq',
+        prompt: 'Check counts.csv',
+        category: 'rna_seq',
+        isBuiltin: true,
+      },
+    ]);
+
+    client.createTemplate.mockResolvedValueOnce({ id: 'tpl-custom-1', title: 'Strict DEG' });
+    client.listTemplates.mockResolvedValueOnce([
+      {
+        id: 'tpl-custom-1',
+        title: 'Strict DEG',
+        description: '',
+        prompt: 'Run DESeq2 with padj < 0.01',
+        category: 'custom',
+        is_builtin: 'false',
+      },
+      {
+        id: 'tpl-builtin',
+        title: 'RNA-seq QC',
+        description: 'Inspect RNA-seq',
+        prompt: 'Check counts.csv',
+        category: 'rna_seq',
+        is_builtin: 'true',
+      },
+    ]);
+
+    const created = await useOmicsStore.getState().createCustomTemplate({
+      title: 'Strict DEG',
+      prompt: 'Run DESeq2 with padj < 0.01',
+    });
+    expect(created?.id).toBe('tpl-custom-1');
+    expect(useOmicsStore.getState().templates.map((t) => t.id)).toEqual(['tpl-custom-1', 'tpl-builtin']);
+
+    client.deleteTemplate.mockResolvedValueOnce(undefined);
+    const deleted = await useOmicsStore.getState().deleteCustomTemplate('tpl-custom-1');
+    expect(deleted).toBe(true);
+    expect(client.deleteTemplate).toHaveBeenCalledWith('tpl-custom-1');
+    expect(useOmicsStore.getState().templates.map((t) => t.id)).toEqual(['tpl-builtin']);
+  });
+
+  it('loadExampleAndRun creates session if empty, loads rna_seq_mini files, and runs DE prompt', async () => {
+    useOmicsStore.setState({ activeSessionId: '', cloudFiles: [], pendingMessageFiles: [] });
+    client.createSession.mockResolvedValueOnce({ id: 'sess-demo', project_id: 'proj-1' });
+    const exampleFiles = [
+      { id: 'file-c', name: 'counts.csv', path: 'uploads/counts.csv', mime_type: 'text/csv', size_bytes: 664 },
+      { id: 'file-m', name: 'metadata.csv', path: 'uploads/metadata.csv', mime_type: 'text/csv', size_bytes: 134 },
+    ];
+    client.loadExampleDataset.mockResolvedValueOnce({
+      example_id: 'rna_seq_mini',
+      files: exampleFiles,
+      suggested_prompt: 'Run DESeq2 differential expression and plot volcano_plot.png',
+    });
+    client.listFiles.mockResolvedValueOnce(exampleFiles);
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'sess-demo', messages: [] },
+      messages: [],
+      runs: [],
+      files: exampleFiles,
+      artifacts: [],
+      plan: { steps: [] },
+    });
+
+    await useOmicsStore.getState().loadExampleAndRun('rna_seq_mini');
+
+    expect(client.createSession).toHaveBeenCalledWith('proj-1');
+    expect(client.loadExampleDataset).toHaveBeenCalledWith('sess-demo', 'rna_seq_mini');
+    expect(useOmicsStore.getState().cloudFiles.map((f) => f.filename)).toEqual(['counts.csv', 'metadata.csv']);
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'sess-demo',
+      'Run DESeq2 differential expression and plot volcano_plot.png',
+      ['uploads/counts.csv', 'uploads/metadata.csv'],
+      expect.any(Function),
+      undefined,
+      undefined,
+      'run',
+    );
+  });
+
+  it('compactCurrentSession compacts history, resets token counter, preserves files/artifacts, and pushes toast', async () => {
+    const existingFiles = [
+      { id: 'f1', filename: 'counts.csv', size: '664 B', type: 'data' as const, generatedAt: '10:00', path: 'uploads/counts.csv' },
+    ];
+    const existingArtifacts = [
+      { id: 'a1', filename: 'volcano.png', size: '12 KB', type: 'image' as const, generatedAt: '10:05', path: 'results/volcano.png', sha256: 'abc123' },
+    ];
+    useOmicsStore.setState({
+      activeSessionId: 'sess-p3',
+      cloudFiles: existingFiles,
+      artifacts: existingArtifacts,
+      messages: [
+        { id: 'm1', role: 'user', content: 'Turn 1' },
+        { id: 'm2', role: 'assistant', content: 'Reply 1' },
+        { id: 'm3', role: 'user', content: 'Turn 2' },
+        { id: 'm4', role: 'assistant', content: 'Reply 2' },
+      ],
+      telemetry: {
+        generateCalls: 8,
+        inputTokens: 82000,
+        outputTokens: 6000,
+        totalTokens: 88000,
+        executionCount: 4,
+        executionFailures: 0,
+        selfHealRecovered: false,
+        selfHealCount: 0,
+        lastRunUsage: null,
+      },
+      telemetryByRun: {
+        'run-1': {
+          generateCalls: 8,
+          inputTokens: 82000,
+          outputTokens: 6000,
+          totalTokens: 88000,
+          executionCount: 4,
+          executionFailures: 0,
+          selfHealRecovered: false,
+          selfHealCount: 0,
+        },
+      },
+    });
+
+    client.compactSession.mockResolvedValueOnce({
+      compacted: true,
+      summary: '## Research Memo',
+      compacted_message_count: 2,
+      remaining_message_count: 3,
+      estimated_tokens_before: 88000,
+      estimated_tokens_after: 4200,
+    });
+    client.getProjection.mockResolvedValueOnce({
+      session: {
+        id: 'sess-p3',
+        messages: [
+          { role: 'assistant', content: '## Research Memo' },
+          { role: 'user', content: 'Turn 2' },
+          { role: 'assistant', content: 'Reply 2' },
+        ],
+      },
+      messages: [
+        { role: 'assistant', content: '## Research Memo' },
+        { role: 'user', content: 'Turn 2' },
+        { role: 'assistant', content: 'Reply 2' },
+      ],
+      runs: [],
+      files: [
+        { id: 'f1', name: 'counts.csv', path: 'uploads/counts.csv', mime_type: 'text/csv', size_bytes: 664 },
+      ],
+      artifacts: [
+        { id: 'a1', name: 'volcano.png', path: 'results/volcano.png', mime_type: 'image/png', size_bytes: 12000, sha256: 'abc123' },
+      ],
+      plan: { steps: [] },
+    });
+
+    const ok = await useOmicsStore.getState().compactCurrentSession(2);
+    expect(ok).toBe(true);
+    expect(client.compactSession).toHaveBeenCalledWith('sess-p3', 2);
+    const state = useOmicsStore.getState();
+    expect(state.messages).toHaveLength(3);
+    expect(state.messages[0].content).toContain('Research Memo');
+    expect(state.telemetry.totalTokens).toBe(4200);
+    expect(state.telemetryByRun).toEqual({});
+    expect(state.cloudFiles.map((f) => f.filename)).toEqual(['counts.csv']);
+    expect(state.artifacts.map((a) => a.filename)).toEqual(['volcano.png']);
+    expect(useUiStore.getState().toasts.some((toast) => toast.variant === 'success')).toBe(true);
   });
 });

@@ -1,40 +1,113 @@
-import { type ChangeEvent, type FormEvent, type KeyboardEvent, useEffect, useRef } from "react";
 import {
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  AtSign,
   Compass,
+  FileOutput,
   FileSearch,
   FileText,
-  MessageSquare,
-  PackageCheck,
+  FolderInput,
+  Loader2,
+  Minimize2,
   Paperclip,
   Play,
-  SearchCheck,
+  Plus,
   Send,
+  Slash,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
-import { useOmicsStore } from "../../store/useOmicsStore";
+import { type PromptTemplate, useOmicsStore } from "../../store/useOmicsStore";
 import { useI18n } from "../../i18n";
 
-const ACTION_CHIPS = [
-  { Icon: SearchCheck, label: "reviewResultsAction", prompt: "reviewResultsPrompt" },
-  { Icon: PackageCheck, label: "organizeDeliveryAction", prompt: "organizeDeliveryPrompt" },
-  { Icon: MessageSquare, label: "discussNextStepsAction", prompt: "discussNextStepsPrompt" },
-] as const;
+interface MentionTrigger {
+  query: string;
+  start: number;
+  end: number;
+}
+
+interface MentionCandidate {
+  id: string;
+  name: string;
+  path: string;
+  kind?: string;
+  group: "input" | "artifact";
+}
+
+function detectMentionTrigger(text: string, cursor: number): MentionTrigger | null {
+  const safeCursor = Math.max(0, Math.min(cursor, text.length));
+  const beforeCursor = text.slice(0, safeCursor);
+  const match = /(^|\s)@([^\s@]*)$/.exec(beforeCursor);
+  if (!match) return null;
+  const query = match[2] ?? "";
+  const start = safeCursor - query.length - 1;
+  return { query, start, end: safeCursor };
+}
+
+function fuzzyScore(rawQuery: string, rawTarget: string): number {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return 100;
+  const target = rawTarget.toLowerCase();
+  if (!target) return 0;
+  const substringIndex = target.indexOf(query);
+  if (substringIndex !== -1) {
+    return 200 - substringIndex;
+  }
+  let qIndex = 0;
+  let gaps = 0;
+  let prevMatch = -1;
+  for (let i = 0; i < target.length && qIndex < query.length; i += 1) {
+    if (target[i] === query[qIndex]) {
+      if (prevMatch !== -1 && i > prevMatch + 1) {
+        gaps += i - prevMatch - 1;
+      }
+      prevMatch = i;
+      qIndex += 1;
+    }
+  }
+  if (qIndex === query.length) {
+    return Math.max(1, 50 - gaps);
+  }
+  return 0;
+}
 
 export function InputConsole() {
   const { t } = useI18n();
   const historyBrowsingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
   const draft = useOmicsStore((state) => state.composerDraft);
+  const composerPrefill = useOmicsStore((state) => state.composerPrefill);
+  const clearComposerPrefill = useOmicsStore((state) => state.clearComposerPrefill);
   const pendingAttachments = useOmicsStore((state) => state.pendingMessageFiles);
   const removePendingMessageFile = useOmicsStore((state) => state.removePendingMessageFile);
   const artifactAnchors = useOmicsStore((state) => state.artifactAnchors);
   const inputFocusNonce = useOmicsStore((state) => state.inputFocusNonce);
+  const addArtifactAnchor = useOmicsStore((state) => state.addArtifactAnchor);
   const removeArtifactAnchor = useOmicsStore((state) => state.removeArtifactAnchor);
   const clearArtifactAnchors = useOmicsStore((state) => state.clearArtifactAnchors);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
+  const artifacts = useOmicsStore((state) => state.artifacts);
+  const templates = useOmicsStore((state) => state.templates);
+  const isLoadingTemplates = useOmicsStore((state) => state.isLoadingTemplates);
+  const loadTemplates = useOmicsStore((state) => state.loadTemplates);
+  const createCustomTemplate = useOmicsStore((state) => state.createCustomTemplate);
+  const deleteCustomTemplate = useOmicsStore((state) => state.deleteCustomTemplate);
+  const telemetry = useOmicsStore((state) => state.telemetry);
+  const capabilities = useOmicsStore((state) => state.capabilities);
+  const isCompactingContext = useOmicsStore((state) => state.isCompactingContext);
+  const compactCurrentSession = useOmicsStore((state) => state.compactCurrentSession);
   const executionMode = useOmicsStore((state) => state.executionMode);
   const setExecutionMode = useOmicsStore((state) => state.setExecutionMode);
   const setDraft = useOmicsStore((state) => state.setComposerDraft);
@@ -57,10 +130,255 @@ export function InputConsole() {
   const messages = useOmicsStore((state) => state.messages);
   const prevFocusNonceRef = useRef(inputFocusNonce);
 
+  const [cursorPos, setCursorPos] = useState<number>(draft.length);
+  const [dismissedPopoverDraft, setDismissedPopoverDraft] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isCreatingTemplate, setIsCreatingTemplate] = useState(false);
+  const [newTemplateTitle, setNewTemplateTitle] = useState("");
+  const [newTemplatePrompt, setNewTemplatePrompt] = useState("");
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+  const prevSlashOpenRef = useRef(false);
+
+  const mentionTrigger = useMemo(() => {
+    if (isStreaming || dismissedPopoverDraft === draft) return null;
+    return detectMentionTrigger(draft, cursorPos);
+  }, [draft, cursorPos, isStreaming, dismissedPopoverDraft]);
+
+  const isSlashOpen = useMemo(() => {
+    if (isStreaming || mentionTrigger !== null || dismissedPopoverDraft === draft) return false;
+    return draft.startsWith("/") && !draft.includes("\n");
+  }, [draft, isStreaming, mentionTrigger, dismissedPopoverDraft]);
+
+  const slashQuery = isSlashOpen ? draft.slice(1).trim() : "";
+
+  const allMentionCandidates = useMemo<MentionCandidate[]>(() => {
+    const seen = new Set<string>();
+    const combined: MentionCandidate[] = [];
+    for (const file of cloudFiles) {
+      const normalizedPath = (file.path || file.filename).trim();
+      if (!normalizedPath || seen.has(normalizedPath)) continue;
+      seen.add(normalizedPath);
+      combined.push({
+        id: file.id,
+        name: file.filename,
+        path: normalizedPath,
+        kind: file.previewKind || file.type,
+        group: "input",
+      });
+    }
+    for (const art of artifacts) {
+      const normalizedPath = (art.path || art.filename).trim();
+      if (!normalizedPath || seen.has(normalizedPath)) continue;
+      seen.add(normalizedPath);
+      combined.push({
+        id: art.id,
+        name: art.filename,
+        path: normalizedPath,
+        kind: art.previewKind || art.type,
+        group: "artifact",
+      });
+    }
+    return combined;
+  }, [cloudFiles, artifacts]);
+
+  const filteredMentions = useMemo(() => {
+    if (!mentionTrigger) return [];
+    const query = mentionTrigger.query;
+    return allMentionCandidates
+      .map((candidate) => ({
+        candidate,
+        score: Math.max(
+          fuzzyScore(query, candidate.name),
+          fuzzyScore(query, candidate.path),
+        ),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.candidate);
+  }, [allMentionCandidates, mentionTrigger]);
+
+  const builtInSlashTemplates = useMemo<PromptTemplate[]>(
+    () => [
+      {
+        id: "builtin-review-results",
+        title: t("reviewResultsAction"),
+        description: t("reviewResultsPrompt").slice(0, 48),
+        prompt: t("reviewResultsPrompt"),
+        category: "workflow",
+        isBuiltin: true,
+      },
+      {
+        id: "builtin-organize-delivery",
+        title: t("organizeDeliveryAction"),
+        description: t("organizeDeliveryPrompt").slice(0, 48),
+        prompt: t("organizeDeliveryPrompt"),
+        category: "workflow",
+        isBuiltin: true,
+      },
+      {
+        id: "builtin-discuss-next-steps",
+        title: t("discussNextStepsAction"),
+        description: t("discussNextStepsPrompt").slice(0, 48),
+        prompt: t("discussNextStepsPrompt"),
+        category: "workflow",
+        isBuiltin: true,
+      },
+    ],
+    [t],
+  );
+
+  const mergedTemplates = useMemo<PromptTemplate[]>(() => {
+    const existingKeys = new Set(
+      templates.map((item) => `${item.id}::${item.title.trim().toLowerCase()}`),
+    );
+    const existingTitles = new Set(templates.map((item) => item.title.trim().toLowerCase()));
+    const extras = builtInSlashTemplates.filter(
+      (item) =>
+        !existingKeys.has(`${item.id}::${item.title.trim().toLowerCase()}`) &&
+        !existingTitles.has(item.title.trim().toLowerCase()),
+    );
+    return [...templates, ...extras];
+  }, [templates, builtInSlashTemplates]);
+
+  const filteredTemplates = useMemo(() => {
+    if (!isSlashOpen) return [];
+    return mergedTemplates
+      .map((template) => ({
+        template,
+        score: Math.max(
+          fuzzyScore(slashQuery, template.title),
+          fuzzyScore(slashQuery, template.description),
+          fuzzyScore(slashQuery, template.category),
+          fuzzyScore(slashQuery, template.prompt),
+        ),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.template);
+  }, [mergedTemplates, isSlashOpen, slashQuery]);
+
+  const contextWindowTokens = capabilities?.runtime?.context_window_tokens ?? null;
+  const contextRatio =
+    typeof contextWindowTokens === "number" &&
+    contextWindowTokens > 0 &&
+    typeof telemetry.totalTokens === "number" &&
+    telemetry.totalTokens > 0
+      ? telemetry.totalTokens / contextWindowTokens
+      : null;
+  const showCompactionBar = contextRatio !== null && contextRatio > 0.75;
+  const contextPercent = contextRatio !== null ? Math.round(contextRatio * 100) : 0;
+
+  useEffect(() => {
+    if (isSlashOpen && !prevSlashOpenRef.current) {
+      void loadTemplates();
+    }
+    if (!isSlashOpen && prevSlashOpenRef.current) {
+      setIsCreatingTemplate(false);
+    }
+    prevSlashOpenRef.current = isSlashOpen;
+  }, [isSlashOpen, loadTemplates]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [mentionTrigger?.query, slashQuery, Boolean(mentionTrigger), isSlashOpen]);
+
+  useEffect(() => {
+    if (!composerPrefill) return;
+    historyBrowsingRef.current = false;
+    setDismissedPopoverDraft(null);
+    if (useOmicsStore.getState().composerDraft !== composerPrefill.text) {
+      setDraft(composerPrefill.text);
+    }
+    setCursorPos(composerPrefill.text.length);
+    const textarea = textareaRef.current;
+    if (textarea) {
+      textarea.focus();
+      const len = composerPrefill.text.length;
+      try {
+        textarea.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection errors in non-interactive environments.
+      }
+    }
+    clearComposerPrefill();
+  }, [composerPrefill, clearComposerPrefill, setDraft]);
+
   function handleActionChipClick(prompt: string) {
     historyBrowsingRef.current = false;
-    setDraft(draft.trim() ? `${draft}\n\n${prompt}` : prompt);
+    const next = draft.trim() ? `${draft}\n\n${prompt}` : prompt;
+    setDraft(next);
+    setCursorPos(next.length);
     textareaRef.current?.focus();
+  }
+
+  function handleSelectMention(item: MentionCandidate) {
+    if (!mentionTrigger) return;
+    const before = draft.slice(0, mentionTrigger.start);
+    const after = draft.slice(mentionTrigger.end);
+    const normalizedBefore =
+      before.endsWith(" ") && after.startsWith(" ") ? before.slice(0, -1) : before;
+    const nextDraft = `${normalizedBefore}${after}`;
+    const nextCursor = normalizedBefore.length;
+    historyBrowsingRef.current = false;
+    setDraft(nextDraft);
+    setCursorPos(nextCursor);
+    setDismissedPopoverDraft(null);
+    addArtifactAnchor({
+      id: item.id,
+      name: item.name,
+      path: item.path,
+      kind: item.kind,
+    });
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      try {
+        textarea.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // Ignore selection errors.
+      }
+    });
+  }
+
+  function handleSelectTemplate(template: PromptTemplate) {
+    historyBrowsingRef.current = false;
+    setDraft(template.prompt);
+    setCursorPos(template.prompt.length);
+    setDismissedPopoverDraft(null);
+    setIsCreatingTemplate(false);
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      const len = template.prompt.length;
+      try {
+        textarea.setSelectionRange(len, len);
+      } catch {
+        // Ignore selection errors.
+      }
+    });
+  }
+
+  async function handleSaveNewTemplate() {
+    const title = newTemplateTitle.trim();
+    const prompt = newTemplatePrompt.trim();
+    if (!title || !prompt || isSavingTemplate) return;
+    setIsSavingTemplate(true);
+    try {
+      const created = await createCustomTemplate({
+        title,
+        prompt,
+        category: "custom",
+      });
+      if (created) {
+        setNewTemplateTitle("");
+        setNewTemplatePrompt("");
+        setIsCreatingTemplate(false);
+      }
+    } finally {
+      setIsSavingTemplate(false);
+    }
   }
 
   useEffect(() => {
@@ -94,6 +412,68 @@ export function InputConsole() {
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mentionTrigger) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedPopoverDraft(draft);
+        return;
+      }
+      if (filteredMentions.length > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setActiveIndex((prev) => (prev + 1) % filteredMentions.length);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setActiveIndex(
+            (prev) => (prev - 1 + filteredMentions.length) % filteredMentions.length,
+          );
+          return;
+        }
+        if (
+          (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
+          event.key === "Tab"
+        ) {
+          event.preventDefault();
+          const chosen = filteredMentions[activeIndex] ?? filteredMentions[0];
+          if (chosen) handleSelectMention(chosen);
+          return;
+        }
+      }
+    }
+
+    if (isSlashOpen && !isCreatingTemplate) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissedPopoverDraft(draft);
+        return;
+      }
+      if (filteredTemplates.length > 0) {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setActiveIndex((prev) => (prev + 1) % filteredTemplates.length);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setActiveIndex(
+            (prev) => (prev - 1 + filteredTemplates.length) % filteredTemplates.length,
+          );
+          return;
+        }
+        if (
+          (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
+          event.key === "Tab"
+        ) {
+          event.preventDefault();
+          const chosen = filteredTemplates[activeIndex] ?? filteredTemplates[0];
+          if (chosen) handleSelectTemplate(chosen);
+          return;
+        }
+      }
+    }
+
     if (event.key === "Escape" && isStreaming) {
       event.preventDefault();
       void stopStreaming();
@@ -111,6 +491,7 @@ export function InputConsole() {
       const nextCursor = selectionStart + 1;
       historyBrowsingRef.current = false;
       setDraft(nextDraft);
+      setCursorPos(nextCursor);
       window.requestAnimationFrame(() => target.setSelectionRange(nextCursor, nextCursor));
       return;
     }
@@ -164,7 +545,37 @@ export function InputConsole() {
       className="border-t border-slate-200 bg-white px-5 py-3"
       onSubmit={handleSubmit}
     >
-      {/* Quick Start Onboarding Chips for empty session */}
+      {/* Conditional >75% Context Compaction Bar (zero DOM footprint when <= 75%) */}
+      {showCompactionBar ? (
+        <div
+          data-testid="context-compaction-bar"
+          role="status"
+          className="mb-2.5 flex items-center justify-between gap-3 rounded-lg border border-amber-200/90 bg-amber-50/85 px-3 py-1.5 text-[12px] text-amber-950"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Minimize2 className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span className="truncate font-medium">
+              {t("compactionBarMessage", { percent: contextPercent })}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="compact-context-button"
+            disabled={isStreaming || isCompactingContext}
+            onClick={() => void compactCurrentSession()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11.5px] font-medium text-amber-900 shadow-2xs transition hover:border-amber-400 hover:bg-amber-100/70 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+          >
+            {isCompactingContext ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : null}
+            <span>
+              {isCompactingContext ? t("compactionActionBusy") : t("compactionAction")}
+            </span>
+          </button>
+        </div>
+      ) : null}
+
+      {/* Quick Start Onboarding Chip for empty session only (hidden once conversation starts) */}
       {messages.length === 0 && !isStreaming && (
         <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[12px]">
           <span className="text-slate-400 font-medium flex items-center gap-1 shrink-0 select-none text-[11px]">
@@ -182,28 +593,242 @@ export function InputConsole() {
         </div>
       )}
 
-      {/* Research Next Action Chips */}
-      {messages.length > 0 && !isStreaming && (
-        <div className="mb-2.5 flex flex-wrap items-center gap-1.5 overflow-x-auto text-[11.5px]">
-          <span className="text-slate-400 text-[11px] mr-0.5 flex items-center gap-1 shrink-0 font-medium select-none">
-            <Sparkles className="h-3 w-3 text-emerald-600" />
-            {t("inputContinueActions")}
-          </span>
-          {ACTION_CHIPS.map(({ Icon, label, prompt }) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => handleActionChipClick(t(prompt))}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2.5 py-1 text-slate-700 hover:border-emerald-600/40 hover:bg-emerald-50/60 hover:text-emerald-900 transition cursor-pointer active:scale-95"
-            >
-              <Icon className="h-3 w-3 text-slate-500" aria-hidden="true" />
-              <span className="font-medium">{t(label)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       <div className="relative flex flex-col rounded-xl border border-slate-200 bg-white shadow-xs focus-within:border-slate-400 focus-within:ring-1 focus-within:ring-slate-400 transition">
+        {/* @ File / Artifact Fuzzy Mention Popover */}
+        {mentionTrigger ? (
+          <div
+            data-testid="mention-popover"
+            role="listbox"
+            aria-label={t("mentionPopoverTitle")}
+            className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-[#E6E4DD] bg-white shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
+              <span className="flex items-center gap-1.5 font-medium text-slate-700">
+                <AtSign className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                {t("mentionPopoverTitle")}
+              </span>
+              <span className="text-slate-400">{t("mentionHint")}</span>
+            </div>
+            <div className="max-h-56 overflow-y-auto py-1">
+              {allMentionCandidates.length === 0 ? (
+                <div className="px-3 py-3 text-center text-[12px] text-slate-400">
+                  {t("mentionEmptySession")}
+                </div>
+              ) : filteredMentions.length === 0 ? (
+                <div className="px-3 py-3 text-center text-[12px] text-slate-400">
+                  {t("mentionNoMatch")}
+                </div>
+              ) : (
+                filteredMentions.map((item, idx) => {
+                  const isActive = idx === activeIndex;
+                  const GroupIcon = item.group === "input" ? FolderInput : FileOutput;
+                  return (
+                    <button
+                      key={item.path}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      data-testid="mention-option"
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        handleSelectMention(item);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition cursor-pointer ${
+                        isActive
+                          ? "bg-emerald-50/90 text-emerald-950"
+                          : "text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <GroupIcon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            item.group === "input" ? "text-slate-500" : "text-emerald-700"
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-mono text-[12px] font-medium">
+                            {item.name}
+                          </div>
+                          {item.path !== item.name ? (
+                            <div className="truncate font-mono text-[10.5px] text-slate-400">
+                              {item.path}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          item.group === "input"
+                            ? "bg-stone-100 text-slate-600"
+                            : "bg-emerald-100/80 text-emerald-800"
+                        }`}
+                      >
+                        {item.group === "input"
+                          ? t("mentionInputGroup")
+                          : t("mentionArtifactGroup")}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {/* / Template Command Popover */}
+        {isSlashOpen ? (
+          <div
+            data-testid="slash-template-popover"
+            role="listbox"
+            aria-label={t("slashPopoverTitle")}
+            className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-[#E6E4DD] bg-white shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 bg-[#FAF9F6] px-3 py-1.5 text-[11px]">
+              <span className="flex items-center gap-1.5 font-medium text-slate-700">
+                <Slash className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                {t("slashPopoverTitle")}
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-slate-400">{t("slashHint")}</span>
+                <button
+                  type="button"
+                  data-testid="template-create-toggle"
+                  onClick={() => setIsCreatingTemplate((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-emerald-600/40 hover:text-emerald-800 transition cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    {isCreatingTemplate ? t("slashCancelCreate") : t("slashNewTemplate")}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {isCreatingTemplate ? (
+              <div
+                data-testid="template-create-form"
+                className="space-y-2 border-b border-slate-100 bg-[#FAF9F6]/60 p-3"
+              >
+                <input
+                  type="text"
+                  data-testid="template-title-input"
+                  value={newTemplateTitle}
+                  onChange={(event) => setNewTemplateTitle(event.target.value)}
+                  placeholder={t("slashTitlePlaceholder")}
+                  className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 outline-none focus:border-emerald-600"
+                />
+                <textarea
+                  data-testid="template-prompt-input"
+                  rows={2}
+                  value={newTemplatePrompt}
+                  onChange={(event) => setNewTemplatePrompt(event.target.value)}
+                  placeholder={t("slashPromptPlaceholder")}
+                  className="w-full resize-none rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[12px] text-slate-900 outline-none focus:border-emerald-600"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingTemplate(false)}
+                    className="rounded-md px-2.5 py-1 text-[11.5px] text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {t("slashCancelCreate")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="template-save-submit"
+                    disabled={
+                      isSavingTemplate ||
+                      !newTemplateTitle.trim() ||
+                      !newTemplatePrompt.trim()
+                    }
+                    onClick={() => void handleSaveNewTemplate()}
+                    className="rounded-md bg-slate-900 px-3 py-1 text-[11.5px] font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {t("slashSaveSubmit")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="max-h-60 overflow-y-auto py-1">
+              {isLoadingTemplates && filteredTemplates.length === 0 ? (
+                <div className="px-3 py-3 text-center text-[12px] text-slate-400">
+                  {t("slashLoading")}
+                </div>
+              ) : filteredTemplates.length === 0 ? (
+                <div className="px-3 py-3 text-center text-[12px] text-slate-400">
+                  {t("slashNoMatch")}
+                </div>
+              ) : (
+                filteredTemplates.map((template, idx) => {
+                  const isActive = idx === activeIndex;
+                  return (
+                    <div
+                      key={template.id}
+                      role="option"
+                      aria-selected={isActive}
+                      data-testid="slash-template-option"
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseDown={(event) => {
+                        if ((event.target as HTMLElement).closest("button[data-delete-template]")) {
+                          return;
+                        }
+                        event.preventDefault();
+                        handleSelectTemplate(template);
+                      }}
+                      className={`flex w-full items-start justify-between gap-2 px-3 py-2 text-left transition cursor-pointer ${
+                        isActive
+                          ? "bg-emerald-50/90 text-emerald-950"
+                          : "text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-medium text-slate-900">
+                            {template.title}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-1.5 py-0.25 text-[10px] font-medium ${
+                              template.isBuiltin
+                                ? "bg-stone-100 text-slate-500"
+                                : "bg-emerald-100/80 text-emerald-800"
+                            }`}
+                          >
+                            {template.isBuiltin
+                              ? t("slashBuiltinBadge")
+                              : t("slashCustomBadge")}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
+                          {template.description || template.prompt}
+                        </p>
+                      </div>
+                      {!template.isBuiltin ? (
+                        <button
+                          type="button"
+                          data-delete-template="true"
+                          data-testid="template-delete-btn"
+                          aria-label={t("slashDeleteTemplateAria", { title: template.title })}
+                          title={t("slashDeleteTemplateAria", { title: template.title })}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void deleteCustomTemplate(template.id);
+                          }}
+                          className="mt-0.5 shrink-0 rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : null}
+
         <input
           ref={fileInputRef}
           type="file"
@@ -283,7 +908,23 @@ export function InputConsole() {
           value={draft}
           onChange={(event) => {
             historyBrowsingRef.current = false;
-            setDraft(event.target.value);
+            const nextValue = event.target.value;
+            setDismissedPopoverDraft(null);
+            setDraft(nextValue);
+            setCursorPos(event.target.selectionStart ?? nextValue.length);
+          }}
+          onClick={(event) => {
+            setCursorPos(event.currentTarget.selectionStart ?? draft.length);
+          }}
+          onKeyUp={(event) => {
+            if (
+              event.key !== "ArrowUp" &&
+              event.key !== "ArrowDown" &&
+              event.key !== "Enter" &&
+              event.key !== "Escape"
+            ) {
+              setCursorPos(event.currentTarget.selectionStart ?? draft.length);
+            }
           }}
           onKeyDown={handleComposerKeyDown}
           placeholder={t("inputPlaceholder")}

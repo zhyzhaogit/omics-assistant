@@ -47,6 +47,14 @@ class FileMetadataRequest(BaseModel):
     size_bytes: int = Field(ge=0)
 
 
+class LoadExampleRequest(BaseModel):
+    example_id: str = Field(default="rna_seq_mini", min_length=1, max_length=64)
+
+
+class CompactSessionRequest(BaseModel):
+    keep_recent_messages: int = Field(default=4, ge=0, le=50)
+
+
 class CreateTemplateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = ""

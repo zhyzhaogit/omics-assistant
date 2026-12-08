@@ -81,8 +81,10 @@ from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, 
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from fastapi import APIRouter
+from services.fusion_api.app.context_compaction import compact_session_messages
 from services.fusion_api.app.schemas import (
     ChatMessageRequest,
+    CompactSessionRequest,
     CreateChatSessionRequest,
     FileMetadataRequest,
     PlanApprovalDecisionRequest,
@@ -232,6 +234,55 @@ def build_sessions_router(
     def get_traces(session_id: str) -> dict[str, Any]:
         session = _get_session_or_404(storage, session_id)
         return {"traces": [trace.to_dict() for trace in session.traces]}
+
+    @router.post("/api/v1/sessions/{session_id}/compact")
+    def compact_session(
+        session_id: str,
+        request: CompactSessionRequest | None = None,
+    ) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        settle_requested_cancellations(session)
+        if any(run.status in {"queued", "running", "awaiting_approval"} for run in storage.list_runs(session.id)):
+            raise HTTPException(
+                status_code=409,
+                detail="Session has an active run; wait for it to finish or cancel it before compacting.",
+            )
+        keep_recent = request.keep_recent_messages if request is not None else 4
+        result = compact_session_messages(
+            session.messages,
+            keep_recent_messages=keep_recent,
+            files=session.files,
+            artifacts=session.artifacts,
+        )
+        if result.compacted:
+            try:
+                storage.replace_messages_for_user(session_id, result.new_messages, _current_user())
+            except KeyError:
+                raise HTTPException(status_code=404, detail="Session not found") from None
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            storage.add_trace(
+                session_id,
+                StoredTrace(
+                    type="context_compacted",
+                    payload={
+                        "type": "context_compacted",
+                        "session_id": session_id,
+                        "compacted_message_count": result.compacted_message_count,
+                        "remaining_message_count": result.remaining_message_count,
+                        "estimated_tokens_before": result.estimated_tokens_before,
+                        "estimated_tokens_after": result.estimated_tokens_after,
+                    },
+                ),
+            )
+        return {
+            "compacted": result.compacted,
+            "summary": result.summary,
+            "compacted_message_count": result.compacted_message_count,
+            "remaining_message_count": result.remaining_message_count,
+            "estimated_tokens_before": result.estimated_tokens_before,
+            "estimated_tokens_after": result.estimated_tokens_after,
+        }
 
 
     return router

@@ -24,6 +24,7 @@ import {
   type ChatMessage,
   clearActiveProjectId,
   clearActiveSessionId,
+  type ComposerPrefill,
   defaultProject,
   EMPTY_SESSION_TELEMETRY,
   extractEventSequence,
@@ -35,6 +36,7 @@ import {
   mapPlanStep,
   mapProject,
   mapRun,
+  mapTemplate,
   mergeRunSnapshots,
   mergeRunTelemetry,
   type OmicsState,
@@ -44,6 +46,7 @@ import {
   persistLocale,
   type PlanStep,
   type ProjectSummary,
+  type PromptTemplate,
   readInitialActiveSessionId,
   readStoredActiveProjectId,
   readStoredActiveSessionId,
@@ -59,6 +62,7 @@ import {
   type TaskStatus,
   type TraceEvent,
 } from './storeHelpers';
+import { useUiStore } from './uiStore';
 import { extractStopProofFromAgentEvent, handleTraceUpdate } from './reducers/traceReducer';
 import { createArtifactSlice, type ArtifactAnchor, type ArtifactSlice } from './slices/artifactSlice';
 import {
@@ -74,10 +78,12 @@ export type {
   ArtifactAnchor,
   ArtifactPreviewState,
   ChatMessage,
+  ComposerPrefill,
   ExecutionMode,
   OmicsStoreState,
   PlanStep,
   ProjectSummary,
+  PromptTemplate,
   RunSummary,
   RunUsageTelemetry,
   SessionTelemetry,
@@ -85,6 +91,8 @@ export type {
   TaskStatus,
   TraceEvent,
 };
+
+let composerPrefillNonce = 0;
 
 let inFlightHydration: Promise<void> | null = null;
 interface InFlightUpload {
@@ -457,7 +465,9 @@ async function attachToActiveRun(
   }
 }
 
-export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
+export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
+  const artifactSlice = (createArtifactSlice as unknown as StateCreator<OmicsStoreState, [], [], ArtifactSlice>)(set, get, api);
+  return {
   activeSessionId: readInitialActiveSessionId(),
   activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
   hasSeenOnboarding: readStoredHasSeenOnboarding(),
@@ -475,8 +485,13 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
   runs: [],
   capabilities: null,
   composerDraft: '',
+  composerPrefill: null,
   composerHistory: [],
   composerHistoryCursor: null,
+  templates: [],
+  isLoadingTemplates: false,
+  isLoadingExample: false,
+  isCompactingContext: false,
   statusText: 'Ready',
   isLoading: false,
   isStreaming: false,
@@ -489,6 +504,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
   planApproval: { status: 'idle' },
   focusedStepId: null,
   governance: null,
+  scientificReport: null,
+  isLoadingScientificReport: false,
   telemetry: EMPTY_SESSION_TELEMETRY,
   telemetryByRun: {},
   latestStopProof: null,
@@ -567,6 +584,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
+        scientificReport: null,
+        isLoadingScientificReport: false,
         telemetry: EMPTY_SESSION_TELEMETRY,
         telemetryByRun: {},
         latestStopProof: null,
@@ -611,6 +630,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: { status: 'idle' },
         governance: null,
+        scientificReport: null,
+        isLoadingScientificReport: false,
         telemetry: EMPTY_SESSION_TELEMETRY,
         telemetryByRun: {},
         latestStopProof: null,
@@ -662,6 +683,20 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
     }
   },
   setComposerDraft: (composerDraft) => set({ composerDraft, composerHistoryCursor: null }),
+  prefillComposer: (text) => {
+    composerPrefillNonce += 1;
+    set({
+      composerDraft: text,
+      composerPrefill: { text, nonce: composerPrefillNonce },
+      composerHistoryCursor: null,
+    });
+  },
+  clearComposerPrefill: () => set({ composerPrefill: null }),
+  retryMessage: async (content) => {
+    const trimmed = content.trim();
+    if (!trimmed || get().isStreaming) return;
+    await get().submitMessage(trimmed);
+  },
   recallPreviousComposerHistory: () =>
     set((state) => {
       if (state.composerHistory.length === 0) return {};
@@ -678,6 +713,263 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
       const nextCursor = state.composerHistoryCursor + 1;
       return { composerDraft: state.composerHistory[nextCursor], composerHistoryCursor: nextCursor };
     }),
+  loadTemplates: async () => {
+    if (get().isLoadingTemplates) return;
+    set({ isLoadingTemplates: true });
+    try {
+      const apiTemplates = await fusionClient.listTemplates();
+      set({
+        templates: apiTemplates.map(mapTemplate),
+        isLoadingTemplates: false,
+      });
+    } catch {
+      set({ isLoadingTemplates: false });
+    }
+  },
+  createCustomTemplate: async (payload) => {
+    const title = payload.title.trim();
+    const prompt = payload.prompt.trim();
+    const description = payload.description?.trim() ?? '';
+    const category = payload.category?.trim() || 'custom';
+    if (!title || !prompt) return null;
+    try {
+      const created = await fusionClient.createTemplate(title, prompt, description, category);
+      const createdItem: PromptTemplate = {
+        id: created.id,
+        title: created.title ?? title,
+        description,
+        prompt,
+        category,
+        isBuiltin: false,
+      };
+      try {
+        const refreshed = await fusionClient.listTemplates();
+        set({ templates: refreshed.map(mapTemplate) });
+      } catch {
+        set((state) => ({
+          templates: [createdItem, ...state.templates.filter((item) => item.id !== createdItem.id)],
+        }));
+      }
+      useUiStore.getState().pushToast(
+        get().locale === 'en' ? `Saved template "${createdItem.title}"` : `已保存模板「${createdItem.title}」`,
+        'success',
+      );
+      return createdItem;
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : String(error) });
+      useUiStore.getState().pushToast(
+        get().locale === 'en' ? 'Failed to save template' : '保存模板失败',
+        'error',
+      );
+      return null;
+    }
+  },
+  deleteCustomTemplate: async (templateId) => {
+    const previous = get().templates;
+    const target = previous.find((item) => item.id === templateId);
+    set((state) => ({
+      templates: state.templates.filter((item) => item.id !== templateId),
+    }));
+    try {
+      await fusionClient.deleteTemplate(templateId);
+      useUiStore.getState().pushToast(
+        get().locale === 'en'
+          ? `Deleted template "${target?.title ?? templateId}"`
+          : `已删除模板「${target?.title ?? templateId}」`,
+        'info',
+      );
+      return true;
+    } catch (error) {
+      set({
+        templates: previous,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      useUiStore.getState().pushToast(
+        get().locale === 'en' ? 'Failed to delete template' : '删除模板失败',
+        'error',
+      );
+      return false;
+    }
+  },
+  loadExampleIntoSession: async (exampleId = 'rna_seq_mini', options = { autoRun: true }) => {
+    if (get().isStreaming || get().isLoadingExample) return;
+    const projectId = get().activeProjectId;
+    set({ isLoadingExample: true, errorMessage: null, statusText: 'Loading example dataset' });
+    try {
+      let sessionId = get().activeSessionId;
+      if (!sessionId) {
+        const created = await fusionClient.createSession(projectId);
+        sessionId = created.id;
+        persistActiveSessionId(created.id);
+        if (created.project_id) persistActiveProjectId(created.project_id);
+        set((state) => ({
+          activeSessionId: created.id,
+          activeProjectId: created.project_id ?? projectId,
+          sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
+          messages: [],
+          traces: [],
+          planSteps: [],
+          artifacts: [],
+          cloudFiles: [],
+          pendingMessageFiles: [],
+          runs: [],
+          planApproval: { status: 'idle' },
+          governance: null,
+          scientificReport: null,
+        }));
+      }
+      const response = await fusionClient.loadExampleDataset(sessionId, exampleId);
+      const [listedFiles, sessions] = await Promise.all([
+        fusionClient.listFiles(sessionId).catch(() => response.files),
+        fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
+      ]);
+      const effectiveFiles = listedFiles.length > 0 ? listedFiles : response.files;
+      const mappedFiles = effectiveFiles.map(mapFileToArtifact);
+      const loadedPaths = (response.files.length > 0 ? response.files : effectiveFiles)
+        .map((file) => file.path || file.name)
+        .filter(Boolean);
+      const loadedNames = (response.files.length > 0 ? response.files : effectiveFiles)
+        .map((file) => file.name)
+        .filter(Boolean)
+        .join(', ');
+      persistHasSeenOnboarding(true);
+      set({
+        cloudFiles: mappedFiles,
+        pendingMessageFiles: loadedPaths,
+        sessions,
+        hasSeenOnboarding: true,
+        isLoadingExample: false,
+        statusText: 'Ready',
+      });
+      useUiStore.getState().pushToast(
+        get().locale === 'en'
+          ? `Loaded ${exampleId} example (${loadedNames || 'counts.csv, metadata.csv'})`
+          : `已载入 ${exampleId} 示例数据（${loadedNames || 'counts.csv, metadata.csv'}）`,
+        'success',
+      );
+      const fallbackPrompt =
+        get().locale === 'en'
+          ? 'Using the loaded example dataset (counts.csv and metadata.csv), run Bulk RNA-seq differential expression analysis (PyDESeq2/DESeq2): 1. Verify sample alignment, group labels, and count matrix integrity; 2. Normalize and fit the negative binomial model to identify DEGs; 3. Export de_results.csv and plot volcano_plot.png; 4. Summarize top significant DEGs and cite output files.'
+          : '请使用当前工作区已载入的 rna_seq_mini 示例数据（counts.csv 与 metadata.csv），运行 Bulk RNA-seq 差异表达分析（PyDESeq2/DESeq2）：1. 核对样本编号、分组与计数矩阵完整性；2. 执行标准化与负二项模型差异检验；3. 导出 de_results.csv 并绘制火山图 volcano_plot.png；4. 在总结中给出核心显著差异基因并引用生成文件。';
+      const prompt = response.suggested_prompt?.trim() || fallbackPrompt;
+      if (options.autoRun !== false) {
+        await get().submitMessage(prompt);
+      } else {
+        get().prefillComposer(prompt);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      set({
+        isLoadingExample: false,
+        statusText: 'Example load needs attention',
+        errorMessage: message,
+      });
+      useUiStore.getState().pushToast(
+        get().locale === 'en' ? `Failed to load example: ${message}` : `载入示例数据失败：${message}`,
+        'error',
+      );
+    }
+  },
+  loadExampleAndRun: async (exampleId = 'rna_seq_mini') => {
+    await get().loadExampleIntoSession(exampleId, { autoRun: true });
+  },
+  compactCurrentSession: async (keepRecentMessages) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || get().isStreaming || get().isCompactingContext) return false;
+    set({ isCompactingContext: true, errorMessage: null, statusText: 'Compacting context' });
+    try {
+      const result = await fusionClient.compactSession(sessionId, keepRecentMessages);
+      if (get().activeSessionId !== sessionId) {
+        set({ isCompactingContext: false });
+        return false;
+      }
+      if (!result.compacted) {
+        set({ isCompactingContext: false, statusText: 'Ready' });
+        useUiStore.getState().pushToast(
+          get().locale === 'en'
+            ? 'Conversation is already compact; nothing to summarize.'
+            : '当前对话轮次较少，无需压缩。',
+          'info',
+        );
+        return false;
+      }
+      const refreshed = await refreshSessionProjection(sessionId).catch(() => null);
+      if (get().activeSessionId !== sessionId) {
+        set({ isCompactingContext: false });
+        return false;
+      }
+      const currentState = get();
+      const nextMessages = refreshed?.session.messages
+        ? refreshed.session.messages.map(mapMessage).filter((msg): msg is ChatMessage => msg !== null)
+        : currentState.messages;
+      const nextTokenEstimate =
+        typeof result.estimated_tokens_after === 'number'
+        && Number.isFinite(result.estimated_tokens_after)
+        && result.estimated_tokens_after >= 0
+          ? Math.floor(result.estimated_tokens_after)
+          : 0;
+      const resetTelemetry: SessionTelemetry = {
+        ...EMPTY_SESSION_TELEMETRY,
+        inputTokens: nextTokenEstimate,
+        totalTokens: nextTokenEstimate,
+      };
+      set({
+        messages: nextMessages,
+        cloudFiles:
+          refreshed && (refreshed.files.length > 0 || currentState.cloudFiles.length === 0)
+            ? refreshed.files.map(mapFileToArtifact)
+            : currentState.cloudFiles,
+        artifacts:
+          refreshed && refreshed.artifacts.length > 0
+            ? dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact))
+            : currentState.artifacts,
+        governance: refreshed?.governance ?? currentState.governance,
+        telemetry: resetTelemetry,
+        telemetryByRun: {},
+        isCompactingContext: false,
+        statusText: 'Ready',
+      });
+      useUiStore.getState().pushToast(
+        get().locale === 'en'
+          ? `Compacted ${result.compacted_message_count} earlier messages; workspace files & SHA-256 artifacts preserved.`
+          : `已压缩 ${result.compacted_message_count} 条早期对话，工作区文件与 SHA-256 产物链已完整保留。`,
+        'success',
+      );
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      set({
+        isCompactingContext: false,
+        statusText: 'Compaction needs attention',
+        errorMessage: message,
+      });
+      useUiStore.getState().pushToast(
+        get().locale === 'en' ? `Context compaction failed: ${message}` : `上下文压缩失败：${message}`,
+        'error',
+      );
+      return false;
+    }
+  },
+  loadScientificReport: async (runId) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return null;
+    set({ isLoadingScientificReport: true });
+    try {
+      const report = await fusionClient.getScientificReport(sessionId, runId);
+      if (get().activeSessionId === sessionId) {
+        set({ scientificReport: report, isLoadingScientificReport: false });
+      }
+      return report;
+    } catch (error) {
+      if (get().activeSessionId === sessionId) {
+        set({
+          isLoadingScientificReport: false,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return null;
+    }
+  },
   hydrateFromApi: async () => {
     if (inFlightHydration) return inFlightHydration;
     const hydrationGeneration = ++activeHydrationGeneration;
@@ -761,6 +1053,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
                 focusedStepId: null,
                 planApproval: normalizePlanApprovalFromApi(planApproval),
                 governance: governance ?? null,
+                scientificReport: null,
+                isLoadingScientificReport: false,
                 telemetry,
                 telemetryByRun,
                 latestStopProof,
@@ -806,6 +1100,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
             focusedStepId: null,
             planApproval: { status: 'idle' },
             governance: null,
+            scientificReport: null,
+            isLoadingScientificReport: false,
             telemetry: EMPTY_SESSION_TELEMETRY,
             telemetryByRun: {},
             latestStopProof: null,
@@ -900,6 +1196,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
         focusedStepId: null,
         planApproval: normalizePlanApprovalFromApi(planApproval),
         governance: governance ?? null,
+        scientificReport: null,
+        isLoadingScientificReport: false,
         telemetry,
         telemetryByRun,
         latestStopProof,
@@ -1335,9 +1633,17 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => ({
       // The stopped stream is already cleared locally; refresh is best-effort.
     }
   },
-  ...(createArtifactSlice as unknown as StateCreator<OmicsStoreState, [], [], ArtifactSlice>)(set, get, api),
+  ...artifactSlice,
+  submitScientistSignoff: async (payload) => {
+    const res = await artifactSlice.submitScientistSignoff(payload);
+    if (res?.report) {
+      set({ scientificReport: res.report });
+    }
+    return res;
+  },
   ...createPlanSlice(set, get, api),
-}));
+  };
+});
 
 if (typeof window !== 'undefined') {
   window.addEventListener('biomni:auth-restored', () => {

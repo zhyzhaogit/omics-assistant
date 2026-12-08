@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   ChatStream,
   compactToolInvocationTraces,
@@ -564,6 +564,112 @@ describe('ChatStream Timeline Interleaving', () => {
       useOmicsStore.getState().setFocusedStepId(artifactTrace!.id);
       rerender(<ChatStream />);
       expect(screen.getByText('Plot volcano figure').closest('[data-focused="true"]')).not.toBeNull();
+    });
+  });
+
+  describe('Phase 3 Tweak-Rerun, Failed Retry, and Conditional Governance Banner', () => {
+    it('prefills composer on user hover tweak-rerun and retries failed trace turns linearly', () => {
+      const originalPrefill = useOmicsStore.getState().prefillComposer;
+      const originalRetry = useOmicsStore.getState().retryMessage;
+      const prefillComposer = vi.fn();
+      const retryMessage = vi.fn().mockResolvedValue(undefined);
+
+      useOmicsStore.setState({
+        locale: 'zh',
+        isStreaming: false,
+        governance: null,
+        prefillComposer,
+        retryMessage,
+        messages: [
+          {
+            id: 'u-deg',
+            role: 'user',
+            content: '请用 padj < 0.05 运行 DESeq2 并绘制火山图',
+            createdAt: '2026-12-08T10:00:00Z',
+          },
+        ],
+        traces: [
+          {
+            id: 'tr-1',
+            title: '加载表达矩阵',
+            status: 'completed',
+            duration: '0.8s',
+            details: 'Loaded counts.csv',
+            createdAt: '2026-12-08T10:00:02Z',
+          },
+          {
+            id: 'tr-2',
+            title: '执行 DESeq2 差异分析',
+            status: 'failed',
+            duration: '1.5s',
+            details: 'RuntimeError: low replicate count',
+            createdAt: '2026-12-08T10:00:04Z',
+          },
+        ],
+      });
+
+      try {
+        const { rerender } = render(<ChatStream />);
+
+        // No governance banner when governance is null
+        expect(screen.queryByTestId('governance-caveat-banner')).not.toBeInTheDocument();
+
+        // Hover tweak-rerun button calls prefillComposer with user prompt
+        const tweakBtn = screen.getByTestId('tweak-rerun-button');
+        expect(tweakBtn).toHaveTextContent('微调重跑');
+        fireEvent.click(tweakBtn);
+        expect(prefillComposer).toHaveBeenCalledWith('请用 padj < 0.05 运行 DESeq2 并绘制火山图');
+
+        // Failed trace group header retry + failed trace card retry both call retryMessage
+        const groupRetryBtn = screen.getByTestId('turn-retry-button');
+        expect(groupRetryBtn).toHaveTextContent('一键重试');
+        fireEvent.click(groupRetryBtn);
+        expect(retryMessage).toHaveBeenCalledWith('请用 padj < 0.05 运行 DESeq2 并绘制火山图');
+
+        const traceRetryBtn = screen.getByTestId('trace-retry-button');
+        fireEvent.click(traceRetryBtn);
+        expect(retryMessage).toHaveBeenCalledTimes(2);
+
+        // Retry buttons are disabled while streaming
+        act(() => {
+          useOmicsStore.setState({ isStreaming: true });
+        });
+        rerender(<ChatStream />);
+        expect(screen.getByTestId('turn-retry-button')).toBeDisabled();
+        expect(screen.getByTestId('trace-retry-button')).toBeDisabled();
+
+        // Governance caveat banner renders cleanly when governance flags caveats
+        act(() => {
+          useOmicsStore.setState({
+            governance: {
+              analysis_run_id: 'run-gov-chat',
+              contract: { primary_question: 'DEG' },
+              manifest: null,
+              validation_results: [
+                {
+                  gate_type: 'statistical',
+                  check_name: 'biological_replication',
+                  passed: false,
+                  severity: 'WARN',
+                  message: 'Sample size underpowered',
+                },
+              ],
+              claims: [],
+            },
+          });
+        });
+        rerender(<ChatStream />);
+        expect(screen.getByTestId('governance-caveat-banner')).toHaveTextContent('Sample size underpowered');
+      } finally {
+        act(() => {
+          useOmicsStore.setState({
+            prefillComposer: originalPrefill,
+            retryMessage: originalRetry,
+            isStreaming: false,
+            governance: null,
+          });
+        });
+      }
     });
   });
 });

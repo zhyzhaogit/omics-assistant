@@ -81,10 +81,12 @@ from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, 
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from fastapi import APIRouter
+from services.fusion_api.app.example_datasets import resolve_example_dataset
 from services.fusion_api.app.schemas import (
     ChatMessageRequest,
     CreateChatSessionRequest,
     FileMetadataRequest,
+    LoadExampleRequest,
     PlanApprovalDecisionRequest,
 )
 
@@ -192,6 +194,51 @@ def build_files_router(
         refreshed = _get_session_or_404(storage, session_id)
         persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
         return persisted.to_dict()
+
+    @router.post("/api/v1/sessions/{session_id}/load-example")
+    def load_example_dataset(
+        session_id: str,
+        request: LoadExampleRequest | None = None,
+    ) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        example_id = (request.example_id if request is not None else "rna_seq_mini").strip()
+        resolved = resolve_example_dataset(example_id)
+        if resolved is None:
+            raise HTTPException(status_code=404, detail="Example dataset not found")
+        spec, dataset_files = resolved
+        current_user = _current_user()
+        existing_by_path = {f.path: f for f in session.files}
+        written_paths: list[str] = []
+        for item in dataset_files:
+            relative_path = f"uploads/{item.name}"
+            dest = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = dest.with_name(f".{dest.name}.tmp-{uuid4().hex}")
+            try:
+                temp_path.write_bytes(item.content)
+                temp_path.replace(dest)
+            except BaseException:
+                temp_path.unlink(missing_ok=True)
+                raise
+            existing = existing_by_path.get(relative_path)
+            stored = StoredFile(
+                id=existing.id if existing is not None else f"file-{uuid4().hex}",
+                name=item.name,
+                path=relative_path,
+                mime_type=item.mime_type,
+                size_bytes=len(item.content),
+                sha256=compute_file_sha256(dest),
+            )
+            storage.add_file_for_user(session_id, stored, kind="file", user_scope=current_user)
+            written_paths.append(relative_path)
+
+        refreshed = _get_session_or_404(storage, session_id)
+        by_path = {f.path: f.to_dict() for f in refreshed.files}
+        return {
+            "example_id": spec.example_id,
+            "files": [by_path[rel_path] for rel_path in written_paths if rel_path in by_path],
+            "suggested_prompt": spec.suggested_prompt,
+        }
 
     @router.get("/api/v1/sessions/{session_id}/files")
     def list_files(session_id: str) -> dict[str, Any]:

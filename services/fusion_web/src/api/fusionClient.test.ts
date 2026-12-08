@@ -407,3 +407,49 @@ describe('FusionClient Phase 1 contracts (getArtifactTree & capabilities)', () =
     expect(caps.skills?.count).toBe(1);
   });
 });
+
+describe('FusionClient Phase 3 endpoints (load-example & compact)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('calls POST /api/v1/sessions/{id}/load-example with example_id and parses response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      example_id: 'rna_seq_mini',
+      files: [
+        { id: 'f-1', name: 'counts.csv', path: 'uploads/counts.csv', mime_type: 'text/csv', size_bytes: 664 },
+        { id: 'f-2', name: 'metadata.csv', path: 'uploads/metadata.csv', mime_type: 'text/csv', size_bytes: 134 },
+      ],
+      suggested_prompt: 'Run DESeq2 on counts.csv and metadata.csv',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await new FusionClient('http://example.test').loadExampleDataset('sess-1', 'rna_seq_mini');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://example.test/api/v1/sessions/sess-1/load-example');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ example_id: 'rna_seq_mini' });
+    expect(res.example_id).toBe('rna_seq_mini');
+    expect(res.files).toHaveLength(2);
+    expect(res.suggested_prompt).toBe('Run DESeq2 on counts.csv and metadata.csv');
+  });
+
+  it('calls POST /api/v1/sessions/{id}/compact with optional keep_recent_messages', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      compacted: true,
+      summary: '## Research Memo',
+      compacted_message_count: 6,
+      remaining_message_count: 5,
+      estimated_tokens_before: 95000,
+      estimated_tokens_after: 12000,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await new FusionClient('http://example.test').compactSession('sess-2', 4);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://example.test/api/v1/sessions/sess-2/compact');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ keep_recent_messages: 4 });
+    expect(res.compacted).toBe(true);
+    expect(res.compacted_message_count).toBe(6);
+    expect(res.estimated_tokens_after).toBe(12000);
+  });
+});

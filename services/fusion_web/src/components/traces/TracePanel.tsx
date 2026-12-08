@@ -189,12 +189,17 @@ export function TracePanel({
   trace,
   focused,
   setRef,
+  onRetry,
+  retryDisabled = false,
 }: {
   trace: TracePanelRecord;
   focused: boolean;
   setRef: (node: HTMLDivElement | null) => void;
+  onRetry?: () => void;
+  retryDisabled?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === "zh";
   const [copied, setCopied] = useState(false);
   const displayLanguage = getDisplayLanguage(trace);
   const displayDuration = useLiveTraceDuration(trace);
@@ -361,6 +366,25 @@ export function TracePanel({
             {trace.details}
           </pre>
         )}
+        {trace.status === "failed" && onRetry ? (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200/80 bg-rose-50/70 px-3 py-2 text-[12px] text-rose-900">
+            <span className="text-[11.5px]">
+              {isZh
+                ? "执行失败 · 保留历史产物不变，可线性重试本轮分析"
+                : "Execution failed · Retry this turn linearly without mutating prior artifacts"}
+            </span>
+            <button
+              type="button"
+              data-testid="trace-retry-button"
+              disabled={retryDisabled}
+              onClick={onRetry}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-100/60 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{isZh ? "一键重试" : "Retry"}</span>
+            </button>
+          </div>
+        ) : null}
       </AccordionContent>
     </AccordionItem>
   );

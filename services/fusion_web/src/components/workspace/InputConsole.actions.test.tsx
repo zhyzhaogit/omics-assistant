@@ -6,19 +6,24 @@ import { useOmicsStore } from '../../store/useOmicsStore';
 const originalState = useOmicsStore.getInitialState();
 const submit = vi.fn();
 const stopStreaming = vi.fn();
+const loadTemplates = vi.fn();
 
 beforeEach(() => {
   submit.mockReset();
   stopStreaming.mockReset();
+  loadTemplates.mockReset().mockResolvedValue(undefined);
   useOmicsStore.setState({
     ...originalState,
     locale: 'zh',
     messages: [],
     isStreaming: false,
     composerDraft: '',
+    composerPrefill: null,
     pendingMessageFiles: [],
+    templates: [],
     submitMessage: submit,
     stopStreaming,
+    loadTemplates,
   });
 });
 
@@ -35,7 +40,7 @@ function existingConversation() {
 }
 
 describe('modality-neutral composer actions', () => {
-  it('offers input checking without loading a tutorial dataset or choosing an analysis method', () => {
+  it('offers input checking on empty sessions without loading a tutorial dataset or choosing an analysis method', () => {
     render(<InputConsole />);
     expect(screen.queryByText(/GSE52778|气道转录组|哮喘|双引擎/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '检查输入数据' }));
@@ -47,40 +52,40 @@ describe('modality-neutral composer actions', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('hides redundant static starter and multi-turn quick chips once the session already has messages', () => {
+    existingConversation();
+    render(<InputConsole />);
+    for (const label of ['检查输入数据', '核对结果', '整理交付', '讨论下一步']) {
+      expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+    }
+  });
+
   it.each([
     ['核对结果', '未执行'],
     ['整理交付', '复现'],
     ['讨论下一步', '不执行'],
-  ])('stages %s against the actual session without auto-submitting', (label, evidenceWord) => {
+  ])('stages %s via / command menu without auto-submitting', (label, evidenceWord) => {
     existingConversation();
     render(<InputConsole />);
-    expect(screen.queryByText(/哮喘|GO\/KEGG|qPCR|转录组配对|推荐下一步/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    const textbox = screen.getByRole('textbox');
+    fireEvent.change(textbox, { target: { value: '/', selectionStart: 1 } });
+    expect(screen.getByTestId('slash-template-popover')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByText(label));
     const draft = useOmicsStore.getState().composerDraft;
     expect(draft).toContain(evidenceWord);
     expect(draft).not.toMatch(/CRISPLD2|COL1A1|DUSP1|气道|地塞米松|显著失调的基因集/);
-    expect(screen.getByRole('textbox')).toHaveFocus();
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('preserves an existing draft and pending attachments when selecting an action', () => {
-    existingConversation();
-    const userDraft = '请保留我要求的蛋白组分组设计，不要重新计算。';
-    useOmicsStore.setState({ composerDraft: userDraft, pendingMessageFiles: ['uploads/proteins.csv'] });
-    render(<InputConsole />);
-    fireEvent.click(screen.getByRole('button', { name: '整理交付' }));
-    expect(useOmicsStore.getState().composerDraft).toMatch(new RegExp(`^${userDraft}\\n\\n`));
-    expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['uploads/proteins.csv']);
-    expect(submit).not.toHaveBeenCalled();
-  });
-
-  it('submits a staged action only after the user explicitly presses Enter', () => {
+  it('submits a staged slash template only after the user explicitly presses Enter', () => {
     existingConversation();
     render(<InputConsole />);
-    fireEvent.click(screen.getByRole('button', { name: '核对结果' }));
+    const textbox = screen.getByRole('textbox');
+    fireEvent.change(textbox, { target: { value: '/', selectionStart: 1 } });
+    fireEvent.mouseDown(screen.getByText('核对结果'));
     expect(submit).not.toHaveBeenCalled();
     const draft = useOmicsStore.getState().composerDraft;
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    fireEvent.keyDown(textbox, { key: 'Enter' });
     expect(submit).toHaveBeenCalledOnce();
     expect(submit).toHaveBeenCalledWith(draft);
   });
@@ -96,18 +101,19 @@ describe('modality-neutral composer actions', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it.each(['zh', 'en'] as const)('localizes all four labels and staged prompts in %s mode', (locale) => {
+  it.each(['zh', 'en'] as const)('localizes empty-session chip and built-in slash prompts in %s mode', (locale) => {
     useOmicsStore.setState({ locale });
     render(<InputConsole />);
     fireEvent.click(screen.getByRole('button', { name: locale === 'zh' ? '检查输入数据' : 'Check input data' }));
     expect(useOmicsStore.getState().composerDraft).toContain(locale === 'zh' ? '实际上传' : 'uploaded');
     act(() => { existingConversation(); useOmicsStore.setState({ composerDraft: '' }); });
+    const textbox = screen.getByRole('textbox');
     const prompts: string[] = [];
     for (const [label, token] of locale === 'zh'
       ? [['核对结果', '标明未执行'], ['整理交付', '缺少的文件'], ['讨论下一步', '不执行新的分析']]
       : [['Review results', 'not run'], ['Organize delivery', 'missing files'], ['Discuss next steps', 'do not execute new analyses']]) {
-      act(() => useOmicsStore.setState({ composerDraft: '' }));
-      fireEvent.click(screen.getByRole('button', { name: label }));
+      fireEvent.change(textbox, { target: { value: '/', selectionStart: 1 } });
+      fireEvent.mouseDown(screen.getByText(label));
       const draft = useOmicsStore.getState().composerDraft;
       expect(draft).toContain(token);
       prompts.push(draft);
