@@ -672,4 +672,209 @@ describe('ChatStream Timeline Interleaving', () => {
       }
     });
   });
+
+  describe('Trace stderr preservation, self-heal UX, and centered scroll-to-bottom', () => {
+    it('preserves both stdout and stderr separately on compacted failed traces without duplication', () => {
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-err',
+            content: '# Fit model\nprint("Loaded counts")\ndf.missing_method()',
+            metadata: { tool_name: 'execute_python', language: 'python', action_id: 'act-err' },
+            timestamp: '2026-12-08T10:00:01.000Z',
+          },
+          createdAt: '2026-12-08T10:00:01.000Z',
+        },
+        {
+          event: {
+            type: 'execution_stdout',
+            run_id: 'run-err',
+            content: 'Loaded counts\n',
+            metadata: { action_id: 'act-err', stream: 'stdout' },
+            timestamp: '2026-12-08T10:00:02.000Z',
+          },
+          createdAt: '2026-12-08T10:00:02.000Z',
+        },
+        {
+          event: {
+            type: 'execution_stderr',
+            run_id: 'run-err',
+            content: "AttributeError: 'DataFrame' object has no attribute 'missing_method'\n",
+            metadata: { action_id: 'act-err', stream: 'stderr' },
+            timestamp: '2026-12-08T10:00:02.500Z',
+          },
+          createdAt: '2026-12-08T10:00:02.500Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-err',
+            metadata: { action_id: 'act-err', ok: false, exit_code: 1 },
+            timestamp: '2026-12-08T10:00:03.000Z',
+          },
+          createdAt: '2026-12-08T10:00:03.000Z',
+        },
+        {
+          event: {
+            type: 'tool_result',
+            run_id: 'run-err',
+            content: 'Loaded counts\n',
+            metadata: {
+              action_id: 'act-err',
+              tool_name: 'executor',
+              stderr: "AttributeError: 'DataFrame' object has no attribute 'missing_method'\n",
+              ok: false,
+              exit_code: 1,
+            },
+            timestamp: '2026-12-08T10:00:03.100Z',
+          },
+          createdAt: '2026-12-08T10:00:03.100Z',
+        },
+      ]);
+
+      const compacted = compactToolInvocationTraces(rawTraces, undefined, (k) => k);
+      expect(compacted).toHaveLength(1);
+      expect(compacted[0].status).toBe('failed');
+      expect(compacted[0].stdout).toBe('Loaded counts\n');
+      expect(compacted[0].stderr).toBe(
+        "AttributeError: 'DataFrame' object has no attribute 'missing_method'\n",
+      );
+    });
+
+    it('keeps self-healed turns collapsed by default with calm summary and no retry banner', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        isStreaming: false,
+        messages: [
+          { id: 'u-heal', role: 'user', content: '运行 DESeq2', createdAt: '2026-12-08T10:00:00Z' },
+          { id: 'a-heal', role: 'assistant', content: '差异表达分析已完成。', createdAt: '2026-12-08T10:00:20Z' },
+        ],
+        traces: [
+          {
+            id: 't-fail-healed',
+            title: '首次拟合（参数报错）',
+            status: 'failed',
+            duration: '1.2s',
+            durationMs: 1200,
+            language: 'python',
+            code: 'print("Loading")\ndds.bad()',
+            stdout: 'Loading',
+            stderr: 'AttributeError: bad',
+            details: 'AttributeError: bad',
+            createdAt: '2026-12-08T10:00:02Z',
+          },
+          {
+            id: 't-ok-healed',
+            title: '修正 API 并重新拟合',
+            status: 'completed',
+            duration: '3.0s',
+            durationMs: 3000,
+            language: 'python',
+            code: 'dds.deseq2()',
+            stdout: 'Completed 12 DEGs',
+            details: 'Completed 12 DEGs',
+            createdAt: '2026-12-08T10:00:08Z',
+          },
+        ],
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      // Group is collapsed by default with calm completed summary + self-heal count
+      const group = screen.getByTestId('turn-trace-group');
+      expect(group).toHaveAttribute('data-expanded', 'false');
+      expect(group).toHaveAttribute('data-recovered', 'true');
+      expect(group).toHaveTextContent('已完成 2 步');
+      expect(group).toHaveTextContent('自愈 1 次');
+      expect(group).not.toHaveTextContent('失败');
+      expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
+
+      // Manually expanding the group reveals the failed step with amber recovered badge, still collapsed itself (not auto-expanded)
+      fireEvent.click(screen.getByTestId('turn-trace-group-toggle'));
+      expect(group).toHaveAttribute('data-expanded', 'true');
+      expect(screen.getByTestId('trace-recovered-badge')).toHaveTextContent('已自愈');
+      expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+      // Step content was NOT auto-expanded
+      expect(screen.queryByTestId('trace-stderr-block')).not.toBeInTheDocument();
+
+      // Manually expanding the recovered failed step shows BOTH stderr and stdout, with no retry banner
+      fireEvent.click(screen.getByText('首次拟合（参数报错）'));
+      expect(screen.getByTestId('trace-stderr-block')).toHaveTextContent('AttributeError: bad');
+      expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('Loading');
+      expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+    });
+
+    it('treats a failed trace group as recovered when the turn already has a completed assistant reply', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        isStreaming: false,
+        messages: [
+          { id: 'u-reply', role: 'user', content: '分析数据', createdAt: '2026-12-08T10:00:00Z' },
+          { id: 'a-reply', role: 'assistant', content: '已完成并给出最终结论。', createdAt: '2026-12-08T10:00:15Z' },
+        ],
+        traces: [
+          {
+            id: 't-r1',
+            title: '步骤一',
+            status: 'completed',
+            duration: '1.0s',
+            durationMs: 1000,
+            language: 'python',
+            details: 'ok',
+            createdAt: '2026-12-08T10:00:02Z',
+          },
+          {
+            id: 't-r2',
+            title: '步骤二（最终已由助手回复收尾）',
+            status: 'failed',
+            duration: '0.8s',
+            durationMs: 800,
+            language: 'python',
+            details: 'minor warning',
+            createdAt: '2026-12-08T10:00:05Z',
+          },
+        ],
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      const group = screen.getByTestId('turn-trace-group');
+      expect(group).toHaveAttribute('data-expanded', 'false');
+      expect(group).toHaveAttribute('data-recovered', 'true');
+      expect(group).toHaveTextContent('已完成 2 步');
+      expect(group).toHaveTextContent('自愈 1 次');
+      expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
+    });
+
+    it('centers scroll-to-bottom-button horizontally so it never overlaps right-aligned actions', () => {
+      useOmicsStore.setState({
+        locale: 'zh',
+        messages: [
+          { id: 'u-scroll', role: 'user', content: '长对话测试', createdAt: '2026-12-08T10:00:00Z' },
+          { id: 'a-scroll', role: 'assistant', content: '结果输出。', createdAt: '2026-12-08T10:00:05Z' },
+        ],
+        traces: [],
+      });
+
+      const { container } = render(<ChatStream />);
+      const scrollViewport = container.querySelector('.overflow-auto') as HTMLDivElement;
+      expect(scrollViewport).not.toBeNull();
+
+      Object.defineProperty(scrollViewport, 'scrollHeight', { value: 2000, configurable: true });
+      Object.defineProperty(scrollViewport, 'clientHeight', { value: 600, configurable: true });
+      Object.defineProperty(scrollViewport, 'scrollTop', { value: 100, writable: true, configurable: true });
+
+      fireEvent.scroll(scrollViewport);
+
+      const scrollBtn = screen.getByTestId('scroll-to-bottom-button');
+      expect(scrollBtn).toBeInTheDocument();
+      expect(scrollBtn.className).toContain('left-1/2');
+      expect(scrollBtn.className).toContain('-translate-x-1/2');
+      expect(scrollBtn.className).toContain('bottom-4');
+      expect(scrollBtn.className).not.toContain('right-5');
+    });
+  });
 });

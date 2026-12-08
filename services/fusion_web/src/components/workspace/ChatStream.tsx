@@ -88,6 +88,23 @@ function appendSection(sections: string[], label: string, value: string | null |
   sections.push(`${label}\n${value.trim()}`);
 }
 
+function appendUniqueStream(chunks: string[], incoming: string | null | undefined) {
+  if (!incoming) return;
+  const existing = chunks.join("");
+  if (existing === incoming || (existing.length > 0 && existing.includes(incoming))) {
+    return;
+  }
+  chunks.push(incoming);
+}
+
+function extractStreamMeta(trace: TracePanelRecord, key: "stdout" | "stderr"): string | null {
+  const direct = trace[key];
+  if (typeof direct === "string" && direct.length > 0) return direct;
+  const metaVal = trace.metadata?.[key];
+  if (typeof metaVal === "string" && metaVal.length > 0) return metaVal;
+  return null;
+}
+
 export function extractCodeContent(raw: string | null | undefined): string | null {
   if (!raw || !raw.trim()) return null;
   const trimmed = raw.trim();
@@ -337,8 +354,8 @@ export function compactToolInvocationTraces(
       },
       sections: [],
       code,
-      stdout: [],
-      stderr: [],
+      stdout: trace.stdout ? [trace.stdout] : [],
+      stderr: trace.stderr ? [trace.stderr] : [],
       artifacts: new Set(trace.artifactNames ?? []),
       sourceTraceIds: new Set([trace.id, ...(trace.sourceTraceIds ?? [])]),
       startedAt: trace.startedAt ?? trace.createdAt,
@@ -501,28 +518,53 @@ export function compactToolInvocationTraces(
 
     if (isInvocationContinuation) {
       const allowClosed =
+        trace.eventType === "execution_stdout" ||
+        trace.eventType === "execution_stderr" ||
         trace.eventType === "tool_result" ||
         trace.eventType === "tool_call_completed" ||
         trace.eventType === "artifact_created";
       const target = findMatchingInvocation(trace, { allowClosedByExactId: allowClosed });
       if (target) {
         if (trace.eventType === "execution_stdout") {
-          appendSection(target.sections, t("stdoutSection"), trace.rawContent);
-          if (trace.rawContent) target.stdout.push(trace.rawContent);
+          const out = trace.rawContent ?? trace.stdout;
+          appendSection(target.sections, t("stdoutSection"), out);
+          if (out) target.stdout.push(out);
         } else if (trace.eventType === "execution_stderr") {
-          appendSection(target.sections, t("stderrSection"), trace.rawContent);
-          if (trace.rawContent) target.stderr.push(trace.rawContent);
+          const err = trace.rawContent ?? trace.stderr;
+          appendSection(target.sections, t("stderrSection"), err);
+          if (err) target.stderr.push(err);
         } else if (trace.eventType === "tool_call_log") {
           appendSection(target.sections, trace.title, trace.rawContent ?? trace.details);
         } else if (trace.eventType === "tool_call_delta") {
           appendSection(target.sections, trace.title, trace.rawContent ?? trace.details);
         } else if (trace.eventType === "tool_result") {
           appendSection(target.sections, t("outputSection"), trace.rawContent ?? trace.details);
-          if (trace.rawContent && !target.stdout.includes(trace.rawContent)) {
-            target.stdout.push(trace.rawContent);
+          const metaStderr = extractStreamMeta(trace, "stderr");
+          if (metaStderr) {
+            appendUniqueStream(target.stderr, metaStderr);
+          }
+          const metaStdout = extractStreamMeta(trace, "stdout");
+          if (metaStdout) {
+            appendUniqueStream(target.stdout, metaStdout);
+          }
+          const currentStderr = target.stderr.join("");
+          if (
+            trace.rawContent &&
+            trace.rawContent !== metaStderr &&
+            trace.rawContent !== currentStderr
+          ) {
+            appendUniqueStream(target.stdout, trace.rawContent);
           }
         } else if (trace.eventType === "execution_completed" || trace.eventType === "tool_call_completed") {
           appendSection(target.sections, t("executorSection"), trace.details);
+          const metaStderr = extractStreamMeta(trace, "stderr");
+          if (metaStderr) {
+            appendUniqueStream(target.stderr, metaStderr);
+          }
+          const metaStdout = extractStreamMeta(trace, "stdout");
+          if (metaStdout) {
+            appendUniqueStream(target.stdout, metaStdout);
+          }
         } else if (trace.eventType === "artifact_created") {
           const fn =
             (typeof trace.metadata?.filename === "string" ? trace.metadata.filename : null) ||
@@ -627,9 +669,31 @@ export interface TraceGroupSummary {
   artifactCount: number;
   hasRunning: boolean;
   hasFailed: boolean;
+  isRecovered: boolean;
+  hasUnrecoveredFailed: boolean;
 }
 
-export function summarizeTraceGroup(traces: TracePanelRecord[]): TraceGroupSummary {
+function hasCompletedAssistantReply(turn: ConversationTurn): boolean {
+  return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
+}
+
+function isFailedTraceRecovered(
+  trace: TracePanelRecord,
+  siblings: TracePanelRecord[],
+  index: number,
+  options: { turnCompleted: boolean; hasRunning: boolean },
+): boolean {
+  if (trace.status !== "failed") return false;
+  if (options.hasRunning) return false;
+  if (options.turnCompleted) return true;
+  return siblings.slice(index + 1).some((later) => !later.stopProof && later.status === "completed");
+}
+
+export function summarizeTraceGroup(
+  traces: TracePanelRecord[],
+  options: { turnCompleted?: boolean } = {},
+): TraceGroupSummary {
+  const turnCompleted = options.turnCompleted ?? false;
   let completedSteps = 0;
   let runningSteps = 0;
   let failedSteps = 0;
@@ -648,7 +712,8 @@ export function summarizeTraceGroup(traces: TracePanelRecord[]): TraceGroupSumma
     else if (trace.status === "in_progress") runningSteps += 1;
     else if (trace.status === "failed") {
       failedSteps += 1;
-      const recoveredLater = traces.slice(i + 1).some((later) => later.status === "completed");
+      const recoveredLater =
+        traces.slice(i + 1).some((later) => later.status === "completed") || turnCompleted;
       if (recoveredLater) selfHealCount += 1;
     }
 
@@ -696,6 +761,12 @@ export function summarizeTraceGroup(traces: TracePanelRecord[]): TraceGroupSumma
     })
     .map(([label, count]) => ({ label, count }));
 
+  const hasRunning = runningSteps > 0;
+  const hasFailed = failedSteps > 0;
+  const lastTrace = traces.length > 0 ? traces[traces.length - 1] : undefined;
+  const isRecovered = hasFailed && !hasRunning && (lastTrace?.status === "completed" || turnCompleted);
+  const hasUnrecoveredFailed = hasFailed && !isRecovered;
+
   return {
     totalSteps: traces.length,
     completedSteps,
@@ -705,8 +776,10 @@ export function summarizeTraceGroup(traces: TracePanelRecord[]): TraceGroupSumma
     selfHealCount,
     totalDurationMs,
     artifactCount: artifacts.size,
-    hasRunning: runningSteps > 0,
-    hasFailed: failedSteps > 0,
+    hasRunning,
+    hasFailed,
+    isRecovered,
+    hasUnrecoveredFailed,
   };
 }
 
@@ -922,13 +995,20 @@ export function ChatStream() {
     [turns],
   );
 
-  // Auto-expand individual steps that are currently running or failed
+  // Auto-expand individual steps that are currently running or unrecovered failed
   useEffect(() => {
     const activeIds: string[] = [];
     for (const turn of turns) {
-      for (const trace of turn.traces) {
-        if (trace.stopProof) continue;
-        if (trace.status === "in_progress" || trace.status === "failed") {
+      const turnCompleted = hasCompletedAssistantReply(turn);
+      const turnTraces = turn.traces.filter((tr) => !tr.stopProof);
+      const turnHasRunning = turnTraces.some((tr) => tr.status === "in_progress");
+      for (let i = 0; i < turnTraces.length; i += 1) {
+        const trace = turnTraces[i];
+        const recovered = isFailedTraceRecovered(trace, turnTraces, i, {
+          turnCompleted,
+          hasRunning: turnHasRunning,
+        });
+        if (trace.status === "in_progress" || (trace.status === "failed" && !recovered)) {
           const stateKey = `${trace.id}:${trace.status}`;
           if (!autoExpandedStepsRef.current.has(stateKey)) {
             autoExpandedStepsRef.current.add(stateKey);
@@ -1223,207 +1303,232 @@ export function ChatStream() {
 
               {/* Interleaved Timeline: turn.user -> turn.traces -> turn.assistants */}
               <div className="space-y-3">
-                {turn.groupedNodes.map((item) => {
-                  if (item.kind === "trace-group") {
-                    if (!showTraces) return null;
-                    const summary = summarizeTraceGroup(item.traces);
-                    const hasFocused = item.traces.some((tr) => matchesFocusedStep(tr, focusedStepId));
-                    const defaultExpanded = summary.hasRunning || summary.hasFailed || hasFocused;
-                    const isExpanded = hasFocused
-                      ? true
-                      : (groupExpandedOverrides[item.id] ?? defaultExpanded);
+                {(() => {
+                  const turnCompleted = hasCompletedAssistantReply(turn);
+                  const turnTraces = turn.traces.filter((tr) => !tr.stopProof);
+                  const turnHasRunning = turnTraces.some((tr) => tr.status === "in_progress");
+                  return turn.groupedNodes.map((item) => {
+                    if (item.kind === "trace-group") {
+                      if (!showTraces) return null;
+                      const summary = summarizeTraceGroup(item.traces, { turnCompleted });
+                      const hasFocused = item.traces.some((tr) => matchesFocusedStep(tr, focusedStepId));
+                      const defaultExpanded =
+                        summary.hasRunning || summary.hasUnrecoveredFailed || hasFocused;
+                      const isExpanded = hasFocused
+                        ? true
+                        : (groupExpandedOverrides[item.id] ?? defaultExpanded);
 
-                    const primaryLabel = summary.hasRunning
-                      ? t("traceGroupRunning", {
-                          done: summary.completedSteps,
-                          total: summary.totalSteps,
-                        })
-                      : summary.hasFailed
-                        ? t("traceGroupFailed", {
-                            failed: summary.failedSteps,
+                      const primaryLabel = summary.hasRunning
+                        ? t("traceGroupRunning", {
+                            done: summary.completedSteps,
                             total: summary.totalSteps,
                           })
-                        : t("traceGroupCompleted", { count: summary.totalSteps });
+                        : summary.hasUnrecoveredFailed
+                          ? t("traceGroupFailed", {
+                              failed: summary.failedSteps,
+                              total: summary.totalSteps,
+                            })
+                          : t("traceGroupCompleted", { count: summary.totalSteps });
 
-                    const metaSegments: string[] = [];
-                    if (summary.languageCounts.length > 0) {
-                      metaSegments.push(
-                        summary.languageCounts
-                          .map((entry) => `${entry.label} ×${entry.count}`)
-                          .join(" / "),
-                      );
-                    }
-                    if (summary.selfHealCount > 0) {
-                      metaSegments.push(t("traceGroupSelfHeal", { count: summary.selfHealCount }));
-                    }
-                    if (summary.totalDurationMs !== null) {
-                      metaSegments.push(
-                        t("traceGroupDuration", {
-                          duration: formatDurationMs(summary.totalDurationMs),
-                        }),
-                      );
-                    }
-                    if (summary.artifactCount > 0) {
-                      metaSegments.push(t("traceGroupArtifacts", { count: summary.artifactCount }));
-                    }
+                      const metaSegments: string[] = [];
+                      if (summary.languageCounts.length > 0) {
+                        metaSegments.push(
+                          summary.languageCounts
+                            .map((entry) => `${entry.label} ×${entry.count}`)
+                            .join(" / "),
+                        );
+                      }
+                      if (summary.selfHealCount > 0) {
+                        metaSegments.push(t("traceGroupSelfHeal", { count: summary.selfHealCount }));
+                      }
+                      if (summary.totalDurationMs !== null) {
+                        metaSegments.push(
+                          t("traceGroupDuration", {
+                            duration: formatDurationMs(summary.totalDurationMs),
+                          }),
+                        );
+                      }
+                      if (summary.artifactCount > 0) {
+                        metaSegments.push(t("traceGroupArtifacts", { count: summary.artifactCount }));
+                      }
 
-                    return (
-                      <div
-                        key={item.id}
-                        data-testid="turn-trace-group"
-                        data-expanded={isExpanded ? "true" : "false"}
-                        className="my-2 pl-2 sm:pl-3"
-                      >
-                        <div className="overflow-hidden rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/90 shadow-2xs">
-                          <div className="flex items-center justify-between gap-1">
-                            <button
-                              type="button"
-                              data-testid="turn-trace-group-toggle"
-                              aria-expanded={isExpanded}
-                              aria-label={t("traceGroupToggleAria")}
-                              onClick={() =>
-                                setGroupExpandedOverrides((prev) => ({
-                                  ...prev,
-                                  [item.id]: !isExpanded,
-                                }))
-                              }
-                              className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F3F1EB] cursor-pointer"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]">
-                                {summary.hasRunning ? (
-                                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
-                                ) : summary.hasFailed ? (
-                                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
-                                ) : (
-                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                                )}
-                                <span className="font-medium text-slate-800">{primaryLabel}</span>
-                                {metaSegments.length > 0 ? (
-                                  <span className="truncate font-mono text-[11.5px] text-slate-500">
-                                    · {metaSegments.join(" · ")}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                              )}
-                            </button>
-                            {summary.hasFailed && turn.user?.content.trim() ? (
+                      return (
+                        <div
+                          key={item.id}
+                          data-testid="turn-trace-group"
+                          data-expanded={isExpanded ? "true" : "false"}
+                          data-recovered={summary.isRecovered ? "true" : "false"}
+                          className="my-2 pl-2 sm:pl-3"
+                        >
+                          <div className="overflow-hidden rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/90 shadow-2xs">
+                            <div className="flex items-center justify-between gap-1">
                               <button
                                 type="button"
-                                data-testid="turn-retry-button"
-                                disabled={isStreaming}
-                                onClick={() => void retryMessage(turn.user!.content)}
-                                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-300/90 bg-white px-2 py-1 text-[11px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                                data-testid="turn-trace-group-toggle"
+                                aria-expanded={isExpanded}
+                                aria-label={t("traceGroupToggleAria")}
+                                onClick={() =>
+                                  setGroupExpandedOverrides((prev) => ({
+                                    ...prev,
+                                    [item.id]: !isExpanded,
+                                  }))
+                                }
+                                className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#F3F1EB] cursor-pointer"
                               >
-                                <RotateCcw className="h-3 w-3" />
-                                <span>{isZh ? "一键重试" : "Retry"}</span>
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]">
+                                  {summary.hasRunning ? (
+                                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+                                  ) : summary.hasUnrecoveredFailed ? (
+                                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                  )}
+                                  <span className="font-medium text-slate-800">{primaryLabel}</span>
+                                  {metaSegments.length > 0 ? (
+                                    <span className="truncate font-mono text-[11.5px] text-slate-500">
+                                      · {metaSegments.join(" · ")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {isExpanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                )}
                               </button>
+                              {summary.hasUnrecoveredFailed && turn.user?.content.trim() ? (
+                                <button
+                                  type="button"
+                                  data-testid="turn-retry-button"
+                                  disabled={isStreaming}
+                                  onClick={() => void retryMessage(turn.user!.content)}
+                                  className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-300/90 bg-white px-2 py-1 text-[11px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>{isZh ? "一键重试" : "Retry"}</span>
+                                </button>
+                              ) : null}
+                            </div>
+
+                            {isExpanded ? (
+                              <div className="border-t border-[#E6E4DD]/80 bg-white/60 px-2.5 pt-2.5 pb-1">
+                                {item.traces.map((trace, idx) => {
+                                  const recovered =
+                                    summary.isRecovered ||
+                                    isFailedTraceRecovered(trace, item.traces, idx, {
+                                      turnCompleted,
+                                      hasRunning: summary.hasRunning,
+                                    });
+                                  return (
+                                    <TracePanel
+                                      key={trace.id}
+                                      trace={trace}
+                                      recovered={recovered}
+                                      focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
+                                      onRetry={
+                                        turn.user?.content.trim()
+                                          ? () => void retryMessage(turn.user!.content)
+                                          : undefined
+                                      }
+                                      retryDisabled={isStreaming}
+                                      setRef={(node) => {
+                                        traceRefs.current[trace.id] = node;
+                                      }}
+                                    />
+                                  );
+                                })}
+                              </div>
                             ) : null}
                           </div>
-
-                          {isExpanded ? (
-                            <div className="border-t border-[#E6E4DD]/80 bg-white/60 px-2.5 pt-2.5 pb-1">
-                              {item.traces.map((trace) => (
-                                <TracePanel
-                                  key={trace.id}
-                                  trace={trace}
-                                  focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
-                                  onRetry={
-                                    turn.user?.content.trim()
-                                      ? () => void retryMessage(turn.user!.content)
-                                      : undefined
-                                  }
-                                  retryDisabled={isStreaming}
-                                  setRef={(node) => {
-                                    traceRefs.current[trace.id] = node;
-                                  }}
-                                />
-                              ))}
-                            </div>
-                          ) : null}
                         </div>
-                      </div>
-                    );
-                  }
+                      );
+                    }
 
-                  if (item.kind === "trace") {
-                    if (!showTraces) return null;
-                    const trace = item.trace;
-                    return (
-                      <div key={item.id} className="my-2 pl-2 sm:pl-3">
-                        <TracePanel
-                          trace={trace}
-                          focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
-                          onRetry={
-                            turn.user?.content.trim()
-                              ? () => void retryMessage(turn.user!.content)
-                              : undefined
-                          }
-                          retryDisabled={isStreaming}
-                          setRef={(node) => {
-                            traceRefs.current[trace.id] = node;
-                          }}
-                        />
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <article key={item.id} className="rounded-2xl border border-[#E6E4DD] bg-white p-5 shadow-2xs">
-                      <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
-                        <div className="flex items-center gap-2">
-                          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
-                            <Sparkles className="h-3 w-3" />
-                          </div>
-                          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-                            {t("assistant")}
-                          </span>
-                        </div>
-                        {!item.message.isPending && item.message.content.trim() ? (
-                          <button
-                            type="button"
-                            data-testid="copy-assistant-message"
-                            aria-label={t("copyResponse")}
-                            title={t("copyResponse")}
-                            onClick={() => void copyAssistantMessage(item.id, item.message.content)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-[#F4F3EE] hover:text-slate-700 cursor-pointer"
-                          >
-                            {copiedMessageId === item.id ? (
-                              <>
-                                <Check className="h-3 w-3 text-emerald-600" />
-                                <span className="text-emerald-700">{t("copied")}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" />
-                                <span>{t("copyResponse")}</span>
-                              </>
-                            )}
-                          </button>
-                        ) : null}
-                      </div>
-                      {item.message.isPending && !item.message.content ? (
-                        <div
-                          className="flex items-center gap-2 py-1 text-[14px] leading-6 text-slate-500"
-                          aria-label={t("generatingResponse")}
-                        >
-                          <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
-                          <span>{item.message.pendingLabel ?? t("generatingResponse")}</span>
-                        </div>
-                      ) : (
-                        <div className="text-[14px] leading-relaxed text-slate-800">
-                          <MarkdownRenderer
-                            content={item.message.content}
-                            density="chat"
+                    if (item.kind === "trace") {
+                      if (!showTraces) return null;
+                      const trace = item.trace;
+                      const traceIdx = turnTraces.findIndex((tr) => tr.id === trace.id);
+                      const recovered =
+                        traceIdx >= 0
+                          ? isFailedTraceRecovered(trace, turnTraces, traceIdx, {
+                              turnCompleted,
+                              hasRunning: turnHasRunning,
+                            })
+                          : false;
+                      return (
+                        <div key={item.id} className="my-2 pl-2 sm:pl-3">
+                          <TracePanel
+                            trace={trace}
+                            recovered={recovered}
+                            focused={focusedStepId === trace.stepId || matchesFocusedStep(trace, focusedStepId)}
+                            onRetry={
+                              turn.user?.content.trim()
+                                ? () => void retryMessage(turn.user!.content)
+                                : undefined
+                            }
+                            retryDisabled={isStreaming}
+                            setRef={(node) => {
+                              traceRefs.current[trace.id] = node;
+                            }}
                           />
                         </div>
-                      )}
-                    </article>
-                  );
-                })}
+                      );
+                    }
+
+                    return (
+                      <article key={item.id} className="rounded-2xl border border-[#E6E4DD] bg-white p-5 shadow-2xs">
+                        <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
+                          <div className="flex items-center gap-2">
+                            <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
+                              <Sparkles className="h-3 w-3" />
+                            </div>
+                            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                              {t("assistant")}
+                            </span>
+                          </div>
+                          {!item.message.isPending && item.message.content.trim() ? (
+                            <button
+                              type="button"
+                              data-testid="copy-assistant-message"
+                              aria-label={t("copyResponse")}
+                              title={t("copyResponse")}
+                              onClick={() => void copyAssistantMessage(item.id, item.message.content)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-[#F4F3EE] hover:text-slate-700 cursor-pointer"
+                            >
+                              {copiedMessageId === item.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                  <span className="text-emerald-700">{t("copied")}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span>{t("copyResponse")}</span>
+                                </>
+                              )}
+                            </button>
+                          ) : null}
+                        </div>
+                        {item.message.isPending && !item.message.content ? (
+                          <div
+                            className="flex items-center gap-2 py-1 text-[14px] leading-6 text-slate-500"
+                            aria-label={t("generatingResponse")}
+                          >
+                            <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
+                            <span>{item.message.pendingLabel ?? t("generatingResponse")}</span>
+                          </div>
+                        ) : (
+                          <div className="text-[14px] leading-relaxed text-slate-800">
+                            <MarkdownRenderer
+                              content={item.message.content}
+                              density="chat"
+                            />
+                          </div>
+                        )}
+                      </article>
+                    );
+                  });
+                })()}
               </div>
             </section>
           ))}
@@ -1435,7 +1540,7 @@ export function ChatStream() {
         type="button"
         data-testid="scroll-to-bottom-button"
         onClick={() => scrollToBottom(true)}
-        className="absolute bottom-4 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-white/95 px-3 py-1.5 text-[12px] font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-emerald-600/40 hover:bg-[#FAF9F6] hover:text-slate-950 cursor-pointer"
+        className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-white/95 px-3 py-1.5 text-[12px] font-medium text-slate-700 shadow-md backdrop-blur-xs transition hover:border-emerald-600/40 hover:bg-[#FAF9F6] hover:text-slate-950 cursor-pointer"
       >
         <ArrowDown className="h-3.5 w-3.5 text-emerald-700" />
         <span>{t("scrollToBottom")}</span>

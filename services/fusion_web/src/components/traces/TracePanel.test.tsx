@@ -104,4 +104,69 @@ describe('TracePanel syntax highlighting and line numbers', () => {
     );
     expect(screen.getByTestId('trace-retry-button')).toBeDisabled();
   });
+
+  it('renders BOTH stderr (first, rose-tinted) and stdout simultaneously without swallowing stderr', () => {
+    render(
+      <Accordion type="multiple" value={['trace-both-1']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-both-1',
+            title: 'Run PyDESeq2',
+            status: 'failed',
+            duration: '2.4s',
+            details: 'fallback details',
+            language: 'python',
+            codeLineCount: 2,
+            code: 'print("Loaded 1000 genes")\ndf.bad_attr()',
+            stdout: 'Loaded 1000 genes\nFitting dispersion...',
+            stderr: "Traceback (most recent call last):\nAttributeError: 'DataFrame' object has no attribute 'bad_attr'",
+          }}
+          focused={false}
+          setRef={() => {}}
+        />
+      </Accordion>,
+    );
+
+    const stderrBlock = screen.getByTestId('trace-stderr-block');
+    const stdoutBlock = screen.getByTestId('trace-stdout-block');
+    expect(stderrBlock).toHaveTextContent("AttributeError: 'DataFrame' object has no attribute 'bad_attr'");
+    expect(stdoutBlock).toHaveTextContent('Loaded 1000 genes');
+    expect(stdoutBlock).toHaveTextContent('Fitting dispersion...');
+    // stderr appears prominently BEFORE stdout in DOM order
+    expect(
+      stderrBlock.compareDocumentPosition(stdoutBlock) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('shows subtle amber recovered badge and hides retry banner when recovered=true', () => {
+    const onRetry = vi.fn();
+    render(
+      <Accordion type="multiple" value={['trace-rec-1']} onValueChange={() => {}}>
+        <TracePanel
+          trace={{
+            id: 'trace-rec-1',
+            title: 'First attempt',
+            status: 'failed',
+            duration: '1.1s',
+            details: 'AttributeError: old API',
+            code: 'dds.old_method()',
+            stdout: 'Step started',
+            stderr: 'AttributeError: old API',
+          }}
+          recovered={true}
+          focused={false}
+          setRef={() => {}}
+          onRetry={onRetry}
+        />
+      </Accordion>,
+    );
+
+    const badge = screen.getByTestId('trace-recovered-badge');
+    expect(badge).toBeInTheDocument();
+    expect(badge.textContent).toMatch(/已自愈|Recovered/);
+    expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
+    expect(screen.queryByText(/执行失败/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('trace-stderr-block')).toHaveTextContent('AttributeError: old API');
+    expect(screen.getByTestId('trace-stdout-block')).toHaveTextContent('Step started');
+  });
 });

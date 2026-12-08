@@ -265,6 +265,18 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
   const durationMs = computeDurationMs(startedAt, completedAt, metadata);
   const duration = formatDurationMs(durationMs, { running: status === 'in_progress' });
   const stopProof = extractStopProofFromAgentEvent(normalized, timestamp);
+  const rawStdout =
+    normalized.type === 'execution_stdout'
+      ? (normalized.content ?? undefined)
+      : typeof metadata.stdout === 'string' && metadata.stdout.length > 0
+        ? metadata.stdout
+        : undefined;
+  const rawStderr =
+    normalized.type === 'execution_stderr'
+      ? (normalized.content ?? undefined)
+      : typeof metadata.stderr === 'string' && metadata.stderr.length > 0
+        ? metadata.stderr
+        : undefined;
   const detailPayload = {
     type: normalized.type,
     content: normalized.content ?? undefined,
@@ -290,6 +302,8 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
     metadata,
     visibleInTimeline: isTimelineTraceEvent(normalized),
     details: JSON.stringify(detailPayload, null, 2),
+    ...(rawStdout ? { stdout: rawStdout } : {}),
+    ...(rawStderr ? { stderr: rawStderr } : {}),
     ...(stopProof ? { stopProof } : {}),
   };
 }

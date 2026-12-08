@@ -64,7 +64,7 @@ export interface TracePanelRecord {
   stopProof?: StopProofReceipt;
 }
 
-function StatusIcon({ status }: { status: TaskStatus }) {
+function StatusIcon({ status, recovered = false }: { status: TaskStatus; recovered?: boolean }) {
   if (status === "completed") {
     return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
   }
@@ -72,7 +72,11 @@ function StatusIcon({ status }: { status: TaskStatus }) {
     return <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />;
   }
   if (status === "failed") {
-    return <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />;
+    return (
+      <AlertCircle
+        className={`h-4 w-4 shrink-0 ${recovered ? "text-amber-500" : "text-rose-600"}`}
+      />
+    );
   }
   return <Circle className="h-4 w-4 text-slate-400 shrink-0" />;
 }
@@ -191,12 +195,14 @@ export function TracePanel({
   setRef,
   onRetry,
   retryDisabled = false,
+  recovered = false,
 }: {
   trace: TracePanelRecord;
   focused: boolean;
   setRef: (node: HTMLDivElement | null) => void;
   onRetry?: () => void;
   retryDisabled?: boolean;
+  recovered?: boolean;
 }) {
   const { t, locale } = useI18n();
   const isZh = locale === "zh";
@@ -207,6 +213,11 @@ export function TracePanel({
     () => (trace.code ? highlightCode(trace.code, trace.language ?? displayLanguage) : null),
     [trace.code, trace.language, displayLanguage],
   );
+  const isRecoveredFailure = trace.status === "failed" && recovered;
+  const hasStderr = Boolean(trace.stderr && trace.stderr.trim().length > 0);
+  const hasStdout = Boolean(trace.stdout && trace.stdout.trim().length > 0);
+  const hasFallbackDetails =
+    !hasStderr && !hasStdout && Boolean(trace.details && trace.details.trim().length > 0);
 
   if (trace.stopProof) {
     return <DurableStopProofCard proof={trace.stopProof} focused={focused} setRef={setRef} />;
@@ -224,6 +235,62 @@ export function TracePanel({
     }
   };
 
+  const renderOutputBlocks = () => (
+    <>
+      {hasStderr ? (
+        <div
+          data-testid="trace-stderr-block"
+          className="overflow-hidden rounded-md border border-rose-200/90 bg-rose-50/40 shadow-xs"
+        >
+          <div className="flex items-center justify-between border-b border-rose-200/80 bg-rose-100/70 px-3 py-1 text-[11px] font-medium text-rose-800">
+            <div className="flex items-center gap-1.5">
+              <AlertCircle className="h-3.5 w-3.5 text-rose-600" />
+              <span>{t("stderrSection")}</span>
+            </div>
+            <span className="rounded bg-rose-200/80 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-800">
+              STDERR
+            </span>
+          </div>
+          <pre className="max-h-60 overflow-auto bg-rose-50/50 p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap text-rose-900">
+            {trace.stderr}
+          </pre>
+        </div>
+      ) : null}
+
+      {hasStdout || hasFallbackDetails ? (
+        <div
+          data-testid="trace-stdout-block"
+          className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 shadow-xs"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-100/80 px-3 py-1 text-[11px] text-slate-600 font-medium">
+            <div className="flex items-center gap-1.5">
+              <Terminal className="h-3.5 w-3.5 text-slate-500" />
+              <span>{hasStdout && hasStderr ? t("stdoutSection") : t("consoleOutput")}</span>
+            </div>
+            {!hasStderr && trace.status === "failed" && !isRecoveredFailure ? (
+              <span className="rounded bg-rose-100 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-700">
+                ERROR
+              </span>
+            ) : (
+              <span className="font-mono text-[10px] text-slate-400">
+                {hasStdout ? "STDOUT" : "LOGS"}
+              </span>
+            )}
+          </div>
+          <pre
+            className={`max-h-60 overflow-auto p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap ${
+              !hasStderr && trace.status === "failed" && !isRecoveredFailure
+                ? "bg-rose-50/50 text-rose-900"
+                : "text-slate-700"
+            }`}
+          >
+            {hasStdout ? trace.stdout : trace.details}
+          </pre>
+        </div>
+      ) : null}
+    </>
+  );
+
   return (
     <AccordionItem
       ref={setRef}
@@ -231,17 +298,28 @@ export function TracePanel({
       data-step-id={trace.stepId ?? trace.id}
       data-trace-id={trace.id}
       data-focused={focused ? "true" : "false"}
-      className={`rounded-xl border border-[#E6E4DD] border-l-2 ${statusTone[trace.status]} bg-white mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
+      data-recovered={isRecoveredFailure ? "true" : "false"}
+      className={`rounded-xl border border-[#E6E4DD] border-l-2 ${
+        isRecoveredFailure ? "border-l-amber-400 text-amber-700" : statusTone[trace.status]
+      } bg-white mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
         focused ? "ring-2 ring-emerald-500/50 bg-emerald-50/15" : ""
       }`}
     >
       <AccordionTrigger className="hover:no-underline py-2 px-3 hover:bg-[#FAF9F6] rounded-xl transition-colors">
         <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-          <StatusIcon status={trace.status} />
+          <StatusIcon status={trace.status} recovered={isRecoveredFailure} />
           <CategoryIcon trace={trace} />
           <span className="truncate font-medium text-[13px] text-slate-800">
             {trace.title}
           </span>
+          {isRecoveredFailure ? (
+            <span
+              data-testid="trace-recovered-badge"
+              className="rounded-full border border-amber-200/90 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 shrink-0"
+            >
+              {isZh ? "已自愈" : "Recovered"}
+            </span>
+          ) : null}
           {displayLanguage ? (
             <span className="rounded-md bg-[#F4F3EE] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 uppercase border border-[#E6E4DD] shrink-0">
               {displayLanguage}
@@ -323,33 +401,8 @@ export function TracePanel({
               </div>
             </div>
 
-            {/* Output / Logs */}
-            {(trace.stdout || trace.stderr || trace.details) ? (
-              <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 shadow-xs">
-                <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-100/80 px-3 py-1 text-[11px] text-slate-600 font-medium">
-                  <div className="flex items-center gap-1.5">
-                    <Terminal className="h-3.5 w-3.5 text-slate-500" />
-                    <span>{t("consoleOutput")}</span>
-                  </div>
-                  {trace.status === "failed" ? (
-                    <span className="rounded bg-rose-100 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-rose-700">
-                      ERROR
-                    </span>
-                  ) : (
-                    <span className="font-mono text-[10px] text-slate-400">
-                      LOGS
-                    </span>
-                  )}
-                </div>
-                <pre
-                  className={`max-h-60 overflow-auto p-3 font-mono text-[11px] leading-5 whitespace-pre-wrap ${
-                    trace.status === "failed" ? "bg-rose-50/50 text-rose-900" : "text-slate-700"
-                  }`}
-                >
-                  {trace.stdout || trace.stderr || trace.details}
-                </pre>
-              </div>
-            ) : null}
+            {/* Output / Logs (stderr shown prominently first, stdout preserved separately) */}
+            {renderOutputBlocks()}
 
             {/* Artifact Pills */}
             {trace.artifactNames && trace.artifactNames.length > 0 ? (
@@ -361,12 +414,14 @@ export function TracePanel({
               </div>
             ) : null}
           </div>
+        ) : hasStderr || hasStdout ? (
+          <div className="space-y-2.5">{renderOutputBlocks()}</div>
         ) : (
           <pre className="overflow-auto rounded-md bg-slate-100 p-3 font-mono text-[12px] leading-5 text-slate-700">
             {trace.details}
           </pre>
         )}
-        {trace.status === "failed" && onRetry ? (
+        {trace.status === "failed" && !recovered && onRetry ? (
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200/80 bg-rose-50/70 px-3 py-2 text-[12px] text-rose-900">
             <span className="text-[11.5px]">
               {isZh
