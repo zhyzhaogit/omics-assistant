@@ -381,7 +381,7 @@ export function WorkspaceHeader() {
             data-testid="telemetry-capsule"
             title={telemetryTooltip}
             aria-label={telemetryTooltip}
-            className="hidden items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2.5 py-1 font-mono text-[11px] text-slate-700 md:inline-flex"
+            className="hidden items-center gap-1.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2.5 py-1 font-mono text-[11px] text-slate-700 lg:inline-flex"
           >
             <span className="max-w-[130px] truncate font-medium text-slate-800" data-testid="telemetry-model">
               {modelName}
