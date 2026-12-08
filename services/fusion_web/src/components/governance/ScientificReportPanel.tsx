@@ -768,7 +768,7 @@ export function ScientificReportPanel({
             </div>
           ) : report ? (
             <div className="space-y-3">
-              {report.abstract ? (
+              {report.abstract && !hasStructuredContent ? (
                 <p className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6] px-3 py-2.5 text-[12.5px] leading-relaxed text-slate-700">
                   {report.abstract}
                 </p>
@@ -793,7 +793,12 @@ export function ScientificReportPanel({
                     </span>
                   </button>
                   {showRawMarkdown ? (
-                    <div className="mt-3 overflow-x-auto border-t border-[#F1EFE9] pt-3 text-[13px] leading-relaxed text-slate-800">
+                    <div className="mt-3 space-y-3 overflow-x-auto border-t border-[#F1EFE9] pt-3 text-[13px] leading-relaxed text-slate-800">
+                      {report.abstract ? (
+                        <p className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6] px-3 py-2 text-[12px] leading-relaxed text-slate-600">
+                          {report.abstract}
+                        </p>
+                      ) : null}
                       <MarkdownRenderer content={report.markdown_content} density="preview" />
                     </div>
                   ) : null}
