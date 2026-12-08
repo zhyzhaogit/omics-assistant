@@ -673,10 +673,6 @@ export interface TraceGroupSummary {
   hasUnrecoveredFailed: boolean;
 }
 
-function hasCompletedAssistantReply(turn: ConversationTurn): boolean {
-  return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
-}
-
 function isFailedTraceRecovered(
   trace: TracePanelRecord,
   siblings: TracePanelRecord[],
@@ -929,6 +925,10 @@ function buildConversationTurns(
   });
 
   return turns;
+}
+
+function hasCompletedAssistantReply(turn: ConversationTurn): boolean {
+  return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
 }
 
 function formatTraceClipboard(
