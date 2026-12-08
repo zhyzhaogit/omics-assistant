@@ -1105,3 +1105,12 @@ def test_done_event_carries_execution_self_heal_and_usage_telemetry():
     assert done_payload["metadata"]["execution_failures"] == 1
     assert done_payload["metadata"]["self_heal_recovered"] is True
     assert done_payload["metadata"]["usage"]["total_tokens"] == 165
+
+
+def test_runtime_title_endpoint_sanitizes_llm_output():
+    client = TestClient(
+        create_app(title_generator=lambda msg: '标题：「TCGA-LUAD 驱动基因与 TP53 生存分析」。\nextra line')
+    )
+    response = client.post("/title", json={"message": "获取 TCGA-LUAD 突变和生存数据"})
+    assert response.status_code == 200
+    assert response.json() == {"title": "TCGA-LUAD 驱动基因与 TP53 生存分析"}

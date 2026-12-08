@@ -36,7 +36,7 @@ export function deriveWorkspaceTitle(
     (session) => session.id === activeSessionId,
   );
   const sessionTitle = activeSession?.title?.trim();
-  if (sessionTitle) return summarizeTaskTitle(sessionTitle, fallbackTitle);
+  if (sessionTitle) return sessionTitle;
   const firstUserMessage = messages
     .find((message) => message.role === "user")
     ?.content.trim();

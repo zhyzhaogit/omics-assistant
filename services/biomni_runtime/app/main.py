@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from uuid import uuid4
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
-from biomni.agent.runtime_factory import create_a1_factory
+from biomni.agent.runtime_factory import A1RuntimeConfig, create_a1_factory
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -51,6 +52,14 @@ class PlanApprovalRequest(BaseModel):
     approval_id: str = Field(min_length=1)
     action: Literal["approve", "edit_and_resume", "reject"]
     feedback: str | None = None
+
+
+class GenerateTitleRequest(BaseModel):
+    message: str = Field(min_length=1)
+
+
+class GenerateTitleResponse(BaseModel):
+    title: str | None = None
 
 
 @dataclass(slots=True)
@@ -194,15 +203,88 @@ def _build_adapter(
         return make_adapter(session_id=session_id, run_id=run_id)
 
 
-def create_app(adapter_factory: AdapterFactory | None = None) -> FastAPI:
+_TITLE_SYSTEM_PROMPT = (
+    "You generate short, specific conversation titles for a biomedical and omics research workbench.\n"
+    "Rules:\n"
+    "- Match the exact language of the user's message: if the user writes in Chinese, reply in Chinese "
+    "(6 to 18 characters); if the user writes in English, reply ONLY in English (3 to 7 words).\n"
+    "- Preserve concrete biomedical entities from the prompt when present (dataset/cohort IDs like "
+    "GSE52778 or TCGA-LUAD, cancer/disease, genes/targets like TP53/EGFR, assay/method).\n"
+    "- Return ONLY the plain title text. No quotes, no markdown, no prefixes, no trailing punctuation."
+)
+
+
+def _clean_generated_title(raw: Any) -> str | None:
+    if isinstance(raw, list):
+        parts: list[str] = []
+        for item in raw:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        text = " ".join(parts)
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return None
+    lines = [line.strip() for line in text.replace("```", "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    title = lines[0]
+    title = re.sub(r"^(?:标题|title|主题|任务名(?:称)?)\s*[:：]\s*", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"^[\-\*•#\d\.\)\s]+", "", title).strip()
+    title = re.sub(r"[。！？.!?，,;；:：\s]+$", "", title).strip()
+    title = title.strip("\"'`“”‘’《》【】「」()（） ")
+    title = re.sub(r"[。！？.!?，,;；:：\s]+$", "", title).strip()
+    if not title:
+        return None
+    if len(title) > 48:
+        title = title[:47].rstrip() + "…"
+    return title
+
+
+def _default_title_generator(message: str) -> str | None:
+    try:
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from biomni.llm import get_llm
+
+        cfg = A1RuntimeConfig.from_env()
+        llm = get_llm(
+            model=cfg.llm,
+            temperature=0.2,
+            source=cfg.source,
+            base_url=cfg.base_url,
+            api_key=cfg.api_key,
+        )
+        response = llm.invoke(
+            [
+                SystemMessage(content=_TITLE_SYSTEM_PROMPT),
+                HumanMessage(content=message.strip()[:600]),
+            ]
+        )
+        return _clean_generated_title(getattr(response, "content", None))
+    except Exception:
+        return None
+
+
+def create_app(
+    adapter_factory: AdapterFactory | None = None,
+    title_generator: Callable[[str], str | None] | None = None,
+) -> FastAPI:
     app = FastAPI(title="Omics Assistant Runtime", version="0.1.0")
     sessions: dict[str, RuntimeSession] = {}
     sessions_lock = threading.Lock()
     make_adapter = adapter_factory or _default_adapter_factory
+    generate_title_fn = title_generator or _default_title_generator
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "omics-assistant-runtime"}
+
+    @app.post("/title", response_model=GenerateTitleResponse)
+    def generate_title(request: GenerateTitleRequest) -> GenerateTitleResponse:
+        return GenerateTitleResponse(title=_clean_generated_title(generate_title_fn(request.message)))
 
     @app.post("/sessions", response_model=CreateSessionResponse)
     def create_session(request: CreateSessionRequest) -> CreateSessionResponse:

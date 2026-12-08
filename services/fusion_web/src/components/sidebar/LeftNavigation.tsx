@@ -16,7 +16,6 @@ import { Separator } from "../ui/separator";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { type Locale, type I18nKey, useI18n } from "../../i18n";
-import { summarizeTaskTitle } from "../../utils/taskTitler";
 import { UserFooter } from "./UserFooter";
 interface SidebarTask {
   id: string;
@@ -102,7 +101,8 @@ function OmicsAssistantLogo() {
   );
 }
 function formatSidebarTaskTitle(task: SidebarTask): string {
-  return summarizeTaskTitle(task.title, task.id);
+  const saved = task.title?.trim();
+  return saved || task.id;
 }
 function formatTaskMeta(
   task: SidebarTask,

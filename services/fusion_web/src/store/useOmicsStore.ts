@@ -1454,6 +1454,26 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       }
       const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
       activeStreamTarget = { sessionId, runId: null, generation: streamGeneration };
+      const titleRefreshTimer =
+        previousMessages.length === 0 && typeof window !== 'undefined'
+          ? window.setTimeout(() => {
+              const currentProjectId = get().activeProjectId;
+              const targetSessionId = sessionId;
+              void fusionClient
+                .listProjectTasks(currentProjectId)
+                .then((refreshed) => {
+                  if (get().activeProjectId !== currentProjectId) return;
+                  const updated = refreshed.find((item) => item.id === targetSessionId);
+                  if (!updated?.title) return;
+                  set((state) => ({
+                    sessions: state.sessions.map((item) =>
+                      item.id === targetSessionId ? { ...item, title: updated.title } : item,
+                    ),
+                  }));
+                })
+                .catch(() => {});
+            }, 7500)
+          : null;
       try {
         await fusionClient.streamMessage(
           sessionId,
@@ -1465,6 +1485,9 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
           executionMode,
         );
       } finally {
+        if (titleRefreshTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(titleRefreshTimer);
+        }
         if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
       }
       await reconcileRunState(sessionId, streamGeneration, get, set);

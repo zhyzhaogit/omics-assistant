@@ -285,11 +285,65 @@ def test_fusion_api_sets_session_title_from_first_user_message():
     assert sessions[0]["title"] == "Analyze tumor counts and report top markers"
 
 
-def test_fusion_api_title_ignores_negated_rna_tools_for_metabolomics():
-    assert _title_from_message(
-        "比较 treated 与 control 的代谢组丰度，只做描述性分析；"
-        "不要使用 RNA-seq、DESeq2 或 edgeR。"
-    ) == "代谢组丰度比较分析"
+def test_fusion_api_title_preserves_specific_prompt_content_without_hardcoded_template():
+    title = _title_from_message(
+        "请直接调用 cBioPortal 公开 API 获取 TCGA-LUAD 驱动基因突变与生存数据。"
+    )
+    assert "cBioPortal" in title
+    assert title != "临床队列 Kaplan-Meier 生存分析"
+    assert len(title) <= 36
+
+
+def test_fusion_api_async_llm_title_generation_deduplicates_and_respects_manual_rename(tmp_path):
+    import threading
+    import time
+
+    release_manual = threading.Event()
+    called_prompts: list[str] = []
+
+    class FakeTitleRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id, "workspace_path": workspace_path}
+
+        def generate_title(self, message: str):
+            called_prompts.append(message)
+            if "manual" in message:
+                release_manual.wait(timeout=2)
+                return "异步不应覆盖的标题"
+            return "TCGA-LUAD 驱动基因与生存分析"
+
+        def stream_message(self, session_id, message, **_kwargs):
+            yield AgentEvent(type="final_answer", content="ok", session_id=session_id)
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: FakeTitleRuntimeClient(), workspace_root=str(tmp_path))
+    client = TestClient(app)
+
+    # First session gets LLM-generated title asynchronously
+    client.post("/api/v1/sessions", json={"session_id": "sess-llm-1"})
+    client.post("/api/v1/sessions/sess-llm-1/messages", json={"message": "分析 TCGA-LUAD 驱动基因与生存"})
+    for _ in range(30):
+        if client.get("/api/v1/sessions/sess-llm-1").json()["title"] == "TCGA-LUAD 驱动基因与生存分析":
+            break
+        time.sleep(0.05)
+    assert client.get("/api/v1/sessions/sess-llm-1").json()["title"] == "TCGA-LUAD 驱动基因与生存分析"
+
+    # Second session with identical generated title gets deduplicated with (2)
+    client.post("/api/v1/sessions", json={"session_id": "sess-llm-2"})
+    client.post("/api/v1/sessions/sess-llm-2/messages", json={"message": "分析 TCGA-LUAD 驱动基因与生存"})
+    for _ in range(30):
+        if client.get("/api/v1/sessions/sess-llm-2").json()["title"] == "TCGA-LUAD 驱动基因与生存分析 (2)":
+            break
+        time.sleep(0.05)
+    assert client.get("/api/v1/sessions/sess-llm-2").json()["title"] == "TCGA-LUAD 驱动基因与生存分析 (2)"
+
+    # Manual rename while async title is in flight must NOT be overwritten
+    client.post("/api/v1/sessions", json={"session_id": "sess-llm-3"})
+    client.post("/api/v1/sessions/sess-llm-3/messages", json={"message": "manual rename race check"})
+    client.patch("/api/v1/sessions/sess-llm-3", json={"title": "我手动改好的标题"})
+    release_manual.set()
+    time.sleep(0.15)
+    assert client.get("/api/v1/sessions/sess-llm-3").json()["title"] == "我手动改好的标题"
 
 
 def test_fusion_api_retires_guessed_gene_expression_lookup(tmp_path):

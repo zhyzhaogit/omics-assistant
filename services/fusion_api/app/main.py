@@ -87,26 +87,6 @@ from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, 
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-_NEGATED_KEYWORD_SEGMENT_RE = re.compile(
-    r"(?:"
-    r"不要(?:假设|使用|采用|执行|推断|运行|认为)?|"
-    r"请勿(?:假设|使用|采用|执行|推断|运行)?|"
-    r"不得(?:假设|使用|采用|执行|推断|运行)?|"
-    r"避免(?:假设|使用|采用|执行|推断|运行)?|"
-    r"无需(?:假设|使用|采用|执行|推断|运行)?|"
-    r"不应(?:假设|使用|采用|执行|推断|运行)?|"
-    r"不能(?:假设|使用|采用|执行|推断|运行)?|"
-    r"不可(?:假设|使用|采用|执行|推断|运行)?|"
-    r"不是|并非|"
-    r"do\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
-    r"don't(?:\s+(?:assume|use|run|infer|treat))?|"
-    r"should\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
-    r"must\s+not(?:\s+(?:assume|use|run|infer|treat))?|"
-    r"without(?:\s+(?:assuming|using|running|inferring|treating))?|"
-    r"not\s+|no\s+"
-    r")[^,，。！？!?\n;；]*",
-    re.IGNORECASE,
-)
 
 MAX_PREVIEW_BYTES = 64 * 1024
 MAX_PREVIEW_ROWS = 50
@@ -742,45 +722,29 @@ def _title_from_message(message: str) -> str:
 
     cleaned = compact
     for prefix in [
-        r"^(?:请(?:帮我|协助|指导|完成|执行|进行|做|对)?|帮我(?:做一下|分析一下|运行一下|执行一下)?|麻烦(?:帮我)?|我想(?:要)?|需要(?:对|进行)?|进行一次|执行一次|开始一次|关于|针对)\s*",
+        (
+            r"^(?:请(?:直接|帮我|协助|指导|完成|执行|进行|做|对)?|"
+            r"帮我(?:做一下|分析一下|运行一下|执行一下)?|麻烦(?:帮我)?|我想(?:要)?|"
+            r"需要(?:对|进行)?|进行一次|执行一次|开始一次|关于|针对)\s*"
+        ),
         r"^(?:任务[:：]|要求[:：]|分析目标[:：]|[0-9]+[、.．:]\s*)+",
-        r"^(?:please\s+(?:help\s+me\s+)?(?:to\s+)?(?:do|run|perform|execute|analyze|generate|create)?|can\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|could\s+you|i\s+want\s+to|i\s+need\s+to|run\s+a|perform\s+a)\s+",
+        (
+            r"^(?:please\s+(?:help\s+me\s+)?(?:to\s+)?"
+            r"(?:do|run|perform|execute|analyze|generate|create)?|"
+            r"can\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|"
+            r"could\s+you|i\s+want\s+to|i\s+need\s+to|run\s+a|perform\s+a)\s+"
+        ),
     ]:
         cleaned = re.sub(prefix, "", cleaned, flags=re.IGNORECASE).strip()
 
-    lower = _NEGATED_KEYWORD_SEGMENT_RE.sub(" ", cleaned).lower()
-    if any(k in lower for k in ["metabolom", "代谢组"]) and any(
-        k in lower for k in ["比较", "差异", "treated", "control", "fold change", "log2", "丰度"]
-    ):
-        return "代谢组丰度比较分析"
-    if any(k in lower for k in ["deseq2", "deseq", "pydeseq2", "差异表达", "deg"]) and any(k in lower for k in ["bulk", "rna-seq", "rnaseq", "转录组", "counts", "表达量", "表达矩阵"]):
-        return "Bulk RNA-seq DESeq2 差异表达分析"
-    if any(k in lower for k in ["deseq2", "pydeseq2", "deseq"]) and any(k in lower for k in ["火山图", "volcano", "热图", "heatmap"]):
-        return "DESeq2 差异表达与可视化分析"
-    if any(k in lower for k in ["deseq2", "pydeseq2"]):
-        return "DESeq2 差异基因表达分析"
-    if any(k in lower for k in ["差异表达", "差异基因"]):
-        return "转录组差异基因表达分析"
-
-    if any(k in lower for k in ["单细胞", "scrna", "single-cell", "scanpy", "seurat", "anndata"]) and any(k in lower for k in ["聚类", "降维", "cluster", "umap", "tsne", "marker"]):
-        return "单细胞 RNA-seq 降维聚类分析"
-    if any(k in lower for k in ["单细胞", "scrna", "single-cell", "scanpy", "seurat"]):
-        return "单细胞转录组数据处理与分析"
-
-    if any(k in lower for k in ["生存分析", "survival", "kaplan-meier", "km", "cox", "log-rank", "logrank"]):
-        return "临床队列 Kaplan-Meier 生存分析"
-
-    if any(k in lower for k in ["crispr", "cas9", "grna", "sgrna", "靶点", "引物", "primer"]):
-        return "CRISPR 靶点识别与引物设计"
-
-    if any(k in lower for k in ["gsea", "enrichr", "clusterprofiler", "kegg", "go富集", "通路富集", "功能富集"]):
-        return "基因功能与生物通路富集分析"
-
-    first_sent = re.split(r"[。！？!?\n]", cleaned)[0].strip()
-    first_sent = re.sub(r"[,，;；:：\s]+$", "", first_sent)
-    if len(first_sent) <= 64:
+    first_sent = re.split(r"[。！？!?\n]", cleaned)[0].strip() or cleaned
+    first_sent = re.sub(r"[,，;；:：.\s]+$", "", first_sent)
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", first_sent))
+    max_len = 36 if has_cjk else 64
+    if len(first_sent) <= max_len:
         return first_sent or "Untitled session"
-    return first_sent[:61].rstrip() + "..."
+    clipped = first_sent[: max_len - 1].rstrip("，,;；:：. ")
+    return f"{clipped}…"
 
 
 def _upload_limit_bytes(max_upload_bytes: int | None) -> int:

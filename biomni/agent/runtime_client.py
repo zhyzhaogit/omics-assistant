@@ -146,6 +146,26 @@ class BiomniRuntimeClient:
             payload["workspace_path"] = workspace_path
         return self._transport("POST", f"{self.base_url}/sessions", json=payload, stream=False)
 
+    def generate_title(self, message: str) -> str | None:
+        trimmed = message.strip()
+        if not trimmed:
+            return None
+        try:
+            data = self._transport(
+                "POST",
+                f"{self.base_url}/title",
+                json={"message": trimmed[:800]},
+                stream=False,
+            )
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        title = data.get("title")
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+        return None
+
     def stream_message(
         self,
         session_id: str,

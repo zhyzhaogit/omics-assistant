@@ -92,6 +92,56 @@ def build_runs_router(
         ):
             yield format_sse_record(record)
 
+    def _deduplicate_session_title(session: ChatSession, candidate: str) -> str:
+        base = candidate.strip() or "Untitled session"
+        try:
+            siblings = (
+                storage.list_sessions_for_user(session.owner_user_id, project_id=session.project_id)
+                if session.owner_user_id
+                else storage.list_sessions(project_id=session.project_id)
+            )
+        except Exception:
+            siblings = []
+        taken = {
+            item.title.strip()
+            for item in siblings
+            if item.id != session.id and item.title and item.title.strip()
+        }
+        if base not in taken:
+            return base
+        index = 2
+        while f"{base} ({index})" in taken:
+            index += 1
+        return f"{base} ({index})"
+
+    def _schedule_async_title_generation(session: ChatSession, prompt: str, initial_title: str) -> None:
+        try:
+            runtime_client = make_runtime_client()
+        except Exception:
+            return
+        generate_title = getattr(runtime_client, "generate_title", None)
+        if not callable(generate_title):
+            return
+
+        def _worker() -> None:
+            try:
+                generated = generate_title(prompt)
+                if not isinstance(generated, str) or not generated.strip():
+                    return
+                current = storage.get_session(session.id)
+                if current is None or current.title != initial_title:
+                    return
+                unique_title = _deduplicate_session_title(current, generated.strip())
+                storage.update_session_title(session.id, unique_title)
+            except Exception:
+                return
+
+        threading.Thread(
+            target=_worker,
+            name=f"session-title-{session.id[:12]}",
+            daemon=True,
+        ).start()
+
     def _sse_headers(run_id: str) -> dict[str, str]:
         return {
             "Cache-Control": "no-cache",
@@ -379,7 +429,9 @@ def build_runs_router(
                 confirmed_design=confirmed_design,
             )
             if not session.messages and not session.title:
-                storage.update_session_title(session_id, _title_from_message(request.message))
+                initial_title = _deduplicate_session_title(session, _title_from_message(request.message))
+                storage.update_session_title(session_id, initial_title)
+                _schedule_async_title_generation(session, request.message, initial_title)
             history = [{"role": message.role, "content": message.content} for message in session.messages]
             storage.add_message(session_id, StoredMessage(role="user", content=request.message))
         except Exception as exc:

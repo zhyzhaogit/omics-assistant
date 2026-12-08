@@ -94,4 +94,19 @@ describe('LeftNavigation product branding', () => {
     render(<LeftNavigation />);
     expect(screen.getByText(/2 条消息/)).toBeInTheDocument();
   });
+
+  it('displays saved and user-renamed titles verbatim without overwriting them via domain keyword patterns', () => {
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-custom',
+      sessions: [
+        { id: 'session-custom', title: '乳腺癌 BRCA1 生存分析', message_count: 2 },
+      ],
+      messages: [],
+    });
+
+    render(<LeftNavigation />);
+    expect(screen.getByText('乳腺癌 BRCA1 生存分析')).toBeInTheDocument();
+    expect(screen.queryByText('临床队列 Kaplan-Meier 生存分析')).not.toBeInTheDocument();
+  });
 });
