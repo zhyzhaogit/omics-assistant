@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -64,10 +64,14 @@ export function UnifiedWorkspacePane() {
   );
   const caveats = useMemo(() => extractGovernanceCaveats(governance), [governance]);
 
-  // Reset report view when switching sessions or opening an artifact preview
+  // Reset report view only when actually switching sessions (never on layout remount for the same session)
+  const prevSessionIdRef = useRef(activeSessionId);
   useEffect(() => {
-    closeScientificReport();
-    setRunsExpandedOverride(null);
+    if (prevSessionIdRef.current !== activeSessionId) {
+      prevSessionIdRef.current = activeSessionId;
+      closeScientificReport();
+      setRunsExpandedOverride(null);
+    }
   }, [activeSessionId, closeScientificReport]);
 
   useEffect(() => {
