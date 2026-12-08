@@ -885,6 +885,20 @@ function buildConversationTurns(
 
   // Interleave assistants and traces chronologically into a unified timeline
   turns.forEach((turn) => {
+    const turnCompleted = hasCompletedAssistantReply(turn);
+    if (turnCompleted) {
+      // Settle any dangling orphan in_progress traces (e.g. legacy_execute stub without execution_completed)
+      // once the turn has already produced a completed assistant reply.
+      turn.traces = turn.traces.map((tr) => {
+        if (tr.status !== "in_progress") return tr;
+        return {
+          ...tr,
+          status: "completed",
+          duration: formatDurationMs(tr.durationMs, { running: false }),
+        };
+      });
+    }
+
     const items: TurnStreamNode[] = [
       ...turn.traces.map((tr) => ({
         kind: "trace" as const,

@@ -876,5 +876,109 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(scrollBtn.className).toContain('bottom-4');
       expect(scrollBtn.className).not.toContain('right-5');
     });
+
+    it('settles dangling orphan in_progress tool_call_started traces once the turn has a completed reply', () => {
+      const rawTraces = reduceTraceEvents([
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-orphan',
+            content: 'import inspect\nprint(inspect.signature(DeseqStats.results))',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T10:00:01.000Z',
+          },
+          createdAt: '2026-12-08T10:00:01.000Z',
+        },
+        {
+          event: {
+            type: 'execution_started',
+            run_id: 'run-orphan',
+            content: 'import inspect\nprint(inspect.signature(DeseqStats.results))',
+            metadata: { language: 'python', action_id: 'act-fail' },
+            timestamp: '2026-12-08T10:00:02.000Z',
+          },
+          createdAt: '2026-12-08T10:00:02.000Z',
+        },
+        {
+          event: {
+            type: 'execution_stdout',
+            run_id: 'run-orphan',
+            content: 'PyDESeq2 version: 0.5.4\n',
+            metadata: { action_id: 'act-fail', stream: 'stdout' },
+            timestamp: '2026-12-08T10:00:02.500Z',
+          },
+          createdAt: '2026-12-08T10:00:02.500Z',
+        },
+        {
+          event: {
+            type: 'execution_stderr',
+            run_id: 'run-orphan',
+            content: "AttributeError: type object 'DeseqStats' has no attribute 'results'\n",
+            metadata: { action_id: 'act-fail', stream: 'stderr' },
+            timestamp: '2026-12-08T10:00:02.600Z',
+          },
+          createdAt: '2026-12-08T10:00:02.600Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-orphan',
+            metadata: { action_id: 'act-fail', ok: false, exit_code: 1 },
+            timestamp: '2026-12-08T10:00:02.700Z',
+          },
+          createdAt: '2026-12-08T10:00:02.700Z',
+        },
+        {
+          // Orphan legacy_execute placeholder with no execution_completed
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-orphan',
+            content: '...',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T10:00:02.800Z',
+          },
+          createdAt: '2026-12-08T10:00:02.800Z',
+        },
+        {
+          event: {
+            type: 'tool_call_started',
+            run_id: 'run-orphan',
+            content: '# Final analysis\nprint("done")',
+            metadata: { tool_name: 'legacy_execute' },
+            timestamp: '2026-12-08T10:00:05.000Z',
+          },
+          createdAt: '2026-12-08T10:00:05.000Z',
+        },
+        {
+          event: {
+            type: 'execution_completed',
+            run_id: 'run-orphan',
+            metadata: { action_id: 'act-ok', ok: true, exit_code: 0 },
+            timestamp: '2026-12-08T10:00:06.000Z',
+          },
+          createdAt: '2026-12-08T10:00:06.000Z',
+        },
+      ]);
+
+      useOmicsStore.setState({
+        locale: 'zh',
+        isStreaming: false,
+        messages: [
+          { id: 'u-orphan', role: 'user', content: '跑差异分析', createdAt: '2026-12-08T10:00:00Z' },
+          { id: 'a-orphan', role: 'assistant', content: '分析已完成。', createdAt: '2026-12-08T10:00:10Z' },
+        ],
+        traces: rawTraces,
+        focusedStepId: null,
+      });
+
+      render(<ChatStream />);
+
+      const group = screen.getByTestId('turn-trace-group');
+      expect(group).toHaveAttribute('data-expanded', 'false');
+      expect(group).toHaveAttribute('data-recovered', 'true');
+      expect(group).toHaveTextContent('自愈 1 次');
+      expect(group).not.toHaveTextContent('执行中');
+      expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
+    });
   });
 });
