@@ -18,6 +18,7 @@ A1NextStep = Literal["execute", "generate", "await_approval", "end"]
 _THINK_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 _EXECUTE_RE = re.compile(r"<execute>(.*?)</execute>", re.DOTALL | re.IGNORECASE)
 _SOLUTION_RE = re.compile(r"<solution>(.*?)</solution>", re.DOTALL | re.IGNORECASE)
+_TOOL_CALL_ENVELOPE_RE = re.compile(r"<tool_call>.*?</tool_call>", re.DOTALL | re.IGNORECASE)
 _CODE_BLOCK_RE = re.compile(r"```(?P<language>python|bash|sh|r)?\s*(?P<code>.*?)```", re.DOTALL | re.IGNORECASE)
 
 A1_FORMAT_RETRY_INSTRUCTION = (
@@ -114,6 +115,23 @@ def normalize_a1_model_response_content(content: Any) -> str:
                 normalized = normalized[: solution.start()] + f"<solution>{solution.group(1)[:restart]}</solution>"
                 break
     return normalized
+
+
+def recover_a1_action_from_reasoning(reasoning: str) -> str | None:
+    """Extract clean <tool_call>/<execute> or <solution> from reasoning text when content lacks an action."""
+    if not reasoning or not reasoning.strip():
+        return None
+    normalized = normalize_a1_model_response_content(reasoning)
+    exec_match = _EXECUTE_RE.search(normalized)
+    if exec_match is not None:
+        tool_calls = _TOOL_CALL_ENVELOPE_RE.findall(normalized[: exec_match.start()])
+        parts = [call.strip() for call in tool_calls if call.strip()]
+        parts.append(exec_match.group(0).strip())
+        return "\n".join(parts)
+    sol_match = _SOLUTION_RE.search(normalized)
+    if sol_match is not None:
+        return sol_match.group(0).strip()
+    return None
 
 
 def is_a1_format_retry_message(message: Any) -> bool:

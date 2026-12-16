@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import importlib.util
+import sys
+import types
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
@@ -8,11 +11,16 @@ from biomni.agent.context_budget import (
     DEFAULT_MAX_GENERATE_CALLS,
     ExecutionStuckTracker,
     compute_recursion_limit,
+    extract_error_signature,
     format_execution_output_for_context,
+    has_execution_error_marker,
+    is_premature_plan_solution,
+    prepare_messages_for_llm,
     prune_historical_observations,
     resolve_max_generate_calls,
     sanitize_execution_log,
 )
+from biomni.agent.response_parser import recover_a1_action_from_reasoning
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from langchain_core.messages import AIMessage, HumanMessage
 from services.fusion_api.app.artifact_helpers import _workspace_file_snapshot
@@ -213,3 +221,195 @@ def test_a1_stuck_tracker_triggers_strategy_pivot_and_graceful_wrap_up(tmp_path,
     assert len(seen_system_prompts) == 4
     assert "[FINAL TURN — CONCLUDE GRACEFULLY]" in seen_system_prompts[-1]
     assert any("Concluded cleanly with objective limitation noted." in step.get("output", "") for step in steps)
+
+
+def test_prepare_messages_for_llm_converts_observations_without_mutating_state():
+    messages = [HumanMessage(content="Analyze TCGA")]
+    for step in range(1, 5):
+        body = f"STEP_{step} " + ("y" * 2000)
+        messages.append(AIMessage(content=f"<execute>print({step})</execute>"))
+        messages.append(AIMessage(content=f"<observation>{body}</observation>"))
+
+    prepared = prepare_messages_for_llm(messages, keep_recent=3, max_chars=1200)
+
+    # Original state messages stay AIMessage and full-length
+    assert isinstance(messages[2], AIMessage)
+    assert len(messages[2].content) > 2000
+
+    # In prepared messages: execute turns stay AIMessage, observation turns become HumanMessage
+    assert isinstance(prepared[1], AIMessage)
+    assert isinstance(prepared[2], HumanMessage)
+    assert "earlier observation compacted" in prepared[2].content
+    assert isinstance(prepared[8], HumanMessage)
+    assert len(prepared[8].content) > 2000
+
+
+def test_tool_failure_dict_triggers_error_detection_and_stuck_tracker():
+    payload = "{'success': False, 'error': \"Error querying LLM: No module named 'langchain_core'\"}"
+    assert has_execution_error_marker(payload, "", 0) is True
+    sig = extract_error_signature(payload, "", 0)
+    assert sig is not None and sig.startswith("tool_error:")
+
+    tracker = ExecutionStuckTracker()
+    assert tracker.record(code="query_cbioportal(prompt='x')", stdout=payload, exit_code=0).action == "self_heal"
+    assert tracker.record(code="query_cbioportal(prompt='y')", stdout=payload, exit_code=0).action == "change_strategy"
+
+
+def test_a1_sends_human_message_observations_and_gpt_sandbox_guidance(tmp_path):
+    agent = _make_lightweight_a1(tmp_path)
+    agent.llm.model_name = "gpt-6-luna"
+    seen_calls: list[list] = []
+
+    def fake_invoke(messages):
+        seen_calls.append(messages)
+        if len(seen_calls) == 1:
+            return AIMessage(content="<execute>print('hi')</execute>")
+        return AIMessage(content="<solution>Done.</solution>")
+
+    agent.llm.invoke.side_effect = fake_invoke
+    agent.configure()
+    agent._execute_graph_step = lambda state: {
+        **state,
+        "messages": [*state["messages"], AIMessage(content="<observation>hi</observation>")],
+    }
+
+    steps = list(agent.go_stream("test"))
+    assert any("Done." in s.get("output", "") for s in steps)
+    assert len(seen_calls) == 2
+
+    first_system = str(seen_calls[0][0].content)
+    assert "live isolated Python/Bash/R sandbox" in first_system
+    assert "query_*" in first_system
+
+    # Turn 2 sees the observation as HumanMessage even though state holds AIMessage
+    second_call_obs = seen_calls[1][-1]
+    assert isinstance(second_call_obs, HumanMessage)
+    assert second_call_obs.content.startswith("<observation>hi</observation>")
+    assert "Continue executing" in second_call_obs.content
+
+
+def test_prepare_messages_for_llm_continuation_hint_only_on_last_observation():
+    messages = [
+        HumanMessage(content="Run workflow"),
+        AIMessage(content="<execute>step1()</execute>"),
+        AIMessage(content="<observation>obs1</observation>"),
+        AIMessage(content="<execute>step2()</execute>"),
+        AIMessage(content="<observation>obs2</observation>"),
+    ]
+    prepared = prepare_messages_for_llm(messages, include_continuation_hint=True)
+    assert prepared[2].content == "<observation>obs1</observation>"
+    assert "Continue executing" not in prepared[2].content
+    assert prepared[4].content.startswith("<observation>obs2</observation>")
+    assert "Continue executing" in prepared[4].content
+
+
+def test_a1_recovers_execute_from_reasoning_content_when_content_empty(tmp_path, monkeypatch):
+    agent = _make_lightweight_a1(tmp_path)
+    calls = 0
+
+    def fake_invoke(_messages):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return AIMessage(content="", additional_kwargs={"reasoning_content": "<execute>print('ok')</execute>"})
+        return AIMessage(content="<solution>All done.</solution>")
+
+    agent.llm.invoke.side_effect = fake_invoke
+    monkeypatch.setattr("biomni.agent.a1.run_python_repl", lambda _code: "ok")
+    agent.configure()
+
+    steps = list(agent.go_stream("run ok"))
+    assert calls == 2
+    assert any("All done." in step.get("output", "") for step in steps)
+
+
+def test_recover_a1_action_from_reasoning_strips_cot_noise_and_keeps_tool_call():
+    noisy = (
+        "1. [ ] Query API\n1. [ ] Query API\n1. [ ] Query API\n"
+        '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":[{"title":"Step 1","status":"in_progress"}]}}</tool_call>\n'
+        "<execute>print('clean')</execute> trailing chatter"
+    )
+    recovered = recover_a1_action_from_reasoning(noisy)
+    assert recovered is not None
+    assert "1. [ ] Query API" not in recovered
+    assert "trailing chatter" not in recovered
+    assert recovered.startswith('<tool_call>{"name":"TodoWrite"')
+    assert recovered.endswith("<execute>print('clean')</execute>")
+
+
+def test_is_premature_plan_solution_detects_plans_and_respects_no_exec_cues():
+    assert is_premature_plan_solution("<solution>我会先核实 cBioPortal 研究元数据。</solution>", user_task="请分析 TCGA 数据")
+    assert is_premature_plan_solution("<solution>1. [ ] Query API\n2. [ ] Plot KM</solution>", user_task="Analyze")
+    assert not is_premature_plan_solution(
+        "<solution>我会先总结分析原则。</solution>",
+        user_task="仅讨论分析方法，不运行代码。",
+    )
+    assert not is_premature_plan_solution(
+        "<solution>TP53 是抑癌基因，通常无需执行代码即可回答。</solution>",
+        user_task="解释 TP53 功能",
+    )
+
+
+def test_a1_nudges_once_on_premature_plan_solution_and_prefers_reasoning_execute(tmp_path, monkeypatch):
+    agent = _make_lightweight_a1(tmp_path)
+    calls = 0
+
+    def fake_invoke(_messages):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return AIMessage(content="<solution>我会先核实 cBioPortal 队列并计算突变频率。</solution>")
+        if calls == 2:
+            return AIMessage(content="<execute>print('computed')</execute>")
+        return AIMessage(content="<solution>Verified results: 505 samples.</solution>")
+
+    agent.llm.invoke.side_effect = fake_invoke
+    monkeypatch.setattr("biomni.agent.a1.run_python_repl", lambda _code: "computed")
+    agent.configure()
+
+    steps = list(agent.go_stream("请直接调用 cBioPortal 公开 API 分析 TCGA 数据"))
+    assert calls == 3
+    assert any("Verified results: 505 samples." in step.get("output", "") for step in steps)
+
+    # Also verify <execute> inside reasoning_content wins over premature <solution> in content
+    agent2 = _make_lightweight_a1(tmp_path)
+    calls2 = 0
+
+    def fake_invoke2(_messages):
+        nonlocal calls2
+        calls2 += 1
+        if calls2 == 1:
+            return AIMessage(
+                content="<solution>我会先核实接口。</solution>",
+                additional_kwargs={"reasoning_content": "<execute>print('from_reasoning')</execute>"},
+            )
+        return AIMessage(content="<solution>Done from reasoning execute.</solution>")
+
+    agent2.llm.invoke.side_effect = fake_invoke2
+    monkeypatch.setattr("biomni.agent.a1.run_python_repl", lambda _code: "from_reasoning")
+    agent2.configure()
+
+    steps2 = list(agent2.go_stream("Run API query"))
+    assert calls2 == 2
+    assert any("Done from reasoning execute." in step.get("output", "") for step in steps2)
+
+
+def test_database_query_llm_for_api_returns_actionable_guidance_without_langchain(monkeypatch):
+    if importlib.util.find_spec("Bio") is None:
+        bio_mod = types.ModuleType("Bio")
+        blast_mod = types.ModuleType("Bio.Blast")
+        blast_mod.NCBIWWW = object()
+        blast_mod.NCBIXML = object()
+        seq_mod = types.ModuleType("Bio.Seq")
+        seq_mod.Seq = object()
+        monkeypatch.setitem(sys.modules, "Bio", bio_mod)
+        monkeypatch.setitem(sys.modules, "Bio.Blast", blast_mod)
+        monkeypatch.setitem(sys.modules, "Bio.Seq", seq_mod)
+
+    from biomni.tool.database import _query_llm_for_api
+
+    monkeypatch.setitem(sys.modules, "langchain_core.messages", None)
+    res = _query_llm_for_api(prompt="find luad", schema=None, system_template="sys")
+    assert res["success"] is False
+    assert "endpoint=" in res["error"]
+    assert "requests.get" in res["error"]

@@ -42,6 +42,8 @@ _OBSERVATION_BLOCK_RE = re.compile(r"(<observation>)(.*)(</observation>)", re.DO
 _LOG_POINTER_RE = re.compile(r"\[Full (?:execution|error) log saved to ([^\];]+);[^\]]*\]")
 _SAFE_RUN_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _VOLATILE_SIG_RE = re.compile(r"0x[0-9a-fA-F]+|line \d+|\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*")
+_TOOL_FAILURE_DICT_RE = re.compile(r"""['"]success['"]\s*:\s*(?:False|false)\b""")
+_TOOL_ERROR_KEY_RE = re.compile(r"""['"]error['"]\s*:\s*['"]([^'"]+)['"]""")
 
 StuckAction = Literal["none", "scientific_failure", "self_heal", "change_strategy", "wrap_up"]
 
@@ -105,6 +107,8 @@ def has_execution_error_marker(stdout: str, stderr: str = "", exit_code: int = 0
         return True
     if _SHELL_ERROR_LINE_RE.search(combined):
         return True
+    if _TOOL_FAILURE_DICT_RE.search(combined) and _TOOL_ERROR_KEY_RE.search(combined):
+        return True
     return False
 
 
@@ -125,6 +129,13 @@ def extract_error_signature(stdout: str, stderr: str = "", exit_code: int = 0) -
                 normalized = _VOLATILE_SIG_RE.sub("<N>", line)
                 normalized = " ".join(normalized.split()).lower()
                 return normalized[:160]
+    combined = f"{stderr}\n{stdout}" if stderr else stdout
+    if _TOOL_FAILURE_DICT_RE.search(combined):
+        error_match = _TOOL_ERROR_KEY_RE.search(combined)
+        if error_match:
+            normalized = _VOLATILE_SIG_RE.sub("<N>", error_match.group(1))
+            normalized = " ".join(normalized.split()).lower()
+            return f"tool_error:{normalized}"[:160]
     if exit_code != 0:
         return f"exit_code:{exit_code}"
     return None
@@ -445,6 +456,45 @@ def prune_historical_observations(
     return pruned_messages
 
 
+_CONTINUATION_HINT = (
+    "[Execution output above. Continue executing the next <execute> step until all requested analyses and "
+    "files are verified; emit <solution> only when the task is complete or genuinely blocked.]"
+)
+
+
+def prepare_messages_for_llm(
+    messages: list[Any],
+    *,
+    keep_recent: int = HISTORICAL_OBSERVATION_KEEP_RECENT,
+    max_chars: int = HISTORICAL_OBSERVATION_MAX_CHARS,
+    include_continuation_hint: bool = False,
+) -> list[Any]:
+    """Compact older observations and convert AI observation wrappers to user messages for LLM calls."""
+    # Lazy import keeps this module usable in the isolated executor container without langchain_core.
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    pruned = prune_historical_observations(messages, keep_recent=keep_recent, max_chars=max_chars)
+    prepared: list[Any] = []
+    for msg in pruned:
+        content = getattr(msg, "content", None)
+        is_ai = isinstance(msg, AIMessage) or getattr(msg, "type", None) == "ai"
+        if is_ai and isinstance(content, str) and "<observation>" in content and "</observation>" in content:
+            prepared.append(HumanMessage(content=content))
+        else:
+            prepared.append(msg)
+    if include_continuation_hint and prepared:
+        last_msg = prepared[-1]
+        last_content = getattr(last_msg, "content", None)
+        if (
+            isinstance(last_msg, HumanMessage)
+            and isinstance(last_content, str)
+            and "<observation>" in last_content
+            and "</observation>" in last_content
+        ):
+            prepared[-1] = HumanMessage(content=f"{last_content}\n\n{_CONTINUATION_HINT}")
+    return prepared
+
+
 class ExecutionStuckTracker:
     """Detect repeated execution failures or identical code loops and escalate guidance gracefully."""
 
@@ -626,3 +676,56 @@ def build_budget_wrap_up_directive(*, is_final_turn: bool, stuck_reason: str | N
         "[APPROACHING TURN BUDGET]: Only one generation turn remains after this one. "
         "Finish any essential final check concisely or deliver your complete verified report in <solution>...</solution>."
     )
+
+
+_NO_EXECUTION_CUES = (
+    "不运行代码",
+    "不要执行代码",
+    "不执行新",
+    "不要执行",
+    "不跑代码",
+    "仅讨论",
+    "只讨论",
+    "do not execute",
+    "don't execute",
+    "no execution",
+    "do not run",
+    "don't run",
+    "only discuss",
+)
+_PREMATURE_PLAN_PREFIXES = (
+    "我会先",
+    "我将先",
+    "我将首先",
+    "首先我将",
+    "接下来我会",
+    "接下来我将",
+    "下面我会",
+    "下面我将",
+    "我先",
+    "i will first",
+    "i'll first",
+    "first, i will",
+    "let me first",
+)
+_SOLUTION_BODY_RE = re.compile(r"<solution>(.*?)</solution>", re.DOTALL | re.IGNORECASE)
+
+
+def is_premature_plan_solution(message: str, *, user_task: str = "") -> bool:
+    """Return True when <solution> merely announces an unexecuted opening plan on a runnable task."""
+    lowered_task = user_task.lower()
+    if any(cue in lowered_task for cue in _NO_EXECUTION_CUES):
+        return False
+    if "<execute>" in message.lower():
+        return False
+    match = _SOLUTION_BODY_RE.search(message)
+    if not match:
+        return False
+    body = re.sub(r"^[\s\-*#]+", "", match.group(1)).strip().lower()
+    if not body:
+        return False
+    if body.startswith(_PREMATURE_PLAN_PREFIXES):
+        return True
+    if "1. [ ]" in body and "[✓]" not in body and "[x]" not in body:
+        return True
+    return False

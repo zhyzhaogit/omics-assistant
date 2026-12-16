@@ -53,3 +53,69 @@ def test_custom_llm_merges_headers_json_with_user_agent():
         "Accept": "application/problem+json",
         "X-Test": "yes",
     }
+
+
+def test_get_llm_drops_stop_sequences_for_reasoning_models():
+    def capture(model: str) -> dict:
+        captured = {}
+
+        def fake_chat_openai(**kwargs):
+            captured.update(kwargs)
+            return object()
+
+        with patch("langchain_openai.ChatOpenAI", side_effect=fake_chat_openai):
+            get_llm(
+                model=model,
+                source="Custom",
+                base_url="https://example.test/v1",
+                api_key="test-key",
+                stop_sequences=["</execute>", "</solution>"],
+            )
+        return captured
+
+    for model in ("gpt-6-luna", "gpt-5.6-luna", "o3-mini", "deepseek-r1"):
+        assert capture(model)["stop_sequences"] is None
+
+    assert capture("custom-model")["stop_sequences"] == ["</execute>", "</solution>"]
+
+
+def test_reasoning_aware_chat_openai_preserves_reasoning_content():
+    from langchain_core.messages import AIMessageChunk
+
+    llm = get_llm(
+        model="gpt-6-luna",
+        source="Custom",
+        base_url="https://example.test/v1",
+        api_key="test-key",
+    )
+
+    chunk1 = llm._convert_chunk_to_generation_chunk(
+        {"choices": [{"delta": {"role": "assistant", "reasoning_content": "<execute>print("}}]},
+        AIMessageChunk,
+        None,
+    )
+    chunk2 = llm._convert_chunk_to_generation_chunk(
+        {"choices": [{"delta": {"reasoning_content": "42)</execute>"}}]},
+        AIMessageChunk,
+        None,
+    )
+    assert chunk1 is not None and chunk2 is not None
+    merged = chunk1.message + chunk2.message
+    assert merged.additional_kwargs["reasoning_content"] == "<execute>print(42)</execute>"
+
+    result = llm._create_chat_result(
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning_content": "<solution>Done</solution>",
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    )
+    assert result.generations[0].message.additional_kwargs["reasoning_content"] == "<solution>Done</solution>"

@@ -21,7 +21,8 @@ from biomni.agent.context_budget import (
     build_execution_feedback_directive,
     compute_recursion_limit,
     format_execution_output_for_context,
-    prune_historical_observations,
+    is_premature_plan_solution,
+    prepare_messages_for_llm,
     resolve_max_generate_calls,
 )
 from biomni.agent.conversation_report import (
@@ -96,6 +97,7 @@ from biomni.agent.response_parser import (
     extract_last_a1_xml_tag,
     flush_a1_solution_stream_delta,
     normalize_a1_model_response_content,
+    recover_a1_action_from_reasoning,
     route_a1_approval_next_step,
     route_a1_next_step,
     route_a1_self_critic_next_step,
@@ -1234,6 +1236,7 @@ Each library is listed with its description to help you understand its functiona
 - Note on using R packages and Bash scripts:
   - R packages: Use subprocess.run(['Rscript', '-e', 'your R code here']) in Python, or use the #!R marker in your execute block.
   - Bash scripts and commands: Use the #!BASH marker in your execute block for both simple commands and complex shell scripts with variables, loops, conditionals, etc.
+- Note on database query_* helpers and public APIs: Inside the isolated execution sandbox, LLM-backed natural-language `prompt=` arguments on `biomni.tool.database.query_*` helpers are unavailable (no LLM credentials exist in the executor). Always pass direct `endpoint=` / `search_term=` parameters, or query public REST APIs (e.g. cBioPortal, NCBI/GEO, Ensembl, UniProt, ChEMBL) directly with `requests` / `urllib`.
         """
 
         introductions = get_prompt_resource_introductions(is_retrieval=is_retrieval)
@@ -1539,11 +1542,26 @@ Each library is listed with its description to help you understand its functiona
             if hasattr(self.llm, "model_name") and (
                 "gpt" in str(self.llm.model_name).lower() or "openai" in str(type(self.llm)).lower()
             ):
-                system_prompt += "\n\nIMPORTANT FOR GPT MODELS: You MUST use XML tags <execute> or <solution> in EVERY response. Do not use markdown code blocks (```) - use <execute> tags instead."
+                system_prompt += (
+                    "\n\nIMPORTANT FOR GPT MODELS:\n"
+                    "- Even though no JSON function-calling `tools` schema is attached, this runtime intercepts "
+                    "`<execute>...</execute>` in your reply, runs it in a live isolated Python/Bash/R sandbox "
+                    "(with outbound HTTPS access to public scientific APIs), and returns real output in the next "
+                    "`<observation>` message.\n"
+                    "- CRITICAL: `<solution>...</solution>` IMMEDIATELY TERMINATES THE ENTIRE RUN. NEVER put an "
+                    'opening plan, checklist, or future-tense intent (such as "我会先..." or "I will first...") '
+                    "inside `<solution>`.\n"
+                    "- For any data-fetching, computation, statistics, plotting, or file-generation task, emit "
+                    "`<execute>...</execute>` immediately in your FIRST response (you may put brief TodoWrite/plan "
+                    "text before `<execute>` in the same message). Emit `<solution>` ONLY after all requested "
+                    "computations and output files have been executed and verified in `<observation>`.\n"
+                    "- Use XML tags `<execute>` or `<solution>` in EVERY response (never markdown ``` code blocks)."
+                )
 
             can_conclude_now = not (
                 getattr(self, "require_execution", False) and getattr(self, "_execution_rounds", 0) == 0
             )
+            wrapping_up = False
             if can_conclude_now:
                 tracker = getattr(self, "_stuck_tracker", None)
                 stuck_reason = (
@@ -1552,20 +1570,38 @@ Each library is listed with its description to help you understand its functiona
                     else None
                 )
                 if stuck_reason:
+                    wrapping_up = True
                     system_prompt += "\n\n" + build_budget_wrap_up_directive(
                         is_final_turn=True,
                         stuck_reason=stuck_reason,
                     )
                 elif self._generate_call_count == max_generate_calls:
+                    wrapping_up = True
                     system_prompt += "\n\n" + build_budget_wrap_up_directive(is_final_turn=True)
                 elif max_generate_calls >= 4 and self._generate_call_count == max_generate_calls - 1:
                     system_prompt += "\n\n" + build_budget_wrap_up_directive(is_final_turn=False)
 
-            messages = [SystemMessage(content=system_prompt)] + prune_historical_observations(state["messages"])
+            messages = [SystemMessage(content=system_prompt)] + prepare_messages_for_llm(
+                state["messages"],
+                include_continuation_hint=not wrapping_up,
+            )
             response = self.llm.invoke(messages)
             self._accumulate_run_usage(response)
 
             msg = normalize_a1_model_response_content(response.content)
+            additional_kwargs = getattr(response, "additional_kwargs", None)
+            reasoning = (
+                additional_kwargs.get("reasoning_content") or additional_kwargs.get("reasoning")
+                if isinstance(additional_kwargs, dict)
+                else None
+            )
+            if isinstance(reasoning, str) and reasoning.strip():
+                recovered = recover_a1_action_from_reasoning(reasoning)
+                if recovered:
+                    msg_step = determine_a1_next_step(msg)
+                    rec_step = determine_a1_next_step(recovered)
+                    if msg_step is None or (msg_step == "end" and rec_step == "execute"):
+                        msg = recovered
             self._todo_plan_state = reduce_todo_plan_state(
                 getattr(self, "_todo_plan_state", []),
                 msg,
@@ -1669,6 +1705,26 @@ Each library is listed with its description to help you understand its functiona
                 # tool calls, or otherwise — is premature on a data task.
                 self._execution_mandates = getattr(self, "_execution_mandates", 0) + 1
                 state["messages"].append(HumanMessage(content=A1_MANDATORY_EXECUTION_FEEDBACK))
+                state["next_step"] = "generate"
+                return state
+            if (
+                next_step == "end"
+                and getattr(self, "_execution_rounds", 0) == 0
+                and getattr(self, "execution_mode", "run") != "plan"
+                and getattr(self, "_premature_plan_nudges", 0) < 1
+                and is_premature_plan_solution(msg, user_task=str(getattr(self, "user_task", "") or ""))
+            ):
+                self._premature_plan_nudges = getattr(self, "_premature_plan_nudges", 0) + 1
+                state["messages"].append(
+                    HumanMessage(
+                        content=(
+                            "Your reply wrapped a future execution plan inside <solution>, which would end the run "
+                            "before running any code. Proceed immediately by emitting your first <execute>...</execute> "
+                            "code block now; emit <solution> only after computations and output files are executed "
+                            "and verified."
+                        )
+                    )
+                )
                 state["next_step"] = "generate"
                 return state
             if next_step:
@@ -1933,6 +1989,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._premature_plan_nudges = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
         self._stuck_tracker = ExecutionStuckTracker()
@@ -2087,6 +2144,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._premature_plan_nudges = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
         self._stuck_tracker = ExecutionStuckTracker()
@@ -2142,6 +2200,7 @@ Each library is listed with its description to help you understand its functiona
         self.user_task = prompt
         self._execution_rounds = 0
         self._execution_mandates = 0
+        self._premature_plan_nudges = 0
         self._generate_call_count = 0
         self._stuck_tracker = ExecutionStuckTracker()
         self._last_execution_outcome = None

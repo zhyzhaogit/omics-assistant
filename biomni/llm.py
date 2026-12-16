@@ -16,6 +16,56 @@ def _token_streaming_enabled() -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "y", "t"}
 
 
+def _supports_stop_sequences(model: str) -> bool:
+    """Return False for reasoning models where XML stop sequences halt mid-thought."""
+    normalized = model.strip().lower()
+    if normalized.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
+        return False
+    return not any(token in normalized for token in ("reasoner", "thinking", "deepseek-r1", "qwq"))
+
+
+def _extract_reasoning_text(raw: object) -> str | None:
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("reasoning_content") or raw.get("reasoning")
+    return value if isinstance(value, str) and value else None
+
+
+def _build_reasoning_aware_chat_openai(base_cls: type[BaseChatModel]) -> type[BaseChatModel]:
+    class _ReasoningAwareChatOpenAI(base_cls):  # type: ignore[valid-type, misc]
+        def _convert_chunk_to_generation_chunk(
+            self,
+            chunk: dict,
+            default_chunk_class: type,
+            base_generation_info: dict | None,
+        ):
+            gen_chunk = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
+            if gen_chunk is not None:
+                choices = chunk.get("choices") or chunk.get("chunk", {}).get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    reasoning = _extract_reasoning_text(choices[0].get("delta"))
+                    if reasoning:
+                        gen_chunk.message.additional_kwargs["reasoning_content"] = reasoning
+            return gen_chunk
+
+        def _create_chat_result(self, response, generation_info=None):
+            result = super()._create_chat_result(response, generation_info=generation_info)
+            if isinstance(response, dict):
+                raw_choices = response.get("choices") or []
+            elif hasattr(response, "model_dump"):
+                raw_choices = response.model_dump(warnings=False).get("choices") or []
+            else:
+                raw_choices = []
+            for gen, raw_choice in zip(result.generations, raw_choices, strict=False):
+                if isinstance(raw_choice, dict):
+                    reasoning = _extract_reasoning_text(raw_choice.get("message"))
+                    if reasoning:
+                        gen.message.additional_kwargs["reasoning_content"] = reasoning
+            return result
+
+    return _ReasoningAwareChatOpenAI
+
+
 
 def get_llm(
     model: str | None = None,
@@ -53,6 +103,7 @@ def get_llm(
     base_url = resolved.base_url
     api_key = resolved.api_key
     streaming_enabled = _token_streaming_enabled()
+    effective_stop_sequences = stop_sequences if (stop_sequences and _supports_stop_sequences(model)) else None
 
     # Create appropriate model based on source
     if source == "OpenAI":
@@ -88,7 +139,7 @@ def get_llm(
             return _ChatOpenAIResponsesNoStop(
                 model=model,
                 temperature=1,  # Set to default value for gpt-5, will be removed in payload
-                stop_sequences=stop_sequences,
+                stop_sequences=effective_stop_sequences,
                 use_responses_api=True,
                 output_version="v0",
                 streaming=streaming_enabled,
@@ -97,7 +148,7 @@ def get_llm(
             return ChatOpenAI(
                 model=model,
                 temperature=temperature,
-                stop_sequences=stop_sequences,
+                stop_sequences=effective_stop_sequences,
                 streaming=streaming_enabled,
             )
 
@@ -148,7 +199,7 @@ def get_llm(
             model=model,
             temperature=temperature,
             max_tokens=8192,
-            stop_sequences=stop_sequences,
+            stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
         )
 
@@ -170,7 +221,7 @@ def get_llm(
             temperature=temperature,
             api_key=os.getenv("GEMINI_API_KEY"),
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            stop_sequences=stop_sequences,
+            stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
         )
 
@@ -186,7 +237,7 @@ def get_llm(
             temperature=temperature,
             api_key=os.getenv("GROQ_API_KEY"),
             base_url="https://api.groq.com/openai/v1",
-            stop_sequences=stop_sequences,
+            stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
         )
 
@@ -213,7 +264,7 @@ def get_llm(
         return ChatBedrock(
             model=model,
             temperature=temperature,
-            stop_sequences=stop_sequences,
+            stop_sequences=effective_stop_sequences,
             region_name=os.getenv("AWS_REGION", "us-east-1"),
             streaming=streaming_enabled,
         )
@@ -228,11 +279,12 @@ def get_llm(
         # Custom LLM serving such as SGLang. Must expose an openai compatible API.
         assert base_url is not None, "base_url must be provided for customly served LLMs"
         default_headers = build_custom_headers()
-        llm = ChatOpenAI(
+        client_cls = _build_reasoning_aware_chat_openai(ChatOpenAI) if isinstance(ChatOpenAI, type) else ChatOpenAI
+        llm = client_cls(
             model=model,
             temperature=temperature,
             max_tokens=8192,
-            stop_sequences=stop_sequences,
+            stop_sequences=effective_stop_sequences,
             base_url=base_url,
             api_key=api_key,
             default_headers=default_headers,

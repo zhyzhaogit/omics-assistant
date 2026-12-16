@@ -101,6 +101,16 @@ def _query_llm_for_api(prompt, schema, system_template):
 
         return {"success": True, "data": result, "raw_response": llm_text}
 
+    except ImportError:
+        return {
+            "success": False,
+            "error": (
+                "Natural-language prompt= mode is unavailable inside the isolated execution sandbox "
+                "(no LLM SDK or API credentials are mounted in the executor). "
+                "Pass an explicit endpoint=/search_term= argument instead, or query the public REST API directly "
+                "using requests.get(...) / urllib.request."
+            ),
+        }
     except (json.JSONDecodeError, KeyError, IndexError) as e:
         return {
             "success": False,
