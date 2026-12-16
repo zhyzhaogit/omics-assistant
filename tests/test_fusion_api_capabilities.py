@@ -202,7 +202,7 @@ def test_fusion_capabilities_reports_runtime_model_budget_and_context_window(mon
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
     runtime = client.get("/api/v1/capabilities").json()["runtime"]
     assert runtime["model"] == "gpt-4o"
-    assert runtime["max_steps"] == 20
+    assert runtime["max_steps"] == 50
     assert runtime["context_window_tokens"] == 128_000
 
     monkeypatch.setenv("BIOMNI_LLM_MODEL", "claude-sonnet-4-5")

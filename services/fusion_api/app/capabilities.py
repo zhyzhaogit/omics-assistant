@@ -14,7 +14,7 @@ from services.skill_catalog import summarize_catalog
 FUSION_API_VERSION = "0.1.0"
 DEFAULT_EXECUTOR_TIMEOUT_SECONDS = 3600
 DEFAULT_EXECUTOR_OUTPUT_MAX_BYTES = 1_000_000
-DEFAULT_MAX_STEPS = 20
+DEFAULT_MAX_STEPS = 50
 _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("gpt-4o", 128_000),
     ("gpt-4-turbo", 128_000),

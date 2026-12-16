@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { type PromptTemplate, useOmicsStore } from "../../store/useOmicsStore";
+import { getEffectiveContextTokens } from "../../store/storeHelpers";
 import { useI18n } from "../../i18n";
 
 interface MentionTrigger {
@@ -258,12 +259,13 @@ export function InputConsole() {
   }, [mergedTemplates, isSlashOpen, slashQuery]);
 
   const contextWindowTokens = capabilities?.runtime?.context_window_tokens ?? null;
+  const contextTokens = getEffectiveContextTokens(telemetry);
   const contextRatio =
     typeof contextWindowTokens === "number" &&
     contextWindowTokens > 0 &&
-    typeof telemetry.totalTokens === "number" &&
-    telemetry.totalTokens > 0
-      ? telemetry.totalTokens / contextWindowTokens
+    typeof contextTokens === "number" &&
+    contextTokens > 0
+      ? contextTokens / contextWindowTokens
       : null;
   const showCompactionBar = contextRatio !== null && contextRatio > 0.75;
   const contextPercent = contextRatio !== null ? Math.round(contextRatio * 100) : 0;

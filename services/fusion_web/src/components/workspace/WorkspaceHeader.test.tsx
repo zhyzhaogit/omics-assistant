@@ -46,6 +46,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
           inputTokens: 14200,
           outputTokens: 4200,
           totalTokens: 18400,
+          lastInputTokens: 6000,
           executionCount: 6,
           executionFailures: 1,
           selfHealRecovered: true,
@@ -56,7 +57,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
         runtime: {
           service: 'omics-assistant-runtime',
           model: 'claude-3-7-sonnet',
-          max_steps: 20,
+          max_steps: 50,
           context_window_tokens: 200000,
           streaming: {
             mode: 'token_delta',
@@ -119,22 +120,39 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     expect(formatCompactTokens(1_250_000)).toBe('1.25M');
   });
 
-  it('renders read-only telemetry capsule (Model | Step x/N | Tokens) with detailed tooltip and NO model switcher', () => {
+  it('renders read-only telemetry capsule (Model | Steps | Tokens) with single-request context % and NO step denominator', () => {
     render(<WorkspaceHeader />);
 
     expect(screen.getByTestId('telemetry-model')).toHaveTextContent('claude-3-7-sonnet');
-    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('步数 4/20');
-    expect(screen.getByTestId('telemetry-tokens')).toHaveTextContent('18.4k (9%)');
+    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('4 步');
+    expect(screen.getByTestId('telemetry-steps').textContent).not.toContain('/');
+    // Context percent uses lastInputTokens (6000 / 200000 = 3%), while totalTokens displays cumulative 18.4k
+    expect(screen.getByTestId('telemetry-tokens')).toHaveTextContent('18.4k (3%)');
 
     const capsule = screen.getByTestId('telemetry-capsule');
     expect(capsule.getAttribute('title')).toContain('14.2k');
     expect(capsule.getAttribute('title')).toContain('4.2k');
     expect(capsule.getAttribute('title')).toContain('执行 6 次');
     expect(capsule.getAttribute('title')).toContain('自愈 1 次');
-    expect(capsule.getAttribute('title')).toContain('9%');
+    expect(capsule.getAttribute('title')).toContain('3% (6.0k / 200.0k)');
 
     // Strictly read-only: no select / model dropdown
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('displays active step phrasing while streaming without a quota denominator', () => {
+    useOmicsStore.setState({
+      isStreaming: true,
+      activeRunId: 'run-live',
+      traces: [
+        { id: 't1', runId: 'run-live', eventType: 'execution_started', title: 'Step 1', status: 'completed', duration: '1s', details: '' },
+        { id: 't2', runId: 'run-live', eventType: 'execution_started', title: 'Step 2', status: 'in_progress', duration: '', details: '' },
+      ],
+    });
+
+    render(<WorkspaceHeader />);
+    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('第 2 步');
+    expect(screen.getByTestId('telemetry-steps').textContent).not.toContain('/');
   });
 
   it('opens read-only CapabilitiesPopover displaying Runtime, Executor, MCP servers, and Skills with zero edit forms', () => {
@@ -257,7 +275,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     render(<WorkspaceHeader />);
 
     expect(screen.getByTestId('telemetry-model')).toHaveTextContent('claude-3-7-sonnet');
-    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('步数 0/20');
+    expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('0 步');
     expect(screen.queryByTestId('telemetry-tokens')).not.toBeInTheDocument();
     expect(screen.queryByTestId('header-export-dossier-button')).not.toBeInTheDocument();
   });

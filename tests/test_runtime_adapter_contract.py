@@ -308,6 +308,7 @@ def test_a1_accumulates_usage_and_runtime_adapter_forwards_to_done():
         "input_tokens": 180,
         "output_tokens": 45,
         "total_tokens": 225,
+        "last_input_tokens": 80,
     }
 
     fake = FakeA1RecordsPrompt()
@@ -316,6 +317,7 @@ def test_a1_accumulates_usage_and_runtime_adapter_forwards_to_done():
     events = list(adapter.stream_message("仅讨论分析方法，不运行代码。"))
     assert events[-1].type == "done"
     assert events[-1].metadata["usage"]["total_tokens"] == 225
+    assert events[-1].metadata["usage"]["last_input_tokens"] == 80
 
 
 @pytest.mark.parametrize("branch", ["attached", "inventory", "explicit_code_discussion"])

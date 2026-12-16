@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { getEffectiveContextTokens } from "../../store/storeHelpers";
 import { selectLatestRun } from "../../store/storeHelpers";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
@@ -141,7 +142,6 @@ export function WorkspaceHeader() {
     return "—";
   }, [capabilities]);
 
-  const maxSteps = capabilities?.runtime?.max_steps ?? 20;
   const contextWindowTokens = capabilities?.runtime?.context_window_tokens ?? null;
 
   const liveStepCount = useMemo(() => {
@@ -159,16 +159,24 @@ export function WorkspaceHeader() {
     return 0;
   }, [isStreaming, activeRunId, traces, telemetry.lastRunUsage?.generateCalls, telemetry.generateCalls]);
 
+  const stepDisplayText = useMemo(() => {
+    if (isStreaming && liveStepCount > 0) {
+      return t("telemetryStepRunning", { count: liveStepCount });
+    }
+    return t("telemetryStepCount", { count: liveStepCount });
+  }, [isStreaming, liveStepCount, t]);
+
   const totalTokens = telemetry.totalTokens;
+  const contextTokens = getEffectiveContextTokens(telemetry);
   const contextPercent =
-    contextWindowTokens && contextWindowTokens > 0 && totalTokens > 0
-      ? Math.min(100, Math.round((totalTokens / contextWindowTokens) * 100))
+    contextWindowTokens && contextWindowTokens > 0 && contextTokens > 0
+      ? Math.min(100, Math.round((contextTokens / contextWindowTokens) * 100))
       : null;
 
   const telemetryTooltip = useMemo(() => {
     const lines = [
       `${t("telemetryModelLabel")}: ${modelName}`,
-      `${t("telemetryStepLabel")}: ${liveStepCount}/${maxSteps}`,
+      `${t("telemetryStepLabel")}: ${liveStepCount}`,
       t("telemetryTooltipBreakdown", {
         input: formatCompactTokens(telemetry.inputTokens),
         output: formatCompactTokens(telemetry.outputTokens),
@@ -184,7 +192,7 @@ export function WorkspaceHeader() {
       lines.push(
         t("telemetryTooltipContext", {
           percent: contextPercent,
-          used: formatCompactTokens(totalTokens),
+          used: formatCompactTokens(contextTokens),
           limit: formatCompactTokens(contextWindowTokens),
         }),
       );
@@ -194,7 +202,6 @@ export function WorkspaceHeader() {
     t,
     modelName,
     liveStepCount,
-    maxSteps,
     telemetry.inputTokens,
     telemetry.outputTokens,
     telemetry.totalTokens,
@@ -202,8 +209,8 @@ export function WorkspaceHeader() {
     telemetry.executionCount,
     telemetry.selfHealCount,
     contextPercent,
+    contextTokens,
     contextWindowTokens,
-    totalTokens,
   ]);
 
   const envHealthDot = useMemo(() => {
@@ -392,7 +399,7 @@ export function WorkspaceHeader() {
             </span>
             <span className="text-[#D4D1C7]" aria-hidden="true">|</span>
             <span className="whitespace-nowrap text-slate-600" data-testid="telemetry-steps">
-              {t("telemetryStepLabel")} {liveStepCount}/{maxSteps}
+              {stepDisplayText}
             </span>
             {totalTokens > 0 ? (
               <>

@@ -1097,6 +1097,7 @@ export function extractRunTelemetryFromMetadata(
   const inputTokens = nonNegativeInt(usageRaw?.input_tokens ?? usageRaw?.prompt_tokens ?? metadata.input_tokens);
   const outputTokens = nonNegativeInt(usageRaw?.output_tokens ?? usageRaw?.completion_tokens ?? metadata.output_tokens);
   const rawTotalTokens = nonNegativeInt(usageRaw?.total_tokens ?? metadata.total_tokens);
+  const lastInputTokens = nonNegativeInt(usageRaw?.last_input_tokens ?? metadata.last_input_tokens);
   const executionCount = nonNegativeInt(metadata.execution_count);
   const executionFailures = nonNegativeInt(metadata.execution_failures);
   const hasSelfHealBool = typeof metadata.self_heal_recovered === 'boolean';
@@ -1107,6 +1108,7 @@ export function extractRunTelemetryFromMetadata(
     || inputTokens !== null
     || outputTokens !== null
     || rawTotalTokens !== null
+    || lastInputTokens !== null
     || executionCount !== null
     || executionFailures !== null
     || hasSelfHealBool
@@ -1125,11 +1127,20 @@ export function extractRunTelemetryFromMetadata(
     inputTokens: safeInput,
     outputTokens: safeOutput,
     totalTokens: safeTotal,
+    ...(lastInputTokens !== null ? { lastInputTokens } : {}),
     executionCount: executionCount ?? 0,
     executionFailures: executionFailures ?? 0,
     selfHealRecovered,
     selfHealCount,
   };
+}
+
+export function getEffectiveContextTokens(telemetry: SessionTelemetry): number {
+  const lastInput = telemetry.lastRunUsage?.lastInputTokens;
+  if (typeof lastInput === 'number' && Number.isFinite(lastInput) && lastInput > 0) {
+    return lastInput;
+  }
+  return telemetry.totalTokens;
 }
 
 export function summarizeTelemetryByRun(

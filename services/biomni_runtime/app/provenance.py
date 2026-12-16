@@ -14,6 +14,8 @@ from pathlib import Path
 from types import MethodType
 from typing import Any
 
+from biomni.agent.context_budget import DEFAULT_MAX_GENERATE_CALLS, resolve_max_generate_calls
+
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
 _CAPTURED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
@@ -22,7 +24,7 @@ _POLICY_WRAPPED_ATTRIBUTE = "_fusion_runtime_policy_wrapper"
 # A1.configure's native cap synthesizes a solution without calling the model.
 # Keep that budget configurable via BIOMNI_MAX_GENERATE_CALLS, and never publish
 # its copied observation as final.
-_DEFAULT_A1_GENERATION_LIMIT = 10
+_DEFAULT_A1_GENERATION_LIMIT = DEFAULT_MAX_GENERATE_CALLS
 _RUNTIME_POLICY = """[平台运行边界]
 - 已安装技能是只读文档指导；其中 scripts/references/assets 引用不证明文件或依赖存在。使用前在允许的执行环境中检查，不在宿主机安装软件。
 - 需要数据事实才能判断时先读取数据；如果用户明确禁止新执行或新计算，必须遵守。
@@ -36,14 +38,7 @@ _RUNTIME_POLICY = """[平台运行边界]
 
 
 def _generation_limit() -> int:
-    raw = os.getenv("BIOMNI_MAX_GENERATE_CALLS", "").strip()
-    if not raw:
-        return _DEFAULT_A1_GENERATION_LIMIT
-    try:
-        value = int(raw)
-    except ValueError:
-        return _DEFAULT_A1_GENERATION_LIMIT
-    return value if value >= 1 else _DEFAULT_A1_GENERATION_LIMIT
+    return resolve_max_generate_calls(_DEFAULT_A1_GENERATION_LIMIT)
 
 
 class _A1ResponseProtocolError(Exception):

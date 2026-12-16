@@ -63,8 +63,10 @@ def test_execution_runner_routes_by_language_and_runs_python_hooks():
 
 
 def test_execution_runner_truncates_long_output_for_context_budget():
+    long_output = "HEAD_MARKER\n" + ("x" * 10005) + "\nTAIL_MARKER"
+
     def run_with_timeout(fn, args, *, timeout):
-        return "x" * 10005
+        return long_output
 
     result = run_a1_execution_block(
         A1ExecutionBlock(language="python", code="print('x')", raw_code="print('x')"),
@@ -75,5 +77,26 @@ def test_execution_runner_truncates_long_output_for_context_budget():
         bash_runner=lambda code: "unused",
     )
 
-    assert result.startswith("The output is too long to be added to context")
-    assert len(result.rsplit("\n", 1)[-1]) == 10000
+    assert "HEAD_MARKER" in result
+    assert "TAIL_MARKER" in result
+    assert "[line truncated" in result or "[truncated" in result
+    assert len(result) < 8000
+
+
+def test_execution_runner_preserves_traceback_tail_in_long_output():
+    long_error = "\n".join(f"log line {i}" for i in range(1000)) + "\nTraceback (most recent call last):\nKeyError: 'tp53'"
+
+    def run_with_timeout(fn, args, *, timeout):
+        return long_error
+
+    result = run_a1_execution_block(
+        A1ExecutionBlock(language="python", code="print('err')", raw_code="print('err')"),
+        timeout_seconds=7,
+        run_with_timeout_fn=run_with_timeout,
+        python_runner=lambda code: "unused",
+        r_runner=lambda code: "unused",
+        bash_runner=lambda code: "unused",
+    )
+
+    assert "KeyError: 'tp53'" in result
+    assert "[truncated" in result

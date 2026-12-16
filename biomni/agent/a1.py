@@ -13,6 +13,17 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from biomni.agent.context_budget import (
+    DEFAULT_MAX_GENERATE_CALLS,
+    ExecutionOutcome,
+    ExecutionStuckTracker,
+    build_budget_wrap_up_directive,
+    build_execution_feedback_directive,
+    compute_recursion_limit,
+    format_execution_output_for_context,
+    prune_historical_observations,
+    resolve_max_generate_calls,
+)
 from biomni.agent.conversation_report import (
     add_execution_plots_to_markdown,
     append_ai_message_to_report,
@@ -27,7 +38,7 @@ from biomni.agent.conversation_report import (
 )
 from biomni.agent.execution_blocks import extract_a1_execution_block
 from biomni.agent.execution_observation import append_a1_execution_observation
-from biomni.agent.execution_runner import run_a1_execution_block
+from biomni.agent.execution_runner import run_a1_execution_block, truncate_execution_output_for_context
 from biomni.agent.gradio_rendering import (
     append_gradio_retrieval_pending_message,
     append_uploaded_file_prompts,
@@ -156,18 +167,6 @@ A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
     "Execution terminated without any code execution. The attached files were never read, so no "
     "analysis results can be reported. Please retry the request."
 )
-
-
-def resolve_max_generate_calls(default: int = 10) -> int:
-    """Read BIOMNI_MAX_GENERATE_CALLS with a positive integer fallback."""
-    raw = os.getenv("BIOMNI_MAX_GENERATE_CALLS", "").strip()
-    if not raw:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        return default
-    return value if value >= 1 else default
 
 
 def filter_library_catalog(catalog: dict[str, str], available_libraries: set[str] | None) -> dict[str, str]:
@@ -1293,11 +1292,21 @@ Each library is listed with its description to help you understand its functiona
                     metadata = payload.get("metadata") or {}
                     exit_code = int(metadata.get("exit_code") or 0)
             self._pending_executor_events = events
-            output = "".join(stdout_parts)
-            if exit_code != 0:
-                errors = "".join(stderr_parts).strip()
-                output = (output + "\n" + errors).strip() or f"Execution failed with exit code {exit_code}."
-            return output
+            raw_stdout = "".join(stdout_parts)
+            raw_stderr = "".join(stderr_parts)
+            self._last_execution_outcome = ExecutionOutcome(
+                stdout=raw_stdout,
+                stderr=raw_stderr,
+                exit_code=exit_code,
+            )
+            return format_execution_output_for_context(
+                stdout=raw_stdout,
+                stderr=raw_stderr,
+                exit_code=exit_code,
+                workspace_path=getattr(self, "session_workspace_path", None),
+                step_index=max(1, int(getattr(self, "_execution_rounds", 0) or 1)),
+                run_id=getattr(self, "run_id", None),
+            )
 
         return runner
 
@@ -1306,11 +1315,15 @@ Each library is listed with its description to help you understand its functiona
         execution_block = extract_a1_execution_block(last_message)
         if execution_block:
             executor_client = getattr(self, "executor_client", None)
+            workspace_path = getattr(self, "session_workspace_path", None)
             delegating = (
                 getattr(self, "delegate_execution", False)
                 and executor_client is not None
-                and bool(getattr(self, "session_workspace_path", None))
+                and bool(workspace_path)
             )
+            step_index = max(1, int(getattr(self, "_execution_rounds", 0) or 1))
+            run_id = getattr(self, "run_id", None)
+            self._last_execution_outcome = None
 
             def before_python_execution() -> None:
                 # Clear any previous plots before execution
@@ -1327,7 +1340,19 @@ Each library is listed with its description to help you understand its functiona
                 r_runner=self._delegating_runner("r", "r-base") if delegating else run_r_code,
                 bash_runner=self._delegating_runner("bash", "bash-general") if delegating else run_bash_script,
                 before_python=before_python_execution,
+                workspace_path=workspace_path,
+                step_index=step_index,
+                run_id=run_id,
+                skip_truncation=delegating,
             )
+            outcome = getattr(self, "_last_execution_outcome", None)
+            if delegating and not isinstance(outcome, ExecutionOutcome):
+                result = truncate_execution_output_for_context(
+                    str(result),
+                    workspace_path=workspace_path,
+                    step_index=step_index,
+                    run_id=run_id,
+                )
 
             # Store the execution result with the triggering message.
             if not hasattr(self, "_execution_results"):
@@ -1338,55 +1363,39 @@ Each library is listed with its description to help you understand its functiona
 
                 return get_captured_plots()
 
-            obs_result = result
-            result_str = str(result)
-            is_error = any(
-                marker in result_str
-                for marker in (
-                    "Traceback (most recent call last):",
-                    "ValueError:",
-                    "KeyError:",
-                    "IndexError:",
-                    "TypeError:",
-                    "ZeroDivisionError:",
-                    "FileNotFoundError:",
-                    "AttributeError:",
-                    "LinAlgError:",
+            raw_stdout = outcome.stdout if isinstance(outcome, ExecutionOutcome) else str(result)
+            raw_stderr = outcome.stderr if isinstance(outcome, ExecutionOutcome) else ""
+            raw_exit_code = outcome.exit_code if isinstance(outcome, ExecutionOutcome) else 0
+            combined_output = f"{raw_stderr}\n{raw_stdout}" if raw_stderr else raw_stdout
+            is_scientific_failure = any(
+                sci_marker in combined_output
+                for sci_marker in (
+                    "Insufficient biological replication",
+                    "fewer than 2 replicates",
+                    "lacks biological replication",
+                    "design matrix is singular",
+                    "has only 1 level",
+                    "rank-deficient",
+                    "rank deficient",
+                    "completely collinear",
+                    "completely confounded",
+                    "No residual degrees of freedom",
+                    "negative values. RNA-seq counts must be non-negative",
                 )
             )
-            if is_error:
-                is_scientific_failure = any(
-                    sci_marker in result_str
-                    for sci_marker in (
-                        "Insufficient biological replication",
-                        "fewer than 2 replicates",
-                        "lacks biological replication",
-                        "design matrix is singular",
-                        "has only 1 level",
-                        "rank-deficient",
-                        "rank deficient",
-                        "completely collinear",
-                        "completely confounded",
-                        "No residual degrees of freedom",
-                        "negative values. RNA-seq counts must be non-negative",
-                    )
-                )
-                if is_scientific_failure:
-                    obs_result = (
-                        f"{result}\n\n"
-                        "[SCIENTIFIC STRATEGY FAILURE DETECTED: The data or study design violates fundamental statistical assumptions (e.g. lack of biological replication n < 2, rank deficiency, singular design matrix, or invalid negative counts).\n"
-                        "Per v2.0 Scientific Governance policy:\n"
-                        "1. DO NOT retry fitting the same invalid parametric model!\n"
-                        "2. Switch to exploratory/descriptive analysis (appropriate descriptive QC and effect summaries without unsupported inferential statistics).\n"
-                        "3. In your final report, clearly state this scientific limitation to the researcher and explain why formal confirmatory hypothesis testing requires biological replication.]"
-                    )
-                else:
-                    obs_result = (
-                        f"{result}\n\n"
-                        "[Self-Healing Directive: Execution encountered an implementation error. "
-                        "Analyze the traceback above, locate and fix the root cause (inspect actual array dimensions, verify input index alignment and column names), "
-                        "and emit a revised <execute> block to rerun. DO NOT emit a final solution until execution succeeds.]"
-                    )
+            tracker = getattr(self, "_stuck_tracker", None)
+            if not isinstance(tracker, ExecutionStuckTracker):
+                tracker = ExecutionStuckTracker()
+                self._stuck_tracker = tracker
+            decision = tracker.record(
+                code=execution_block.code,
+                stdout=raw_stdout,
+                stderr=raw_stderr,
+                exit_code=raw_exit_code,
+                is_scientific_failure=is_scientific_failure,
+            )
+            directive = build_execution_feedback_directive(decision)
+            obs_result = f"{result}\n\n{directive}" if directive else result
 
             observation = append_a1_execution_observation(
                 self._execution_results,
@@ -1481,11 +1490,8 @@ Each library is listed with its description to help you understand its functiona
         )
 
         # Define the nodes
-        max_generate_calls = getattr(self, "max_generate_calls", None)
-        if not isinstance(max_generate_calls, int) or max_generate_calls < 1:
-            max_generate_calls = resolve_max_generate_calls()
-
         def generate(state: AgentState) -> AgentState:
+            max_generate_calls = self._effective_max_generate_calls()
             self._generate_call_count = getattr(self, "_generate_call_count", 0) + 1
 
             # Force solution if agent has been looping too long
@@ -1535,7 +1541,27 @@ Each library is listed with its description to help you understand its functiona
             ):
                 system_prompt += "\n\nIMPORTANT FOR GPT MODELS: You MUST use XML tags <execute> or <solution> in EVERY response. Do not use markdown code blocks (```) - use <execute> tags instead."
 
-            messages = [SystemMessage(content=system_prompt)] + state["messages"]
+            can_conclude_now = not (
+                getattr(self, "require_execution", False) and getattr(self, "_execution_rounds", 0) == 0
+            )
+            if can_conclude_now:
+                tracker = getattr(self, "_stuck_tracker", None)
+                stuck_reason = (
+                    tracker.wrap_up_reason
+                    if isinstance(tracker, ExecutionStuckTracker) and tracker.force_wrap_up
+                    else None
+                )
+                if stuck_reason:
+                    system_prompt += "\n\n" + build_budget_wrap_up_directive(
+                        is_final_turn=True,
+                        stuck_reason=stuck_reason,
+                    )
+                elif self._generate_call_count == max_generate_calls:
+                    system_prompt += "\n\n" + build_budget_wrap_up_directive(is_final_turn=True)
+                elif max_generate_calls >= 4 and self._generate_call_count == max_generate_calls - 1:
+                    system_prompt += "\n\n" + build_budget_wrap_up_directive(is_final_turn=False)
+
+            messages = [SystemMessage(content=system_prompt)] + prune_historical_observations(state["messages"])
             response = self.llm.invoke(messages)
             self._accumulate_run_usage(response)
 
@@ -1858,12 +1884,22 @@ Each library is listed with its description to help you understand its functiona
 
         return selected_resources_names
 
+    def _effective_max_generate_calls(self) -> int:
+        configured = getattr(self, "max_generate_calls", None)
+        if isinstance(configured, int) and configured >= 1:
+            return configured
+        return resolve_max_generate_calls(DEFAULT_MAX_GENERATE_CALLS)
+
+    def _effective_recursion_limit(self) -> int:
+        return compute_recursion_limit(self._effective_max_generate_calls())
+
     def _reset_run_usage(self) -> None:
         self._last_run_usage = {
             "generate_calls": 0,
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
+            "last_input_tokens": 0,
         }
 
     def _accumulate_run_usage(self, response: Any) -> None:
@@ -1883,6 +1919,8 @@ Each library is listed with its description to help you understand its functiona
             usage["input_tokens"] += max(0, prompt_tokens)
             usage["output_tokens"] += max(0, completion_tokens)
             usage["total_tokens"] += max(0, total_tokens)
+            if prompt_tokens > 0:
+                usage["last_input_tokens"] = prompt_tokens
 
     def go(self, prompt, *, history: list[dict[str, str]] | None = None):
         """Execute the agent with the given prompt.
@@ -1897,6 +1935,8 @@ Each library is listed with its description to help you understand its functiona
         self._execution_mandates = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
+        self._stuck_tracker = ExecutionStuckTracker()
+        self._last_execution_outcome = None
         self._reset_run_usage()
 
         if self.use_tool_retriever:
@@ -1907,7 +1947,7 @@ Each library is listed with its description to help you understand its functiona
         messages.append(HumanMessage(content=prompt))
 
         inputs = {"messages": messages, "next_step": None}
-        config = {"recursion_limit": 50, "configurable": {"thread_id": 42}}
+        config = {"recursion_limit": self._effective_recursion_limit(), "configurable": {"thread_id": 42}}
         self.log = []
 
         # Store the final conversation state for markdown generation
@@ -2049,6 +2089,8 @@ Each library is listed with its description to help you understand its functiona
         self._execution_mandates = 0
         self._generate_call_count = 0
         self._todo_plan_state = []
+        self._stuck_tracker = ExecutionStuckTracker()
+        self._last_execution_outcome = None
         self._reset_plan_approval_state()
         self._reset_run_usage()
 
@@ -2060,7 +2102,7 @@ Each library is listed with its description to help you understand its functiona
         messages.append(HumanMessage(content=prompt))
         inputs = {"messages": messages, "next_step": None}
         thread_id = getattr(self, "run_id", None) or 42
-        config = {"recursion_limit": 50, "configurable": {"thread_id": thread_id}}
+        config = {"recursion_limit": self._effective_recursion_limit(), "configurable": {"thread_id": thread_id}}
         self.log = []
 
         # Store the final conversation state for markdown generation
@@ -2101,6 +2143,8 @@ Each library is listed with its description to help you understand its functiona
         self._execution_rounds = 0
         self._execution_mandates = 0
         self._generate_call_count = 0
+        self._stuck_tracker = ExecutionStuckTracker()
+        self._last_execution_outcome = None
         self._reset_plan_approval_state()
         self._reset_run_usage()
 
@@ -2114,7 +2158,7 @@ Each library is listed with its description to help you understand its functiona
 
         inputs = {"messages": messages, "next_step": None}
         thread_id = getattr(self, "run_id", None) or 42
-        config = {"recursion_limit": 50, "configurable": {"thread_id": thread_id}}
+        config = {"recursion_limit": self._effective_recursion_limit(), "configurable": {"thread_id": thread_id}}
         self.log = []
         final_state = None
         solution_stream_state: dict[str, Any] = {"inside": False, "closed": False, "buffer": ""}

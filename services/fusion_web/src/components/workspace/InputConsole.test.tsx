@@ -405,5 +405,29 @@ describe('InputConsole Phase 3: @ mentions, / templates, prefillComposer, and >7
 
     fireEvent.click(screen.getByTestId('compact-context-button'));
     expect(compactMock).toHaveBeenCalledTimes(1);
+
+    // When lastRunUsage.lastInputTokens is reported (20k of 100k), cumulative totalTokens (140k) must NOT trigger compaction
+    act(() => {
+      useOmicsStore.setState({
+        telemetry: {
+          ...originalState.telemetry,
+          totalTokens: 140000,
+          lastRunUsage: {
+            runId: 'run-multi',
+            generateCalls: 8,
+            inputTokens: 120000,
+            outputTokens: 20000,
+            totalTokens: 140000,
+            lastInputTokens: 20000,
+            executionCount: 7,
+            executionFailures: 0,
+            selfHealRecovered: false,
+            selfHealCount: 0,
+          },
+        },
+      });
+    });
+    rerender(<InputConsole />);
+    expect(screen.queryByTestId('context-compaction-bar')).not.toBeInTheDocument();
   });
 });

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 from uuid import uuid4
 
+from biomni.agent.context_budget import ExecutionOutcome, format_execution_output_for_context
+
 if TYPE_CHECKING:
     from biomni.agent.events import AgentEvent
 
@@ -145,11 +147,29 @@ def instrument_a1_execution(agent: Any) -> Any:
                 )
 
             ok = _completion_succeeded(completion)
-            output = "".join(stdout_parts)
-            if not ok:
-                errors = "".join(stderr_parts).strip()
-                output = (output + "\n" + errors).strip() or "Execution failed."
-            return output
+            raw_exit_code = completion.get("exit_code")
+            exit_code = (
+                int(raw_exit_code)
+                if isinstance(raw_exit_code, int) and not isinstance(raw_exit_code, bool)
+                else (0 if ok else 1)
+            )
+            if not ok and exit_code == 0:
+                exit_code = 1
+            raw_stdout = "".join(stdout_parts)
+            raw_stderr = "".join(stderr_parts)
+            self._last_execution_outcome = ExecutionOutcome(
+                stdout=raw_stdout,
+                stderr=raw_stderr,
+                exit_code=exit_code,
+            )
+            return format_execution_output_for_context(
+                stdout=raw_stdout,
+                stderr=raw_stderr,
+                exit_code=exit_code,
+                workspace_path=getattr(self, "session_workspace_path", None),
+                step_index=max(1, int(getattr(self, "_execution_rounds", 0) or 1)),
+                run_id=run_id or None,
+            )
 
         return runner
 

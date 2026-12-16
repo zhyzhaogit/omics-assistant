@@ -92,6 +92,7 @@ export interface RunUsageTelemetry {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  lastInputTokens?: number;
   executionCount: number;
   executionFailures: number;
   selfHealRecovered: boolean;

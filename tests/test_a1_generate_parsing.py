@@ -188,6 +188,7 @@ def test_generate_serves_execution_mandate_on_tagless_fabrication():
 
 def test_forced_end_reports_error_when_execution_never_happened():
     agent = _make_minimal_agent()
+    agent.max_generate_calls = 10
     generate = _extract_generate_function(agent)
     agent.require_execution = True
     agent._execution_rounds = 0

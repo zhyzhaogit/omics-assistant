@@ -378,6 +378,7 @@ def test_runtime_rejects_a1_forced_solution_instead_of_publishing_tool_output(mo
     if token_streaming:
         BudgetExhaustedAgent.go_stream_events = BudgetExhaustedAgent.go_stream
 
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "10")
     monkeypatch.setattr(main, "create_a1_factory", lambda: BudgetExhaustedAgent)
     monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
     client = TestClient(main.create_app())
@@ -395,7 +396,9 @@ def test_runtime_rejects_a1_forced_solution_instead_of_publishing_tool_output(mo
     assert '"ok": false' in response.text.split("event: done", 1)[1]
 
 
-def test_runtime_policy_preserves_tenth_generation_solution_and_repeated_calls():
+def test_runtime_policy_preserves_tenth_generation_solution_and_repeated_calls(monkeypatch):
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "10")
+
     class Agent:
         def go_stream_events(self, prompt, *, history=None):
             self._generate_call_count = 0
@@ -420,6 +423,7 @@ def test_completion_guard_rejects_real_a1_generation_cap(monkeypatch, tmp_path):
     from biomni.agent.a1 import A1
     from langchain_core.messages import AIMessage
 
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "10")
     agent = A1.__new__(A1)
     agent.module2api = {}
     agent.data_lake_dict = {}
@@ -467,6 +471,7 @@ def test_runtime_can_continue_same_session_after_iteration_limit(monkeypatch, tm
             self._generate_call_count = 11 if self.calls == 1 else 1
             yield {"output": "<solution>Follow-up completed.</solution>"}
 
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "10")
     agent = Agent()
     monkeypatch.setattr(main, "create_a1_factory", lambda: lambda: agent)
     monkeypatch.delenv("BIOMNI_EXECUTOR_URL", raising=False)
@@ -486,7 +491,8 @@ def test_runtime_can_continue_same_session_after_iteration_limit(monkeypatch, tm
 
 
 @pytest.mark.parametrize("exhausted", [False, True])
-def test_runtime_policy_closes_underlying_stream_on_truncation_or_caller_close(exhausted):
+def test_runtime_policy_closes_underlying_stream_on_truncation_or_caller_close(monkeypatch, exhausted):
+    monkeypatch.setenv("BIOMNI_MAX_GENERATE_CALLS", "10")
     closed = []
 
     class Agent:
@@ -523,3 +529,18 @@ def test_runtime_policy_honors_configurable_generation_limit(monkeypatch):
 
     assert len(steps) == 1
     assert steps[0]["output"] == "<solution>Completed within expanded budget.</solution>"
+
+
+def test_runtime_policy_default_generation_limit_is_50(monkeypatch):
+    monkeypatch.delenv("BIOMNI_MAX_GENERATE_CALLS", raising=False)
+
+    class Agent:
+        def go_stream_events(self, prompt, *, history=None):
+            self._generate_call_count = 35
+            yield {"output": "<solution>Completed complex workflow within default 50-step safety net.</solution>"}
+
+    agent = instrument_a1_runtime_policy(Agent())
+    steps = list(agent.go_stream_events("request"))
+
+    assert len(steps) == 1
+    assert steps[0]["output"] == "<solution>Completed complex workflow within default 50-step safety net.</solution>"
