@@ -1237,6 +1237,7 @@ Each library is listed with its description to help you understand its functiona
   - R packages: Use subprocess.run(['Rscript', '-e', 'your R code here']) in Python, or use the #!R marker in your execute block.
   - Bash scripts and commands: Use the #!BASH marker in your execute block for both simple commands and complex shell scripts with variables, loops, conditionals, etc.
 - Note on database query_* helpers and public APIs: Inside the isolated execution sandbox, LLM-backed natural-language `prompt=` arguments on `biomni.tool.database.query_*` helpers are unavailable (no LLM credentials exist in the executor). Always pass direct `endpoint=` / `search_term=` parameters, or query public REST APIs (e.g. cBioPortal, NCBI/GEO, Ensembl, UniProt, ChEMBL) directly with `requests` / `urllib`.
+- For large public cohort APIs, inspect paging and server-side filters before downloading. With cBioPortal, request only target genes and samples using supported query parameters or POST filters, keep page sizes bounded, and do not fetch all mutations and then repeat the request once per sample. Add connect/read timeouts and bounded retries for transient HTTP failures. If data retrieval repeatedly fails, preserve verified partial results and report the constraint instead of rerunning the same large request or starting an unbounded loop.
         """
 
         introductions = get_prompt_resource_introductions(is_retrieval=is_retrieval)

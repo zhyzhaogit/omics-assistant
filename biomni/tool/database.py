@@ -8,6 +8,8 @@ import requests
 from Bio.Blast import NCBIWWW, NCBIXML
 from Bio.Seq import Seq
 
+_CBIOPORTAL_MAX_PAGE_SIZE = 500
+
 
 # Function to map HPO terms to names
 def get_hpo_names(hpo_terms: list[str], data_lake_path: str) -> list[str]:
@@ -121,7 +123,16 @@ def _query_llm_for_api(prompt, schema, system_template):
         return {"success": False, "error": f"Error querying LLM: {str(e)}"}
 
 
-def _query_rest_api(endpoint, method="GET", params=None, headers=None, json_data=None, description=None):
+def _query_rest_api(
+    endpoint,
+    method="GET",
+    params=None,
+    headers=None,
+    json_data=None,
+    description=None,
+    timeout=None,
+    max_retries=0,
+):
     """General helper function to query REST APIs with consistent error handling.
 
     Parameters
@@ -132,6 +143,8 @@ def _query_rest_api(endpoint, method="GET", params=None, headers=None, json_data
     headers (dict, optional): HTTP headers for the request
     json_data (dict, optional): JSON data for POST requests
     description (str, optional): Description of this query for error messages
+    timeout (tuple or float, optional): Request timeout passed to requests
+    max_retries (int): Number of retries for transient transport and server errors
 
     Returns
     -------
@@ -146,19 +159,32 @@ def _query_rest_api(endpoint, method="GET", params=None, headers=None, json_data
     if description is None:
         description = f"{method} request to {endpoint}"
 
+    max_retries = min(max(0, int(max_retries)), 2)
     url_error = None
 
     try:
-        # Make the API request
-        if method.upper() == "GET":
-            response = requests.get(endpoint, params=params, headers=headers)
-        elif method.upper() == "POST":
-            response = requests.post(endpoint, params=params, headers=headers, json=json_data)
-        else:
+        request_method = method.upper()
+        if request_method not in {"GET", "POST"}:
             return {"error": f"Unsupported HTTP method: {method}"}
 
-        url_error = str(response.text)
-        response.raise_for_status()
+        for attempt in range(max_retries + 1):
+            try:
+                request = requests.get if request_method == "GET" else requests.post
+                request_kwargs = {"params": params, "headers": headers}
+                if request_method == "POST":
+                    request_kwargs["json"] = json_data
+                if timeout is not None:
+                    request_kwargs["timeout"] = timeout
+                response = request(endpoint, **request_kwargs)
+                url_error = str(response.text)
+                response.raise_for_status()
+                break
+            except requests.RequestException as error:
+                response = getattr(error, "response", None)
+                is_transient_status = response is not None and response.status_code in {429, 500, 502, 503, 504}
+                if attempt >= max_retries or (response is not None and not is_transient_status):
+                    raise
+                time.sleep(min(0.5 * (2**attempt), 2.0))
 
         # Try to parse JSON response
         try:
@@ -1736,6 +1762,10 @@ def query_cbioportal(
     prompt=None,
     endpoint=None,
     verbose=True,
+    method="GET",
+    params=None,
+    json_data=None,
+    max_retries=2,
 ):
     """Query the cBioPortal REST API using natural language or a direct endpoint.
 
@@ -1744,6 +1774,10 @@ def query_cbioportal(
     prompt (str, required): Natural language query about cancer genomics data
     endpoint (str, optional): API endpoint path (e.g., "/studies/brca_tcga/patients") or full URL
     verbose (bool): Whether to print verbose output
+    method (str): HTTP method for direct API requests, either GET or POST
+    params (dict, optional): Query parameters, including cBioPortal pageNumber/pageSize
+    json_data (dict, optional): JSON request body for cBioPortal POST endpoints
+    max_retries (int): Number of retries for transient request failures, capped at two
 
     Returns
     -------
@@ -1826,7 +1860,19 @@ def query_cbioportal(
         description = "Direct query to cBioPortal API"
 
     # Execute the cBioPortal API request using the helper function
-    api_result = _query_rest_api(endpoint=endpoint, method="GET", description=description)
+    bounded_params = dict(params or {})
+    if "pageSize" in bounded_params:
+        bounded_params["pageSize"] = min(max(1, int(bounded_params["pageSize"])), _CBIOPORTAL_MAX_PAGE_SIZE)
+
+    api_result = _query_rest_api(
+        endpoint=endpoint,
+        method=method,
+        params=bounded_params or None,
+        json_data=json_data,
+        description=description,
+        timeout=(10, 60),
+        max_retries=min(max(0, max_retries), 2),
+    )
 
     if not verbose and "success" in api_result and api_result["success"] and "result" in api_result:
         return _format_query_results(api_result["result"])

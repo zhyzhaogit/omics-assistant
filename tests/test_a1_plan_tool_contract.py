@@ -76,6 +76,17 @@ def test_a1_system_prompt_keeps_verification_files_outside_deliverables():
     assert "not published" in prompt
 
 
+def test_a1_system_prompt_guides_bounded_public_cohort_api_requests():
+    prompt = _make_minimal_agent()._generate_system_prompt(
+        tool_desc={}, data_lake_content=[], library_content_list=[],
+    )
+
+    assert "inspect paging and server-side filters" in prompt
+    assert "request only target genes and samples" in prompt
+    assert "do not fetch all mutations and then repeat the request once per sample" in prompt
+    assert "bounded retries" in prompt
+
+
 def test_plan_tool_parser_accepts_tagged_json_and_rejects_execute_code():
     from biomni.agent.plan_tools import extract_plan_tool_call, is_plan_tool_call
 
