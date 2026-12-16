@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Ban,
   ArrowDown,
   BarChart2,
   Check,
@@ -28,6 +29,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { TracePanel, type TracePanelRecord } from "../traces/TracePanel";
 import { computeDurationMs, formatDurationMs } from "../../store/reducers/traceReducer";
 import { useOmicsStore, type PlanStep } from "../../store/useOmicsStore";
+import { getRunLifecycleStatus, type RunSummary } from "../../store/storeHelpers";
 import { useUiStore } from "../../store/uiStore";
 import { type I18nKey, useI18n } from "../../i18n";
 
@@ -578,6 +580,11 @@ export function compactToolInvocationTraces(
       continue;
     }
 
+    if (trace.terminalOutcome === "cancelled") {
+      orderedSlots.push({ kind: "standalone", trace });
+      continue;
+    }
+
     if (trace.eventType === "tool_call_started") {
       // Drop legacy empty placeholder stubs (e.g. "..." extracted from self-healing directives)
       const trimmedRaw = (trace.rawContent ?? "").trim();
@@ -851,6 +858,7 @@ function detectLanguageLabel(trace: TracePanelRecord): string | null {
 export interface TraceGroupSummary {
   totalSteps: number;
   completedSteps: number;
+  cancelledSteps: number;
   runningSteps: number;
   failedSteps: number;
   languageCounts: Array<{ label: string; count: number }>;
@@ -881,6 +889,7 @@ export function summarizeTraceGroup(
 ): TraceGroupSummary {
   const turnCompleted = options.turnCompleted ?? false;
   let completedSteps = 0;
+  let cancelledSteps = 0;
   let runningSteps = 0;
   let failedSteps = 0;
   let selfHealCount = 0;
@@ -894,7 +903,8 @@ export function summarizeTraceGroup(
 
   for (let i = 0; i < traces.length; i += 1) {
     const trace = traces[i];
-    if (trace.status === "completed") completedSteps += 1;
+    if (trace.terminalOutcome === "cancelled") cancelledSteps += 1;
+    else if (trace.status === "completed") completedSteps += 1;
     else if (trace.status === "in_progress") runningSteps += 1;
     else if (trace.status === "failed") {
       failedSteps += 1;
@@ -956,6 +966,7 @@ export function summarizeTraceGroup(
   return {
     totalSteps: traces.length,
     completedSteps,
+    cancelledSteps,
     runningSteps,
     failedSteps,
     languageCounts,
@@ -1011,7 +1022,8 @@ function buildConversationTurns(
   messages: ChatMessageView[],
   traces: TracePanelRecord[],
   planSteps: PlanStep[] | undefined,
-  translateTraceLabel: (key: I18nKey) => string
+  translateTraceLabel: (key: I18nKey) => string,
+  runs: RunSummary[],
 ): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
   let currentTurn: ConversationTurn | null = null;
@@ -1048,8 +1060,33 @@ function buildConversationTurns(
     return [];
   }
 
+  const runStatusById = new Map(
+    runs.map((run) => {
+      const rawStatus = run.rawStatus?.trim().toLowerCase();
+      const status = rawStatus === "cancelled" || rawStatus === "canceled"
+        ? "cancelled"
+        : getRunLifecycleStatus(run);
+      return [run.id, status];
+    }),
+  );
+  const timelineTraces = traces
+    .filter((trace) =>
+      trace.visibleInTimeline !== false ||
+      (trace.status === "in_progress" && trace.runId && runStatusById.get(trace.runId) === "cancelled"),
+    )
+    .map((trace) => {
+      if (trace.status !== "in_progress" || !trace.runId || runStatusById.get(trace.runId) !== "cancelled") {
+        return trace;
+      }
+      return {
+        ...trace,
+        status: "pending" as const,
+        terminalOutcome: "cancelled" as const,
+        visibleInTimeline: true,
+      };
+    });
   const meaningfulTraces = compactToolInvocationTraces(
-    traces.filter((trace) => trace.visibleInTimeline !== false),
+    timelineTraces,
     planSteps,
     translateTraceLabel
   );
@@ -1072,18 +1109,23 @@ function buildConversationTurns(
   // Interleave assistants and traces chronologically into a unified timeline
   turns.forEach((turn) => {
     const turnCompleted = hasCompletedAssistantReply(turn);
-    if (turnCompleted) {
-      // Settle any dangling orphan in_progress traces (e.g. legacy_execute stub without execution_completed)
-      // once the turn has already produced a completed assistant reply.
-      turn.traces = turn.traces.map((tr) => {
-        if (tr.status !== "in_progress") return tr;
-        return {
-          ...tr,
-          status: "completed",
-          duration: formatDurationMs(tr.durationMs, { running: false }),
-        };
-      });
-    }
+    turn.traces = turn.traces.map((trace) => {
+      if (trace.status !== "in_progress") return trace;
+      const runStatus = trace.runId ? runStatusById.get(trace.runId) : undefined;
+      const settledStatus =
+        runStatus === "completed" || (turnCompleted && !runStatus)
+          ? "completed"
+          : runStatus === "failed"
+            ? "failed"
+            : undefined;
+      if (!settledStatus) return trace;
+      return {
+        ...trace,
+        status: settledStatus,
+        visibleInTimeline: true,
+        duration: formatDurationMs(trace.durationMs, { running: false }),
+      };
+    });
 
     const items: TurnStreamNode[] = [
       ...turn.traces.map((tr) => ({
@@ -1158,6 +1200,7 @@ export function ChatStream() {
   const isZh = locale === "zh";
   const messages = useOmicsStore((state) => state.messages);
   const traces = useOmicsStore((state) => state.traces);
+  const runs = useOmicsStore((state) => state.runs);
   const planSteps = useOmicsStore((state) => state.planSteps);
   const focusedStepId = useOmicsStore((state) => state.focusedStepId);
   const isLoading = useOmicsStore((state) => state.isLoading);
@@ -1175,8 +1218,8 @@ export function ChatStream() {
   const autoCollapsedSupersededRef = useRef<Set<string>>(new Set());
 
   const turns = useMemo(
-    () => buildConversationTurns(messages, traces, planSteps, t),
-    [messages, traces, planSteps, t]
+    () => buildConversationTurns(messages, traces, planSteps, t, runs),
+    [messages, traces, planSteps, runs, t]
   );
   const [showTraces, setShowTraces] = useState(true);
   const [_allGroupsExpanded, setAllGroupsExpanded] = useState(false);
@@ -1533,7 +1576,7 @@ export function ChatStream() {
             return (
             <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
-                <article className="group rounded-2xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3 shadow-2xs">
+                <article className="group mx-auto w-full max-w-[960px] rounded-xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
@@ -1588,12 +1631,12 @@ export function ChatStream() {
                       const hasRetryableFailure = item.traces.some(
                         (tr) => tr.status === "failed" && tr.metadata?.retryable !== false,
                       );
+                      const groupCancelled = summary.cancelledSteps > 0;
                       const showGroupRetryButton =
                         summary.hasUnrecoveredFailed &&
                         !isSupersededTurn &&
                         hasRetryableFailure &&
                         Boolean(turn.user?.content.trim());
-
                       const primaryLabel = summary.hasRunning
                         ? t("traceGroupRunning", {
                             done: summary.completedSteps,
@@ -1604,7 +1647,12 @@ export function ChatStream() {
                               failed: summary.failedSteps,
                               total: summary.totalSteps,
                             })
-                          : t("traceGroupCompleted", { count: summary.totalSteps });
+                          : groupCancelled
+                            ? t("traceGroupCancelled", {
+                                done: summary.completedSteps,
+                                total: summary.totalSteps,
+                              })
+                            : t("traceGroupCompleted", { count: summary.totalSteps });
 
                       const metaSegments: string[] = [];
                       if (summary.languageCounts.length > 0) {
@@ -1660,6 +1708,8 @@ export function ChatStream() {
                                         isSupersededTurn ? "text-slate-400" : "text-rose-600"
                                       }`}
                                     />
+                                  ) : groupCancelled ? (
+                                    <Ban className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                                   ) : (
                                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                                   )}
@@ -1745,7 +1795,7 @@ export function ChatStream() {
                             })
                           : false;
                       return (
-                        <div key={item.id} className="my-2 pl-2 sm:pl-3">
+                      <div key={item.id} className="mx-auto my-2 w-full max-w-[1200px] pl-2 sm:pl-3">
                           <TracePanel
                             trace={trace}
                             recovered={recovered}
@@ -1766,7 +1816,7 @@ export function ChatStream() {
                     }
 
                     return (
-                      <article key={item.id} className="rounded-2xl border border-[#E6E4DD] bg-white p-5 shadow-2xs">
+                      <article key={item.id} className="mx-auto w-full max-w-[1000px] rounded-xl border border-[#E6E4DD] bg-white p-4">
                         <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
                           <div className="flex items-center gap-2">
                             <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">

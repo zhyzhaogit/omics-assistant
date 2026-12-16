@@ -21,15 +21,14 @@ import {
 import { computeDurationMs, formatDurationMs } from "../../store/reducers/traceReducer";
 import { planStepRunId } from "../../store/reducers/planReducer";
 import { useI18n } from "../../i18n";
+import { getRunLifecycleStatus } from "../../store/storeHelpers";
 
 function isCancelledRun(run: RunSummary): boolean {
-  const raw = (run.rawStatus ?? "").toLowerCase();
-  return raw === "cancelled" || raw === "canceled";
+  return getRunLifecycleStatus(run) === "cancelled";
 }
 
 function isRunningRun(run: RunSummary): boolean {
-  const raw = (run.rawStatus ?? run.status).toLowerCase();
-  return run.status === "in_progress" || raw === "running" || raw === "in_progress";
+  return getRunLifecycleStatus(run) === "running" || getRunLifecycleStatus(run) === "awaiting_approval";
 }
 
 function formatTokenCount(tokens: number): string {
@@ -113,7 +112,7 @@ function RunStatusBadge({ run, isZh }: { run: RunSummary; isZh: boolean }) {
       </span>
     );
   }
-  if (run.status === "completed") {
+  if (getRunLifecycleStatus(run) === "completed") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-800">
         <CheckCircle2 className="h-3 w-3" />
@@ -121,7 +120,7 @@ function RunStatusBadge({ run, isZh }: { run: RunSummary; isZh: boolean }) {
       </span>
     );
   }
-  if (run.status === "failed") {
+  if (getRunLifecycleStatus(run) === "failed") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-800">
         <AlertCircle className="h-3 w-3" />

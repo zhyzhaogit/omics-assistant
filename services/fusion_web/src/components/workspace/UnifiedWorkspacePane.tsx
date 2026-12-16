@@ -21,6 +21,7 @@ import {
   ScientificReportPanel,
 } from "../governance/ScientificReportPanel";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { getRunLifecycleStatus, selectLatestRun } from "../../store/storeHelpers";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 
@@ -34,6 +35,8 @@ export function UnifiedWorkspacePane() {
   const artifactsCount = useOmicsStore((state) => state.artifacts.length);
   const planStepsCount = useOmicsStore((state) => state.planSteps.length);
   const runs = useOmicsStore((state) => state.runs);
+  const activeRunId = useOmicsStore((state) => state.activeRunId);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
   const governance = useOmicsStore((state) => state.governance);
   const rightTab = useUiStore((state) => state.rightTab);
   const setRightTab = useUiStore((state) => state.setRightTab);
@@ -47,15 +50,15 @@ export function UnifiedWorkspacePane() {
 
   const isPreviewActive = artifactPreview.kind !== "empty";
   const totalFilesCount = cloudFilesCount + artifactsCount;
-  const hasRunningRun = useMemo(
-    () =>
-      runs.some(
-        (run) =>
-          run.status === "in_progress" ||
-          (run.rawStatus ?? "").toLowerCase() === "running",
-      ),
-    [runs],
-  );
+  const currentRun = useMemo(() => {
+    if (isStreaming && activeRunId) {
+      const activeRun = runs.find((run) => run.id === activeRunId);
+      if (activeRun) return activeRun;
+    }
+    return selectLatestRun(runs);
+  }, [runs, activeRunId, isStreaming]);
+  const currentRunStatus = currentRun ? getRunLifecycleStatus(currentRun) : null;
+  const hasRunningRun = isStreaming && (!activeRunId || currentRunStatus === "running" || currentRunStatus === "pending");
   const runsExpanded = runsExpandedOverride ?? hasRunningRun;
 
   const hasReportEntry = useMemo(

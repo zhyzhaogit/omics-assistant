@@ -14,6 +14,7 @@ import {
   Copy,
   Check,
   Dna,
+  Ban,
   BarChart2,
   Microscope,
   FlaskConical,
@@ -65,17 +66,21 @@ export interface TracePanelRecord {
   artifactNames?: string[];
   sourceTraceIds?: string[];
   stopProof?: StopProofReceipt;
+  terminalOutcome?: "cancelled";
 }
 
 function StatusIcon({
   status,
   recovered = false,
   superseded = false,
+  cancelled = false,
 }: {
   status: TaskStatus;
   recovered?: boolean;
   superseded?: boolean;
+  cancelled?: boolean;
 }) {
+  if (cancelled) return <Ban className="h-4 w-4 text-amber-600 shrink-0" />;
   if (status === "completed") {
     return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
   }
@@ -342,6 +347,10 @@ function summarizeStepOutcome(
 ): string[] {
   const { isZh, isRecoveredFailure } = options;
 
+  if (trace.terminalOutcome === "cancelled") {
+    return [isZh ? "该步骤随运行一同终止，未完成。" : "This step was stopped with its run and did not complete."];
+  }
+
   if (isRecoveredFailure && trace.stderr?.trim()) {
     const errLine = extractLastErrorLine(trace.stderr);
     return [
@@ -449,6 +458,7 @@ export function TracePanel({
   );
   const isRecoveredFailure = trace.status === "failed" && recovered;
   const isSupersededFailure = trace.status === "failed" && superseded && !isRecoveredFailure;
+  const isCancelledStep = trace.terminalOutcome === "cancelled";
   const isNonRetryable = trace.metadata?.retryable === false;
   const hasStderr = Boolean(trace.stderr && trace.stderr.trim().length > 0);
   const hasStdout = Boolean(trace.stdout && trace.stdout.trim().length > 0);
@@ -472,7 +482,10 @@ export function TracePanel({
   );
   const outcomeLines = useMemo(
     () =>
-      !diagnosedError && (Boolean(trace.code) || hasStdout || hasStderr || Boolean(trace.artifactNames?.length))
+      !diagnosedError && (
+        trace.terminalOutcome === "cancelled" ||
+        Boolean(trace.code) || hasStdout || hasStderr || Boolean(trace.artifactNames?.length)
+      )
         ? summarizeStepOutcome(trace, { isZh, isRecoveredFailure })
         : [],
     [diagnosedError, trace, hasStdout, hasStderr, isZh, isRecoveredFailure],
@@ -565,8 +578,11 @@ export function TracePanel({
       data-focused={focused ? "true" : "false"}
       data-recovered={isRecoveredFailure ? "true" : "false"}
       data-superseded={isSupersededFailure ? "true" : "false"}
+      data-terminal-outcome={trace.terminalOutcome}
       className={`rounded-xl border border-[#E6E4DD] border-l-2 ${
-        isSupersededFailure
+        isCancelledStep
+          ? "border-l-amber-400 bg-amber-50/40 text-amber-800"
+          : isSupersededFailure
           ? "border-l-slate-300 bg-[#FAF9F6]/75 text-slate-500"
           : isRecoveredFailure
             ? "border-l-amber-400 bg-white text-amber-700"
@@ -581,6 +597,7 @@ export function TracePanel({
             status={trace.status}
             recovered={isRecoveredFailure}
             superseded={isSupersededFailure}
+            cancelled={isCancelledStep}
           />
           {!diagnosedError ? <CategoryIcon trace={trace} /> : null}
           <span
@@ -590,6 +607,11 @@ export function TracePanel({
           >
             {displayTitle}
           </span>
+          {isCancelledStep ? (
+            <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800">
+              {isZh ? "随运行终止" : "Stopped with run"}
+            </span>
+          ) : null}
           {isSupersededFailure ? (
             <span
               data-testid="trace-superseded-badge"
@@ -653,7 +675,7 @@ export function TracePanel({
               </details>
             ) : null}
           </div>
-        ) : trace.code || hasStderr || hasStdout || artifactCount > 0 ? (
+        ) : trace.terminalOutcome === "cancelled" || trace.code || hasStderr || hasStdout || artifactCount > 0 ? (
           <div className="space-y-2.5">
             {/* Concise Outcome Summary (Researcher-first) */}
             {outcomeLines.length > 0 ? (

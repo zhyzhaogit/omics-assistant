@@ -155,6 +155,43 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     expect(screen.getByTestId('telemetry-steps').textContent).not.toContain('/');
   });
 
+  it('uses the matching terminal run status when a stale stream flag remains set', () => {
+    useOmicsStore.setState({
+      isStreaming: true,
+      activeRunId: 'run-failed',
+      runs: [
+        { id: 'run-failed', status: 'failed', rawStatus: 'failed', startedAt: '2026-12-16T10:00:00Z' },
+      ],
+      errorMessage: null,
+    });
+
+    render(<WorkspaceHeader />);
+
+    expect(screen.getByTestId('workspace-run-status-pill')).toHaveAttribute('data-status', 'failed');
+    expect(screen.getByTestId('workspace-run-status-pill')).toHaveTextContent('异常');
+    expect(screen.getByTestId('telemetry-steps')).not.toHaveTextContent('第');
+  });
+
+  it('shows elapsed time for the current terminal run', () => {
+    useOmicsStore.setState({
+      isStreaming: false,
+      activeRunId: null,
+      runs: [
+        {
+          id: 'run-failed',
+          status: 'failed',
+          rawStatus: 'failed',
+          startedAt: '2026-12-16T10:00:00Z',
+          endedAt: '2026-12-16T10:34:27Z',
+        },
+      ],
+    });
+
+    render(<WorkspaceHeader />);
+
+    expect(screen.getByTestId('workspace-run-duration')).toHaveTextContent('34m 27s');
+  });
+
   it('opens read-only CapabilitiesPopover displaying Runtime, Executor, MCP servers, and Skills with zero edit forms', () => {
     render(<WorkspaceHeader />);
 

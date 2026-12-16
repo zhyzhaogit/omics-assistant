@@ -235,6 +235,38 @@ describe('UnifiedWorkspacePane', () => {
     expect(screen.getByTestId('run-duration-run-done-1')).toHaveTextContent('18s');
   });
 
+  it('does not auto-expand a stale running run when another run is active', () => {
+    useUiStore.setState({ rightTab: 'plan' });
+    useOmicsStore.setState({
+      isStreaming: true,
+      activeRunId: 'run-current',
+      runs: [
+        { id: 'run-stale', status: 'in_progress', rawStatus: 'running', startedAt: '2026-12-16T10:00:00Z' },
+        { id: 'run-current', status: 'in_progress', rawStatus: 'running', startedAt: '2026-12-16T10:05:00Z' },
+      ],
+    });
+
+    render(<UnifiedWorkspacePane />);
+
+    expect(screen.getByTestId('run-list-toggle')).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('does not auto-expand a stale running run after the active run reaches a terminal state', () => {
+    useUiStore.setState({ rightTab: 'plan' });
+    useOmicsStore.setState({
+      isStreaming: false,
+      activeRunId: null,
+      runs: [
+        { id: 'run-stale', status: 'in_progress', rawStatus: 'running', startedAt: '2026-12-16T10:00:00Z' },
+        { id: 'run-current', status: 'failed', rawStatus: 'failed', startedAt: '2026-12-16T10:05:00Z' },
+      ],
+    });
+
+    render(<UnifiedWorkspacePane />);
+
+    expect(screen.getByTestId('run-list-toggle')).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('shows conditional Analysis Report & Provenance entry only when governance evidence exists and switches into report mode', () => {
     const loadScientificReport = vi.fn().mockResolvedValue(null);
     useUiStore.setState({ isScientificReportOpen: false, scientificReportRunId: undefined });
