@@ -673,6 +673,89 @@ describe('ChatStream Timeline Interleaving', () => {
     });
   });
 
+  it('settles an unfinished trace when the owning run is terminal without an assistant reply', () => {
+    useOmicsStore.setState({
+      locale: 'zh',
+      isStreaming: false,
+      activeRunId: null,
+      runs: [
+        { id: 'run-cancelled', status: 'failed', rawStatus: 'cancelled', startedAt: '2026-12-16T10:00:00Z' },
+      ],
+      messages: [
+        { id: 'u-cancelled', role: 'user', content: '运行分析', createdAt: '2026-12-16T10:00:00Z' },
+      ],
+      traces: [
+        {
+          id: 'trace-cancelled',
+          runId: 'run-cancelled',
+          title: '下载队列数据',
+          status: 'in_progress',
+          eventType: 'execution_started',
+          duration: '—',
+          details: '等待下载',
+          createdAt: '2026-12-16T10:00:05Z',
+        },
+      ],
+    });
+
+    const { container } = render(<ChatStream />);
+
+    const cancelledStep = container.querySelector('[data-terminal-outcome="cancelled"]');
+    expect(cancelledStep).toBeInTheDocument();
+    expect(cancelledStep).not.toHaveTextContent('执行中');
+    expect(screen.getByText('随运行终止')).toBeInTheDocument();
+    fireEvent.click(cancelledStep!.querySelector('button')!);
+    expect(screen.getByText('该步骤随运行一同终止，未完成。')).toBeInTheDocument();
+  });
+
+  it('keeps retry available for a real failed step beside a cancelled unfinished step', () => {
+    const retryMessage = vi.fn().mockResolvedValue(undefined);
+    useOmicsStore.setState({
+      locale: 'zh',
+      isStreaming: false,
+      activeRunId: null,
+      retryMessage,
+      runs: [
+        { id: 'run-mixed', status: 'failed', rawStatus: 'cancelled', startedAt: '2026-12-16T10:00:00Z' },
+      ],
+      messages: [
+        { id: 'u-mixed', role: 'user', content: '运行分析', createdAt: '2026-12-16T10:00:00Z' },
+      ],
+      traces: [
+        {
+          id: 'trace-cancelled-mixed',
+          runId: 'run-mixed',
+          title: '下载队列数据',
+          status: 'in_progress',
+          eventType: 'tool_call_started',
+          duration: '—',
+          details: '等待下载',
+          createdAt: '2026-12-16T10:00:05Z',
+        },
+        {
+          id: 'trace-failed-mixed',
+          runId: 'run-mixed',
+          title: '校验数据',
+          status: 'failed',
+          eventType: 'execution_completed',
+          duration: '1s',
+          details: 'ValueError: invalid input',
+          metadata: { retryable: true },
+          createdAt: '2026-12-16T10:00:06Z',
+        },
+      ],
+    });
+
+    render(<ChatStream />);
+
+    expect(screen.getByTestId('turn-trace-group')).toHaveTextContent('执行失败');
+    expect(screen.getByText('随运行终止')).toBeInTheDocument();
+    const retryButton = screen.getByTestId('turn-retry-button');
+    expect(retryButton).toBeEnabled();
+    fireEvent.click(retryButton);
+    expect(retryMessage).toHaveBeenCalledWith('运行分析');
+  });
+
   describe('Trace stderr preservation, self-heal UX, and centered scroll-to-bottom', () => {
     it('preserves both stdout and stderr separately on compacted failed traces without duplication', () => {
       const rawTraces = reduceTraceEvents([

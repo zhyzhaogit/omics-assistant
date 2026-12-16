@@ -335,6 +335,23 @@ export interface RunSummary {
   errorSummary?: string | null;
 }
 
+export type RunLifecycleStatus = 'pending' | 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
+
+export function getRunLifecycleStatus(run: RunSummary): RunLifecycleStatus {
+  const rawStatus = (run.rawStatus ?? '').trim().toLowerCase();
+  if (rawStatus === 'cancelled' || rawStatus === 'canceled') return 'cancelled';
+  if (rawStatus === 'failed' || rawStatus === 'error') return 'failed';
+  if (rawStatus === 'completed' || rawStatus === 'succeeded') return 'completed';
+  if (rawStatus === 'awaiting_approval' || rawStatus === 'pending_approval') return 'awaiting_approval';
+  if (rawStatus === 'running' || rawStatus === 'in_progress') return 'running';
+  if (rawStatus === 'queued' || rawStatus === 'pending') return 'pending';
+
+  if (run.status === 'completed') return 'completed';
+  if (run.status === 'failed') return 'failed';
+  if (run.status === 'in_progress') return 'running';
+  return 'pending';
+}
+
 export interface ComposerPrefill {
   text: string;
   nonce: number;
@@ -782,6 +799,26 @@ export function mergeRunSnapshots(listedRuns: ApiRun[], projectedRuns: ApiRun[])
     const listed = merged[index];
     if (!isTerminalRunStatus(listed.status) && isTerminalRunStatus(projected.status)) {
       merged[index] = projected;
+    }
+  }
+  return merged;
+}
+
+export function mergeRunSummaries(currentRuns: RunSummary[], incomingRuns: RunSummary[]): RunSummary[] {
+  const merged = [...currentRuns];
+  const indexById = new Map(merged.map((run, index) => [run.id, index]));
+  for (const incoming of incomingRuns) {
+    const index = indexById.get(incoming.id);
+    if (index === undefined) {
+      indexById.set(incoming.id, merged.length);
+      merged.push(incoming);
+      continue;
+    }
+    const current = merged[index];
+    const currentTerminal = isTerminalRunStatus(getRunLifecycleStatus(current));
+    const incomingTerminal = isTerminalRunStatus(getRunLifecycleStatus(incoming));
+    if (!currentTerminal || incomingTerminal) {
+      merged[index] = incoming;
     }
   }
   return merged;

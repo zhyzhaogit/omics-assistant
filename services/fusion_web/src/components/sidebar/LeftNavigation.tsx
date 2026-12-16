@@ -25,7 +25,7 @@ interface SidebarTask {
   latest_run_status?: string | null;
 }
 
-type SessionIndicatorStatus = "running" | "awaiting_approval" | "failed" | "active" | "idle";
+type SessionIndicatorStatus = "running" | "awaiting_approval" | "failed" | "stopped" | "idle";
 
 function resolveSessionIndicatorStatus(
   task: SidebarTask,
@@ -51,14 +51,17 @@ function resolveSessionIndicatorStatus(
   if (raw === "failed" || raw === "error") {
     return "failed";
   }
-  return options.isActive ? "active" : "idle";
+  if (raw === "cancelled" || raw === "canceled") {
+    return "stopped";
+  }
+  return "idle";
 }
 
-function sessionStatusLabel(status: SessionIndicatorStatus, locale: Locale, activeLabel: string): string {
+function sessionStatusLabel(status: SessionIndicatorStatus, locale: Locale): string {
   if (status === "running") return locale === "zh" ? "运行中" : "Running";
   if (status === "awaiting_approval") return locale === "zh" ? "待审批" : "Awaiting approval";
   if (status === "failed") return locale === "zh" ? "执行失败" : "Failed";
-  if (status === "active") return activeLabel;
+  if (status === "stopped") return locale === "zh" ? "已终止" : "Stopped";
   return "";
 }
 function OmicsAssistantLogo() {
@@ -452,7 +455,6 @@ export function LeftNavigation() {
               const statusTitle = sessionStatusLabel(
                 indicatorStatus,
                 locale,
-                t("activeSession"),
               );
               const dotClass =
                 indicatorStatus === "running"
@@ -461,8 +463,8 @@ export function LeftNavigation() {
                     ? "bg-amber-500"
                     : indicatorStatus === "failed"
                       ? "bg-rose-500"
-                      : indicatorStatus === "active"
-                        ? "bg-emerald-600"
+                      : indicatorStatus === "stopped"
+                        ? "bg-amber-500"
                         : "";
               return (
                 <li
@@ -496,6 +498,7 @@ export function LeftNavigation() {
                     <>
                       <button
                         type="button"
+                        title={displayTitle}
                         className="min-w-0 flex-1 text-left"
                         onClick={() => {
                           void switchSession(task.id);
@@ -503,13 +506,13 @@ export function LeftNavigation() {
                         }}
                       >
                         <p
-                          className={`truncate text-[13px] ${
+                          className={`line-clamp-2 text-[13px] leading-snug ${
                             isActive ? "font-medium text-slate-900" : "text-slate-700"
                           }`}
                         >
                           {displayTitle}
                         </p>
-                        <p className="font-mono text-[11px] text-slate-400">
+                        <p className="font-mono text-[11px] text-slate-500">
                           {formatTaskMeta(
                             task,
                             locale,

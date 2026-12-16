@@ -62,6 +62,7 @@ describe('LeftNavigation product branding', () => {
         { id: 'session-wait', title: 'Plan review', message_count: 1, latest_run_status: 'awaiting_approval' },
         { id: 'session-fail', title: 'Failed task', message_count: 3, latest_run_status: 'failed' },
         { id: 'session-idle', title: 'Completed task', message_count: 4, latest_run_status: 'completed' },
+        { id: 'session-stopped', title: 'Stopped task', message_count: 1, latest_run_status: 'cancelled' },
       ],
     });
 
@@ -69,11 +70,15 @@ describe('LeftNavigation product branding', () => {
 
     const dots = screen.getAllByTestId('session-status-dot');
     const statuses = dots.map((dot) => dot.getAttribute('data-status'));
-    expect(statuses).toEqual(['running', 'awaiting_approval', 'failed', 'active']);
+    expect(statuses).toEqual(['running', 'awaiting_approval', 'failed', 'stopped']);
     expect(dots[0].className).toContain('animate-pulse');
     expect(dots[0].className).toContain('bg-blue-500');
     expect(dots[1].className).toContain('bg-amber-500');
     expect(dots[2].className).toContain('bg-rose-500');
+    const stoppedDot = screen.getByLabelText('已终止');
+    expect(stoppedDot.className).toContain('bg-amber-500');
+    expect(stoppedDot).toHaveAttribute('data-status', 'stopped');
+    expect(screen.getByText('Completed task')).toBeInTheDocument();
   });
 
   it('syncs active session message count live with streamed messages while ignoring empty pending placeholders', () => {
@@ -108,5 +113,22 @@ describe('LeftNavigation product branding', () => {
     render(<LeftNavigation />);
     expect(screen.getByText('乳腺癌 BRCA1 生存分析')).toBeInTheDocument();
     expect(screen.queryByText('临床队列 Kaplan-Meier 生存分析')).not.toBeInTheDocument();
+  });
+
+  it('allows long task titles to wrap and exposes the complete title on hover', () => {
+    const title = 'TCGA 肺腺癌驱动基因突变频率、互斥性与总体生存分析';
+    useOmicsStore.setState({
+      locale: 'zh',
+      sessions: [{ id: 'session-long-title', title, message_count: 1 }],
+      messages: [],
+    });
+
+    render(<LeftNavigation />);
+
+    const titleButton = screen.getAllByRole('button', { name: /TCGA 肺腺癌驱动基因/ })
+      .find((button) => button.getAttribute('title') === title);
+    expect(titleButton).toBeDefined();
+    expect(titleButton).toHaveAttribute('title', title);
+    expect(titleButton?.querySelector('p')).toHaveClass('line-clamp-2');
   });
 });

@@ -15,11 +15,15 @@ import {
   X,
 } from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
-import { getEffectiveContextTokens } from "../../store/storeHelpers";
-import { selectLatestRun } from "../../store/storeHelpers";
+import {
+  getEffectiveContextTokens,
+  getRunLifecycleStatus,
+  selectLatestRun,
+} from "../../store/storeHelpers";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
 import { summarizeTaskTitle } from "../../utils/taskTitler";
+import { computeDurationMs, formatDurationMs } from "../../store/reducers/traceReducer";
 import { CapabilitiesPopover } from "./CapabilitiesPopover";
 
 interface SidebarTask {
@@ -118,21 +122,39 @@ export function WorkspaceHeader() {
   };
 
   const latestRun = useMemo(() => selectLatestRun(runs), [runs]);
+  const activeRun = isStreaming && activeRunId
+    ? runs.find((run) => run.id === activeRunId)
+    : undefined;
+  const currentRun = isStreaming ? activeRun : latestRun;
   const activeStopProof = useMemo(() => {
     if (!latestStopProof) return null;
-    if (latestRun && latestRun.rawStatus !== "cancelled" && latestStopProof.runId !== latestRun.id) {
+    if (currentRun && latestStopProof.runId !== currentRun.id) {
       return null;
     }
     return latestStopProof;
-  }, [latestStopProof, latestRun]);
+  }, [latestStopProof, currentRun]);
+
+  const currentRunStatus = currentRun ? getRunLifecycleStatus(currentRun) : null;
 
   const runPillState: RunPillState = useMemo(() => {
-    if (planApproval.status === "pending") return "awaiting_approval";
-    if (isStreaming) return "running";
-    if (activeStopProof || latestRun?.rawStatus === "cancelled") return "stopped";
-    if (errorMessage || latestRun?.status === "failed") return "failed";
+    if (currentRunStatus === "cancelled" || activeStopProof) return "stopped";
+    if (currentRunStatus === "failed" || (!currentRunStatus && errorMessage)) return "failed";
+    if (planApproval.status === "pending" || currentRunStatus === "awaiting_approval") return "awaiting_approval";
+    if (isStreaming && (!activeRun || currentRunStatus === "running" || currentRunStatus === "pending")) {
+      return "running";
+    }
     return "idle";
-  }, [planApproval.status, isStreaming, activeStopProof, latestRun?.rawStatus, latestRun?.status, errorMessage]);
+  }, [planApproval.status, isStreaming, activeStopProof, currentRunStatus, activeRun, errorMessage]);
+  const currentRunStartedAt = currentRun?.startedAt;
+  const currentRunEndedAt = currentRun?.endedAt;
+  const currentRunElapsed = currentRunStartedAt
+    ? (() => {
+        const elapsed = computeDurationMs(currentRunStartedAt, currentRunEndedAt ?? undefined);
+        return elapsed === null && runPillState !== "running" ? null : formatDurationMs(elapsed, {
+          running: runPillState === "running",
+        });
+      })()
+    : null;
 
   const modelName = useMemo(() => {
     const configured = capabilities?.runtime?.model?.trim();
@@ -145,7 +167,7 @@ export function WorkspaceHeader() {
   const contextWindowTokens = capabilities?.runtime?.context_window_tokens ?? null;
 
   const liveStepCount = useMemo(() => {
-    if (isStreaming) {
+    if (runPillState === "running") {
       const targetTraces = activeRunId
         ? traces.filter((tr) => tr.runId === activeRunId)
         : traces;
@@ -157,14 +179,14 @@ export function WorkspaceHeader() {
     if (telemetry.lastRunUsage?.generateCalls) return telemetry.lastRunUsage.generateCalls;
     if (telemetry.generateCalls > 0) return telemetry.generateCalls;
     return 0;
-  }, [isStreaming, activeRunId, traces, telemetry.lastRunUsage?.generateCalls, telemetry.generateCalls]);
+  }, [runPillState, activeRunId, traces, telemetry.lastRunUsage?.generateCalls, telemetry.generateCalls]);
 
   const stepDisplayText = useMemo(() => {
-    if (isStreaming && liveStepCount > 0) {
+    if (runPillState === "running" && liveStepCount > 0) {
       return t("telemetryStepRunning", { count: liveStepCount });
     }
     return t("telemetryStepCount", { count: liveStepCount });
-  }, [isStreaming, liveStepCount, t]);
+  }, [runPillState, liveStepCount, t]);
 
   const totalTokens = telemetry.totalTokens;
   const contextTokens = getEffectiveContextTokens(telemetry);
@@ -382,6 +404,11 @@ export function WorkspaceHeader() {
                       ? t("statusFailed")
                       : t("statusIdle")}
             </span>
+          {currentRunElapsed ? (
+              <span data-testid="workspace-run-duration" className="font-mono text-[10px] text-current/75">
+                {currentRunElapsed}
+              </span>
+            ) : null}
           </span>
         </div>
 
