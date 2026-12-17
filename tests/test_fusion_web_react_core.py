@@ -245,14 +245,14 @@ def test_fusion_web_resizable_shell_uses_pixel_panel_constraints_not_overflow_mi
     assert "min-w-[280px]" not in shell
 
 
-def test_fusion_web_workspace_content_uses_full_center_width_without_centered_gap():
-    header = read("src/components/workspace/WorkspaceHeader.tsx")
+def test_fusion_web_workspace_messages_and_traces_use_readable_max_widths():
     chat = read("src/components/workspace/ChatStream.tsx")
-    input_console = read("src/components/workspace/InputConsole.tsx")
 
-    for source in [header, chat, input_console]:
-        assert "mx-auto" not in source
-        assert "max-w-4xl" not in source
+    assert 'max-w-[960px]' in chat
+    assert 'max-w-[1000px]' in chat
+    assert 'max-w-[1200px]' in chat
+    assert 'mx-auto' in chat
+    assert 'max-w-4xl' not in chat
 
 
 def test_fusion_web_artifact_preview_opens_in_resizable_side_pane_not_inline_tree():
