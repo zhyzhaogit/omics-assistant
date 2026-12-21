@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, memo, useContext, useMemo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -358,7 +358,7 @@ function preprocessMarkdown(raw: string): string {
   );
 }
 
-export function MarkdownRenderer({
+export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   density = "chat",
   className = "",
@@ -471,7 +471,7 @@ export function MarkdownRenderer({
         );
       },
     }),
-    [density, knownArtifactNames]
+    [knownArtifactNames]
   );
 
   return (
@@ -488,4 +488,4 @@ export function MarkdownRenderer({
       </ReactMarkdown>
     </div>
   );
-}
+});

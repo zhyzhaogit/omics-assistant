@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { UserAccountModal } from './UserAccountModal';
 import { useOmicsStore } from '../../store/useOmicsStore';
 
@@ -111,5 +111,19 @@ describe('UserAccountModal', () => {
       expect(within(row).getByText('未连接')).toBeInTheDocument();
       expect(within(row).getByText('未获取到执行环境状态')).toBeInTheDocument();
     }
+  });
+
+  it('closes the modal when Escape is pressed while open', () => {
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <UserAccountModal isOpen={false} onClose={onClose} initialTab="profile" />,
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(<UserAccountModal isOpen={true} onClose={onClose} initialTab="profile" />);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

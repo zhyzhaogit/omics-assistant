@@ -140,6 +140,22 @@ class MemoryFusionStorage(FusionStorage):
             session.traces = event_traces
         return session
 
+    def get_session_meta_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ChatSession | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.owner_user_id != _user_id_from_scope(user_scope):
+            return None
+        return ChatSession(
+            id=session.id,
+            project_id=session.project_id,
+            workspace_path=session.workspace_path,
+            title=session.title,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+            owner_user_id=session.owner_user_id,
+        )
+
     def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
         session = self.get_session(session_id)
         if session is None or session.owner_user_id != _user_id_from_scope(user_scope):
@@ -310,6 +326,27 @@ class MemoryFusionStorage(FusionStorage):
                 )
             )
 
+    def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]:
+        if not session_ids:
+            return {}
+        result: dict[str, str | None] = dict.fromkeys(session_ids)
+        with self._run_lock:
+            runs_by_session: dict[str, list[RunRecord]] = {}
+            for run in self.runs.values():
+                if run.session_id in result:
+                    runs_by_session.setdefault(run.session_id, []).append(run)
+            for session_id, runs in runs_by_session.items():
+                ordered = sorted(runs, key=lambda run: (run.started_at, run.id))
+                active = [run for run in ordered if run.status in {"running", "queued", "awaiting_approval"}]
+                target = active[-1] if active else ordered[-1]
+                status = target.status
+                if status in {"running", "queued"}:
+                    approval = self.plan_approvals.get(session_id)
+                    if approval is not None and approval.status == "pending" and approval.run_id == target.id:
+                        status = "awaiting_approval"
+                result[session_id] = status
+        return result
+
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
         with self._run_lock:
             run = self.runs.get(run_id)
@@ -354,10 +391,48 @@ class MemoryFusionStorage(FusionStorage):
                 ),
             )
 
+    def list_events_after(self, session_id: str, run_id: str, after_sequence: int) -> list[EventRecord]:
+        with self._run_lock:
+            events = [
+                event
+                for event in self.events
+                if event.session_id == session_id and event.run_id == run_id and event.sequence > after_sequence
+            ]
+            return sorted(events, key=lambda event: event.sequence)
+
+    def has_cancellation_request(self, session_id: str, run_id: str) -> bool:
+        with self._run_lock:
+            for event in sorted(
+                (
+                    event
+                    for event in self.events
+                    if event.session_id == session_id and event.run_id == run_id and event.type == "trace"
+                ),
+                key=lambda event: event.sequence,
+                reverse=True,
+            ):
+                phase = event.metadata.get("phase") if isinstance(event.metadata, dict) else None
+                if phase in {"cancellation_requested", "cancellation_rejected"}:
+                    return phase == "cancellation_requested"
+            return False
+
+    def get_event_summary(self, session_id: str) -> tuple[dict[str, int], int]:
+        latest_by_run: dict[str, int] = {}
+        total = 0
+        with self._run_lock:
+            for event in self.events:
+                if event.session_id != session_id:
+                    continue
+                prev = latest_by_run.get(event.run_id, 0)
+                if event.sequence > prev:
+                    latest_by_run[event.run_id] = event.sequence
+                total += 1
+        return latest_by_run, total
+
     def list_events_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
     ) -> list[EventRecord]:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             return []
         return self.list_events(session_id, run_id=run_id)
 
@@ -419,7 +494,7 @@ class MemoryFusionStorage(FusionStorage):
     def archive_task_for_user(
         self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> bool:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             return False
         return self.archive_task(session_id, task_id)
 

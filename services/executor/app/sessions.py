@@ -24,9 +24,34 @@ if TYPE_CHECKING:
 os.environ.setdefault("MPLBACKEND", WORKER_THREAD_DEFAULTS["MPLBACKEND"])
 MAX_SESSIONS = 8
 MAX_CANCEL_OUTCOMES = 256
+MAX_RESET_TOMBSTONES = 256
 WORKER_READY_TIMEOUT_SECONDS = 5
+_TRUNCATION_MARKER = "\n[truncated]\n"
 
 SessionPoolKey = tuple[str, str, str | None, int]
+
+
+def _configured_max_sessions(max_sessions: int | None) -> int:
+    if max_sessions is not None:
+        return max(1, int(max_sessions))
+    raw = os.environ.get("BIOMNI_EXECUTOR_MAX_SESSIONS", "").strip()
+    if raw:
+        parsed = int(raw)
+        if parsed < 1:
+            raise ValueError("BIOMNI_EXECUTOR_MAX_SESSIONS must be >= 1")
+        return parsed
+    return MAX_SESSIONS
+
+
+def _bound_chunk(chunk: str, emitted_bytes: int, max_bytes: int) -> tuple[str, int, bool]:
+    encoded = chunk.encode("utf-8")
+    remaining = max_bytes - emitted_bytes
+    if remaining <= 0:
+        return "", emitted_bytes, True
+    if len(encoded) <= remaining:
+        return chunk, emitted_bytes + len(encoded), False
+    partial = encoded[:remaining].decode("utf-8", errors="ignore")
+    return partial, max_bytes, True
 
 
 def _pool_key(
@@ -245,19 +270,27 @@ class SessionRegistry:
         *,
         max_sessions: int | None = None,
         max_cancel_outcomes: int = MAX_CANCEL_OUTCOMES,
+        max_reset_tombstones: int = MAX_RESET_TOMBSTONES,
         proofs: StopProofStore | None = None,
         identity: tuple[int, int] | None = None,
     ) -> None:
         self._pool: OrderedDict[SessionPoolKey, _Session] = OrderedDict()
         self.run_sessions: dict[str, _Session] = {}
-        self.session_reset_tombstones: dict[SessionPoolKey, str] = {}
+        self.session_reset_tombstones: OrderedDict[SessionPoolKey, str] = OrderedDict()
         self._cancel_outcomes: OrderedDict[str, dict[str, bool]] = OrderedDict()
         self._lock = threading.Lock()
         self._shutdown = False
-        self._max_sessions = MAX_SESSIONS if max_sessions is None else max_sessions
+        self._max_sessions = _configured_max_sessions(max_sessions)
         self._max_cancel_outcomes = max(1, max_cancel_outcomes)
+        self._max_reset_tombstones = max(1, max_reset_tombstones)
         self.proofs = proofs
         self.identity = identity
+
+    def _remember_tombstone_locked(self, key: SessionPoolKey, reason: str) -> None:
+        self.session_reset_tombstones[key] = reason
+        self.session_reset_tombstones.move_to_end(key)
+        while len(self.session_reset_tombstones) > self._max_reset_tombstones:
+            self.session_reset_tombstones.popitem(last=False)
 
     @property
     def sessions(self) -> dict[str, _Session]:
@@ -286,10 +319,13 @@ class SessionRegistry:
         pending_reset_reason = self.session_reset_tombstones.pop(key, None)
         if len(self._pool) >= self._max_sessions:
             evicted_key, evicted = next(iter(self._pool.items()))
-            if not evicted.terminate("evicted"):
+            with evicted.state_lock:
+                has_process = evicted.process is not None
+            if has_process and not evicted.terminate("evicted"):
                 raise HTTPException(status_code=503, detail="Unable to confirm session worker eviction")
             self._pool.pop(evicted_key)
-            self.session_reset_tombstones[evicted_key] = "evicted"
+            if has_process:
+                self._remember_tombstone_locked(evicted_key, "evicted")
         session = _Session(
             pending_reset_reason=pending_reset_reason,
             proofs=self.proofs,
@@ -399,6 +435,45 @@ class SessionRegistry:
         finally:
             steps.close()
 
+    def stream_execute(
+        self,
+        session_key: str,
+        code: str,
+        workspace: Path,
+        timeout_seconds: int,
+        output_limit: int,
+        truncate,
+        *,
+        run_id: str | None = None,
+        env_id: str | None = None,
+        env_generation: int = 0,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
+    ) -> Generator[tuple[str, Any], None, None]:
+        """Yield live ('stdout'|'stderr', chunk) tuples followed by ('completed', result_dict)."""
+        steps = self.execute_steps(
+            session_key,
+            code,
+            workspace,
+            timeout_seconds,
+            output_limit,
+            truncate,
+            run_id=run_id,
+            env_id=env_id,
+            env_generation=env_generation,
+            overlay_venv=overlay_venv,
+            overlay_site_packages=overlay_site_packages,
+        )
+        try:
+            while True:
+                event = next(steps)
+                if event is not None:
+                    yield event
+        except StopIteration as stopped:
+            yield ("completed", stopped.value)
+        finally:
+            steps.close()
+
     def execute_steps(
         self,
         session_key: str,
@@ -413,7 +488,7 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
-    ) -> Generator[None, None, dict[str, Any]]:
+    ) -> Generator[tuple[str, str] | None, None, dict[str, Any]]:
         # The first phase owns/publishes the worker and run before a stream
         # announces admission. Code starts only when the caller resumes it.
         session = self._acquire(
@@ -453,7 +528,7 @@ class SessionRegistry:
                     self._ensure_accepting()
                     process, connection, needs_ready = session.prepare_worker()
                     worker_prepared = True
-                yield
+                yield None
                 if needs_ready:
                     session.await_worker_ready(process, connection)
                 pending_reset_reason = session.consume_pending_reset_reason()
@@ -467,40 +542,114 @@ class SessionRegistry:
                     "code": code,
                     "workspace": str(workspace),
                     "run_id": run_id,
+                    "max_output_bytes": output_limit,
                 })
-                if not connection.poll(timeout_seconds):
+                deadline = time.monotonic() + timeout_seconds
+                stdout_parts: list[str] = []
+                stderr_parts: list[str] = []
+                stdout_bytes = 0
+                stderr_bytes = 0
+                stdout_truncated = False
+                stderr_truncated = False
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not connection.poll(remaining):
+                        if session.cancel_event.is_set():
+                            retain_run = True
+                            result = self._cancelled_result(session, output_limit, truncate)
+                            retain_run = not result["cancelled"]
+                            return result
+                        proof = session.terminate("timeout")
+                        if not proof and session.cancel_event.is_set():
+                            retain_run = True
+                            result = self._cancelled_result(session, output_limit, truncate)
+                            retain_run = not result["cancelled"]
+                            return result
+                        retain_run = not proof
+                        if not proof:
+                            raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
+                        return _result(
+                            "",
+                            f"Execution timed out after {timeout_seconds} second(s). Python namespace was reset.",
+                            -1,
+                            True,
+                            output_limit,
+                            truncate,
+                            namespace_reset=proof,
+                            reset_reason="timeout" if proof else None,
+                        )
+                    try:
+                        outcome = connection.recv()
+                    except (EOFError, OSError):
+                        if session.cancel_event.is_set():
+                            retain_run = True
+                            result = self._cancelled_result(session, output_limit, truncate)
+                            retain_run = not result["cancelled"]
+                            return result
+                        proof = session.terminate("worker_terminated")
+                        retain_run = not proof
+                        if not proof:
+                            raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
+                        return _result(
+                            "",
+                            "Execution worker terminated. Python namespace was reset.",
+                            -1,
+                            False,
+                            output_limit,
+                            truncate,
+                            namespace_reset=proof,
+                            reset_reason="worker_terminated" if proof else None,
+                        )
                     if session.cancel_event.is_set():
                         retain_run = True
                         result = self._cancelled_result(session, output_limit, truncate)
                         retain_run = not result["cancelled"]
                         return result
-                    proof = session.terminate("timeout")
-                    if not proof and session.cancel_event.is_set():
-                        retain_run = True
-                        result = self._cancelled_result(session, output_limit, truncate)
-                        retain_run = not result["cancelled"]
-                        return result
-                    retain_run = not proof
-                    if not proof:
-                        raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
-                    return _result(
-                        "",
-                        f"Execution timed out after {timeout_seconds} second(s). Python namespace was reset.",
-                        -1,
-                        True,
-                        output_limit,
-                        truncate,
-                        namespace_reset=proof,
-                        reset_reason="timeout" if proof else None,
-                    )
-                try:
-                    outcome = connection.recv()
-                except (EOFError, OSError):
-                    if session.cancel_event.is_set():
-                        retain_run = True
-                        result = self._cancelled_result(session, output_limit, truncate)
-                        retain_run = not result["cancelled"]
-                        return result
+                    msg_type = outcome.get("type")
+                    if msg_type == "stream":
+                        stream_name = outcome.get("stream")
+                        chunk = outcome.get("content")
+                        if stream_name == "stdout" and isinstance(chunk, str) and chunk and not stdout_truncated:
+                            emit, stdout_bytes, hit_limit = _bound_chunk(chunk, stdout_bytes, output_limit)
+                            if emit:
+                                stdout_parts.append(emit)
+                                yield ("stdout", emit)
+                            if hit_limit:
+                                stdout_truncated = True
+                                stdout_parts.append(_TRUNCATION_MARKER)
+                                yield ("stdout", _TRUNCATION_MARKER)
+                        elif stream_name == "stderr" and isinstance(chunk, str) and chunk and not stderr_truncated:
+                            emit, stderr_bytes, hit_limit = _bound_chunk(chunk, stderr_bytes, output_limit)
+                            if emit:
+                                stderr_parts.append(emit)
+                                yield ("stderr", emit)
+                            if hit_limit:
+                                stderr_truncated = True
+                                stderr_parts.append(_TRUNCATION_MARKER)
+                                yield ("stderr", _TRUNCATION_MARKER)
+                        continue
+                    if msg_type == "result":
+                        if bool(outcome.get("stdout_truncated")) and not stdout_truncated:
+                            stdout_truncated = True
+                            stdout_parts.append(_TRUNCATION_MARKER)
+                            yield ("stdout", _TRUNCATION_MARKER)
+                        if bool(outcome.get("stderr_truncated")) and not stderr_truncated:
+                            stderr_truncated = True
+                            stderr_parts.append(_TRUNCATION_MARKER)
+                            yield ("stderr", _TRUNCATION_MARKER)
+                        return {
+                            "language": "python",
+                            "profile_id": "python-general",
+                            "stdout": "".join(stdout_parts),
+                            "stderr": "".join(stderr_parts),
+                            "exit_code": int(outcome.get("exit_code", 1)),
+                            "timed_out": False,
+                            "cancelled": False,
+                            "namespace_reset": pending_reset_reason is not None,
+                            "reset_reason": pending_reset_reason,
+                            "stdout_truncated": stdout_truncated,
+                            "stderr_truncated": stderr_truncated,
+                        }
                     proof = session.terminate("worker_terminated")
                     retain_run = not proof
                     if not proof:
@@ -515,21 +664,6 @@ class SessionRegistry:
                         namespace_reset=proof,
                         reset_reason="worker_terminated" if proof else None,
                     )
-                if session.cancel_event.is_set():
-                    retain_run = True
-                    result = self._cancelled_result(session, output_limit, truncate)
-                    retain_run = not result["cancelled"]
-                    return result
-                return _result(
-                    outcome.get("stdout", ""),
-                    outcome.get("stderr", ""),
-                    int(outcome.get("exit_code", 1)),
-                    False,
-                    output_limit,
-                    truncate,
-                    namespace_reset=pending_reset_reason is not None,
-                    reset_reason=pending_reset_reason,
-                )
             except GeneratorExit:
                 ack = self.cancel_run(run_id) if run_id else session.request_cancel()
                 retain_run = not ack["terminated"]

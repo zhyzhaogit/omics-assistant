@@ -347,6 +347,27 @@ class StopProofStore:
             )
             return cursor.rowcount
 
+    def prune_terminated(self, keep_latest: int = 2048) -> int:
+        """Delete only oldest terminated+quiescent rows beyond keep_latest."""
+        keep = max(0, int(keep_latest))
+        with self._mutex, self._transaction() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM stop_proofs
+                WHERE terminated = 1
+                  AND quiescent = 1
+                  AND rowid NOT IN (
+                      SELECT rowid
+                      FROM stop_proofs
+                      WHERE terminated = 1 AND quiescent = 1
+                      ORDER BY rowid DESC
+                      LIMIT ?
+                  )
+                """,
+                (keep,),
+            )
+            return cursor.rowcount
+
     def close(self) -> None:
         with self._mutex:
             if self._closed:

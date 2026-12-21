@@ -64,7 +64,9 @@ export function WorkspaceHeader() {
   const { t } = useI18n();
   const errorMessage = useOmicsStore((state) => state.errorMessage);
   const clearErrorMessage = useOmicsStore((state) => state.clearErrorMessage);
-  const messages = useOmicsStore((state) => state.messages);
+  const firstUserMessageContent = useOmicsStore((state) =>
+    state.messages.find((message) => message.role === "user")?.content.trim() ?? "",
+  );
   const sessions = useOmicsStore((state) => state.sessions);
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const renameSession = useOmicsStore((state) => state.renameSession);
@@ -98,7 +100,13 @@ export function WorkspaceHeader() {
   const [titleDraft, setTitleDraft] = useState("");
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
-  const title = deriveWorkspaceTitle(messages, sessions, activeSessionId, t("untitledTask"));
+  const activeSessionTitle = sessions.find(
+    (session) => session.id === activeSessionId,
+  )?.title?.trim();
+  const title = activeSessionTitle
+    || (firstUserMessageContent
+      ? summarizeTaskTitle(firstUserMessageContent, t("untitledTask"))
+      : t("untitledTask"));
 
   useEffect(() => {
     setIsEditingTitle(false);

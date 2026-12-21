@@ -216,6 +216,72 @@ class RunRepoMixin:
                 )
             ]
 
+    def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]:
+        if not session_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(session_ids))
+        result: dict[str, str | None] = dict.fromkeys(unique_ids)
+        needs_approval_check: dict[str, str] = {}
+        chunk_size = 500
+        with self._connection_context() as conn:
+            for offset in range(0, len(unique_ids), chunk_size):
+                chunk = unique_ids[offset : offset + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"""
+                    SELECT session_id, id, status
+                    FROM (
+                        SELECT
+                            session_id,
+                            id,
+                            status,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY session_id
+                                ORDER BY
+                                    CASE WHEN status IN ('running', 'queued', 'awaiting_approval') THEN 0 ELSE 1 END ASC,
+                                    started_at DESC,
+                                    id DESC
+                            ) AS rn
+                        FROM runs
+                        WHERE session_id IN ({placeholders})
+                    )
+                    WHERE rn = 1
+                    """,
+                    chunk,
+                ):
+                    sid = str(row["session_id"])
+                    status = str(row["status"])
+                    result[sid] = status
+                    if status in {"running", "queued"}:
+                        needs_approval_check[sid] = str(row["id"])
+            approval_ids = list(needs_approval_check.keys())
+            for offset in range(0, len(approval_ids), chunk_size):
+                chunk = approval_ids[offset : offset + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"""
+                    SELECT session_id, run_id, status
+                    FROM (
+                        SELECT
+                            session_id,
+                            run_id,
+                            status,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY session_id
+                                ORDER BY updated_at DESC, created_at DESC
+                            ) AS rn
+                        FROM plan_approvals
+                        WHERE session_id IN ({placeholders})
+                    )
+                    WHERE rn = 1
+                    """,
+                    chunk,
+                ):
+                    sid = str(row["session_id"])
+                    if row["status"] == "pending" and row["run_id"] == needs_approval_check.get(sid):
+                        result[sid] = "awaiting_approval"
+        return result
+
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
         with self._connection_context() as conn:
             row = conn.execute(
@@ -291,10 +357,59 @@ class RunRepoMixin:
         with self._connection_context() as conn:
             return [_event_record_from_row(row) for row in conn.execute(query, params)]
 
+    def list_events_after(self, session_id: str, run_id: str, after_sequence: int) -> list[EventRecord]:
+        with self._connection_context() as conn:
+            return [
+                _event_record_from_row(row)
+                for row in conn.execute(
+                    """
+                    SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
+                    FROM events
+                    WHERE session_id = ? AND run_id = ? AND sequence > ?
+                    ORDER BY sequence ASC
+                    """,
+                    (session_id, run_id, after_sequence),
+                )
+            ]
+
+    def has_cancellation_request(self, session_id: str, run_id: str) -> bool:
+        with self._connection_context() as conn:
+            for row in conn.execute(
+                """
+                SELECT metadata
+                FROM events
+                WHERE session_id = ? AND run_id = ? AND type = 'trace'
+                ORDER BY sequence DESC
+                """,
+                (session_id, run_id),
+            ):
+                metadata = json.loads(row["metadata"])
+                phase = metadata.get("phase") if isinstance(metadata, dict) else None
+                if phase in {"cancellation_requested", "cancellation_rejected"}:
+                    return phase == "cancellation_requested"
+            return False
+
+    def get_event_summary(self, session_id: str) -> tuple[dict[str, int], int]:
+        latest_by_run: dict[str, int] = {}
+        total = 0
+        with self._connection_context() as conn:
+            for row in conn.execute(
+                """
+                SELECT run_id, MAX(sequence) AS max_seq, COUNT(*) AS event_count
+                FROM events
+                WHERE session_id = ?
+                GROUP BY run_id
+                """,
+                (session_id,),
+            ):
+                latest_by_run[str(row["run_id"])] = int(row["max_seq"])
+                total += int(row["event_count"])
+        return latest_by_run, total
+
     def list_events_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
     ) -> list[EventRecord]:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             return []
         return self.list_events(session_id, run_id=run_id)
 
@@ -441,7 +556,7 @@ class RunRepoMixin:
     def archive_task_for_user(
         self, session_id: str, task_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> bool:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             return False
         return self.archive_task(session_id, task_id)
 

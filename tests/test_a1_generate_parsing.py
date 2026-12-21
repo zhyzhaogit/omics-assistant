@@ -297,15 +297,24 @@ def test_generate_reminds_next_turn_of_actual_normalized_plan_without_synthetic_
     state["messages"].append(AIMessage(content="<observation>inspected value: 1.234</observation>"))
     state = generate(state)
 
-    second_system_prompt = agent.llm.invoke.call_args_list[1].args[0][0].content
-    first_system_prompt = agent.llm.invoke.call_args_list[0].args[0][0].content
-    assert "round consistently" in first_system_prompt
+    first_messages = agent.llm.invoke.call_args_list[0].args[0]
+    second_messages = agent.llm.invoke.call_args_list[1].args[0]
+    first_system_prompt = first_messages[0].content
+    second_system_prompt = second_messages[0].content
+    first_trailing = first_messages[-1]
+    second_trailing = second_messages[-1]
+    assert first_system_prompt == second_system_prompt
     assert "CURRENT NORMALIZED TODO STATE" not in first_system_prompt
-    assert "step 1: in_progress - Inspect inputs" in second_system_prompt
-    assert "step 2: pending - Run analysis" in second_system_prompt
-    assert "real <observation>" in second_system_prompt
-    assert "result files" in second_system_prompt
-    assert "round consistently" in second_system_prompt
+    assert "CURRENT NORMALIZED TODO STATE" not in second_system_prompt
+    assert isinstance(first_trailing, HumanMessage)
+    assert isinstance(second_trailing, HumanMessage)
+    assert "round consistently" in first_trailing.content
+    assert "CURRENT NORMALIZED TODO STATE" not in first_trailing.content
+    assert "step 1: in_progress - Inspect inputs" in second_trailing.content
+    assert "step 2: pending - Run analysis" in second_trailing.content
+    assert "real <observation>" in second_trailing.content
+    assert "result files" in second_trailing.content
+    assert "round consistently" in second_trailing.content
     assert agent.llm.invoke.call_count == 2
     assert [step["status"] for step in agent._todo_plan_state] == ["completed", "pending"]
     assert state["next_step"] == "end"

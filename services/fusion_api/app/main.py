@@ -323,7 +323,6 @@ def create_app(
                 content="Cancellation confirmed by runtime.", metadata=acknowledgement,
             )
             _append_control_event(storage, session.id, run.id, event)
-            storage.add_trace(session.id, StoredTrace(type=event.type, payload=event.to_dict()))
             run_manager.notify(run.id)
 
     def request_interrupted_run_cancellation(session_id: str, run_id: str, reason: str, source: str) -> None:
@@ -336,7 +335,6 @@ def create_app(
             metadata={"phase": "cancellation_requested", "cancelled_by": source},
         )
         _append_control_event(storage, session_id, run_id, event)
-        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
 
     def make_executor_client() -> Any | None:
         if executor_client_factory is not None:
@@ -726,6 +724,16 @@ def _get_session_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
     return session
 
 
+def _get_session_meta_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
+    user = CURRENT_AUTH_USER.get()
+    session = (
+        storage.get_session_meta_for_user(session_id, user) if user is not None else storage.get_session(session_id)
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
 def _project_for_display(project: ProjectRecord) -> dict[str, Any]:
     """Present the retired default title without rewriting durable project data."""
     payload = project.to_dict()
@@ -987,16 +995,7 @@ def _get_file_or_404(session: ChatSession, file_id: str) -> StoredFile:
 
 
 def _latest_run_status(storage: FusionStorage, session_id: str) -> str | None:
-    runs = storage.list_runs(session_id)
-    if not runs:
-        return None
-    active = [run for run in runs if run.status in {"running", "queued", "awaiting_approval"}]
-    target = active[-1] if active else runs[-1]
-    if target.status in {"running", "queued"}:
-        approval = storage.get_plan_approval(session_id)
-        if approval is not None and approval.status == "pending" and approval.run_id == target.id:
-            return "awaiting_approval"
-    return target.status
+    return storage.latest_run_statuses([session_id]).get(session_id)
 
 
 def _session_summary(session: ChatSession, *, latest_run_status: str | None = None) -> dict[str, Any]:
@@ -1252,12 +1251,7 @@ def _append_control_event(
 
 
 def _has_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:
-    cancellation_phases = [
-        event.metadata.get("phase")
-        for event in storage.list_events(session_id, run_id)
-        if event.metadata.get("phase") in {"cancellation_requested", "cancellation_rejected"}
-    ]
-    return bool(cancellation_phases and cancellation_phases[-1] == "cancellation_requested")
+    return storage.has_cancellation_request(session_id, run_id)
 
 
 def _is_restart_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:

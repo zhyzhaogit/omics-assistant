@@ -3,6 +3,7 @@ import { Sparkles, BarChart2, Filter, Search, Dna, Info, Download } from "lucide
 import type { EnrichedTerm } from "../../utils/enrichmentParser";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { downloadSvgElement } from "../../utils/exportUtils";
+import { useI18n } from "../../i18n";
 
 interface EnrichmentDotplotStudioProps {
   customTerms?: EnrichedTerm[];
@@ -117,6 +118,7 @@ export function EnrichmentDotplotStudio({
   customTerms,
   studyQuestion,
 }: EnrichmentDotplotStudioProps) {
+  const { locale, t } = useI18n();
   const terms = customTerms ?? [];
   const [activeTerm, setActiveTerm] = useState<EnrichedTerm | null>(null);
   const setComposerDraft = useOmicsStore((state) => state.setComposerDraft);
@@ -211,12 +213,11 @@ export function EnrichmentDotplotStudio({
   }
 
   function handleAskAi(term: EnrichedTerm) {
-    const geneListSnippet =
-      term.genes.length > 0 ? `，包含关键基因（${term.genes.slice(0, 8).join("、")}等）` : "";
-    const studyCtx = studyQuestion ? `围绕课题“${studyQuestion}”，` : "";
-    const prompt = `请解读富集分析条目【${term.term}】（校正后 P 值 = ${
-      term.padj < 1e-10 ? "< 1e-10" : term.padj.toExponential(2)
-    }${geneListSnippet}）：${studyCtx}结合当前的实验设计与转录组数据，该通路如何参与生物学表型调节？有哪些关键下游验证策略？`;
+    const formattedPadj = term.padj < 1e-10 ? "< 1e-10" : term.padj.toExponential(2);
+    const prompt =
+      locale === "en"
+        ? `Please interpret the enriched pathway [${term.term}] (adjusted P = ${formattedPadj}${term.genes.length > 0 ? `, key genes: ${term.genes.slice(0, 8).join(", ")}` : ""}): ${studyQuestion ? `in the context of "${studyQuestion}", ` : ""}how does this pathway regulate the phenotype given the current study design and expression data, and what downstream validation strategies are recommended?`
+        : `请解读富集分析条目【${term.term}】（校正后 P 值 = ${formattedPadj}${term.genes.length > 0 ? `，包含关键基因（${term.genes.slice(0, 8).join("、")}等）` : ""}）：${studyQuestion ? `围绕课题“${studyQuestion}”，` : ""}结合当前的实验设计与转录组数据，该通路如何参与生物学表型调节？有哪些关键下游验证策略？`;
     setComposerDraft(prompt);
 
     const textarea = document.querySelector("textarea");
@@ -232,7 +233,7 @@ export function EnrichmentDotplotStudio({
         data-testid="enrichment-empty-state"
         className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500"
       >
-        当前预览中没有包含校正后显著性统计的有效富集结果。
+        {t("enrichmentEmptyState")}
       </div>
     );
   }
@@ -244,27 +245,27 @@ export function EnrichmentDotplotStudio({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs text-slate-600">
             <Filter className="h-3.5 w-3.5 text-slate-500" />
-            <span className="font-semibold">显示通路数:</span>
+            <span className="font-semibold">{t("enrichmentTopLabel")}</span>
             <select
               value={topN}
               onChange={(e) => setTopN(parseInt(e.target.value, 10))}
               className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:outline-none"
             >
-              <option value={10}>Top 10 通路</option>
-              <option value={15}>Top 15 通路</option>
-              <option value={20}>Top 20 通路</option>
+              <option value={10}>{t("enrichmentTopOption", { count: 10 })}</option>
+              <option value={15}>{t("enrichmentTopOption", { count: 15 })}</option>
+              <option value={20}>{t("enrichmentTopOption", { count: 20 })}</option>
             </select>
           </div>
 
           {databases.length > 1 && (
             <div className="flex items-center gap-1.5 text-xs text-slate-600">
-              <span className="font-semibold">数据库:</span>
+              <span className="font-semibold">{t("enrichmentDatabaseLabel")}</span>
               <select
                 value={selectedDb}
                 onChange={(e) => setSelectedDb(e.target.value)}
                 className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:outline-none"
               >
-                <option value="all">全部数据库 ({terms.length})</option>
+                <option value="all">{t("enrichmentDatabaseAll", { count: terms.length })}</option>
                 {databases.map((db) => (
                   <option key={db} value={db}>
                     {db}
@@ -282,7 +283,7 @@ export function EnrichmentDotplotStudio({
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder="搜索通路或基因..."
+              placeholder={t("enrichmentSearchPlaceholder")}
               className="w-full rounded border border-slate-300 bg-white py-1 pl-7 pr-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -292,10 +293,10 @@ export function EnrichmentDotplotStudio({
             data-testid="dotplot-export-svg-btn"
             onClick={handleExportSvg}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 transition"
-            title="导出高分辨率出版级 SVG 气泡图"
+            title={t("enrichmentExportSvgTitle")}
           >
             <Download className="h-3.5 w-3.5 text-blue-600" />
-            <span>导出矢量图 (SVG)</span>
+            <span>{t("enrichmentExportSvg")}</span>
           </button>
         </div>
       </div>
@@ -434,11 +435,11 @@ export function EnrichmentDotplotStudio({
             <div className="flex items-center gap-2 font-mono text-[10px] text-slate-300">
               <span>FDR: {hoveredTerm.padj < 1e-10 ? "< 1e-10" : hoveredTerm.padj.toExponential(2)}</span>
               <span>•</span>
-              <span>基因数: {hoveredTerm.count}</span>
+              <span>{t("enrichmentGeneCountLabel", { count: hoveredTerm.count })}</span>
             </div>
             {hoveredTerm.genes.length > 0 && (
               <div className="mt-1 text-[10px] text-slate-300 line-clamp-2">
-                基因: {hoveredTerm.genes.slice(0, 6).join(", ")}
+                {t("enrichmentGenesPrefix")} {hoveredTerm.genes.slice(0, 6).join(", ")}
                 {hoveredTerm.genes.length > 6 ? "..." : ""}
               </div>
             )}
@@ -461,7 +462,7 @@ export function EnrichmentDotplotStudio({
                   </span>
                 )}
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 border border-emerald-200">
-                  {selectedTerm.count} 个基因富集
+                  {t("enrichmentGeneCountBadge", { count: selectedTerm.count })}
                 </span>
                 <span className="font-mono text-[11px] text-slate-500">
                   FDR = {selectedTerm.padj < 1e-10 ? "< 1e-10" : selectedTerm.padj.toExponential(2)}
@@ -473,7 +474,7 @@ export function EnrichmentDotplotStudio({
                 <div>
                   <div className="text-[11px] font-semibold text-slate-600 mb-1 flex items-center gap-1">
                     <Dna className="h-3 w-3 text-blue-600" />
-                    <span>该通路包含的关键差异表达基因:</span>
+                    <span>{t("enrichmentKeyGenesHeading")}</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
                     {selectedTerm.genes.map((gene) => (
@@ -495,7 +496,7 @@ export function EnrichmentDotplotStudio({
               className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 transition"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>向 AI 深入探讨该通路机制</span>
+              <span>{t("enrichmentAskAi")}</span>
             </button>
           </div>
         </div>

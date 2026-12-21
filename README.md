@@ -102,7 +102,7 @@ curl --fail http://127.0.0.1:18002/health
 ## 核心特性与工程边界
 
 - **数据先检与统计诚实**：先读取真实输入文件再决定是否澄清；混杂设计时诚实降级为描述性统计，不跳过代码执行编造结果，不伪造调整后 p 值或 FDR。
-- **隔离执行、可变项目环境与可靠取消**：Executor 强制容器配额（**2 CPU / 3 GiB / 128 PID**、单线程 BLAS 限制、并发上限 2、磁盘预检）；每个项目拥有独立持久化的 **Python（`uv` overlay）+ R（Posit P3M `trixie` CRAN / Bioconductor 预编译二进制）** 覆盖环境（默认 2 GiB 配额，共享 `omics-envs` 卷），支持工作台 **SSE 实时流式装包日志**、一键重置回收与智能体缺失包 **HITL 安装审批**（`RequestPackageInstall`）；取消或超时会强杀整棵进程组并落盘持久停止证明（Durable Stop Proof），并配合重启围栏墓碑与前端 SSE 退避重连保障长任务可靠性。
+- **隔离执行、可变项目环境与可靠取消**：Executor 强制容器配额（**2 CPU / 3 GiB / 128 PID**、单线程 BLAS 限制、并发上限 2、磁盘预检）并支持 **Python 实时有界流式输出**、`SystemExit` 不杀会话命名空间、大脚本规避 `ARG_MAX`、持久 stdio MCP 会话复用与 `chem_mcp` 429/5xx 重试；每个项目拥有独立持久化的 **Python（`uv` overlay）+ R（Posit P3M `trixie` CRAN / Bioconductor 预编译二进制）** 覆盖环境（默认 2 GiB 配额，共享 `omics-envs` 卷），支持工作台 **SSE 实时流式装包日志**、一键重置回收与智能体缺失包 **HITL 安装审批**（`RequestPackageInstall`）；控制面采用增量 SSE 订阅、SQL 聚合与无笛卡尔积会话查询，运行时内置 `ToolRetriever` 缓存/记账与 LRU/TTL 淘汰；取消或超时强杀整棵进程组并落盘持久停止证明，配合重启围栏墓碑与前端退避重连/`rAF` 流式合并保障长任务流畅与可靠。
 - **全链路可追溯交付**：自动保存最终可重运行脚本、记录技能与环境指纹及产物 SHA-256 哈希，导出卷宗 ZIP 自动包含锁定项目 Python/R 覆盖包的 `environment_lock.json` 与只读复现链接。
 - **已知边界**：持久化使用 SQLite 原生 `user_version`（当前 `v4`）管理 schema，尚未定位为多租户公网 SaaS；本地复用预构建镜像与只读数据湖的开发编排请使用 [`deploy/compose.dev.yml`](deploy/compose.dev.yml)（详见 [`deploy/README.md`](deploy/README.md)）。
 
@@ -116,9 +116,9 @@ curl --fail http://127.0.0.1:18002/health
 | --- | --- | --- |
 | 独立构建栈端到端烟测（真实 LLM） | `python3 scripts/smoke_dev_stack.py` | **12/12 通过**（0 跳过） |
 | 22 项自动化 Eval 评测（核心组学 / 防幻觉 / 自愈 / RDKit） | `python3 scripts/eval_domain.py` | 全量运行 **21/22（95.5%）**（`corrupted_csv` 拒绝伪造状态 CSV 修正评分器复跑 **1/1** 通过），核心 **9/9**、自愈 **3/3**、RDKit 药化 **3/3**、Token/自愈全遥测 |
-| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 可变环境 / HITL / U-12 重启围栏 / 契约与 RDKit+MCP 回归（**1,545 passed** 本地离线门禁，GitHub Actions CI 含 `biopython` 全绿） |
+| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 可变环境 / HITL / U-11~U-14 性能与实时流 / 契约与 RDKit+MCP 回归（**1,575 passed** 本地离线门禁，GitHub Actions CI 含 `biopython` 全绿） |
 | 重型生信包流式安装实测 | `POST /api/v1/projects/{id}/packages/stream` | Bioconductor **`limma 3.66.0`**：**16.84s**（46 个实时日志块）；Python **`lifelines 0.30.3`**（22 包）：**11.9s**（44 个实时日志块，`336 MB / 2 GiB`）；均通过真实统计计算与 `environment_lock.json` 校验 |
-| 前端类型检查、单测与生产构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | TypeScript 零错误，**40 个测试文件 / 393 项用例**全部通过，Vite 生产分包构建通过 |
+| 前端类型检查、单测与生产构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | TypeScript 零错误，**41 个测试文件 / 400 项用例**全部通过，Vite 生产分包构建通过 |
 
 ---
 

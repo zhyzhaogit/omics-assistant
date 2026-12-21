@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -42,7 +43,11 @@ from services.executor.app.env_manager import (
     validate_env_id,
     validate_packages,
 )
-from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
+from services.executor.app.profiles import (
+    build_execution_profiles,
+    default_profile_id_for_language,
+    detect_installed_r_packages,
+)
 from services.executor.app.sessions import SessionRegistry
 from services.executor.app.stop_proofs import StopProofStore
 
@@ -104,6 +109,7 @@ DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
 TRUNCATION_MARKER = "\n[truncated]\n"
 _r_packages_cache: dict[str, list[str]] = {}
 MAX_CANCEL_OUTCOMES = 256
+_LARGE_CODE_ARG_THRESHOLD = 65_536
 
 
 class _LocalExecutions:
@@ -259,6 +265,10 @@ def create_app(
         private = Path(configured_state).expanduser().absolute()
         identity = _durable_execution_identity(private, root)
         proofs = StopProofStore(private)
+        proofs.prune_terminated()
+    rscript = shutil.which("Rscript")
+    if rscript:
+        detect_installed_r_packages(rscript)
     local = _LocalExecutions(proofs=proofs, identity=identity)
     sessions = SessionRegistry(proofs=proofs, identity=identity)
     env_manager = ProjectEnvManager(envs_root=envs_root, max_env_bytes=max_env_bytes, identity=identity)
@@ -434,10 +444,16 @@ def create_app(
             return ExecuteResponse(**result)
         r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
         python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        script_path: Path | None = None
         try:
-            command = _command_for(request.language, request.code, python_executable=python_executable)
+            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
+            command = _command_for(
+                request.language, request.code, python_executable=python_executable, script_path=script_path,
+            )
             process = local.spawn(request, command, workspace, r_lib_dir=r_lib_dir)
         except Exception:
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
             # spawn() publishes only successful processes and rolls back its proof.
             lease.release()
             raise
@@ -480,6 +496,8 @@ def create_app(
                 stderr_truncated=stderr_truncated,
             )
         finally:
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
             if local.finish(process):
                 lease.release()
             else:
@@ -516,7 +534,17 @@ def create_app(
             )
         r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
         python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
-        command = _command_for(request.language, request.code, python_executable=python_executable)
+        script_path: Path | None = None
+        try:
+            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
+            command = _command_for(
+                request.language, request.code, python_executable=python_executable, script_path=script_path,
+            )
+        except Exception:
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
+            lease.release()
+            raise
         return StreamingResponse(
             _stream_local_execute(
                 local=local,
@@ -527,6 +555,7 @@ def create_app(
                 output_limit=output_limit,
                 lease=lease,
                 r_lib_dir=r_lib_dir,
+                cleanup_path=script_path,
             ),
             media_type="text/event-stream",
         )
@@ -1064,16 +1093,21 @@ def _stream_local_execute(
     output_limit: int,
     lease: ExecutionLease | None = None,
     r_lib_dir: Path | None = None,
+    cleanup_path: Path | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
         process = local.spawn(request, command, workspace, r_lib_dir=r_lib_dir)
     except HTTPException as exc:
+        if cleanup_path is not None:
+            cleanup_path.unlink(missing_ok=True)
         if lease:
             lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
     except Exception:
+        if cleanup_path is not None:
+            cleanup_path.unlink(missing_ok=True)
         if lease:
             lease.release()
         raise
@@ -1178,6 +1212,8 @@ def _stream_local_execute(
             },
         )
     finally:
+        if cleanup_path is not None:
+            cleanup_path.unlink(missing_ok=True)
         # Also covers GeneratorExit immediately after the first stream chunk.
         if local.finish(process):
             if lease:
@@ -1207,6 +1243,8 @@ def _stream_session_execute(
         return
     started = False
     execution_finished = False
+    emitted_stdout = False
+    emitted_stderr = False
     started_mono = time.monotonic()
     steps = sessions.execute_steps(
         request.session_key or "",
@@ -1225,7 +1263,7 @@ def _stream_session_execute(
     )
     try:
         try:
-            next(steps)
+            first = next(steps)
         except StopIteration as stopped:
             result = stopped.value
         else:
@@ -1235,8 +1273,41 @@ def _stream_session_execute(
                 "execution_started",
                 {"type": "execution_started", "content": request.code, "metadata": metadata},
             )
+            if first is not None:
+                stream_name, content = first
+                if content:
+                    if stream_name == "stdout":
+                        emitted_stdout = True
+                    else:
+                        emitted_stderr = True
+                    yield _format_sse(
+                        f"execution_{stream_name}",
+                        {
+                            "type": f"execution_{stream_name}",
+                            "content": content,
+                            "metadata": {"stream": stream_name, **metadata},
+                        },
+                    )
             try:
-                next(steps)
+                while True:
+                    event = next(steps)
+                    if event is None:
+                        continue
+                    stream_name, content = event
+                    if not content:
+                        continue
+                    if stream_name == "stdout":
+                        emitted_stdout = True
+                    else:
+                        emitted_stderr = True
+                    yield _format_sse(
+                        f"execution_{stream_name}",
+                        {
+                            "type": f"execution_{stream_name}",
+                            "content": content,
+                            "metadata": {"stream": stream_name, **metadata},
+                        },
+                    )
             except StopIteration as stopped:
                 result = stopped.value
         execution_finished = True
@@ -1256,17 +1327,24 @@ def _stream_session_execute(
                 lease.release()
     if lease:
         lease.release()
-    for stream_name in ("stdout", "stderr"):
-        content = result.get(stream_name) or ""
-        if content:
-            yield _format_sse(
-                f"execution_{stream_name}",
-                {
-                    "type": f"execution_{stream_name}",
-                    "content": content,
-                    "metadata": {"stream": stream_name, **metadata},
-                },
-            )
+    if not emitted_stdout and result.get("stdout"):
+        yield _format_sse(
+            "execution_stdout",
+            {
+                "type": "execution_stdout",
+                "content": result["stdout"],
+                "metadata": {"stream": "stdout", **metadata},
+            },
+        )
+    if not emitted_stderr and result.get("stderr"):
+        yield _format_sse(
+            "execution_stderr",
+            {
+                "type": "execution_stderr",
+                "content": result["stderr"],
+                "metadata": {"stream": "stderr", **metadata},
+            },
+        )
     duration_ms = max(0, int(round((time.monotonic() - started_mono) * 1000)))
     yield _format_sse(
         "execution_completed",
@@ -1414,16 +1492,52 @@ def _safe_workspace_path(root: Path, workspace_path: str) -> Path:
     return workspace
 
 
-def _command_for(language: str, code: str, *, python_executable: str | None = None) -> list[str]:
+def _maybe_write_temp_script(
+    language: str,
+    code: str,
+    workspace: Path,
+    *,
+    identity: tuple[int, int] | None = None,
+) -> Path | None:
+    if len(code.encode("utf-8")) <= _LARGE_CODE_ARG_THRESHOLD:
+        return None
+    suffix_map = {"python": ".py", "bash": ".sh", "r": ".R"}
+    suffix = suffix_map.get(language)
+    if suffix is None:
+        return None
+    if language == "r" and shutil.which("Rscript") is None:
+        return None
+    fd, raw_path = tempfile.mkstemp(prefix=".biomni-exec-", suffix=suffix, dir=workspace)
+    script_path = Path(raw_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(code)
+        os.chmod(script_path, 0o600)
+        if identity is not None:
+            os.chown(script_path, *identity)
+    except BaseException:
+        script_path.unlink(missing_ok=True)
+        raise
+    return script_path
+
+
+def _command_for(
+    language: str,
+    code: str,
+    *,
+    python_executable: str | None = None,
+    script_path: Path | None = None,
+) -> list[str]:
     if language == "python":
-        return [python_executable or sys.executable, "-c", code]
+        executable = python_executable or sys.executable
+        return [executable, str(script_path)] if script_path is not None else [executable, "-c", code]
     if language == "bash":
-        return ["bash", "-lc", code]
+        return ["bash", "-l", str(script_path)] if script_path is not None else ["bash", "-lc", code]
     if language == "r":
         rscript = shutil.which("Rscript")
         if rscript is None:
             return ["bash", "-lc", "echo Rscript not found >&2; exit 127"]
-        return [rscript, "-e", code]
+        return [rscript, str(script_path)] if script_path is not None else [rscript, "-e", code]
     raise HTTPException(status_code=422, detail="Unsupported language")
 
 

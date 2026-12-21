@@ -38,7 +38,12 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
   return { ...actual, fusionClient: client };
 });
 
-import { __setReconnectDelayForTests, useOmicsStore } from './useOmicsStore';
+import {
+  __setReconnectDelayForTests,
+  isAwaitingStopConfirmation,
+  STOP_CONFIRMATION_STATUS_TEXT,
+  useOmicsStore,
+} from './useOmicsStore';
 import { useUiStore } from './uiStore';
 import { ApiStatusError } from '../api/fusionClient';
 
@@ -2586,5 +2591,155 @@ describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example
     } finally {
       __setReconnectDelayForTests(null);
     }
+  });
+});
+
+describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    client.disconnectActiveStream.mockReturnValue(undefined);
+    client.listProjectTasks.mockResolvedValue([]);
+    client.listRuns.mockResolvedValue([]);
+    client.listArtifacts.mockResolvedValue([]);
+    client.listPlan.mockResolvedValue([]);
+    client.getProjection.mockResolvedValue(null);
+    useOmicsStore.setState({
+      activeProjectId: 'proj-perf',
+      activeSessionId: 'sess-perf',
+      messages: [],
+      traces: [],
+      planSteps: [],
+      artifacts: [],
+      runs: [],
+      isStreaming: false,
+      isStoppingRun: false,
+      activeRunId: null,
+      lastSequenceByRun: {},
+      statusText: 'Ready',
+      errorMessage: null,
+      planApproval: { status: 'idle' },
+    });
+  });
+
+  it('commits sequence watermark and assistant delta in a single batched set()', async () => {
+    let releaseStream!: () => void;
+    let emitEvent!: (event: Record<string, unknown>) => void;
+    client.streamMessage.mockImplementation(async (_sid, _msg, _files, onEvent) => {
+      emitEvent = onEvent;
+      await new Promise<void>((resolve) => {
+        releaseStream = resolve;
+      });
+    });
+
+    const streamPromise = useOmicsStore.getState().submitMessage('Stream test');
+    await vi.waitFor(() => expect(emitEvent).toBeTypeOf('function'));
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      const listener = vi.fn();
+      const unsub = useOmicsStore.subscribe(listener);
+
+      // First token with sequence commits BOTH lastSequenceByRun and messages in exactly ONE set().
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 1, content: 'Hello ' });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(1);
+      expect(useOmicsStore.getState().activeRunId).toBe('run-batch');
+      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe('Hello ');
+
+      // Rapid subsequent deltas in the same frame coalesce with 0 extra store notifications.
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 2, content: 'world' });
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 3, content: '!' });
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Duplicate buffered sequence is ignored.
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 3, content: 'DUP' });
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Flushing animation frame commits all coalesced deltas in one single set().
+      const frameCb = rafCallbacks.shift();
+      expect(frameCb).toBeTypeOf('function');
+      frameCb!(16);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(3);
+      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe('Hello world!');
+
+      // Subsequent burst coalesces while rAF gate is armed, then flushes synchronously on final_answer in a single set().
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 4, content: ' Next' });
+      const countBeforeSecondBurst = listener.mock.calls.length;
+      emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 5, content: ' chunk' });
+      expect(listener).toHaveBeenCalledTimes(countBeforeSecondBurst);
+
+      emitEvent({ type: 'final_answer', run_id: 'run-batch', sequence: 6, content: 'Final answer.' });
+      expect(listener).toHaveBeenCalledTimes(countBeforeSecondBurst + 1);
+      expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(6);
+      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe('Final answer.');
+
+      unsub();
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCaf;
+      releaseStream();
+      await streamPromise;
+    }
+  });
+
+  it('tracks stop confirmation via isStoppingRun and isAwaitingStopConfirmation without fragile string checks', async () => {
+    let releaseStream!: () => void;
+    let emitEvent!: (event: Record<string, unknown>) => void;
+    client.streamMessage.mockImplementation(async (_sid, _msg, _files, onEvent) => {
+      emitEvent = onEvent;
+      await new Promise<void>((resolve) => {
+        releaseStream = resolve;
+      });
+    });
+
+    const streamPromise = useOmicsStore.getState().submitMessage('Long analysis');
+    await vi.waitFor(() => expect(emitEvent).toBeTypeOf('function'));
+
+    expect(useOmicsStore.getState().isStoppingRun).toBe(false);
+    expect(isAwaitingStopConfirmation(useOmicsStore.getState())).toBe(false);
+
+    // Custom localized statusText still recognized when isStoppingRun flag is true.
+    useOmicsStore.setState({ isStoppingRun: true, statusText: 'Stopping…' });
+    expect(isAwaitingStopConfirmation(useOmicsStore.getState())).toBe(true);
+
+    // Stream event phase cancellation_rejected clears isStoppingRun cleanly.
+    emitEvent({
+      type: 'trace',
+      run_id: 'run-stop-flag',
+      sequence: 1,
+      metadata: { phase: 'cancellation_rejected' },
+    });
+    expect(useOmicsStore.getState().isStoppingRun).toBe(false);
+    expect(isAwaitingStopConfirmation(useOmicsStore.getState())).toBe(false);
+
+    // Stream event phase cancellation_requested sets both flag and label.
+    emitEvent({
+      type: 'trace',
+      run_id: 'run-stop-flag',
+      sequence: 2,
+      metadata: { phase: 'cancellation_requested' },
+    });
+    expect(useOmicsStore.getState().isStoppingRun).toBe(true);
+    expect(useOmicsStore.getState().statusText).toBe(STOP_CONFIRMATION_STATUS_TEXT);
+    expect(isAwaitingStopConfirmation(useOmicsStore.getState())).toBe(true);
+
+    // Confirmed termination resets isStoppingRun back to false.
+    client.cancelRun.mockResolvedValueOnce({ accepted: true, terminated: true, namespace_reset: false });
+    await useOmicsStore.getState().stopStreaming();
+    expect(useOmicsStore.getState().isStoppingRun).toBe(false);
+    expect(useOmicsStore.getState().isStreaming).toBe(false);
+    expect(isAwaitingStopConfirmation(useOmicsStore.getState())).toBe(false);
+
+    releaseStream();
+    await streamPromise;
   });
 });

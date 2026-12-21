@@ -9,6 +9,7 @@ registered via ``services/mcp_registry.py``.
 from __future__ import annotations
 
 import os
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,58 @@ import requests
 _CHEMBL_BASE = "https://www.ebi.ac.uk/chembl/api/data"
 _PUBCHEM_BASE = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
 _REQUEST_HEADERS = {"Accept": "application/json", "User-Agent": "OmicsAssistant-ChemMCP/1.0"}
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_RETRY_BACKOFF_SECONDS = (0.5, 1.5)
+_MAX_RETRY_AFTER_SECONDS = 5.0
+
+
+def _parse_retry_after(response: requests.Response) -> float | None:
+    raw = (response.headers or {}).get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        seconds = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds or seconds < 0:
+        return None
+    return min(seconds, _MAX_RETRY_AFTER_SECONDS)
+
+
+def _get_with_retry(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 15.0,
+    max_retries: int = 2,
+) -> requests.Response:
+    """GET with bounded exponential backoff on transient errors and HTTP 429/5xx."""
+    attempts = max(0, int(max_retries)) + 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=timeout)
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(_RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)])
+            continue
+        status_code = getattr(response, "status_code", 200)
+        if isinstance(status_code, int) and status_code in _RETRYABLE_STATUS_CODES and attempt < attempts - 1:
+            delay = _parse_retry_after(response)
+            if delay is None:
+                delay = _RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)]
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+            time.sleep(delay)
+            continue
+        response.raise_for_status()
+        return response
+    assert last_error is not None
+    raise last_error
 
 
 def _rdkit():
@@ -224,13 +277,12 @@ def query_chembl_target_activities(
         raise ValueError("target_gene must be a non-empty gene or protein target symbol")
     bounded_limit = max(1, min(int(limit), 50))
 
-    search_resp = requests.get(
+    search_resp = _get_with_retry(
         f"{_CHEMBL_BASE}/target/search.json",
         params={"q": clean_gene, "limit": 10},
         headers=_REQUEST_HEADERS,
         timeout=timeout_seconds,
     )
-    search_resp.raise_for_status()
     targets = search_resp.json().get("targets") or []
     if not targets:
         return {"source": "ChEMBL", "query": clean_gene, "target_chembl_id": None, "activities": []}
@@ -247,7 +299,7 @@ def query_chembl_target_activities(
     if not target_id:
         return {"source": "ChEMBL", "query": clean_gene, "target_chembl_id": None, "activities": []}
 
-    act_resp = requests.get(
+    act_resp = _get_with_retry(
         f"{_CHEMBL_BASE}/activity.json",
         params={
             "target_chembl_id": target_id,
@@ -258,7 +310,6 @@ def query_chembl_target_activities(
         headers=_REQUEST_HEADERS,
         timeout=timeout_seconds,
     )
-    act_resp.raise_for_status()
 
     seen_smiles: set[str] = set()
     candidates: list[dict[str, Any]] = []
@@ -308,8 +359,7 @@ def query_pubchem_compound(query: str, *, timeout_seconds: float = 15.0) -> dict
     else:
         url = f"{_PUBCHEM_BASE}/compound/name/{urllib.parse.quote(clean, safe='')}/property/{props}/JSON"
 
-    resp = requests.get(url, headers=_REQUEST_HEADERS, timeout=timeout_seconds)
-    resp.raise_for_status()
+    resp = _get_with_retry(url, headers=_REQUEST_HEADERS, timeout=timeout_seconds)
     rows = (resp.json().get("PropertyTable") or {}).get("Properties") or []
     if not rows:
         return {"source": "PubChem", "query": clean, "found": False}

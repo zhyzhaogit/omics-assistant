@@ -13,6 +13,7 @@ import {
 } from '../../auth/authClient';
 import { clearSensitiveUserScopedStorage, setCurrentAuthUserId } from '../../auth/browserState';
 import { disconnectActiveFusionStream } from '../../api/fusionClient';
+import { useI18n } from '../../i18n';
 
 interface AuthContextValue {
   authMode: AuthMode;
@@ -180,6 +181,7 @@ export function useAuth(): AuthContextValue {
 
 export function LoginScreen({ modal = false }: { modal?: boolean }) {
   const { authMode, config, login, register, oidcLogin, retryAfter } = useAuth();
+  const { t } = useI18n();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -193,11 +195,11 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
     if (isLocked) return;
     if (isRegisterMode) {
       if (!username.trim()) {
-        setError('请输入用户名或邮箱');
+        setError(t('authUsernameRequired'));
         return;
       }
       if (!password) {
-        setError('请输入密码');
+        setError(t('authPasswordRequired'));
         return;
       }
     }
@@ -211,8 +213,8 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
       }
     } catch (err) {
       setError(isRegisterMode
-        ? (err instanceof Error ? err.message : '注册失败')
-        : '用户名或密码无效 / Invalid username or password');
+        ? (err instanceof Error ? err.message : t('authRegisterFailed'))
+        : t('authInvalidCredentials'));
     } finally {
       setSubmitting(false);
     }
@@ -242,31 +244,31 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
               </svg>
             </div>
             <div>
-              <h1 className="text-[17px] font-semibold tracking-tight text-slate-900">组学助手登录</h1>
-              <p className="mt-0.5 text-[12px] text-slate-500">Omics Assistant · 科研分析工作台</p>
+              <h1 className="text-[17px] font-semibold tracking-tight text-slate-900">{t('authLoginTitle')}</h1>
+              <p className="mt-0.5 text-[12px] text-slate-500">{t('authLoginSubtitle')}</p>
             </div>
           </div>
         </div>
         {authMode === 'oidc-placeholder' ? (
           <button type="button" className="w-full rounded-lg bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800" onClick={oidcLogin}>
-            通过 SSO / 身份提供商登录
+            {t('authSsoButton')}
           </button>
         ) : (
           <form className="space-y-3.5" onSubmit={submit}>
             {isRegisterMode && (
               <label className="block text-[13px] font-medium text-slate-700">
-                显示名称
+                {t('authDisplayNameLabel')}
                 <input
                   className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                   value={displayName}
                   onChange={(event) => setDisplayName(event.target.value)}
                   autoComplete="name"
-                  placeholder="可选，默认使用用户名"
+                  placeholder={t('authDisplayNamePlaceholder')}
                 />
               </label>
             )}
             <label className="block text-[13px] font-medium text-slate-700">
-              用户名或邮箱
+              {t('authUsernameLabel')}
               <input
                 className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
                 value={username}
@@ -275,7 +277,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
               />
             </label>
             <label className="block text-[13px] font-medium text-slate-700">
-              密码
+              {t('authPasswordLabel')}
               <input
                 type="password"
                 className="mt-1 w-full rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-sm text-slate-900 transition focus:border-emerald-600/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
@@ -291,7 +293,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
             ) : null}
             {isLocked ? (
               <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-900">
-                尝试次数过多，请在 {retryAfter} 秒后重试
+                {t('authRateLimitNotice', { seconds: retryAfter })}
               </p>
             ) : null}
             <button
@@ -299,7 +301,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
               disabled={submitting || isLocked}
               className="w-full rounded-lg bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {submitting ? (isRegisterMode ? '注册中…' : '登录中…') : (isRegisterMode ? '注册' : '登录')}
+              {submitting ? (isRegisterMode ? t('authRegistering') : t('authLoggingIn')) : (isRegisterMode ? t('authRegister') : t('authLogin'))}
             </button>
             {config?.registration_enabled && authMode === 'local' && (
               <button
@@ -307,12 +309,12 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
                 className="w-full text-center text-[13px] text-slate-500 transition hover:text-emerald-700"
                 onClick={() => { setIsRegisterMode(!isRegisterMode); setError(null); }}
               >
-                {isRegisterMode ? '已有账号？去登录' : '没有账号？去注册'}
+                {isRegisterMode ? t('authSwitchToLogin') : t('authSwitchToRegister')}
               </button>
             )}
           </form>
         )}
-        {config?.mode === 'local' ? <p className="text-[11.5px] text-slate-400">安全提示：失败原因会统一显示，防止账号枚举。</p> : null}
+        {config?.mode === 'local' ? <p className="text-[11.5px] text-slate-400">{t('authSecurityTip')}</p> : null}
       </div>
     </div>
   );
@@ -320,6 +322,7 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const { ready, authMode, user, sessionExpired, forcedLogout, retryAuth } = useAuth();
+  const { t } = useI18n();
   const loginRequired = shouldRenderLogin(authMode, user);
   useEffect(() => {
     if (!ready) return;
@@ -330,13 +333,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [loginRequired, ready]);
 
-  if (!ready) return <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">Loading authentication…</div>;
+  if (!ready) return <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">{t('authLoading')}</div>;
   if (forcedLogout) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
         <div className="rounded-lg border border-slate-200 bg-white p-6">
-          <h1 className="text-lg font-semibold">已在其他窗口退出登录</h1>
-          <button className="mt-4 rounded-md bg-slate-700 px-3 py-2 text-sm text-white" onClick={() => (window.location.href = sameOriginLoginUrl())}>重新登录</button>
+          <h1 className="text-lg font-semibold">{t('authForcedLogoutTitle')}</h1>
+          <button className="mt-4 rounded-md bg-slate-700 px-3 py-2 text-sm text-white" onClick={() => (window.location.href = sameOriginLoginUrl())}>{t('authRelogin')}</button>
         </div>
       </div>
     );
@@ -348,10 +351,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       {sessionExpired ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-6">
           <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 text-slate-900">
-            <h2 className="text-lg font-semibold">会话已过期 / Session expired</h2>
-            <p className="mt-1 text-sm text-slate-500">请重新登录，当前工作区视图会保留。</p>
+            <h2 className="text-lg font-semibold">{t('authSessionExpiredTitle')}</h2>
+            <p className="mt-1 text-sm text-slate-500">{t('authSessionExpiredDesc')}</p>
             <div className="mt-4 flex gap-2">
-              <button className="rounded-md bg-slate-700 px-3 py-2 text-sm text-white" onClick={() => void retryAuth()}>重试</button>
+              <button className="rounded-md bg-slate-700 px-3 py-2 text-sm text-white" onClick={() => void retryAuth()}>{t('authRetry')}</button>
               <LoginScreen modal />
             </div>
           </div>

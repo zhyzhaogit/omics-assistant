@@ -139,7 +139,13 @@ export function LeftNavigation() {
   );
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const sessions = useOmicsStore((state) => state.sessions);
-  const messages = useOmicsStore((state) => state.messages);
+  const liveActiveMessageCount = useOmicsStore((state) => {
+    let count = 0;
+    for (const msg of state.messages) {
+      if (!msg.isPending || msg.content.trim().length > 0) count += 1;
+    }
+    return count;
+  });
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const planApproval = useOmicsStore((state) => state.planApproval);
   const switchSession = useOmicsStore((state) => state.switchSession);
@@ -228,9 +234,6 @@ export function LeftNavigation() {
     if (!trimmed) return;
     void renameSession(sessionId, trimmed);
   }
-  const liveActiveMessageCount = messages.filter(
-    (msg) => !msg.isPending || msg.content.trim().length > 0,
-  ).length;
   const activeProject =
     projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
   const normalizedQuery = sessionSearchQuery.trim().toLowerCase();

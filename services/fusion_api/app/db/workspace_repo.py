@@ -180,12 +180,6 @@ class WorkspaceRepoMixin:
                     "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id", (session_id,)
                 )
             ]
-            session.traces = [
-                StoredTrace(type=item["type"], payload=json.loads(item["payload"]), created_at=item["created_at"])
-                for item in conn.execute(
-                    "SELECT type, payload, created_at FROM traces WHERE session_id = ? ORDER BY id", (session_id,)
-                )
-            ]
             event_traces = [
                 _event_record_from_row(item).to_trace()
                 for item in conn.execute(
@@ -200,6 +194,13 @@ class WorkspaceRepoMixin:
             ]
             if event_traces:
                 session.traces = [trace for trace in event_traces if not _is_internal_runtime_trace(trace)]
+            else:
+                session.traces = [
+                    StoredTrace(type=item["type"], payload=json.loads(item["payload"]), created_at=item["created_at"])
+                    for item in conn.execute(
+                        "SELECT type, payload, created_at FROM traces WHERE session_id = ? ORDER BY id", (session_id,)
+                    )
+                ]
             files = [
                 _stored_file_from_row(item)
                 for item in conn.execute(
@@ -233,6 +234,17 @@ class WorkspaceRepoMixin:
             ]
             return session
 
+    def get_session_meta_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ChatSession | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT * FROM sessions WHERE id = ? AND owner_user_id = ?",
+                (session_id, owner_user_id),
+            ).fetchone()
+        return _stored_session_from_row(row) if row is not None else None
+
     def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn:
@@ -242,89 +254,64 @@ class WorkspaceRepoMixin:
             ).fetchone()
         return self.get_session(session_id) if row is not None else None
 
-    def list_sessions(self, project_id: str | None = None) -> list[ChatSession]:
-        with self._connection_context() as conn:
-            if project_id is not None:
-                rows = conn.execute(
-                    "SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC, created_at DESC, id",
-                    (project_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC, created_at DESC, id").fetchall()
-            sessions = [_stored_session_from_row(row) for row in rows]
-            counts = {
-                row["id"]: row
-                for row in conn.execute(
-                    """
-                    SELECT
-                        sessions.id AS id,
-                        COUNT(DISTINCT messages.id) AS message_count,
-                        COUNT(DISTINCT CASE WHEN files.kind = 'file' THEN files.id END) AS file_count,
-                        COUNT(DISTINCT CASE WHEN files.kind = 'artifact' THEN files.id END) AS artifact_count
-                    FROM sessions
-                    LEFT JOIN messages ON messages.session_id = sessions.id
-                    LEFT JOIN files ON files.session_id = sessions.id
-                    GROUP BY sessions.id
-                    """
-                )
-            }
-        for session in sessions:
-            row = counts.get(session.id)
-            if row is None:
-                continue
+    @staticmethod
+    def _sessions_with_counts_from_rows(rows: list[sqlite3.Row]) -> list[ChatSession]:
+        sessions: list[ChatSession] = []
+        for row in rows:
+            session = _stored_session_from_row(row)
             session.messages = [StoredMessage(role="", content="")] * int(row["message_count"] or 0)
-            session.files = [StoredFile(id="", name="", path="", mime_type="", size_bytes=0) for _ in range(int(row["file_count"] or 0))]
+            session.files = [
+                StoredFile(id="", name="", path="", mime_type="", size_bytes=0)
+                for _ in range(int(row["file_count"] or 0))
+            ]
             session.artifacts = [
                 StoredFile(id="", name="", path="", mime_type="", size_bytes=0)
                 for _ in range(int(row["artifact_count"] or 0))
             ]
+            sessions.append(session)
         return sessions
+
+    def _query_sessions_with_counts(
+        self,
+        *,
+        owner_user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> list[ChatSession]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if owner_user_id is not None:
+            clauses.append("sessions.owner_user_id = ?")
+            params.append(owner_user_id)
+        if project_id is not None:
+            clauses.append("sessions.project_id = ?")
+            params.append(project_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connection_context() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    sessions.*,
+                    (SELECT COUNT(*) FROM messages WHERE messages.session_id = sessions.id) AS message_count,
+                    (SELECT COUNT(*) FROM files WHERE files.session_id = sessions.id AND files.kind = 'file') AS file_count,
+                    (SELECT COUNT(*) FROM files WHERE files.session_id = sessions.id AND files.kind = 'artifact') AS artifact_count
+                FROM sessions
+                {where_sql}
+                ORDER BY sessions.updated_at DESC, sessions.created_at DESC, sessions.id
+                """,
+                params,
+            ).fetchall()
+        return self._sessions_with_counts_from_rows(rows)
+
+    def list_sessions(self, project_id: str | None = None) -> list[ChatSession]:
+        return self._query_sessions_with_counts(project_id=project_id)
 
     def list_sessions_for_user(
         self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
     ) -> list[ChatSession]:
-        owner_user_id = _user_id_from_scope(user_scope)
-        with self._connection_context() as conn:
-            if project_id is not None:
-                rows = conn.execute(
-                    "SELECT * FROM sessions WHERE owner_user_id = ? AND project_id = ? ORDER BY updated_at DESC, created_at DESC, id",
-                    (owner_user_id, project_id),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM sessions WHERE owner_user_id = ? ORDER BY updated_at DESC, created_at DESC, id",
-                    (owner_user_id,),
-                ).fetchall()
-            sessions = [_stored_session_from_row(row) for row in rows]
-            counts = {
-                row["id"]: row
-                for row in conn.execute(
-                    """
-                    SELECT
-                        sessions.id AS id,
-                        COUNT(DISTINCT messages.id) AS message_count,
-                        COUNT(DISTINCT CASE WHEN files.kind = 'file' THEN files.id END) AS file_count,
-                        COUNT(DISTINCT CASE WHEN files.kind = 'artifact' THEN files.id END) AS artifact_count
-                    FROM sessions
-                    LEFT JOIN messages ON messages.session_id = sessions.id
-                    LEFT JOIN files ON files.session_id = sessions.id
-                    WHERE sessions.owner_user_id = ?
-                    GROUP BY sessions.id
-                    """,
-                    (owner_user_id,),
-                )
-            }
-        for session in sessions:
-            row = counts.get(session.id)
-            if row is None:
-                continue
-            session.messages = [StoredMessage(role="", content="")] * int(row["message_count"] or 0)
-            session.files = [StoredFile(id="", name="", path="", mime_type="", size_bytes=0) for _ in range(int(row["file_count"] or 0))]
-            session.artifacts = [
-                StoredFile(id="", name="", path="", mime_type="", size_bytes=0)
-                for _ in range(int(row["artifact_count"] or 0))
-            ]
-        return sessions
+        return self._query_sessions_with_counts(
+            owner_user_id=_user_id_from_scope(user_scope),
+            project_id=project_id,
+        )
 
     def add_message(self, session_id: str, message: StoredMessage) -> None:
         with self._connection_context() as conn:

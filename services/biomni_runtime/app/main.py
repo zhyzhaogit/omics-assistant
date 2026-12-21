@@ -19,7 +19,7 @@ from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
 from biomni.agent.runtime_factory import A1RuntimeConfig, create_a1_factory
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.biomni_runtime.app.execution_bridge import ExecutionLedger, instrument_a1_execution
@@ -76,6 +76,7 @@ class RuntimeSession:
     last_cancelled_run_id: str | None = None
     last_cancel_ack: dict[str, bool] = field(default_factory=dict)
     run_lock: threading.Lock = field(default_factory=threading.Lock)
+    last_accessed_monotonic: float = field(default_factory=time.monotonic)
 
 
 AdapterFactory = Callable[..., Any]
@@ -299,6 +300,42 @@ def create_app(
     make_adapter = adapter_factory or _default_adapter_factory
     generate_title_fn = title_generator or _default_title_generator
 
+    def _evict_sessions_locked(
+        *,
+        now: float,
+        max_keep: int | None = None,
+        exclude_session_id: str | None = None,
+    ) -> None:
+        ttl = _session_ttl_seconds()
+        for sid, sess in list(sessions.items()):
+            if sid == exclude_session_id:
+                continue
+            if now - sess.last_accessed_monotonic < ttl:
+                continue
+            if not sess.run_lock.acquire(blocking=False):
+                continue
+            try:
+                if sess.active_run_id is None:
+                    sessions.pop(sid, None)
+            finally:
+                sess.run_lock.release()
+        if max_keep is None or len(sessions) <= max_keep:
+            return
+        candidates = sorted(
+            ((sid, sess) for sid, sess in sessions.items() if sid != exclude_session_id),
+            key=lambda item: item[1].last_accessed_monotonic,
+        )
+        for sid, sess in candidates:
+            if len(sessions) <= max_keep:
+                break
+            if not sess.run_lock.acquire(blocking=False):
+                continue
+            try:
+                if sess.active_run_id is None:
+                    sessions.pop(sid, None)
+            finally:
+                sess.run_lock.release()
+
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "omics-assistant-runtime"}
@@ -310,35 +347,57 @@ def create_app(
     @app.post("/sessions", response_model=CreateSessionResponse)
     def create_session(request: CreateSessionRequest) -> CreateSessionResponse:
         session_id = request.session_id or f"sess-{uuid4().hex}"
+        now = time.monotonic()
         with sessions_lock:
             runtime_session = sessions.get(session_id)
             if runtime_session is None:
+                _evict_sessions_locked(now=now, max_keep=max(0, _max_sessions() - 1))
                 runtime_session = RuntimeSession(
                     session_id=session_id,
                     workspace_path=request.workspace_path,
+                    last_accessed_monotonic=now,
                 )
                 sessions[session_id] = runtime_session
             elif request.workspace_path is not None and request.workspace_path != runtime_session.workspace_path:
                 raise HTTPException(status_code=409, detail="Session workspace does not match")
+            else:
+                runtime_session.last_accessed_monotonic = now
+                _evict_sessions_locked(now=now, max_keep=_max_sessions(), exclude_session_id=session_id)
         return CreateSessionResponse(session_id=session_id, workspace_path=runtime_session.workspace_path)
+
+    @app.delete("/sessions/{session_id}", status_code=204)
+    def delete_session(session_id: str) -> Response:
+        with sessions_lock:
+            runtime_session = sessions.get(session_id)
+            if runtime_session is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            with runtime_session.run_lock:
+                if runtime_session.active_run_id is not None:
+                    raise HTTPException(status_code=409, detail="Session has an active run")
+                sessions.pop(session_id, None)
+        return Response(status_code=204)
 
     @app.post("/sessions/{session_id}/messages/stream")
     def stream_message(session_id: str, request: StreamMessageRequest) -> StreamingResponse:
-        runtime_session = sessions.get(session_id)
-        if runtime_session is None:
-            raise HTTPException(status_code=404, detail="Session not found")
-
         run_id = request.run_id or f"run-{uuid4().hex}"
-        with runtime_session.run_lock:
-            if runtime_session.active_run_id is not None:
-                raise HTTPException(status_code=409, detail="Session already has an active run")
-            runtime_session.active_run_id = run_id
-            runtime_session.bound_run_id = None
-            runtime_session.cancel_event = threading.Event()
-            runtime_session.cancel_ack = _cancel_ack()
-            runtime_session.last_cancelled_run_id = None
-            runtime_session.last_cancel_ack = _cancel_ack()
-            run_cancel_event = runtime_session.cancel_event
+        now = time.monotonic()
+        with sessions_lock:
+            _evict_sessions_locked(now=now, max_keep=None)
+            runtime_session = sessions.get(session_id)
+            if runtime_session is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            runtime_session.last_accessed_monotonic = now
+            _evict_sessions_locked(now=now, max_keep=_max_sessions(), exclude_session_id=session_id)
+            with runtime_session.run_lock:
+                if runtime_session.active_run_id is not None:
+                    raise HTTPException(status_code=409, detail="Session already has an active run")
+                runtime_session.active_run_id = run_id
+                runtime_session.bound_run_id = None
+                runtime_session.cancel_event = threading.Event()
+                runtime_session.cancel_ack = _cancel_ack()
+                runtime_session.last_cancelled_run_id = None
+                runtime_session.last_cancel_ack = _cancel_ack()
+                run_cancel_event = runtime_session.cancel_event
 
         def generate() -> Iterator[str]:
             ok = True
@@ -619,6 +678,7 @@ def create_app(
                         )
                 finally:
                     with runtime_session.run_lock:
+                        runtime_session.last_accessed_monotonic = time.monotonic()
                         if runtime_session.active_run_id == run_id:
                             if run_cancel_event.is_set():
                                 outcome = getattr(adapter, "cancellation_outcome", None)
@@ -669,7 +729,10 @@ def create_app(
         run_id: str,
         request: PlanApprovalRequest,
     ) -> dict[str, Any]:
-        runtime_session = sessions.get(session_id)
+        with sessions_lock:
+            runtime_session = sessions.get(session_id)
+            if runtime_session is not None:
+                runtime_session.last_accessed_monotonic = time.monotonic()
         if runtime_session is None:
             return {
                 "session_id": session_id,
@@ -706,7 +769,10 @@ def create_app(
 
     @app.post("/sessions/{session_id}/runs/{run_id}/cancel")
     def cancel_run(session_id: str, run_id: str, fence: bool = Query(default=False)) -> dict[str, object]:
-        runtime_session = sessions.get(session_id)
+        with sessions_lock:
+            runtime_session = sessions.get(session_id)
+            if runtime_session is not None:
+                runtime_session.last_accessed_monotonic = time.monotonic()
         if runtime_session is None:
             # A Runtime restart loses its registry, not the Executor process.
             # Cancel the exact persisted identity without recreating/replaying it.
@@ -768,6 +834,30 @@ def create_app(
 
 _KEEPALIVE_SENTINEL = object()
 _DEFAULT_SSE_KEEPALIVE_SECONDS = 25.0
+_DEFAULT_MAX_SESSIONS = 64
+_DEFAULT_SESSION_TTL_SECONDS = 7200.0
+
+
+def _max_sessions() -> int:
+    raw = os.environ.get("BIOMNI_RUNTIME_MAX_SESSIONS", "").strip()
+    if not raw:
+        return _DEFAULT_MAX_SESSIONS
+    try:
+        value = int(raw)
+        return value if value >= 1 else _DEFAULT_MAX_SESSIONS
+    except ValueError:
+        return _DEFAULT_MAX_SESSIONS
+
+
+def _session_ttl_seconds() -> float:
+    raw = os.environ.get("BIOMNI_RUNTIME_SESSION_TTL_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_SESSION_TTL_SECONDS
+    try:
+        value = float(raw)
+        return value if value > 0 else _DEFAULT_SESSION_TTL_SECONDS
+    except ValueError:
+        return _DEFAULT_SESSION_TTL_SECONDS
 
 
 def _sse_keepalive_seconds() -> float:

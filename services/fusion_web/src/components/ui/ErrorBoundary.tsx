@@ -1,4 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { translate } from '../../i18n';
+import { useOmicsStore } from '../../store/useOmicsStore';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -35,12 +37,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render() {
     if (this.state.hasError) {
       if (this.props.fallback) return this.props.fallback;
+      const locale = useOmicsStore.getState().locale;
+      const t = (key: Parameters<typeof translate>[1]) => translate(locale, key);
       return (
         <div className="flex h-screen w-full flex-col items-center justify-center bg-slate-50 p-8 text-center">
           <div className="max-w-md space-y-4">
-            <h1 className="text-lg font-semibold text-slate-900">发生了一个错误</h1>
+            <h1 className="text-lg font-semibold text-slate-900">{t('errorBoundaryTitle')}</h1>
             <p className="text-sm text-slate-600">
-              页面渲染时遇到问题。你可以尝试恢复或刷新页面。
+              {t('errorBoundaryDesc')}
             </p>
             {this.state.error && (
               <pre className="mx-auto max-h-32 max-w-full overflow-auto rounded border border-slate-200 bg-white p-3 text-left text-xs font-mono text-red-800">
@@ -52,13 +56,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 onClick={this.handleReset}
                 className="rounded border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
               >
-                尝试恢复
+                {t('errorBoundaryReset')}
               </button>
               <button
                 onClick={this.handleReload}
                 className="rounded bg-slate-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800"
               >
-                刷新页面
+                {t('errorBoundaryReload')}
               </button>
             </div>
           </div>

@@ -207,13 +207,13 @@ class RunManager:
         try:
             while True:
                 wakeup.clear()
-                events = storage.list_events(session_id, run_id)
+                events = await asyncio.to_thread(storage.list_events_after, session_id, run_id, cursor)
                 for event in events:
                     if event.sequence > cursor:
                         cursor = event.sequence
                         yield event
                 if managed is None or managed.finished:
-                    tail_events = storage.list_events(session_id, run_id)
+                    tail_events = await asyncio.to_thread(storage.list_events_after, session_id, run_id, cursor)
                     for event in tail_events:
                         if event.sequence > cursor:
                             cursor = event.sequence

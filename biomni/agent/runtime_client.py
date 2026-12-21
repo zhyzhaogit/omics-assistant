@@ -5,6 +5,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 from urllib import request as urllib_request
+from urllib.error import HTTPError
 
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.runtime_adapter import sanitize_error_message
@@ -145,6 +146,15 @@ class BiomniRuntimeClient:
         if workspace_path is not None:
             payload["workspace_path"] = workspace_path
         return self._transport("POST", f"{self.base_url}/sessions", json=payload, stream=False)
+
+    def delete_session(self, session_id: str) -> bool:
+        try:
+            self._transport("DELETE", f"{self.base_url}/sessions/{session_id}", json=None, stream=False)
+            return True
+        except HTTPError as exc:
+            return exc.code == 404
+        except Exception:
+            return False
 
     def generate_title(self, message: str) -> str | None:
         trimmed = message.strip()
@@ -303,4 +313,6 @@ class BiomniRuntimeClient:
             return _CancellableResponseChunks(req, self._stream_timeout_seconds)
         with urllib_request.urlopen(req, timeout=self._request_timeout_seconds) as response:  # nosec: internal/runtime URL configured by deployer
             text = response.read().decode("utf-8")
+            if not text.strip():
+                return None
             return __import__("json").loads(text)

@@ -95,30 +95,36 @@ function buildPlanGroups(planSteps: PlanStep[], runs: RunSummary[], activeRunId:
   return { current, history };
 }
 
-function runStatusLabel(run?: RunSummary): string {
+function runStatusLabel(run: RunSummary | undefined, t: ReturnType<typeof useI18n>["t"]): string {
   const status = run?.rawStatus ?? run?.status;
-  if (status === "cancelled" || status === "canceled") return "已停止";
-  if (status === "completed") return "已完成";
-  if (status === "failed") return "失败";
-  if (status === "running" || status === "in_progress") return "运行中";
-  return "未完成";
+  if (status === "cancelled" || status === "canceled") return t("planStatusStopped");
+  if (status === "completed") return t("planStatusCompleted");
+  if (status === "failed") return t("planStatusFailed");
+  if (status === "running" || status === "in_progress") return t("planStatusRunning");
+  return t("planStatusIncomplete");
 }
 
 function HistoryGroup({ group }: { group: PlanGroup }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const name = group.runId ?? "未分组";
+  const name = group.runId ?? t("planUngroupedName");
   return (
     <div className="border-t border-slate-100 pt-1.5">
       <button
         type="button"
-        aria-label={`${expanded ? "收起" : "展开"}历史运行 ${name}`}
+        aria-label={t("planHistoryRunAria", {
+          action: expanded ? t("planHistoryCollapse") : t("planHistoryExpand"),
+          name,
+        })}
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
         className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] text-slate-500 hover:bg-slate-50"
       >
         {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-        <span className="min-w-0 flex-1 truncate">{group.runId ? `历史运行 · ${group.runId}` : "未分组历史"}</span>
-        <span>{runStatusLabel(group.run)}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {group.runId ? t("planHistoryRunLabel", { runId: group.runId }) : t("planHistoryUngrouped")}
+        </span>
+        <span>{runStatusLabel(group.run, t)}</span>
       </button>
       {expanded && (
         <ol className="mt-0.5 space-y-0.5">
@@ -145,7 +151,7 @@ export function PlanList() {
         <h2 className="text-[13px] font-semibold text-slate-800">{t("todo")}</h2>
         {currentSteps.length > 0 && (
           <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${allCompleted ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
-            {completedCount}/{currentSteps.length}{allCompleted ? " 完成" : ""}
+            {completedCount}/{currentSteps.length}{allCompleted ? t("planAllCompletedSuffix") : ""}
           </span>
         )}
       </div>
@@ -153,14 +159,14 @@ export function PlanList() {
         <div className="mt-2">
           <p className="px-2 pb-1 text-[11px] font-medium text-slate-500">
             {current.runId
-              ? `${activeRunId === current.runId ? "当前运行" : "最近一次运行"} · ${runStatusLabel(current.run)}`
-              : "未分组任务"}
+              ? `${activeRunId === current.runId ? t("planCurrentRun") : t("planLatestRun")} · ${runStatusLabel(current.run, t)}`
+              : t("planUngroupedTasks")}
           </p>
           <ol className="space-y-0.5">
             {current.steps.map((step) => <PlanRow key={step.id} step={step} />)}
           </ol>
           {history.length > 0 && (
-            <div className="mt-2 space-y-1" aria-label="历史待办">
+            <div className="mt-2 space-y-1" aria-label={t("planHistoryAria")}>
               {history.map((group) => <HistoryGroup key={group.key} group={group} />)}
             </div>
           )}

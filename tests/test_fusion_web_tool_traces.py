@@ -32,7 +32,8 @@ def test_tool_loop_traces_are_meaningful_by_default_and_runtime_noise_is_hidden(
         assert noisy_phase in reducer
 
     assert "visibleInTimeline: isTimelineTraceEvent(normalized)" in reducer
-    assert "traces.filter((trace) => trace.visibleInTimeline !== false)" in chat
+    assert ".filter((trace) =>" in chat
+    assert "trace.visibleInTimeline !== false" in chat
     assert "useState(false)" in chat
     assert "useState<string[]>([])" in chat
 
@@ -59,7 +60,7 @@ def test_assistant_delta_stream_keeps_single_visible_assistant_message_until_fin
     handler_body = store.split("function createStreamEventHandler(", 1)[1].split("async function reconcileRunState(", 1)[0]
 
     assert "createStreamEventHandler(" in submit_body
-    assert "assistantContent += content" in handler_body
+    assert "assistantContent += agentEvent.content ?? ''" in handler_body
     assert "last?.id === 'streaming-assistant'" in handler_body
     assert "isPending: false" in handler_body
     assert "state.messages.filter((candidate) => candidate.id !== 'streaming-assistant')" in handler_body

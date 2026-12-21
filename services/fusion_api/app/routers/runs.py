@@ -22,7 +22,6 @@ from services.fusion_api.app.main_models import (
     EventRecord,
     RunRecord,
     StoredMessage,
-    StoredTrace,
 )
 from services.fusion_api.app.plan_sync import _apply_plan_event
 from services.fusion_api.app.run_evidence import latest_analysis_run
@@ -56,6 +55,7 @@ def build_runs_router(
     router = APIRouter(tags=["runs"])
     _current_user = main_helpers["_current_user"]
     _get_session_or_404 = main_helpers["_get_session_or_404"]
+    _get_session_meta_or_404 = main_helpers["_get_session_meta_or_404"]
     _append_control_event = main_helpers["_append_control_event"]
     _has_cancellation_request = main_helpers["_has_cancellation_request"]
     _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
@@ -166,7 +166,6 @@ def build_runs_router(
             metadata={"cancelled_by": "user"},
         )
         _append_control_event(storage, session_id, run_id, fallback)
-        storage.add_trace(session_id, StoredTrace(type=fallback.type, payload=fallback.to_dict()))
         run_manager.notify(run_id)
 
     @router.get("/api/v1/sessions/{session_id}/plan")
@@ -181,19 +180,19 @@ def build_runs_router(
 
     @router.delete("/api/v1/sessions/{session_id}/tasks/{task_id}", status_code=204)
     def archive_task(session_id: str, task_id: str) -> Response:
-        _get_session_or_404(storage, session_id)
+        _get_session_meta_or_404(storage, session_id)
         if not storage.archive_task_for_user(session_id, task_id, _current_user()):
             raise HTTPException(status_code=404, detail="Task not found")
         return Response(status_code=204)
 
     @router.get("/api/v1/sessions/{session_id}/runs")
     def list_runs(session_id: str) -> dict[str, Any]:
-        settle_requested_cancellations(_get_session_or_404(storage, session_id))
+        settle_requested_cancellations(_get_session_meta_or_404(storage, session_id))
         return {"runs": [run.to_dict() for run in storage.list_runs(session_id)]}
 
     @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/cancel", status_code=202)
     def cancel_run(session_id: str, run_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
+        session = _get_session_meta_or_404(storage, session_id)
         run = storage.get_run(session_id, run_id)
         if run is None or run.status not in {"running", "awaiting_approval"}:
             raise HTTPException(status_code=404, detail="Running run not found")
@@ -205,7 +204,6 @@ def build_runs_router(
             metadata={"cancelled_by": "user", "phase": "cancellation_requested"},
         )
         _append_control_event(storage, session_id, run_id, requested_event)
-        storage.add_trace(session_id, StoredTrace(type=requested_event.type, payload=requested_event.to_dict()))
         run_manager.notify(run_id)
         acknowledgement = cancel_active_runtime_stream(session_id, run_id)
         if not acknowledgement["accepted"]:
@@ -217,7 +215,6 @@ def build_runs_router(
                 metadata={"cancelled_by": "user", "phase": "cancellation_rejected", **acknowledgement},
             )
             _append_control_event(storage, session_id, run_id, rejected_event)
-            storage.add_trace(session_id, StoredTrace(type=rejected_event.type, payload=rejected_event.to_dict()))
             run_manager.notify(run_id)
             raise HTTPException(status_code=503, detail="Runtime did not confirm cancellation; the run remains active.")
         if acknowledgement["terminated"]:
@@ -240,7 +237,6 @@ def build_runs_router(
                         run_id=run_id,
                     )
                     _append_control_event(storage, session_id, run_id, event)
-                    storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
                 run_manager.request_cancel(run_id)
         else:
             event = AgentEvent(
@@ -260,7 +256,7 @@ def build_runs_router(
 
     @router.get("/api/v1/sessions/{session_id}/runs/{run_id}")
     def get_run(session_id: str, run_id: str) -> dict[str, Any]:
-        settle_requested_cancellations(_get_session_or_404(storage, session_id))
+        settle_requested_cancellations(_get_session_meta_or_404(storage, session_id))
         run = storage.get_run_for_user(session_id, run_id, _current_user())
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -279,7 +275,7 @@ def build_runs_router(
         request: Request,
         after_sequence: int | None = None,
     ) -> StreamingResponse:
-        session = _get_session_or_404(storage, session_id)
+        session = _get_session_meta_or_404(storage, session_id)
         settle_requested_cancellations(session)
         run = storage.get_run_for_user(session_id, run_id, _current_user())
         if run is None:
@@ -296,13 +292,13 @@ def build_runs_router(
 
     @router.get("/api/v1/sessions/{session_id}/plan-approval")
     def get_plan_approval(session_id: str) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
+        _get_session_meta_or_404(storage, session_id)
         approval = storage.get_plan_approval(session_id)
         return {"approval": approval.to_dict() if approval is not None else {"status": "idle"}}
 
     @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval")
     def decide_plan_approval(session_id: str, run_id: str, request: PlanApprovalDecisionRequest) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
+        _get_session_meta_or_404(storage, session_id)
         run = storage.get_run_for_user(session_id, run_id, _current_user())
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -391,7 +387,6 @@ def build_runs_router(
                     error_summary=feedback or default_reject_reason,
                 )
         record = _append_control_event(storage, session_id, run_id, event)
-        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
         run_manager.notify(run_id)
         updated_run = storage.get_run(session_id, run_id)
         return {
@@ -698,10 +693,6 @@ def build_runs_router(
                                         metadata={"cancelled_by": "user", **acknowledgement},
                                     )
                                     _append_control_event(storage, session_id, run_id, cancelled_event)
-                                    storage.add_trace(
-                                        session_id,
-                                        StoredTrace(type=cancelled_event.type, payload=cancelled_event.to_dict()),
-                                    )
                                     run_manager.notify(run_id)
                     current_run = storage.get_run(session_id, run_id)
                     if current_run and current_run.status == "cancelled":
@@ -834,7 +825,6 @@ def build_runs_router(
                                     created_at=unsafe.timestamp,
                                 )
                             )
-                            storage.add_trace(session_id, StoredTrace(type="error", payload=unsafe.to_dict()))
                             run_manager.notify(run_id)
                             continue
                         source_path = artifact.path
@@ -901,7 +891,6 @@ def build_runs_router(
                             created_at=event.timestamp,
                         )
                     )
-                    storage.add_trace(session_id, StoredTrace(type=event.type, payload=payload))
                     if event.type == "final_answer" and event.content:
                         final_content = event.content
                     if event.type == "assistant_delta" and event.content:
@@ -938,7 +927,6 @@ def build_runs_router(
                         created_at=failed.timestamp,
                     )
                 )
-                storage.add_trace(session_id, StoredTrace(type=failed.type, payload=failed.to_dict()))
                 run_manager.notify(run_id)
             finally:
                 run_before_finalize = storage.get_run(session_id, run_id)
@@ -1095,7 +1083,6 @@ def build_runs_router(
                     for event in terminal_events:
                         _apply_plan_event(storage, session_id, event)
                         _append_control_event(storage, session_id, run_id, event)
-                        storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
                         run_manager.notify(run_id)
 
         try:

@@ -112,7 +112,8 @@ def test_react_live_assistant_messages_include_timestamps_for_chronological_sort
     store = _read_store_sources()
 
     assert "createdAt: agentEvent.timestamp ?? new Date().toISOString()" in store
-    assert "createdAt: streamingAssistantCreatedAt" in store
+    assert "createdAt: last.createdAt ?? createdAt" in store
+    assert "lastDeltaCreatedAt = agentEvent.timestamp ?? new Date().toISOString()" in store
 
 
 def test_react_composer_supports_arrow_key_prompt_history():

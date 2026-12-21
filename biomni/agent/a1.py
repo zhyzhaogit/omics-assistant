@@ -107,6 +107,7 @@ from biomni.agent.response_parser import (
     route_a1_next_step,
     route_a1_self_critic_next_step,
 )
+from biomni.agent.retrieval_policy import RetrievalCache, build_retrieval_cache_key
 from biomni.agent.retrieval_resources import (
     build_retrieval_resource_inventory,
     build_retrieval_tool_descriptions,
@@ -512,6 +513,12 @@ class A1:
         self.path = os.path.join(path, "biomni_data")
         module2api = read_module2api()
 
+        self._llm_source = source
+        self._llm_base_url = base_url
+        self._llm_api_key = api_key
+        self._retriever_llm = None
+        self._retriever_llm_model = None
+        self._retrieval_cache = RetrievalCache(max_entries=64)
         self.llm = get_llm(
             llm,
             stop_sequences=["</execute>", "</solution>"],
@@ -1708,11 +1715,6 @@ Each library is listed with its description to help you understand its functiona
 
             # Add OpenAI-specific formatting reminders if using OpenAI models
             system_prompt = self.system_prompt
-            plan_state_reminder = format_todo_plan_state_reminder(
-                getattr(self, "_todo_plan_state", [])
-            )
-            if plan_state_reminder:
-                system_prompt += f"\n\n{plan_state_reminder}"
             if hasattr(self.llm, "model_name") and (
                 "gpt" in str(self.llm.model_name).lower() or "openai" in str(type(self.llm)).lower()
             ):
@@ -1755,10 +1757,26 @@ Each library is listed with its description to help you understand its functiona
                 elif max_generate_calls >= 4 and self._generate_call_count == max_generate_calls - 1:
                     system_prompt += "\n\n" + build_budget_wrap_up_directive(is_final_turn=False)
 
-            messages = [SystemMessage(content=system_prompt)] + prepare_messages_for_llm(
+            prepared_messages = prepare_messages_for_llm(
                 state["messages"],
                 include_continuation_hint=not wrapping_up,
             )
+            plan_state_reminder = format_todo_plan_state_reminder(
+                getattr(self, "_todo_plan_state", [])
+            )
+            if plan_state_reminder:
+                if (
+                    prepared_messages
+                    and isinstance(prepared_messages[-1], HumanMessage)
+                    and isinstance(prepared_messages[-1].content, str)
+                ):
+                    prepared_messages[-1] = HumanMessage(
+                        content=f"{prepared_messages[-1].content}\n\n{plan_state_reminder}"
+                    )
+                else:
+                    prepared_messages.append(HumanMessage(content=plan_state_reminder))
+
+            messages = [SystemMessage(content=system_prompt)] + prepared_messages
             response = _invoke_llm_with_retry(
                 self.llm,
                 messages,
@@ -2307,6 +2325,54 @@ Each library is listed with its description to help you understand its functiona
         self.app.checkpointer = self.checkpointer
         # display(Image(self.app.get_graph().draw_mermaid_png()))
 
+    def _get_retriever_llm(self) -> Any:
+        retriever_model = os.getenv("BIOMNI_RETRIEVER_LLM", "").strip()
+        if not retriever_model:
+            return self.llm
+        cached_llm = getattr(self, "_retriever_llm", None)
+        if cached_llm is not None and getattr(self, "_retriever_llm_model", None) == retriever_model:
+            return cached_llm
+        llm = get_llm(
+            model=retriever_model,
+            source=getattr(self, "_llm_source", None),
+            base_url=getattr(self, "_llm_base_url", None),
+            api_key=getattr(self, "_llm_api_key", None),
+            config=default_config,
+        )
+        self._retriever_llm = llm
+        self._retriever_llm_model = retriever_model
+        return llm
+
+    @staticmethod
+    def _retrieval_inventory_signature(resources: dict[str, list[Any]]) -> dict[str, dict[str, Any]]:
+        signature: dict[str, dict[str, Any]] = {}
+        for category in ("tools", "data_lake", "libraries", "know_how"):
+            items = resources.get(category) or []
+            names: list[str] = []
+            for item in items:
+                if isinstance(item, dict):
+                    names.append(str(item.get("id") or item.get("name") or ""))
+                else:
+                    names.append(str(getattr(item, "name", item)))
+            signature[category] = {"count": len(items), "names": sorted(names)}
+        return signature
+
+    def _evict_checkpointer_thread(self, thread_id: Any) -> None:
+        checkpointer = getattr(self, "checkpointer", None)
+        if checkpointer is None:
+            return
+        keys = {thread_id, str(thread_id)}
+        storage = getattr(checkpointer, "storage", None)
+        if isinstance(storage, dict):
+            for key in keys:
+                storage.pop(key, None)
+        for attr in ("writes", "blobs"):
+            mapping = getattr(checkpointer, attr, None)
+            if isinstance(mapping, dict):
+                for k in list(mapping.keys()):
+                    if k in keys or (isinstance(k, tuple) and k and k[0] in keys):
+                        mapping.pop(k, None)
+
     def _prepare_resources_for_retrieval(self, prompt):
         """Prepare resources for retrieval and return selected resource names.
 
@@ -2329,20 +2395,43 @@ Each library is listed with its description to help you understand its functiona
             custom_software=getattr(self, "_custom_software", None),
         )
 
-        # Use prompt-based retrieval with the agent's LLM
+        cache = getattr(self, "_retrieval_cache", None)
+        if cache is None:
+            cache = RetrievalCache(max_entries=64)
+            self._retrieval_cache = cache
+        normalized_prompt = " ".join(str(prompt or "").split()).lower()
+        cache_key = build_retrieval_cache_key(
+            kind="a1_resources",
+            query=normalized_prompt,
+            context=self._retrieval_inventory_signature(resources),
+        )
+        cached = cache.get(cache_key)
+        if cached:
+            return {k: list(v) for k, v in cached[0].items()}
+
+        # Use prompt-based retrieval with optional lightweight retriever LLM
+        retriever_llm = self._get_retriever_llm()
         selected_resources = _call_with_transient_llm_retry(
-            lambda: self.retriever.prompt_based_retrieval(prompt, resources, llm=self.llm),
+            lambda: self.retriever.prompt_based_retrieval(prompt, resources, llm=retriever_llm),
             cancel_event=getattr(self, "_cancel_event", None),
         )
+        last_response = getattr(self.retriever, "last_response", None)
+        if last_response is not None:
+            self._accumulate_run_usage(last_response)
         print("\n" + "=" * 60)
         print("🔍 RESOURCE RETRIEVAL")
         print("=" * 60)
-        print("Using prompt-based retrieval with the agent's LLM")
+        print(
+            "Using prompt-based retrieval with the retriever LLM"
+            if retriever_llm is not self.llm
+            else "Using prompt-based retrieval with the agent's LLM"
+        )
 
         selected_resources_names = selected_resource_names_from_retrieval(
             selected_resources,
             know_how_loader=self.know_how_loader,
         )
+        cache.set(cache_key, [{k: list(v) for k, v in selected_resources_names.items()}])
 
         # Print summary of what was retrieved
         print("\n" + "-" * 60)
@@ -2409,6 +2498,7 @@ Each library is listed with its description to help you understand its functiona
         self._todo_plan_state = []
         self._stuck_tracker = ExecutionStuckTracker()
         self._last_execution_outcome = None
+        self._execution_results = []
         self._reset_run_usage()
 
         if self.use_tool_retriever:
@@ -2419,17 +2509,21 @@ Each library is listed with its description to help you understand its functiona
         messages.append(HumanMessage(content=prompt))
 
         inputs = {"messages": messages, "next_step": None}
-        config = {"recursion_limit": self._effective_recursion_limit(), "configurable": {"thread_id": 42}}
+        thread_id = 42
+        config = {"recursion_limit": self._effective_recursion_limit(), "configurable": {"thread_id": thread_id}}
         self.log = []
 
         # Store the final conversation state for markdown generation
         final_state = None
 
-        for s in self.app.stream(inputs, stream_mode="values", config=config):
-            message = s["messages"][-1]
-            out = pretty_print(message)
-            self.log.append(out)
-            final_state = s  # Store the latest state
+        try:
+            for s in self.app.stream(inputs, stream_mode="values", config=config):
+                message = s["messages"][-1]
+                out = pretty_print(message)
+                self.log.append(out)
+                final_state = s  # Store the latest state
+        finally:
+            self._evict_checkpointer_thread(thread_id)
 
         # Store the conversation state for markdown generation
         self._conversation_state = final_state
@@ -2648,6 +2742,7 @@ Each library is listed with its description to help you understand its functiona
         self._todo_plan_state = []
         self._stuck_tracker = ExecutionStuckTracker()
         self._last_execution_outcome = None
+        self._execution_results = []
         self._reset_plan_approval_state()
         self._reset_run_usage()
 
@@ -2665,18 +2760,21 @@ Each library is listed with its description to help you understand its functiona
         # Store the final conversation state for markdown generation
         final_state = None
 
-        for s in self.app.stream(inputs, stream_mode="values", config=config):
-            final_state = s  # Store the latest state
-            approval_events, suppress_legacy = self._consume_approval_stream_events(s)
-            yield from approval_events
-            if suppress_legacy:
-                continue
-            message = s["messages"][-1]
-            out = pretty_print(message)
-            self.log.append(out)
+        try:
+            for s in self.app.stream(inputs, stream_mode="values", config=config):
+                final_state = s  # Store the latest state
+                approval_events, suppress_legacy = self._consume_approval_stream_events(s)
+                yield from approval_events
+                if suppress_legacy:
+                    continue
+                message = s["messages"][-1]
+                out = pretty_print(message)
+                self.log.append(out)
 
-            # Yield the current step
-            yield {"output": out}
+                # Yield the current step
+                yield {"output": out}
+        finally:
+            self._evict_checkpointer_thread(thread_id)
 
         # Store the conversation state for markdown generation
         self._conversation_state = final_state
@@ -2703,6 +2801,7 @@ Each library is listed with its description to help you understand its functiona
         self._generate_call_count = 0
         self._stuck_tracker = ExecutionStuckTracker()
         self._last_execution_outcome = None
+        self._execution_results = []
         self._reset_plan_approval_state()
         self._reset_run_usage()
 
@@ -2721,41 +2820,44 @@ Each library is listed with its description to help you understand its functiona
         final_state = None
         solution_stream_state: dict[str, Any] = {"inside": False, "closed": False, "buffer": ""}
 
-        for mode, data in self.app.stream(inputs, stream_mode=["messages", "values"], config=config):
-            if mode == "messages":
-                chunk_text = extract_a1_stream_chunk_text(data)
-                visible_delta = consume_a1_solution_stream_delta(chunk_text, solution_stream_state)
-                if visible_delta:
-                    yield {
-                        "type": "assistant_delta",
-                        "content": visible_delta,
-                        "metadata": {"source": "llm_token"},
-                    }
-                continue
-
-            if mode != "values":
-                continue
-
-            final_state = data
-            approval_events, suppress_legacy = self._consume_approval_stream_events(data)
-            if approval_events or suppress_legacy:
-                solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
-                yield from approval_events
-                if suppress_legacy:
+        try:
+            for mode, data in self.app.stream(inputs, stream_mode=["messages", "values"], config=config):
+                if mode == "messages":
+                    chunk_text = extract_a1_stream_chunk_text(data)
+                    visible_delta = consume_a1_solution_stream_delta(chunk_text, solution_stream_state)
+                    if visible_delta:
+                        yield {
+                            "type": "assistant_delta",
+                            "content": visible_delta,
+                            "metadata": {"source": "llm_token"},
+                        }
                     continue
 
-            message = data["messages"][-1]
-            trailing_delta = flush_a1_solution_stream_delta(solution_stream_state)
-            if trailing_delta:
-                yield {
-                    "type": "assistant_delta",
-                    "content": trailing_delta,
-                    "metadata": {"source": "llm_token"},
-                }
-            out = pretty_print(message)
-            self.log.append(out)
-            solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
-            yield {"output": out}
+                if mode != "values":
+                    continue
+
+                final_state = data
+                approval_events, suppress_legacy = self._consume_approval_stream_events(data)
+                if approval_events or suppress_legacy:
+                    solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
+                    yield from approval_events
+                    if suppress_legacy:
+                        continue
+
+                message = data["messages"][-1]
+                trailing_delta = flush_a1_solution_stream_delta(solution_stream_state)
+                if trailing_delta:
+                    yield {
+                        "type": "assistant_delta",
+                        "content": trailing_delta,
+                        "metadata": {"source": "llm_token"},
+                    }
+                out = pretty_print(message)
+                self.log.append(out)
+                solution_stream_state = {"inside": False, "closed": False, "buffer": ""}
+                yield {"output": out}
+        finally:
+            self._evict_checkpointer_thread(thread_id)
 
         self._conversation_state = final_state
 
