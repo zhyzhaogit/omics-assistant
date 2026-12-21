@@ -16,7 +16,7 @@ Upload raw data files and describe your analysis in natural language. The agent 
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant workbench running Bulk RNA-seq PyDESeq2 differential expression with live trace, artifact hashes, and volcano plot preview" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant workbench showing TCGA-LUAD driver mutation & survival report, inline artifact links, dynamic analysis overview, and SHA-256 verified deliverables" width="960" />
 </p>
 
 > **Scope**: Supports multi-omics and general tabular analysis (**bulk RNA-seq** currently has the strongest end-to-end validation; other omics and tabular workflows execute through the same isolated runtime and artifact-reconciliation boundary).
@@ -63,7 +63,8 @@ Edit `.env` and set at least:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BIOMNI_LOAD_DATALAKE` | `false` | Keep `false` for fast cold startup directly on uploaded files; set `true` to load the ~14 GB upstream data lake |
-| `BIOMNI_MAX_GENERATE_CALLS` | `20` | Maximum LLM generation turns per user message (`20` in `docker-compose.yml`, `10` in unit runtime) |
+| `BIOMNI_MAX_GENERATE_CALLS` | `50` | Maximum LLM generation turns per user message (`50` in `docker-compose.yml`, paired with context compaction and stuck-loop guard) |
+| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | Per-request LLM HTTP timeout in seconds; paired with bounded transient stream retries (`BIOMNI_LLM_MAX_RETRIES`, default `3`) for upstream 5xx/disconnect recovery |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set to `docker/standalone/Dockerfile.executor-r-omics` for a Bioconductor R image with `DESeq2`, `edgeR`, `limma`, `ggplot2`, and `pheatmap` |
 | `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list (e.g. built-in ChEMBL/PubChem + RDKit server [`services/chem_mcp.py`](services/chem_mcp.py)), validated and exposed via [`services/mcp_registry.py`](services/mcp_registry.py) |
 
@@ -105,8 +106,8 @@ See [benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) and [bench
 | --- | --- | --- |
 | Standalone stack E2E smoke test (live LLM) | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** (0 skipped) |
 | 22-task Agent Eval suite (core / traps / self-heal / RDKit) | `python3 scripts/eval_domain.py` | **21/22 (95.5%)** full run (`corrupted_csv` honest refusal re-verified **1/1** after grader alignment), Core **9/9**, Self-Heal **3/3**, RDKit Pharma **3/3**, token & retry telemetry |
-| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, contracts, RDKit, and MCP registry; green in GitHub Actions CI |
-| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, 30 test files / 288 tests passed, chunk-split Vite build |
+| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, timeout/retry, contracts, RDKit, and MCP registry (1,400+ tests; green in GitHub Actions CI) |
+| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, 38 test files / 377 tests passed, chunk-split Vite build |
 
 ---
 

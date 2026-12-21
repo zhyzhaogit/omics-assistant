@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant 工作台界面：Bulk RNA-seq PyDESeq2 分析轨迹、产物哈希与火山图预览" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant 工作台界面：TCGA-LUAD 驱动基因与生存分析报告、产物锚点、动态分析概览与 SHA-256 指纹" width="960" />
 </p>
 
 > **产品定位**：支持多组学与通用表格数据分析（目前 **bulk RNA-seq** 流程端到端验证最为完整；其他组学与表格数据通过通用隔离执行与产物对账边界交付）。
@@ -63,7 +63,8 @@ cp -n .env.example .env
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `BIOMNI_LOAD_DATALAKE` | `false` | 保持 `false` 可秒级冷启动并直接分析上传文件；设为 `true` 将在启动时加载上游 ~14 GB 数据湖 |
-| `BIOMNI_MAX_GENERATE_CALLS` | `20` | 单轮对话最大模型生成轮次限制（`docker-compose.yml` 默认 `20`，单测默认 `10`） |
+| `BIOMNI_MAX_GENERATE_CALLS` | `50` | 单轮对话最大模型生成轮次限制（`docker-compose.yml` 默认 `50`，配合上下文压缩与死循环守卫自动收敛） |
+| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | 单次 LLM 请求 HTTP 超时秒数；配合有界瞬态流重试（`BIOMNI_LLM_MAX_RETRIES`，默认 `3`）兜底上游 5xx 与断流 |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | 设为 `docker/standalone/Dockerfile.executor-r-omics` 可启用含 `DESeq2`、`edgeR`、`limma`、`ggplot2`、`pheatmap` 的 Bioconductor R 执行器 |
 | `BIOMNI_MCP_SERVERS` | 空 | 管理员配置的外部 stdio MCP 服务 JSON 列表（如内置 ChEMBL/PubChem + RDKit 药化服务 [`services/chem_mcp.py`](services/chem_mcp.py)），通过 [`services/mcp_registry.py`](services/mcp_registry.py) 白名单校验并自动注入运行时 |
 
@@ -105,8 +106,8 @@ curl --fail http://127.0.0.1:18002/health
 | --- | --- | --- |
 | 独立构建栈端到端烟测（真实 LLM） | `python3 scripts/smoke_dev_stack.py` | **12/12 通过**（0 跳过） |
 | 22 项自动化 Eval 评测（核心组学 / 防幻觉 / 自愈 / RDKit） | `python3 scripts/eval_domain.py` | 全量运行 **21/22（95.5%）**（`corrupted_csv` 拒绝伪造状态 CSV 修正评分器复跑 **1/1** 通过），核心 **9/9**、自愈 **3/3**、RDKit 药化 **3/3**、Token/自愈全遥测 |
-| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 契约与 RDKit+MCP 回归，CI 全绿 |
-| 前端类型检查、单测与生产分包构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | 类型检查通过，30 文件 / 288 用例全部通过，Vite 分包构建无 >500 kB 告警 |
+| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 超时重试 / 契约与 RDKit+MCP 回归（1,400+ 用例，GitHub Actions CI 全绿） |
+| 前端类型检查、单测与生产构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | TypeScript 零错误，38 个测试文件 / 377 项用例全部通过，Vite 生产分包构建通过 |
 
 ---
 
