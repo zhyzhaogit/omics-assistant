@@ -157,8 +157,9 @@ class ExecutorClient:
                 metadata=dict(metadata) if isinstance(metadata, dict) else {},
             )
 
-    def cancel_run(self, run_id: str) -> dict[str, bool]:
-        data = self._transport("POST", f"{self.base_url}/runs/{run_id}/cancel", json={})
+    def cancel_run(self, run_id: str, *, fence: bool = False) -> dict[str, bool]:
+        suffix = "?fence=true" if fence else ""
+        data = self._transport("POST", f"{self.base_url}/runs/{run_id}/cancel{suffix}", json={})
         return _cancel_receipt(data, run_id)
 
     def list_environments(self) -> dict[str, Any]:
@@ -238,15 +239,77 @@ class ExecutorClient:
         with urllib_request.urlopen(req, timeout=effective_timeout) as response:  # nosec: internal executor URL configured by deployer
             return json_module.loads(response.read().decode("utf-8"))
 
-    def _default_stream_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None):
+    def stream_install_project_packages(
+        self,
+        env_id: str,
+        *,
+        ecosystem: str,
+        packages: list[str],
+        source: str | None = None,
+        timeout_seconds: int = 300,
+    ):
+        encoded_env_id = quote(env_id, safe="")
+        payload: dict[str, Any] = {
+            "ecosystem": ecosystem,
+            "packages": list(packages),
+            "timeout_seconds": int(timeout_seconds),
+        }
+        if source is not None:
+            payload["source"] = source
+        for event in self._call_stream_transport(
+            "POST",
+            f"{self.base_url}/envs/{encoded_env_id}/packages/stream",
+            json=payload,
+            timeout=int(timeout_seconds) + 30,
+        ):
+            if isinstance(event, ExecutionStreamEvent):
+                yield event
+                continue
+            if not isinstance(event, dict):
+                continue
+            metadata = event.get("metadata")
+            yield ExecutionStreamEvent(
+                type=str(event.get("type") or ""),
+                content=str(event["content"]) if event.get("content") is not None else None,
+                metadata=dict(metadata) if isinstance(metadata, dict) else {},
+            )
+
+    def _call_stream_transport(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ):
+        if timeout is not None and self._stream_transport_accepts_timeout():
+            return self._stream_transport(method, url, json=json, timeout=timeout)
+        return self._stream_transport(method, url, json=json)
+
+    def _stream_transport_accepts_timeout(self) -> bool:
+        try:
+            params = inspect.signature(self._stream_transport).parameters
+        except (TypeError, ValueError):
+            return False
+        return "timeout" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    def _default_stream_transport(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ):
         body = None
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-        timeout = 60
+        effective_timeout = int(timeout) if timeout is not None else 60
         if json is not None:
-            timeout = int(json.get("timeout_seconds") or 60) + 10
+            if timeout is None:
+                effective_timeout = int(json.get("timeout_seconds") or 60) + 10
             body = json_module.dumps(json).encode("utf-8")
         req = urllib_request.Request(url, data=body, headers=headers, method=method)
-        with urllib_request.urlopen(req, timeout=timeout) as response:  # nosec: internal executor URL configured by deployer
+        with urllib_request.urlopen(req, timeout=effective_timeout) as response:  # nosec: internal executor URL configured by deployer
             buffer = ""
             for raw_line in response:
                 buffer += raw_line.decode("utf-8")

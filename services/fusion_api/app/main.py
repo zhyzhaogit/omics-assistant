@@ -250,13 +250,21 @@ def create_app(
                     runtime_client_instance = BiomniRuntimeClient(runtime_base_url)
         return runtime_client_instance
 
-    def cancel_active_runtime_stream(session_id: str, run_id: str) -> dict[str, bool]:
+    def cancel_active_runtime_stream(session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
         unconfirmed = {"accepted": False, "terminated": False, "namespace_reset": False}
         try:
             cancel_runtime_run = getattr(make_runtime_client(), "cancel_run", None)
             if not callable(cancel_runtime_run):
                 return unconfirmed
-            acknowledgement = cancel_runtime_run(session_id, run_id)
+            if fence:
+                try:
+                    acknowledgement = cancel_runtime_run(session_id, run_id, fence=True)
+                except TypeError as exc:
+                    if "fence" not in str(exc):
+                        raise
+                    acknowledgement = cancel_runtime_run(session_id, run_id)
+            else:
+                acknowledgement = cancel_runtime_run(session_id, run_id)
             if not isinstance(acknowledgement, dict):
                 return unconfirmed
             return {key: acknowledgement.get(key) is True for key in unconfirmed}
@@ -295,7 +303,11 @@ def create_app(
                 storage, session.id, run.id
             ):
                 continue
-            acknowledgement = cancel_active_runtime_stream(session.id, run.id)
+            acknowledgement = cancel_active_runtime_stream(
+                session.id,
+                run.id,
+                fence=_is_restart_cancellation_request(storage, session.id, run.id),
+            )
             if not acknowledgement["terminated"]:
                 continue
             if storage.cancel_run(session.id, run.id, error_summary="Cancellation confirmed by runtime.") is None:
@@ -1246,6 +1258,15 @@ def _has_cancellation_request(storage: FusionStorage, session_id: str, run_id: s
         if event.metadata.get("phase") in {"cancellation_requested", "cancellation_rejected"}
     ]
     return bool(cancellation_phases and cancellation_phases[-1] == "cancellation_requested")
+
+
+def _is_restart_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:
+    requests = [
+        event.metadata
+        for event in storage.list_events(session_id, run_id)
+        if event.metadata.get("phase") == "cancellation_requested"
+    ]
+    return bool(requests and requests[-1].get("cancelled_by") == "api_restart")
 
 def _format_sse(event: AgentEvent) -> str:
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"

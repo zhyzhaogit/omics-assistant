@@ -577,6 +577,52 @@ def create_app(
         except EnvQuotaExceededError as exc:
             raise HTTPException(status_code=507, detail=str(exc)) from exc
 
+    @app.post("/envs/{env_id}/packages/stream")
+    def stream_install_env_packages(env_id: str, request: InstallPackagesRequest) -> StreamingResponse:
+        try:
+            validated_env_id = validate_env_id(env_id)
+            validated_packages = validate_packages(request.ecosystem, request.packages, source=request.source)
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clamped_timeout = clamp_timeout_seconds(request.timeout_seconds)
+        sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        if request.ecosystem == "r":
+            r_runner_url = _r_runner_url()
+            if r_runner_url:
+                stream = _stream_forward_env_install(
+                    r_runner_url,
+                    f"/envs/{urllib_parse.quote(validated_env_id, safe='')}/packages/stream",
+                    payload={
+                        "ecosystem": request.ecosystem,
+                        "packages": validated_packages,
+                        "source": request.source,
+                        "timeout_seconds": clamped_timeout,
+                    },
+                    timeout_seconds=clamped_timeout + 30,
+                )
+                return StreamingResponse(stream, media_type="text/event-stream", headers=sse_headers)
+        try:
+            event_stream = env_manager.install_packages_stream(
+                validated_env_id,
+                ecosystem=request.ecosystem,
+                packages=validated_packages,
+                source=request.source,
+                timeout_seconds=clamped_timeout,
+                recycle_fn=sessions.recycle_env if request.ecosystem == "python" else None,
+            )
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except EnvLockBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except EnvQuotaExceededError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+        def _sse() -> Iterator[str]:
+            for event in event_stream:
+                yield _format_sse(str(event.get("type") or "install_stdout"), event)
+
+        return StreamingResponse(_sse(), media_type="text/event-stream", headers=sse_headers)
+
     @app.delete("/envs/{env_id}/packages")
     def delete_env_packages(
         env_id: str,
@@ -627,7 +673,7 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/runs/{run_id}/cancel")
-    def cancel_run(run_id: str) -> dict[str, object]:
+    def cancel_run(run_id: str, fence: bool = Query(default=False)) -> dict[str, object]:
         if proofs:
             failures = []
             try:
@@ -647,6 +693,19 @@ def create_app(
                     sessions.cancel_run(run_id)
                 except Exception as session_exc:
                     failures.append(session_exc)
+            if fence and not targets and not failures:
+                fenced = proofs.fence_unadmitted(run_id)
+                for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
+                    _forward_cancel(str(runner_url), run_id, fence=True)
+                if fenced:
+                    budget.confirm_terminated(run_id)
+                    return {
+                        "run_id": run_id,
+                        "accepted": True,
+                        "terminated": True,
+                        "namespace_reset": False,
+                        "cancelled": True,
+                    }
             for target, receipt in targets.items():
                 if receipt.get("terminated"):
                     continue
@@ -656,7 +715,12 @@ def create_app(
                     elif target.startswith("session:"):
                         sessions.cancel_worker(run_id, target.removeprefix("session:"))
                     elif target.startswith("remote:"):
-                        ack = _forward_cancel(target.removeprefix("remote:"), run_id)
+                        remote_url = target.removeprefix("remote:")
+                        ack = (
+                            _forward_cancel(remote_url, run_id, fence=True)
+                            if fence
+                            else _forward_cancel(remote_url, run_id)
+                        )
                         if ack["terminated"]:
                             proofs.confirm(run_id, target, namespace_reset=ack["namespace_reset"])
                 except Exception as exc:
@@ -849,9 +913,48 @@ def _forward_execute(
     )
 
 
-def _forward_cancel(runner_url: str, run_id: str) -> dict[str, bool]:
+def _stream_forward_env_install(
+    runner_url: str,
+    path: str,
+    *,
+    payload: dict[str, object],
+    timeout_seconds: int,
+) -> Iterator[str]:
+    data = json_module.dumps(payload).encode("utf-8")
+    http_request = urllib_request.Request(
+        f"{runner_url.rstrip('/')}{path}",
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        method="POST",
+    )
+    try:
+        response = urllib_request.urlopen(http_request, timeout=timeout_seconds)  # nosec: internal runner URL configured by deployer
+    except urllib_error.HTTPError as exc:
+        if exc.code in {409, 422, 507}:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json_module.loads(raw).get("detail", raw)
+            except (TypeError, ValueError):
+                detail = raw or exc.reason
+            raise HTTPException(status_code=exc.code, detail=detail) from exc
+        raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
+
+    def _relay() -> Iterator[str]:
+        try:
+            for raw_line in response:
+                yield raw_line.decode("utf-8", errors="replace")
+        finally:
+            response.close()
+
+    return _relay()
+
+
+def _forward_cancel(runner_url: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
+    suffix = "?fence=true" if fence else ""
     request = urllib_request.Request(
-        f"{runner_url.rstrip('/')}/runs/{run_id}/cancel",
+        f"{runner_url.rstrip('/')}/runs/{run_id}/cancel{suffix}",
         data=b"{}",
         headers={"Content-Type": "application/json"},
         method="POST",

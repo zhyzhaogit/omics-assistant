@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -233,6 +233,10 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
   const [installResult, setInstallResult] =
     useState<ApiProjectPackageInstallResult | null>(null);
   const [installRequestError, setInstallRequestError] = useState<string | null>(null);
+  const [liveLogStdout, setLiveLogStdout] = useState("");
+  const [liveLogStderr, setLiveLogStderr] = useState("");
+  const installAbortRef = useRef<AbortController | null>(null);
+  const liveLogRef = useRef<HTMLPreElement | null>(null);
 
   const [pendingReset, setPendingReset] = useState<ResetTarget | null>(null);
   const [isResetting, setIsResetting] = useState(false);
@@ -260,14 +264,30 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
   }, [activeProjectId, t]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      installAbortRef.current?.abort();
+      installAbortRef.current = null;
+      return;
+    }
     setValidationError(null);
     setInstallResult(null);
     setInstallRequestError(null);
+    setLiveLogStdout("");
+    setLiveLogStderr("");
     setPendingReset(null);
     setResetNotice(null);
     void loadPackages();
+    return () => {
+      installAbortRef.current?.abort();
+      installAbortRef.current = null;
+    };
   }, [open, loadPackages]);
+
+  useEffect(() => {
+    if (liveLogRef.current) {
+      liveLogRef.current.scrollTop = liveLogRef.current.scrollHeight;
+    }
+  }, [liveLogStdout, liveLogStderr]);
 
   useEffect(() => {
     if (!open) return;
@@ -293,6 +313,9 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
     event.preventDefault();
     if (!activeProjectId || isInstalling) return;
     setInstallRequestError(null);
+    setInstallResult(null);
+    setLiveLogStdout("");
+    setLiveLogStderr("");
     setResetNotice(null);
     const { specs, error } = validatePackageSpecs(packageInput, ecosystem);
     if (error) {
@@ -301,20 +324,50 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
     }
     setValidationError(null);
     setIsInstalling(true);
+    const abortController = new AbortController();
+    installAbortRef.current = abortController;
+    let completedResult: ApiProjectPackageInstallResult | null = null;
+    let streamError: string | null = null;
     try {
-      const result = await fusionClient.installProjectPackages(activeProjectId, {
-        ecosystem,
-        packages: specs,
-        source: source || undefined,
-      });
-      setInstallResult(result);
-      if (result.ok) {
+      await fusionClient.streamInstallProjectPackages(
+        activeProjectId,
+        {
+          ecosystem,
+          packages: specs,
+          source: source || undefined,
+        },
+        {
+          signal: abortController.signal,
+          onEvent: (evt) => {
+            if (evt.type === "install_stdout" && evt.content) {
+              setLiveLogStdout((prev) => prev + evt.content);
+            } else if (evt.type === "install_stderr" && evt.content) {
+              setLiveLogStderr((prev) => prev + evt.content);
+            } else if (evt.type === "install_completed" && evt.metadata) {
+              completedResult = evt.metadata as unknown as ApiProjectPackageInstallResult;
+              setInstallResult(completedResult);
+            } else if (evt.type === "error") {
+              streamError = evt.content || "Package installation failed.";
+            }
+          },
+        },
+      );
+      if (completedResult && (completedResult as ApiProjectPackageInstallResult).ok) {
         setPackageInput("");
+      }
+      if (streamError) {
+        setInstallRequestError(streamError);
       }
       await loadPackages();
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       setInstallRequestError(errorMessageOf(err));
     } finally {
+      if (installAbortRef.current === abortController) {
+        installAbortRef.current = null;
+      }
       setIsInstalling(false);
     }
   };
@@ -589,6 +642,31 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
                   >
                     <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
                     <span>{installRequestError}</span>
+                  </div>
+                ) : null}
+
+                {isInstalling && (liveLogStdout || liveLogStderr) ? (
+                  <div
+                    data-testid="pkg-live-log-panel"
+                    className="rounded-lg border border-slate-200 bg-[#1E242B] px-3 py-2 text-[11.5px] text-slate-100"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-emerald-300">{t("pkgLiveLogTitle")}</span>
+                      <span className="flex items-center gap-1.5 text-slate-300">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        {t("pkgLiveLogStreaming")}
+                      </span>
+                    </div>
+                    <pre
+                      ref={liveLogRef}
+                      data-testid="pkg-live-log-output"
+                      className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed"
+                    >
+                      {liveLogStdout}
+                      {liveLogStderr ? (
+                        <span className="text-rose-300">{liveLogStderr}</span>
+                      ) : null}
+                    </pre>
                   </div>
                 ) : null}
 

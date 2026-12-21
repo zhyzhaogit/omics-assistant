@@ -184,6 +184,22 @@ The runtime reuses the existing `enter_plan_mode` event (with `approval_kind: 'p
 
 The `trace` event with `metadata.phase = 'runtime_provenance'` includes an optional `metadata.provenance.project_env` object (from executor `GET /envs/{env_id}/packages`) capturing the project's Python and R overlay packages, requested specs, generations, and disk usage. It is fetched at run start, refreshed after mid-run HITL package installs, and refreshed again immediately before emitting `runtime_provenance`.
 
+### Streaming Project Package Install SSE (`POST /api/v1/projects/{project_id}/packages/stream`)
+
+For manual package installation in the Project Dependencies modal, `POST /api/v1/projects/{project_id}/packages/stream` streams real-time installation progress over SSE (owner-scoped, CSRF required; preflight validation, lock contention, quota exhaustion, and upstream unavailability return normal HTTP `422` / `409` / `507` / `503` errors before the stream opens):
+
+- `install_started`: `{"type": "install_started", "metadata": {"env_id", "ecosystem", "packages", "source"}}`
+- `install_stdout`: `{"type": "install_stdout", "content": "..."}`
+- `install_stderr`: `{"type": "install_stderr", "content": "..."}`
+- `install_completed`: `{"type": "install_completed", "metadata": <InstallPackagesResponse>}`
+- `error`: `{"type": "error", "content": "...", "metadata": {"error_code", "http_status"?}}`
+
+Internal R package listing markers (`__BIOMNI_PKG__\t...`) are stripped before forwarding `install_stdout`.
+
+### Runtime SSE Keepalive Heartbeats
+
+During long `PlanApprovalGate.wait` pauses or slow upstream LLM calls, `biomni_runtime` emits standard SSE comment heartbeats (`: keepalive\n\n`, default every 25s via `BIOMNI_RUNTIME_SSE_KEEPALIVE_SECONDS`). Clients ignore comment lines per the SSE specification.
+
 ## Artifact & File Preview Contract
 
 `GET /api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview` and `GET /api/v1/sessions/{session_id}/files/{file_id}/preview` return discriminated preview payloads by `kind`:

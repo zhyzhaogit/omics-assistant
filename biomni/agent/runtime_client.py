@@ -269,10 +269,11 @@ class BiomniRuntimeClient:
             return {"accepted": False, "resumed": False, "approval_id": approval_id, "action": action}
         return data
 
-    def cancel_run(self, session_id: str, run_id: str) -> dict[str, bool]:
+    def cancel_run(self, session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
+        suffix = "?fence=true" if fence else ""
         data = self._transport(
             "POST",
-            f"{self.base_url}/sessions/{session_id}/runs/{run_id}/cancel",
+            f"{self.base_url}/sessions/{session_id}/runs/{run_id}/cancel{suffix}",
             json={},
             stream=False,
         )

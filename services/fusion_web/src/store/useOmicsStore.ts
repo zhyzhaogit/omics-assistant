@@ -430,38 +430,77 @@ async function reconcileRunState(
   });
 }
 
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000] as const;
+
+function defaultReconnectDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+let reconnectDelayOverride: ((ms: number) => Promise<void>) | null = null;
+
+export function __setReconnectDelayForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  reconnectDelayOverride = fn;
+}
+
+function isNonRetryableStreamError(error: unknown): boolean {
+  if (isAbortError(error)) return true;
+  if (error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError')) {
+    return true;
+  }
+  if (error instanceof ApiStatusError && (error.status === 401 || error.status === 403 || error.status === 404)) {
+    return true;
+  }
+  return false;
+}
+
 async function attachToActiveRun(
   sessionId: string,
   runId: string,
-  afterSequence: number,
+  initialAfterSequence: number,
   streamGeneration: number,
   get: StoreGet,
   set: StoreSet,
 ): Promise<void> {
   const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set);
-  activeStreamTarget = { sessionId, runId, generation: streamGeneration };
-  try {
-    await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
-      onOpen: () => {
-        if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-        if (get().statusText !== '正在停止，等待执行结束确认' && get().planApproval.status !== 'pending') {
-          set({ statusText: 'Streaming' });
-        }
-      },
-      onEvent,
-    });
-    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
-    await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
-  } catch (error) {
-    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+  let afterSequence = initialAfterSequence;
+  for (let attempt = 0; attempt <= RECONNECT_BACKOFF_MS.length; attempt += 1) {
     if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
-    if (isAbortError(error)) return;
-    await reconcileRunState(sessionId, streamGeneration, get, set, {
-      syncMessages: true,
-      streamError: error,
-    });
-  } finally {
-    if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+    activeStreamTarget = { sessionId, runId, generation: streamGeneration };
+    try {
+      await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
+        onOpen: () => {
+          if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+          if (get().statusText !== '正在停止，等待执行结束确认' && get().planApproval.status !== 'pending') {
+            set({ statusText: 'Streaming' });
+          }
+        },
+        onEvent,
+      });
+      if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+      await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
+      return;
+    } catch (error) {
+      if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+      if (isAbortError(error)) return;
+      await reconcileRunState(sessionId, streamGeneration, get, set, {
+        syncMessages: true,
+        streamError: error,
+      });
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+      if (!get().isStreaming || isNonRetryableStreamError(error) || attempt >= RECONNECT_BACKOFF_MS.length) {
+        return;
+      }
+      set({ statusText: get().locale === 'en' ? 'Reconnecting' : '正在重连' });
+      const waitFn = reconnectDelayOverride ?? defaultReconnectDelay;
+      await waitFn(RECONNECT_BACKOFF_MS[attempt]);
+      if (streamGeneration !== activeStreamGeneration || get().activeSessionId !== sessionId) return;
+      afterSequence = Math.max(afterSequence, get().lastSequenceByRun[runId] ?? 0);
+    } finally {
+      if (activeStreamTarget?.generation === streamGeneration) activeStreamTarget = null;
+    }
   }
 }
 
@@ -1528,14 +1567,19 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
             statusText: unconfirmedStatus,
             errorMessage: null,
           }));
-        } else {
-          set((state) => ({
-            traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
-            isStreaming: true,
-            activeRunId: unconfirmedRunId,
-            statusText: unconfirmedStatus,
-            errorMessage: error instanceof Error ? error.message : String(error),
-          }));
+          return;
+        }
+        const authExpired = error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
+        set((state) => ({
+          traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
+          isStreaming: true,
+          activeRunId: unconfirmedRunId,
+          statusText: unconfirmedStatus,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }));
+        if (!authExpired && sessionId && !isNonRetryableStreamError(error)) {
+          const afterSequence = get().lastSequenceByRun[unconfirmedRunId] ?? 0;
+          void attachToActiveRun(sessionId, unconfirmedRunId, afterSequence, streamGeneration, get, set);
         }
         return;
       }
@@ -1673,8 +1717,20 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
 });
 
 if (typeof window !== 'undefined') {
+  const resumeActiveRunStream = () => {
+    const { isStreaming, activeSessionId, activeRunId, ensureRunStreamAttached } = useOmicsStore.getState();
+    if (isStreaming && activeSessionId && activeRunId && activeStreamTarget === null) {
+      ensureRunStreamAttached(activeSessionId, activeRunId);
+    }
+  };
   window.addEventListener('biomni:auth-restored', () => {
     const { activeSessionId, hydrateFromApi } = useOmicsStore.getState();
     if (activeSessionId) void hydrateFromApi();
+  });
+  window.addEventListener('online', resumeActiveRunStream);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      resumeActiveRunStream();
+    }
   });
 }

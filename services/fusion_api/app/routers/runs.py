@@ -309,6 +309,45 @@ def build_runs_router(
         action = request.action
         decision = "approved" if action in {"approve", "edit_and_resume"} else "rejected"
         feedback = sanitize_failure_message(request.feedback.strip()) if request.feedback and request.feedback.strip() else None
+        pending = storage.get_plan_approval(session_id)
+        if pending is None or pending.approval_id != request.approval_id:
+            raise HTTPException(status_code=404, detail="Plan approval not found")
+        if pending.status != "pending":
+            raise HTTPException(status_code=409, detail="Plan approval is not pending")
+        has_live_decide = False
+        try:
+            has_live_decide = callable(getattr(make_runtime_client(), "decide_plan_approval", None))
+        except Exception:
+            has_live_decide = False
+        runtime_ack = decide_active_runtime_plan_approval(
+            session_id,
+            run_id,
+            request.approval_id,
+            action,
+            feedback=feedback,
+        )
+        if (
+            decision == "approved"
+            and has_live_decide
+            and run.status == "awaiting_approval"
+            and not runtime_ack.get("accepted")
+        ):
+            storage.decide_plan_approval(
+                session_id,
+                request.approval_id,
+                status="expired",
+                reason="Runtime is no longer awaiting this approval.",
+            )
+            storage.cancel_run(
+                session_id,
+                run_id,
+                error_summary="Approval gate expired on runtime; please retry.",
+            )
+            run_manager.notify(run_id)
+            raise HTTPException(
+                status_code=409,
+                detail="Runtime is no longer awaiting this approval; the session has been unlocked for retry.",
+            )
         approval = storage.decide_plan_approval(
             session_id,
             request.approval_id,
@@ -320,13 +359,6 @@ def build_runs_router(
             if current is not None and current.approval_id == request.approval_id:
                 raise HTTPException(status_code=409, detail="Plan approval is not pending")
             raise HTTPException(status_code=404, detail="Plan approval not found")
-        runtime_ack = decide_active_runtime_plan_approval(
-            session_id,
-            run_id,
-            request.approval_id,
-            action,
-            feedback=feedback,
-        )
         resumed = bool(runtime_ack.get("resumed"))
         if decision == "approved":
             storage.update_run_status(session_id, run_id, status="running")

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from biomni.agent.failure_tracker import sanitize_failure_message
 from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.fusion_api.app.artifact_helpers import _is_safe_identifier
@@ -18,7 +19,7 @@ from services.fusion_api.app.main_models import AuthenticatedUser, ChatSession, 
 from services.fusion_api.app.schemas import ProjectPackageInstallRequest  # noqa: TC001
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from services.fusion_api.app.storage import FusionStorage
 
@@ -210,6 +211,79 @@ def build_projects_router(
             raise
         except Exception as exc:
             raise _translate_executor_error(exc, base_url=base_url if isinstance(base_url, str) else None) from exc
+
+    @router.post(
+        "/api/v1/projects/{project_id}/packages/stream",
+        responses={200: {"content": {"text/event-stream": {}}}},
+    )
+    def stream_install_project_packages(project_id: str, request: ProjectPackageInstallRequest) -> StreamingResponse:
+        _require_owned_project(project_id)
+        client = _get_executor_client()
+        base_url = getattr(client, "base_url", None)
+        safe_base_url = base_url if isinstance(base_url, str) else None
+        stream_fn = getattr(client, "stream_install_project_packages", None)
+        if not callable(stream_fn):
+            raise HTTPException(
+                status_code=503,
+                detail="Streaming package installation is unavailable.",
+            )
+        try:
+            event_iter = iter(
+                stream_fn(
+                    project_id,
+                    ecosystem=request.ecosystem,
+                    packages=request.packages,
+                    source=request.source,
+                    timeout_seconds=request.timeout_seconds,
+                )
+            )
+            first_event = next(event_iter, None)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _translate_executor_error(exc, base_url=safe_base_url) from exc
+
+        def _serialize_event(raw: Any) -> str:
+            if isinstance(raw, dict):
+                event_type = str(raw.get("type") or "install_stdout")
+                content = raw.get("content")
+                metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+            else:
+                event_type = str(getattr(raw, "type", "") or "install_stdout")
+                content = getattr(raw, "content", None)
+                raw_meta = getattr(raw, "metadata", None)
+                metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+            payload: dict[str, Any] = {"type": event_type}
+            if content is not None:
+                text = str(content)
+                if event_type == "error":
+                    text = _sanitize_executor_error_message(text, safe_base_url)
+                payload["content"] = text
+            if metadata:
+                payload["metadata"] = metadata
+            return f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        def _generate() -> Iterator[str]:
+            if first_event is not None:
+                yield _serialize_event(first_event)
+            try:
+                for raw in event_iter:
+                    yield _serialize_event(raw)
+            except Exception as exc:
+                translated = _translate_executor_error(exc, base_url=safe_base_url)
+                yield _serialize_event(
+                    {
+                        "type": "error",
+                        "content": str(translated.detail),
+                        "metadata": {"error_code": "install_stream_failed", "http_status": translated.status_code},
+                    }
+                )
+
+        return StreamingResponse(
+            _generate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @router.delete("/api/v1/projects/{project_id}/packages")
     def reset_project_packages(
