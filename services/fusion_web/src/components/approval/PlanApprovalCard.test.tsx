@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PlanApprovalCard } from './PlanApprovalCard';
+import {
+  normalizePlanApprovalFromApi,
+  normalizePlanApprovalFromEvent,
+} from '../../store/slices/planSlice';
 import { useOmicsStore } from '../../store/useOmicsStore';
 
 const originalState = useOmicsStore.getInitialState();
@@ -127,5 +131,156 @@ describe('PlanApprovalCard 3-state HITL card', () => {
     });
     rerender(<PlanApprovalCard />);
     expect(screen.getByTestId('plan-approval-expired-banner')).toHaveTextContent('Plan approval expired');
+  });
+});
+
+describe('PlanApprovalCard package_install approval card', () => {
+  const approvePlanMock = vi.fn();
+  const rejectPlanMock = vi.fn();
+
+  beforeEach(() => {
+    approvePlanMock.mockReset().mockResolvedValue(undefined);
+    rejectPlanMock.mockReset().mockResolvedValue(undefined);
+    useOmicsStore.setState({
+      ...originalState,
+      locale: 'zh',
+      planApproval: {
+        status: 'pending',
+        approvalId: 'appr-pkg-1',
+        runId: 'run-pkg-1',
+        approvalKind: 'package_install',
+        summary: 'Install lifelines for survival analysis.',
+        steps: [],
+        packageRequest: {
+          ecosystem: 'python',
+          packages: ['lifelines>=0.29', 'humanize'],
+          source: 'pypi',
+          reason: '需要拟合 Cox 比例风险模型并格式化报告数值。',
+          env_id: 'proj-alpha',
+        },
+      },
+      approvePlan: approvePlanMock,
+      rejectPlan: rejectPlanMock,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useOmicsStore.setState(originalState);
+  });
+
+  it('renders ecosystem, source, monospace package specs, reason, and scope notice (zh/en)', () => {
+    const { rerender } = render(<PlanApprovalCard />);
+
+    expect(screen.getByTestId('package-install-approval-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('plan-approval-card')).not.toBeInTheDocument();
+    expect(screen.getByText('安装依赖包确认')).toBeInTheDocument();
+    expect(screen.getByTestId('pkg-install-ecosystem-badge')).toHaveTextContent('Python');
+    expect(screen.getByTestId('pkg-install-source-badge')).toHaveTextContent('PyPI');
+    expect(screen.getByTestId('pkg-install-packages-list')).toHaveTextContent('lifelines>=0.29');
+    expect(screen.getByTestId('pkg-install-packages-list')).toHaveTextContent('humanize');
+    expect(screen.getByTestId('pkg-install-reason')).toHaveTextContent('需要拟合 Cox 比例风险模型');
+    expect(screen.getByText(/隔离覆盖环境中/)).toBeInTheDocument();
+    expect(screen.getByTestId('pkg-install-approve-btn')).toHaveTextContent('批准并安装');
+    expect(screen.getByTestId('pkg-install-reject-btn')).toHaveTextContent('拒绝');
+
+    useOmicsStore.setState({
+      locale: 'en',
+      planApproval: {
+        status: 'pending',
+        approvalId: 'appr-pkg-2',
+        runId: 'run-pkg-2',
+        approvalKind: 'package_install',
+        summary: 'Install DESeq2',
+        steps: [],
+        packageRequest: {
+          ecosystem: 'r',
+          packages: ['DESeq2'],
+          source: 'bioconductor',
+          reason: 'Differential expression analysis.',
+        },
+      },
+    });
+    rerender(<PlanApprovalCard />);
+    expect(screen.getByText('Package Installation Approval')).toBeInTheDocument();
+    expect(screen.getByTestId('pkg-install-ecosystem-badge')).toHaveTextContent('R');
+    expect(screen.getByTestId('pkg-install-source-badge')).toHaveTextContent('Bioconductor');
+    expect(screen.getByTestId('pkg-install-approve-btn')).toHaveTextContent('Approve & Install');
+  });
+
+  it('calls approvePlan when clicking Approve & Install', async () => {
+    render(<PlanApprovalCard />);
+
+    fireEvent.click(screen.getByTestId('pkg-install-approve-btn'));
+    await waitFor(() => expect(approvePlanMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('calls rejectPlan with optional reason when clicking Reject', async () => {
+    render(<PlanApprovalCard />);
+
+    fireEvent.click(screen.getByTestId('pkg-install-reject-btn'));
+    await waitFor(() => expect(rejectPlanMock).toHaveBeenCalledWith(undefined));
+
+    fireEvent.change(screen.getByTestId('pkg-install-reject-reason-input'), {
+      target: { value: 'Use statsmodels instead' },
+    });
+    fireEvent.click(screen.getByTestId('pkg-install-reject-btn'));
+    await waitFor(() => expect(rejectPlanMock).toHaveBeenCalledWith('Use statsmodels instead'));
+  });
+
+  it('preserves approvalKind and packageRequest in API and event normalizers', () => {
+    const fromApi = normalizePlanApprovalFromApi({
+      status: 'pending',
+      approval_id: 'appr-api-1',
+      run_id: 'run-api-1',
+      approval_kind: 'package_install',
+      summary: 'Install pheatmap',
+      package_request: {
+        ecosystem: 'r',
+        packages: ['pheatmap'],
+        source: 'cran',
+        reason: 'Heatmap plotting',
+        env_id: 'proj-1',
+      },
+    });
+    expect(fromApi.status).toBe('pending');
+    if (fromApi.status === 'pending') {
+      expect(fromApi.approvalKind).toBe('package_install');
+      expect(fromApi.packageRequest).toEqual({
+        ecosystem: 'r',
+        packages: ['pheatmap'],
+        source: 'cran',
+        reason: 'Heatmap plotting',
+        env_id: 'proj-1',
+      });
+    }
+
+    const fromEvent = normalizePlanApprovalFromEvent(
+      {
+        type: 'enter_plan_mode',
+        run_id: 'run-evt-1',
+        metadata: {
+          approval_id: 'appr-evt-1',
+          approval_kind: 'package_install',
+          package_request: {
+            ecosystem: 'python',
+            packages: ['humanize'],
+            source: 'pypi',
+            reason: 'Readable numbers',
+          },
+        },
+      },
+      [],
+    );
+    expect(fromEvent.status).toBe('pending');
+    if (fromEvent.status === 'pending') {
+      expect(fromEvent.approvalKind).toBe('package_install');
+      expect(fromEvent.packageRequest).toEqual({
+        ecosystem: 'python',
+        packages: ['humanize'],
+        source: 'pypi',
+        reason: 'Readable numbers',
+      });
+    }
   });
 });

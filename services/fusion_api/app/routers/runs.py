@@ -348,10 +348,15 @@ def build_runs_router(
             )
             current_run = storage.get_run(session_id, run_id)
             if current_run is not None and current_run.status == "awaiting_approval":
+                default_reject_reason = (
+                    "Package installation rejected by user."
+                    if approval.metadata.get("approval_kind") == "package_install"
+                    else "Plan rejected by user."
+                )
                 storage.cancel_run(
                     session_id,
                     run_id,
-                    error_summary=feedback or "Plan rejected by user.",
+                    error_summary=feedback or default_reject_reason,
                 )
         record = _append_control_event(storage, session_id, run_id, event)
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
@@ -561,6 +566,8 @@ def build_runs_router(
                 }
                 storage.save_run_snapshot(session_id, run_id, key="input_context", snapshot=input_context)
                 task_context = {
+                    "project_id": session.project_id,
+                    "env_id": session.project_id,
                     "modality_hint": contract.get("modality", "unspecified"),
                     "comparison_hint": (
                         f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"

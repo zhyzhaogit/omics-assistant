@@ -10,8 +10,20 @@ from typing import Any
 _TOOL_CALL_OPEN_RE = re.compile(r"<tool_call>", re.IGNORECASE)
 _TOOL_CALL_CLOSE_RE = re.compile(r"</tool_call>", re.IGNORECASE)
 _ACTION_OPEN_RE = re.compile(r"<(?:execute|solution)>", re.IGNORECASE)
-_PLAN_TOOL_NAMES = {"todowrite", "enterplanmode", "planmode", "exitplanmode"}
+_PLAN_TOOL_NAMES = {"todowrite", "enterplanmode", "planmode", "exitplanmode", "requestpackageinstall"}
 _PLAN_STEP_STATUSES = {"pending", "in_progress", "completed", "failed"}
+_PACKAGE_ECOSYSTEMS = {"python", "r"}
+_PACKAGE_SOURCES_BY_ECOSYSTEM = {
+    "python": {"pypi"},
+    "r": {"cran", "bioconductor"},
+}
+_MAX_PACKAGE_INSTALL_COUNT = 20
+_PYTHON_PACKAGE_SPEC_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}"
+    r"(\[[A-Za-z0-9._,-]{1,64}\])?"
+    r"(([<>!=~]{1,2}|===)[A-Za-z0-9.*+_!-]{1,40}(,([<>!=~]{1,2}|===)[A-Za-z0-9.*+_!-]{1,40})*)?$"
+)
+_R_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.]{0,99}$")
 _JSON_DECODER = json.JSONDecoder()
 
 
@@ -41,11 +53,19 @@ emit a JSON tool call envelope instead of prose-only plan text:
 <tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":1,"status":"completed"}}</tool_call>
 <tool_call>{"name":"EnterPlanMode","arguments":{"summary":"Review before running destructive or expensive analysis.","approval_id":"stable-approval-id","steps":[{"title":"Run differential expression","status":"pending"}]}}</tool_call>
 <tool_call>{"name":"ExitPlanMode","arguments":{"approval_id":"stable-approval-id"}}</tool_call>
+<tool_call>{"name":"RequestPackageInstall","arguments":{"ecosystem":"python","packages":["pkg"],"reason":"Needed for ...","source":"pypi"}}</tool_call>
 
 Use these structured plan tools only for UI/control-plane state. They are not
 Python, R, or Bash code and must not be wrapped in <execute>. Continue to use
 <execute>...</execute> for environment execution and use
 <solution>...</solution> only for the final user-facing answer.
+
+Do NOT run `pip install`, `uv pip install`, `conda install`, or
+`install.packages()` / `BiocManager::install()` inside `<execute>`. Instead,
+when a required Python or R package is missing, emit
+`<tool_call>{"name":"RequestPackageInstall","arguments":{"ecosystem":"python","packages":["pkg"],"reason":"...","source":"pypi"}}</tool_call>`
+by itself (or with `"ecosystem":"r"` and `"source":"cran"` or
+`"bioconductor"`) to ask the user for approval.
 
 If the user explicitly asks for a checklist, to-do list, task status updates,
 or step-by-step UI progress, you must emit TodoWrite events; do not rely on a
@@ -237,6 +257,46 @@ def _normalize_plan_step_status(value: Any) -> str:
     if status == "error":
         return "failed"
     return status if status in _PLAN_STEP_STATUSES else "pending"
+
+
+def parse_package_install_request(call: PlanToolCall) -> dict[str, Any]:
+    """Validate and normalize a ``RequestPackageInstall`` control-plane call."""
+    args = call.arguments
+    if not isinstance(args, dict):
+        raise ValueError("arguments must be a JSON object")
+    ecosystem = str(args.get("ecosystem") or "").strip().lower()
+    if ecosystem not in _PACKAGE_ECOSYSTEMS:
+        raise ValueError("ecosystem must be 'python' or 'r'")
+    raw_packages = args.get("packages")
+    if not isinstance(raw_packages, list) or not raw_packages:
+        raise ValueError("packages must be a non-empty list")
+    if len(raw_packages) > _MAX_PACKAGE_INSTALL_COUNT:
+        raise ValueError(f"packages cannot exceed {_MAX_PACKAGE_INSTALL_COUNT} items per request")
+    pattern = _PYTHON_PACKAGE_SPEC_RE if ecosystem == "python" else _R_PACKAGE_NAME_RE
+    packages: list[str] = []
+    for item in raw_packages:
+        if not isinstance(item, str) or not pattern.fullmatch(item):
+            raise ValueError(f"invalid {ecosystem} package spec: {item!r}")
+        packages.append(item)
+    raw_source = args.get("source")
+    source: str | None = None
+    if raw_source is not None and raw_source != "":
+        if not isinstance(raw_source, str):
+            raise ValueError("source must be a string when provided")
+        normalized_source = raw_source.strip().lower()
+        allowed_sources = _PACKAGE_SOURCES_BY_ECOSYSTEM[ecosystem]
+        if normalized_source not in allowed_sources:
+            allowed_label = ", ".join(sorted(allowed_sources))
+            raise ValueError(f"source for {ecosystem} must be one of: {allowed_label}")
+        source = normalized_source
+    raw_reason = args.get("reason")
+    reason = str(raw_reason).strip()[:1000] if isinstance(raw_reason, str) and raw_reason.strip() else None
+    return {
+        "ecosystem": ecosystem,
+        "packages": packages,
+        "source": source,
+        "reason": reason,
+    }
 
 
 def is_plan_tool_call(text: str) -> bool:

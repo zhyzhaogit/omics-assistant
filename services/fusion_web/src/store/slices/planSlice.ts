@@ -3,6 +3,10 @@ import { type ApiPlanApproval, fusionClient } from '../../api/fusionClient';
 import type {
   AgentEvent,
   ExecutionMode,
+  PackageEcosystem,
+  PackageInstallRequestPayload,
+  PackageSource,
+  PlanApprovalKind,
   PlanApprovalState,
 } from '../../domain/agentEvents';
 import { dedupeArtifactsByPath } from '../reducers/artifactReducer';
@@ -74,6 +78,41 @@ function asExecutionMode(value: unknown): ExecutionMode | undefined {
   return value === 'plan' || value === 'run' ? value : undefined;
 }
 
+function asApprovalKind(value: unknown): PlanApprovalKind {
+  return value === 'package_install' ? 'package_install' : 'plan';
+}
+
+function asPackageEcosystem(value: unknown): PackageEcosystem | undefined {
+  return value === 'python' || value === 'r' ? value : undefined;
+}
+
+function asPackageSource(value: unknown): PackageSource | null | undefined {
+  if (value === null) return null;
+  return value === 'pypi' || value === 'cran' || value === 'bioconductor' ? value : undefined;
+}
+
+function normalizePackageRequest(value: unknown): PackageInstallRequestPayload | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const ecosystem = asPackageEcosystem(record.ecosystem);
+  const packages = Array.isArray(record.packages)
+    ? record.packages
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
+  if (!ecosystem || packages.length === 0) return undefined;
+  const source = asPackageSource(record.source);
+  const reason = nonEmptyString(record.reason);
+  const envId = nonEmptyString(record.env_id);
+  return {
+    ecosystem,
+    packages,
+    ...(source !== undefined ? { source } : {}),
+    ...(reason ? { reason } : {}),
+    ...(envId ? { env_id: envId } : {}),
+  };
+}
+
 function upsertMappedRun(
   runs: OmicsState['runs'],
   apiRun: Parameters<typeof mapRun>[0] | undefined,
@@ -119,6 +158,8 @@ export function normalizePlanApprovalFromApi(
 
   if (approval.status === 'pending' || approval.status === 'awaiting_approval') {
     if (!approvalId || !runId) return { status: 'idle' };
+    const approvalKind = asApprovalKind(approval.approval_kind);
+    const packageRequest = normalizePackageRequest(approval.package_request);
     return {
       status: 'pending',
       approvalId,
@@ -128,6 +169,8 @@ export function normalizePlanApprovalFromApi(
       inspectionSummary,
       steps: Array.isArray(approval.steps) ? approval.steps.map(asApprovalStep) : [],
       executionMode: asExecutionMode(approval.execution_mode),
+      approvalKind,
+      ...(packageRequest ? { packageRequest } : {}),
       createdAt: approval.created_at,
       expiresAt: nonEmptyString(approval.expires_at),
     };
@@ -185,6 +228,8 @@ export function normalizePlanApprovalFromEvent(
     nonEmptyString(metadata.summary)
     ?? nonEmptyString(agentEvent.content)
     ?? 'Review the proposed plan before continuing.';
+  const approvalKind = asApprovalKind(metadata.approval_kind);
+  const packageRequest = normalizePackageRequest(metadata.package_request);
   return {
     status: 'pending',
     approvalId,
@@ -194,6 +239,8 @@ export function normalizePlanApprovalFromEvent(
     inspectionSummary,
     steps: metadataSteps,
     executionMode: asExecutionMode(metadata.execution_mode),
+    approvalKind,
+    ...(packageRequest ? { packageRequest } : {}),
     createdAt: agentEvent.timestamp,
     expiresAt: nonEmptyString(metadata.expires_at),
   };

@@ -16,12 +16,16 @@ def normalize_runtime_provenance(value: Any, *, run_id: str) -> dict[str, Any] |
     environment = _normalize_environment(value.get("environment"))
     if retrieval is None or environment is None:
         return None
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "run_id": run_id,
         "retrieval": retrieval,
         "environment": environment,
     }
+    project_env = _normalize_project_env(value.get("project_env"))
+    if project_env is not None:
+        result["project_env"] = project_env
+    return result
 
 
 def _normalize_retrieval(value: Any) -> dict[str, Any] | None:
@@ -139,6 +143,67 @@ def _normalize_service_identity(value: Any) -> dict[str, Any]:
     packages_sha256 = value.get("packages_sha256")
     if isinstance(packages_sha256, str) and _SHA256_RE.fullmatch(packages_sha256):
         result["packages_sha256"] = packages_sha256.lower()
+    return result
+
+
+def _normalize_project_env(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, Any] = {}
+    env_id = value.get("env_id")
+    if isinstance(env_id, str) and 0 < len(env_id) <= 128:
+        result["env_id"] = env_id
+    for ecosystem in ("python", "r"):
+        normalized_eco = _normalize_ecosystem_env(value.get(ecosystem))
+        if normalized_eco is not None:
+            result[ecosystem] = normalized_eco
+    for key in ("disk_bytes", "disk_limit_bytes"):
+        number = value.get(key)
+        if type(number) is int and number >= 0:
+            result[key] = number
+    updated_at = value.get("updated_at")
+    if isinstance(updated_at, str) and 0 < len(updated_at) <= 64:
+        result["updated_at"] = updated_at
+    return result or None
+
+
+def _normalize_ecosystem_env(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    packages: list[dict[str, Any]] = []
+    raw_packages = value.get("packages")
+    if isinstance(raw_packages, list):
+        for item in raw_packages:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            version = item.get("version")
+            if not isinstance(name, str) or not name or len(name) > 128:
+                continue
+            if not isinstance(version, str) or len(version) > 128:
+                continue
+            packages.append(
+                {
+                    "name": name,
+                    "version": version,
+                    "requested": item.get("requested") is True,
+                }
+            )
+    requested: list[str] = []
+    raw_requested = value.get("requested")
+    if isinstance(raw_requested, list):
+        for entry in raw_requested:
+            if isinstance(entry, str) and 0 < len(entry) <= 200:
+                requested.append(entry)
+    result: dict[str, Any] = {
+        "packages": packages,
+        "requested": requested,
+    }
+    if isinstance(value.get("ready"), bool):
+        result["ready"] = value["ready"]
+    generation = value.get("generation")
+    if type(generation) is int and generation >= 0:
+        result["generation"] = generation
     return result
 
 

@@ -19,6 +19,9 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | PATCH | `/api/v1/projects/{project_id}` | public/global mutation | protected | owner-scoped project update | CSRF required | Cross-user project id returns 404. |
 | DELETE | `/api/v1/projects/{project_id}` | public/global mutation | protected | owner-scoped project delete | CSRF required | Cross-user project id returns 404. |
 | GET | `/api/v1/projects/{project_id}/tasks` | public/global | protected | owner-scoped project task list | not required | Derives ownership from project. |
+| GET | `/api/v1/projects/{project_id}/packages` | new | protected | owner-scoped project package environment read | not required | Proxies to executor; cross-user project id returns 404; never leaks internal executor URL. |
+| POST | `/api/v1/projects/{project_id}/packages` | new mutation | protected | owner-scoped project package install | CSRF required | Strict package spec validation; cross-user project id returns 404; translates 409/422/507/502/503 without leaking internal executor URL. |
+| DELETE | `/api/v1/projects/{project_id}/packages` | new mutation | protected | owner-scoped project package overlay reset | CSRF required | Validates `ecosystem` (`all|python|r`); cross-user project id returns 404; never leaks internal executor URL. |
 | GET | `/api/v1/templates` | public/global | protected | owner-scoped template list | not required | Includes built-in templates and templates owned by the current user. |
 | POST | `/api/v1/templates` | public/global mutation | protected | owner-scoped template create | CSRF required | New template owner is the current user. |
 | DELETE | `/api/v1/templates/{template_id}` | public/global mutation | protected | owner-scoped template delete | CSRF required | Cross-user or built-in template ids return 404. |

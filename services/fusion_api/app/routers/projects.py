@@ -1,20 +1,29 @@
 from __future__ import annotations
+
 """Project and prompt-template routes for Fusion API."""
 
-
-from typing import TYPE_CHECKING, Any
+import json
+import logging
+import re
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Response
+from biomni.agent.failure_tracker import sanitize_failure_message
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from services.fusion_api.app.artifact_helpers import _is_safe_identifier
 from services.fusion_api.app.main_models import AuthenticatedUser, ChatSession, ProjectRecord
+from services.fusion_api.app.schemas import ProjectPackageInstallRequest  # noqa: TC001
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from services.fusion_api.app.storage import FusionStorage
+
+_logger = logging.getLogger("biomni.fusion")
+_URL_RE = re.compile(r"https?://[^\s'\",)>]+")
 
 
 class CreateProjectRequest(BaseModel):
@@ -35,14 +44,92 @@ class CreateTemplateRequest(BaseModel):
     category: str | None = None
 
 
+def _sanitize_executor_error_message(message: str, base_url: str | None) -> str:
+    cleaned = message
+    if base_url:
+        cleaned = cleaned.replace(base_url.rstrip("/"), "[redacted-url]")
+        cleaned = cleaned.replace(base_url, "[redacted-url]")
+    cleaned = _URL_RE.sub("[redacted-url]", cleaned)
+    cleaned = sanitize_failure_message(cleaned).strip()
+    return cleaned[:400]
+
+
+def _extract_http_error_detail(exc: HTTPError, base_url: str | None) -> str | None:
+    try:
+        raw = exc.read()
+    except Exception:
+        return None
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    if isinstance(parsed, dict):
+        detail = parsed.get("detail")
+        if isinstance(detail, str) and detail.strip():
+            return _sanitize_executor_error_message(detail, base_url)
+        error = parsed.get("error")
+        if isinstance(error, str) and error.strip():
+            return _sanitize_executor_error_message(error, base_url)
+        if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"].strip():
+            return _sanitize_executor_error_message(error["message"], base_url)
+    return None
+
+
+def _translate_executor_error(exc: Exception, *, base_url: str | None = None) -> HTTPException:
+    if isinstance(exc, HTTPError):
+        status = int(exc.code)
+        detail = _extract_http_error_detail(exc, base_url)
+        if status == 409:
+            return HTTPException(status_code=409, detail=detail or "Environment operation already in progress.")
+        if status == 422:
+            return HTTPException(status_code=422, detail=detail or "Invalid package request.")
+        if status == 507:
+            return HTTPException(status_code=507, detail=detail or "Project environment disk quota exceeded.")
+        if status == 503:
+            return HTTPException(status_code=503, detail="Package executor service is unavailable.")
+        return HTTPException(status_code=502, detail="Package executor request failed.")
+    if isinstance(exc, (URLError, TimeoutError, OSError)):
+        return HTTPException(status_code=503, detail="Package executor service is unavailable.")
+    _logger.exception("Unexpected executor package operation failure")
+    return HTTPException(status_code=502, detail="Package executor request failed.")
+
+
 def build_projects_router(
     *,
     storage: FusionStorage,
     current_user: Callable[[], AuthenticatedUser],
     project_for_display: Callable[[ProjectRecord], dict[str, Any]],
     session_summary: Callable[[ChatSession], dict[str, Any]],
+    executor_client_factory: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
+
+    def _get_executor_client() -> Any:
+        if executor_client_factory is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Package management is unavailable: executor is not configured.",
+            )
+        client = executor_client_factory()
+        if client is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Package management is unavailable: executor is not configured.",
+            )
+        return client
+
+    def _require_owned_project(project_id: str) -> None:
+        if storage.get_project_for_user(project_id, current_user()) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if not _is_safe_identifier(project_id):
+            raise HTTPException(status_code=400, detail="Unsafe project id")
 
     @router.get("/api/v1/projects")
     def list_projects() -> dict[str, Any]:
@@ -93,6 +180,51 @@ def build_projects_router(
                 for session in storage.list_sessions_for_user(current_user(), project_id=project_id)
             ]
         }
+
+    @router.get("/api/v1/projects/{project_id}/packages")
+    def list_project_packages(project_id: str) -> dict[str, Any]:
+        _require_owned_project(project_id)
+        client = _get_executor_client()
+        base_url = getattr(client, "base_url", None)
+        try:
+            return client.list_project_packages(project_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _translate_executor_error(exc, base_url=base_url if isinstance(base_url, str) else None) from exc
+
+    @router.post("/api/v1/projects/{project_id}/packages")
+    def install_project_packages(project_id: str, request: ProjectPackageInstallRequest) -> dict[str, Any]:
+        _require_owned_project(project_id)
+        client = _get_executor_client()
+        base_url = getattr(client, "base_url", None)
+        try:
+            return client.install_project_packages(
+                project_id,
+                ecosystem=request.ecosystem,
+                packages=request.packages,
+                source=request.source,
+                timeout_seconds=request.timeout_seconds,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _translate_executor_error(exc, base_url=base_url if isinstance(base_url, str) else None) from exc
+
+    @router.delete("/api/v1/projects/{project_id}/packages")
+    def reset_project_packages(
+        project_id: str,
+        ecosystem: Literal["all", "python", "r"] = Query(default="all"),
+    ) -> dict[str, Any]:
+        _require_owned_project(project_id)
+        client = _get_executor_client()
+        base_url = getattr(client, "base_url", None)
+        try:
+            return client.reset_project_packages(project_id, ecosystem=ecosystem)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _translate_executor_error(exc, base_url=base_url if isinstance(base_url, str) else None) from exc
 
     @router.get("/api/v1/templates")
     def list_templates() -> dict[str, Any]:

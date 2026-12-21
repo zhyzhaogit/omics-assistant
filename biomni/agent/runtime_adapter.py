@@ -193,6 +193,7 @@ class BiomniRuntimeAdapter:
         self.executor_language = executor_language
         self.executor_profile_id = executor_profile_id or _DEFAULT_EXECUTOR_PROFILES.get(executor_language, executor_language)
         self.executor_timeout_seconds = executor_timeout_seconds
+        self.env_id: str | None = None
         self._cancel_event = threading.Event()
         self._cancel_lock = threading.Lock()
         self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
@@ -420,12 +421,24 @@ class BiomniRuntimeAdapter:
                 )
             if normalized_execution_mode == "plan":
                 a1_message = f"{format_plan_mode_instruction()}\n{a1_message}"
+            raw_env_id = (task_context or {}).get("env_id") or (task_context or {}).get("project_id")
+            env_id = str(raw_env_id).strip() if raw_env_id else None
+            self.env_id = env_id
+            project_env_note = self._project_env_context_note(env_id)
+            if project_env_note:
+                a1_message = f"{project_env_note}\n\n{a1_message}"
             # File presence and lexical hints are not trusted current intent.
             # Reset reused A1 instances; the model decides from the current request.
             self.a1.require_execution = False
             self.a1.execution_mode = normalized_execution_mode
+            self.a1.env_id = env_id
             self.a1._plan_approval_gate = self._plan_approval_gate
             self.a1._cancel_event = self._cancel_event
+            on_project_env_changed = getattr(self, "_on_project_env_changed", None)
+            if callable(on_project_env_changed):
+                self.a1._on_project_env_changed = on_project_env_changed
+            else:
+                self.a1._on_project_env_changed = None
             if self.workspace_path:
                 self.a1.session_workspace_path = self.workspace_path
             if self.executor_client is not None and hasattr(self.a1, "_delegating_runner"):
@@ -714,6 +727,10 @@ class BiomniRuntimeAdapter:
                 metadata.get("inspected_context") if isinstance(metadata.get("inspected_context"), dict) else None
             )
             execution_mode = metadata.get("execution_mode")
+            approval_kind = str(metadata.get("approval_kind") or "plan")
+            package_request = (
+                metadata.get("package_request") if isinstance(metadata.get("package_request"), dict) else None
+            )
             return enter_plan_mode(
                 summary=str(content or metadata.get("summary") or "Review the proposed plan before continuing."),
                 steps=steps,
@@ -721,6 +738,8 @@ class BiomniRuntimeAdapter:
                 plan_id=str(plan_id) if plan_id else None,
                 inspected_context=inspected_context,
                 execution_mode=str(execution_mode) if execution_mode else None,
+                approval_kind=approval_kind,
+                package_request=package_request,
                 session_id=self.session_id,
                 run_id=self.run_id,
             )
@@ -846,6 +865,7 @@ class BiomniRuntimeAdapter:
             "timeout_seconds": self.executor_timeout_seconds,
             "session_key": self.session_id,
             "run_id": self.run_id,
+            "env_id": self.env_id,
         }
         stream_execute = self.executor_client.stream_execute
         try:
@@ -1030,6 +1050,10 @@ class BiomniRuntimeAdapter:
                 steps = arguments.get("steps") if isinstance(arguments.get("steps"), list) else []
                 approval_id = str(arguments.get("approval_id") or arguments.get("approvalId") or "")
                 plan_id = arguments.get("plan_id") or arguments.get("planId")
+                approval_kind = str(arguments.get("approval_kind") or "plan")
+                package_request = (
+                    arguments.get("package_request") if isinstance(arguments.get("package_request"), dict) else None
+                )
                 events.append(
                     enter_plan_mode(
                         summary=str(
@@ -1040,6 +1064,8 @@ class BiomniRuntimeAdapter:
                         steps=steps,
                         approval_id=approval_id,
                         plan_id=str(plan_id) if plan_id else None,
+                        approval_kind=approval_kind,
+                        package_request=package_request,
                         session_id=self.session_id,
                         run_id=self.run_id,
                     )
@@ -1059,6 +1085,7 @@ class BiomniRuntimeAdapter:
             "timeout_seconds": self.executor_timeout_seconds,
             "session_key": self.session_id,
             "run_id": self.run_id,
+            "env_id": self.env_id,
         }
         try:
             parameters = inspect.signature(self.executor_client.execute).parameters
@@ -1068,6 +1095,46 @@ class BiomniRuntimeAdapter:
         except (TypeError, ValueError):
             pass
         return self.executor_client.execute(**kwargs)
+
+    def _project_env_context_note(self, env_id: str | None) -> str:
+        if not env_id or self.executor_client is None:
+            return ""
+        list_packages = getattr(self.executor_client, "list_project_packages", None)
+        if not callable(list_packages):
+            return ""
+        try:
+            report = list_packages(env_id)
+        except Exception:
+            return ""
+        if not isinstance(report, dict):
+            return ""
+        sections: list[str] = []
+        for ecosystem, label in (("python", "Python"), ("r", "R")):
+            eco_data = report.get(ecosystem)
+            packages = eco_data.get("packages") if isinstance(eco_data, dict) else None
+            if not isinstance(packages, list) or not packages:
+                continue
+            formatted = [
+                f"{item.get('name')}=={item.get('version')}"
+                if ecosystem == "python" and item.get("version")
+                else f"{item.get('name')} ({item.get('version')})"
+                if item.get("version")
+                else str(item.get("name"))
+                for item in packages[:50]
+                if isinstance(item, dict) and item.get("name")
+            ]
+            if not formatted:
+                continue
+            suffix = f" (+{len(packages) - 50} more)" if len(packages) > 50 else ""
+            sections.append(f"- {label}: {', '.join(formatted)}{suffix}")
+        if not sections:
+            return ""
+        return (
+            "[Project Overlay Packages]\n"
+            "The following extra packages are already installed in this project's isolated environment:\n"
+            + "\n".join(sections)
+            + "\nIf another Python or R package is missing, use RequestPackageInstall instead of running pip/install.packages inside <execute>."
+        )
 
     def _extract_output_text(self, step: Any) -> str:
         if isinstance(step, dict):

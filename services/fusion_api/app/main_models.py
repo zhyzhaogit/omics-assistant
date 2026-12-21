@@ -242,11 +242,15 @@ class PlanApprovalRecord:
     steps: list[dict[str, Any]] = field(default_factory=list)
     plan_id: str | None = None
     reason: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
     decided_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        meta = self.metadata if isinstance(self.metadata, dict) else {}
+        approval_kind = meta.get("approval_kind")
+        package_request = meta.get("package_request")
         return {
             "approval_id": self.approval_id,
             "session_id": self.session_id,
@@ -257,6 +261,8 @@ class PlanApprovalRecord:
             "steps": self.steps,
             "feedback": self.reason,
             "reason": self.reason,
+            "approval_kind": str(approval_kind) if isinstance(approval_kind, str) and approval_kind else "plan",
+            "package_request": package_request if isinstance(package_request, dict) else None,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "decided_at": self.decided_at,

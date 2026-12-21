@@ -125,6 +125,7 @@ from services.fusion_api.app.schemas import (
     CreateChatSessionRequest,
     CreateProjectRequest,
     CreateTemplateRequest,
+    ExecutorClientFactory,
     ExecutorEnvironmentsFactory,
     FileMetadataRequest,
     OrchestratorToolsFactory,
@@ -168,6 +169,7 @@ def create_app(
     max_upload_bytes: int | None = None,
     static_app_dir: str | None = None,
     fusion_web_dist_path: str | None = None,
+    executor_client_factory: ExecutorClientFactory | None = None,
     executor_environments_factory: ExecutorEnvironmentsFactory | None = None,
     orchestrator_tools_factory: OrchestratorToolsFactory | None = None,
     runtime_heartbeat_seconds: float | None = None,
@@ -324,6 +326,14 @@ def create_app(
         _append_control_event(storage, session_id, run_id, event)
         storage.add_trace(session_id, StoredTrace(type=event.type, payload=event.to_dict()))
 
+    def make_executor_client() -> Any | None:
+        if executor_client_factory is not None:
+            return executor_client_factory()
+        executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+        if not executor_url:
+            return None
+        return ExecutorClient(executor_url)
+
     def make_orchestrator_tools(session: ChatSession) -> dict[str, Any]:
         tools = dict(orchestrator_tools_factory() if orchestrator_tools_factory is not None else {})
         if "execute_python" not in tools:
@@ -410,6 +420,7 @@ def create_app(
             current_user=_current_user,
             project_for_display=_project_for_display,
             session_summary=session_summary,
+            executor_client_factory=make_executor_client,
         )
     )
     app.include_router(

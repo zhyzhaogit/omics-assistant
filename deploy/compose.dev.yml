@@ -79,6 +79,8 @@ services:
     environment:
       <<: *python-environment
       BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_ENVS_ROOT: /app/envs
+      BIOMNI_ENV_MAX_BYTES: ${BIOMNI_ENV_MAX_BYTES:-2147483648}
       BIOMNI_EXECUTOR_PROFILE_ID: r-base
       BIOMNI_EXECUTOR_STATE_ROOT: /var/lib/biomni-executor/proofs
       BIOMNI_EXECUTOR_MAX_CONCURRENT: ${BIOMNI_EXECUTOR_MAX_CONCURRENT:-2}
@@ -92,6 +94,7 @@ services:
       - *execution-workspace
       - *execution-data
       - *execution-knowhow
+      - omics-envs:/app/envs
       - executor-r-state:/var/lib/biomni-executor
     command:
       - /opt/conda/envs/biomni/bin/python
@@ -129,6 +132,8 @@ services:
     environment:
       <<: *python-environment
       BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_ENVS_ROOT: /app/envs
+      BIOMNI_ENV_MAX_BYTES: ${BIOMNI_ENV_MAX_BYTES:-2147483648}
       BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011
       BIOMNI_EXECUTOR_STATE_ROOT: /var/lib/biomni-executor/proofs
       BIOMNI_EXECUTOR_MAX_CONCURRENT: ${BIOMNI_EXECUTOR_MAX_CONCURRENT:-2}
@@ -144,6 +149,7 @@ services:
       - *execution-workspace
       - *execution-data
       - *execution-knowhow
+      - omics-envs:/app/envs
       - executor-state:/var/lib/biomni-executor
     command:
       - /opt/conda/envs/biomni/bin/python
@@ -278,5 +284,6 @@ services:
       start_period: 15s
 
 volumes:
+  omics-envs:
   executor-state:
   executor-r-state:

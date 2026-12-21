@@ -6,7 +6,9 @@ import {
   Edit3,
   FileSearch,
   ListChecks,
+  PackagePlus,
   Play,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -145,6 +147,131 @@ export function PlanApprovalCard() {
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  if (planApproval.approvalKind === 'package_install') {
+    const pkgReq = planApproval.packageRequest;
+    const ecosystemLabel = pkgReq?.ecosystem === 'r' ? 'R' : 'Python';
+    const sourceLabel =
+      pkgReq?.source === 'pypi'
+        ? 'PyPI'
+        : pkgReq?.source === 'cran'
+          ? 'CRAN'
+          : pkgReq?.source === 'bioconductor'
+            ? 'Bioconductor'
+            : null;
+    const requestedPackages = pkgReq?.packages ?? [];
+    const reasonText = pkgReq?.reason ?? planApproval.summary;
+
+    return (
+      <section
+        data-testid="package-install-approval-card"
+        className="mx-5 mt-3 rounded-xl border border-amber-300/80 bg-white shadow-xs text-[13px] text-slate-700 overflow-hidden"
+        aria-label={t('pkgInstallApprovalPendingAria')}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-amber-200/70 bg-amber-50/60 px-4 py-2.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+              <PackagePlus className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <h3 className="font-semibold text-slate-900">{t('pkgInstallApprovalTitle')}</h3>
+              <span
+                data-testid="pkg-install-ecosystem-badge"
+                className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                  pkgReq?.ecosystem === 'r'
+                    ? 'border-sky-200 bg-sky-50 text-sky-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {ecosystemLabel}
+              </span>
+              {sourceLabel ? (
+                <span
+                  data-testid="pkg-install-source-badge"
+                  className="rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2 py-0.5 text-[10.5px] font-medium text-slate-700"
+                >
+                  {sourceLabel}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-[12px] text-slate-600">{t('pkgInstallApprovalSubtitle')}</p>
+          </div>
+          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+            {planApproval.runId}
+          </span>
+        </div>
+
+        <div className="space-y-3 px-4 py-3">
+          {requestedPackages.length > 0 ? (
+            <div>
+              <div className="mb-1.5 text-[11.5px] font-medium text-slate-700">
+                {t('pkgInstallRequestedPackages')}
+              </div>
+              <div data-testid="pkg-install-packages-list" className="flex flex-wrap gap-1.5">
+                {requestedPackages.map((pkg) => (
+                  <span
+                    key={pkg}
+                    className="rounded-md border border-[#E6E4DD] bg-[#FAF9F6] px-2 py-1 font-mono text-[12px] font-medium text-slate-900"
+                  >
+                    {pkg}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {reasonText ? (
+            <div
+              data-testid="pkg-install-reason"
+              className="rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-[12px] text-slate-700"
+            >
+              <div className="mb-0.5 font-medium text-slate-800">{t('pkgInstallReasonLabel')}</div>
+              <p className="whitespace-pre-wrap leading-relaxed text-slate-600">{reasonText}</p>
+            </div>
+          ) : null}
+
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-200/70 bg-emerald-50/40 px-3 py-2 text-[12px] text-emerald-900">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+            <span>{t('pkgInstallScopeNotice')}</span>
+          </div>
+
+          <input
+            type="text"
+            data-testid="pkg-install-reject-reason-input"
+            value={feedback}
+            onChange={(event) => setFeedback(event.target.value)}
+            placeholder={t('pkgInstallRejectReasonPlaceholder')}
+            disabled={isSubmitting}
+            className="h-8 w-full rounded-lg border border-[#E6E4DD] bg-white px-2.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
+          />
+
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Button
+              type="button"
+              data-testid="pkg-install-approve-btn"
+              disabled={isSubmitting}
+              className="h-8 rounded-lg !border-emerald-700 !bg-emerald-700 px-3.5 text-xs !text-white hover:!bg-emerald-800"
+              onClick={() => void handleApprove()}
+            >
+              <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="ml-1.5">
+                {isSubmitting ? t('pkgInstallApproving') : t('pkgInstallApproveBtn')}
+              </span>
+            </Button>
+            <Button
+              type="button"
+              data-testid="pkg-install-reject-btn"
+              disabled={isSubmitting}
+              className="h-8 rounded-lg border border-rose-200 bg-white px-3 text-xs text-rose-700 hover:bg-rose-50"
+              onClick={() => void handleReject()}
+            >
+              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="ml-1.5">{t('reject')}</span>
+            </Button>
+          </div>
+        </div>
+      </section>
+    );
   }
 
   return (

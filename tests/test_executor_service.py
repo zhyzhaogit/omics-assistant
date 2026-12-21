@@ -692,10 +692,10 @@ def test_session_registry_shutdown_rejects_queued_admission_without_starting_wor
     from services.executor.app import sessions
 
     registry = sessions.SessionRegistry()
-    session = registry._acquire("queued-session")
-    session.execution_lock.acquire()
     workspace = tmp_path / "registry-queued"
     workspace.mkdir()
+    session = registry._acquire("queued-session", workspace=workspace)
+    session.execution_lock.acquire()
     outcome = {}
 
     def truncate(text, _limit):

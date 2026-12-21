@@ -156,6 +156,13 @@ def _approval_from_event(session_id: str, event: AgentEvent) -> PlanApprovalReco
         return None
     steps = metadata.get("steps")
     plan_id = metadata.get("plan_id")
+    approval_kind = metadata.get("approval_kind")
+    approval_metadata: dict[str, Any] = {
+        "approval_kind": str(approval_kind) if isinstance(approval_kind, str) and approval_kind else "plan",
+    }
+    package_request = metadata.get("package_request")
+    if isinstance(package_request, dict):
+        approval_metadata["package_request"] = dict(package_request)
     return PlanApprovalRecord(
         approval_id=str(approval_id),
         session_id=session_id,
@@ -164,6 +171,7 @@ def _approval_from_event(session_id: str, event: AgentEvent) -> PlanApprovalReco
         status="pending",
         summary=event.content or "Review the proposed plan before continuing.",
         steps=steps if isinstance(steps, list) else [],
+        metadata=approval_metadata,
         created_at=event.timestamp,
         updated_at=event.timestamp,
     )

@@ -11,12 +11,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/standalone/requirements-executor.txt /tmp/requirements-executor.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-executor.txt && rm -f /tmp/requirements-executor.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-executor.txt "uv>=0.6" && rm -f /tmp/requirements-executor.txt
 
 COPY biomni ./biomni
 COPY services ./services
 
-RUN mkdir -p /app/workspace /app/data /var/lib/biomni-executor
+RUN mkdir -p /app/workspace /app/data /app/envs /var/lib/biomni-executor && chown 1000:1000 /app/envs
 WORKDIR /app/workspace
 
 EXPOSE 8010

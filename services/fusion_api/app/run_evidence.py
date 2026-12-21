@@ -155,6 +155,45 @@ def _read_artifact(workspace: Path, archive_root: Path, artifact: dict[str, Any]
     return zip_path, data, included
 
 
+def _build_environment_lock(run: RunRecord) -> dict[str, Any]:
+    provenance = run.metadata.get("provenance") if isinstance(run.metadata.get("provenance"), dict) else {}
+    input_context = run.metadata.get("input_context") if isinstance(run.metadata.get("input_context"), dict) else {}
+    raw_project_env = provenance.get("project_env") if isinstance(provenance.get("project_env"), dict) else {}
+    environment = provenance.get("environment") if isinstance(provenance.get("environment"), dict) else {}
+    contract = input_context.get("contract") if isinstance(input_context.get("contract"), dict) else {}
+    project_id = raw_project_env.get("env_id") or input_context.get("project_id") or contract.get("project_id")
+    runtime_identity: dict[str, Any] = {}
+    for key in ("python", "model", "dependencies", "runtime_code"):
+        if key in environment:
+            runtime_identity[key] = deepcopy(environment[key])
+    image_identity = (
+        deepcopy(environment["execution_environments"])
+        if isinstance(environment.get("execution_environments"), dict)
+        else {}
+    )
+    project_env_summary: dict[str, Any] = {}
+    for eco in ("python", "r"):
+        eco_data = raw_project_env.get(eco)
+        if isinstance(eco_data, dict):
+            project_env_summary[eco] = {
+                "packages": deepcopy(eco_data.get("packages")) if isinstance(eco_data.get("packages"), list) else [],
+                "requested": deepcopy(eco_data.get("requested")) if isinstance(eco_data.get("requested"), list) else [],
+                "ready": eco_data.get("ready") is True,
+                "generation": eco_data["generation"] if type(eco_data.get("generation")) is int else 0,
+            }
+    lock: dict[str, Any] = {
+        "schema_version": 1,
+        "run_id": run.id,
+        "session_id": run.session_id,
+        "runtime": runtime_identity,
+        "image": image_identity,
+        "project_env": project_env_summary,
+    }
+    if isinstance(project_id, str) and project_id:
+        lock["project_id"] = project_id
+    return lock
+
+
 def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
     """Build a bounded ZIP from one run's frozen report and verified artifacts."""
     report = report_for_run(run)
@@ -204,6 +243,12 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
     for name, data in (("REPORT.md", report_bytes), ("REPORT.html", html_bytes)):
         total = _add_with_budget(files, name, data, total)
         included.append({"path": name, "size_bytes": len(data), "sha256": sha256(data).hexdigest()})
+
+    env_lock_bytes = json.dumps(_build_environment_lock(run), indent=2, ensure_ascii=False).encode("utf-8")
+    total = _add_with_budget(files, "environment_lock.json", env_lock_bytes, total)
+    included.append(
+        {"path": "environment_lock.json", "size_bytes": len(env_lock_bytes), "sha256": sha256(env_lock_bytes).hexdigest()}
+    )
 
     metadata = {
         "dossier_version": "2.0",

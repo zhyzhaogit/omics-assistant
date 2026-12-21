@@ -10,14 +10,49 @@ ENV DEBIAN_FRONTEND=noninteractive \
 WORKDIR /opt/omics-assistant
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends r-base-core \
+    && apt-get install -y --no-install-recommends \
+        r-base-core \
+        build-essential \
+        gfortran \
+        pkg-config \
+        zlib1g-dev \
+        libbz2-dev \
+        liblzma-dev \
+        libpcre2-dev \
+        libcurl4-openssl-dev \
+        libssl-dev \
+        libxml2-dev \
+        libfontconfig1-dev \
+        libharfbuzz-dev \
+        libfribidi-dev \
+        libfreetype6-dev \
+        libpng-dev \
+        libtiff-dev \
+        libjpeg-dev \
+        libhdf5-dev \
+        libgsl-dev \
+        libglpk-dev \
+        libgeos-dev \
     && rm -rf /var/lib/apt/lists/*
+
+RUN cat <<'EOF' > /etc/R/Rprofile.site
+options(
+  HTTPUserAgent = sprintf("R/%s R (%s)", getRversion(), paste(getRversion(), R.version["platform"], R.version["arch"], R.version["os"])),
+  repos = c(
+    CRAN = "https://packagemanager.posit.co/cran/__linux__/trixie/latest",
+    BioCsoft = "https://packagemanager.posit.co/bioconductor/__linux__/trixie/latest/packages/3.21/bioc"
+  ),
+  BiocManager.check_repositories = FALSE
+)
+EOF
+
+RUN Rscript -e 'install.packages("BiocManager", repos = "https://packagemanager.posit.co/cran/__linux__/trixie/latest")'
 
 RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.32,<1.0" "pydantic>=2.10,<3.0"
 
 COPY services ./services
 
-RUN mkdir -p /app/workspace /var/lib/biomni-executor
+RUN mkdir -p /app/workspace /app/envs /var/lib/biomni-executor && chown 1000:1000 /app/envs
 WORKDIR /app/workspace
 
 EXPOSE 8011

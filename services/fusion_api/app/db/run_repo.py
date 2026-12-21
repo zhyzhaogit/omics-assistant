@@ -304,14 +304,15 @@ class RunRepoMixin:
                 conn.execute(
                     """
                     INSERT INTO plan_approvals(
-                        approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                        approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(approval_id) DO UPDATE SET
                         status = excluded.status,
                         summary = excluded.summary,
                         steps = excluded.steps,
                         reason = excluded.reason,
+                        metadata = excluded.metadata,
                         updated_at = excluded.updated_at,
                         decided_at = excluded.decided_at
                     """,
@@ -324,6 +325,7 @@ class RunRepoMixin:
                         approval.summary,
                         json.dumps(approval.steps, ensure_ascii=False),
                         approval.reason,
+                        json.dumps(approval.metadata or {}, ensure_ascii=False),
                         approval.created_at,
                         approval.updated_at,
                         approval.decided_at,
@@ -335,7 +337,7 @@ class RunRepoMixin:
         with self._connection_context() as conn:
             row = conn.execute(
                 """
-                SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
                 FROM plan_approvals
                 WHERE session_id = ?
                 ORDER BY updated_at DESC, created_at DESC
@@ -369,7 +371,7 @@ class RunRepoMixin:
                 self._touch(conn, session_id)
                 row = conn.execute(
                     """
-                    SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, created_at, updated_at, decided_at
+                    SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
                     FROM plan_approvals
                     WHERE session_id = ? AND approval_id = ?
                     """,

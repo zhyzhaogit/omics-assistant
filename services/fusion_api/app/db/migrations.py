@@ -15,7 +15,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
-from services.fusion_api.app.db.schema import apply_schema_v3, create_schema_v2, validate_schema_identity
+from services.fusion_api.app.db.schema import (
+    apply_schema_v3,
+    apply_schema_v4,
+    create_schema_v2,
+    validate_schema_identity,
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         to_version=3,
         name="v3_replay_revocation_and_indexes",
         apply=apply_schema_v3,
+    ),
+    Migration(
+        from_version=3,
+        to_version=4,
+        name="v4_plan_approval_metadata",
+        apply=apply_schema_v4,
     ),
 )
 

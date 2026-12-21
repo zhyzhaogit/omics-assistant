@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
 from biomni.governance.contract import StudyDesign  # noqa: TC002
 from pydantic import BaseModel, Field, model_validator
+
+_PYTHON_PACKAGE_SPEC_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}"
+    r"(\[[A-Za-z0-9._,-]{1,64}\])?"
+    r"(([<>!=~]{1,2}|===)[A-Za-z0-9.*+_!-]{1,40}(,([<>!=~]{1,2}|===)[A-Za-z0-9.*+_!-]{1,40})*)?$"
+)
+_R_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.]{0,99}$")
 
 
 class CreateChatSessionRequest(BaseModel):
@@ -82,7 +90,27 @@ class ScientistSignoffRequest(BaseModel):
     review_notes: str = Field(default="")
 
 
+class ProjectPackageInstallRequest(BaseModel):
+    ecosystem: Literal["python", "r"]
+    packages: list[str] = Field(min_length=1, max_length=20)
+    source: Literal["pypi", "cran", "bioconductor"] | None = None
+    timeout_seconds: int = Field(default=300, ge=30, le=600)
+
+    @model_validator(mode="after")
+    def _validate_packages_and_source(self) -> ProjectPackageInstallRequest:
+        if self.source == "pypi" and self.ecosystem != "python":
+            raise ValueError("source 'pypi' is only valid for ecosystem 'python'")
+        if self.source in {"cran", "bioconductor"} and self.ecosystem != "r":
+            raise ValueError(f"source '{self.source}' is only valid for ecosystem 'r'")
+        pattern = _PYTHON_PACKAGE_SPEC_RE if self.ecosystem == "python" else _R_PACKAGE_NAME_RE
+        for spec in self.packages:
+            if not isinstance(spec, str) or not pattern.fullmatch(spec):
+                raise ValueError(f"Invalid {self.ecosystem} package specification: {spec!r}")
+        return self
+
+
 RuntimeClientFactory = Callable[[], Any]
+ExecutorClientFactory = Callable[[], Any]
 ExecutorEnvironmentsFactory = Callable[[], dict[str, Any]]
 OrchestratorToolsFactory = Callable[[], dict[str, Any]]
 

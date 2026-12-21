@@ -4,6 +4,20 @@ export type ExecutionMode = 'run' | 'plan';
 
 export type PlanApprovalAction = 'approve' | 'edit_and_resume' | 'reject';
 
+export type PlanApprovalKind = 'plan' | 'package_install';
+
+export type PackageEcosystem = 'python' | 'r';
+
+export type PackageSource = 'pypi' | 'cran' | 'bioconductor';
+
+export interface PackageInstallRequestPayload {
+  ecosystem: PackageEcosystem;
+  packages: string[];
+  source?: PackageSource | null;
+  reason?: string | null;
+  env_id?: string | null;
+}
+
 export type StudyModality =
   | 'bulk_rna_seq'
   | 'metabolomics'
@@ -66,6 +80,8 @@ export type PlanApprovalState =
       inspectionSummary?: string;
       steps: PlanApprovalStep[];
       executionMode?: ExecutionMode;
+      approvalKind?: PlanApprovalKind;
+      packageRequest?: PackageInstallRequestPayload;
       createdAt?: string;
       expiresAt?: string;
     }
