@@ -220,7 +220,7 @@ class RunRepoMixin:
         if not session_ids:
             return {}
         unique_ids = list(dict.fromkeys(session_ids))
-        result: dict[str, str | None] = {session_id: None for session_id in unique_ids}
+        result: dict[str, str | None] = dict.fromkeys(unique_ids)
         needs_approval_check: dict[str, str] = {}
         chunk_size = 500
         with self._connection_context() as conn:

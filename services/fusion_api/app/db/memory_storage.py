@@ -329,7 +329,7 @@ class MemoryFusionStorage(FusionStorage):
     def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]:
         if not session_ids:
             return {}
-        result: dict[str, str | None] = {session_id: None for session_id in dict.fromkeys(session_ids)}
+        result: dict[str, str | None] = dict.fromkeys(session_ids)
         with self._run_lock:
             runs_by_session: dict[str, list[RunRecord]] = {}
             for run in self.runs.values():

@@ -297,7 +297,7 @@ def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message
     assert "runtime_heartbeat" in store
     assert "elapsed_seconds" in store
     assert "pendingLabel" in store
-    assert "item.message.pendingLabel" in chat
+    assert "message.pendingLabel" in chat
 
 
 def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
