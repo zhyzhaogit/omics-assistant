@@ -5,8 +5,19 @@ export interface SseMessage {
   retry?: number;
 }
 
+export function normalizeSseChunk(raw: string, carryCr: boolean): { text: string; carryCr: boolean } {
+  const combined = carryCr ? `\r${raw}` : raw;
+  const endsWithCr = combined.endsWith('\r');
+  const slice = endsWithCr ? combined.slice(0, -1) : combined;
+  return {
+    text: slice.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+    carryCr: endsWithCr,
+  };
+}
+
 export function parseSseChunk(buffer: string, onMessage: (message: SseMessage) => void): string {
-  const blocks = buffer.split('\n\n');
+  const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const blocks = normalized.split('\n\n');
   const remainder = blocks.pop() ?? '';
   for (const block of blocks) {
     const message: SseMessage = { data: '' };
@@ -35,6 +46,7 @@ export async function streamSseResponse<T extends { type?: string; sequence?: nu
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let carryCr = false;
   const onAbort = () => {
     void reader.cancel().catch(() => undefined);
   };
@@ -67,10 +79,15 @@ export async function streamSseResponse<T extends { type?: string; sequence?: nu
       const { done, value } = await reader.read();
       if (signal?.aborted) throw new DOMException('SSE stream aborted', 'AbortError');
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const decoded = decoder.decode(value, { stream: true });
+      const normalized = normalizeSseChunk(decoded, carryCr);
+      carryCr = normalized.carryCr;
+      buffer += normalized.text;
       buffer = parseSseChunk(buffer, onMessage);
     }
-    buffer += decoder.decode();
+    const tail = decoder.decode();
+    const normalizedTail = normalizeSseChunk(tail, carryCr);
+    buffer += normalizedTail.text + (normalizedTail.carryCr ? '\n' : '');
     parseSseChunk(`${buffer}\n\n`, onMessage);
   } finally {
     signal?.removeEventListener('abort', onAbort);

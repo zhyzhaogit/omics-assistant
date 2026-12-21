@@ -109,26 +109,41 @@ describe('ProjectPackagesModal', () => {
     expect(screen.getByText('Select or create a project to manage dependencies.')).toBeInTheDocument();
   });
 
-  it('installs a package and displays stdout/stderr logs while refreshing package list', async () => {
+  it('installs a package via SSE streaming, shows live logs incrementally, and refreshes package list', async () => {
     const getSpy = vi
       .spyOn(fusionClient, 'getProjectPackages')
       .mockResolvedValue(samplePackages);
-    const installSpy = vi
-      .spyOn(fusionClient, 'installProjectPackages')
-      .mockResolvedValue({
-        env_id: 'proj-alpha',
-        ecosystem: 'r',
-        ok: true,
-        exit_code: 0,
-        timed_out: false,
-        error: null,
-        requested: ['DESeq2'],
-        installed: [{ name: 'DESeq2', version: '1.46.0', requested: true }],
-        stdout: 'Successfully installed DESeq2 1.46.0',
-        stderr: 'note: binary package downloaded from P3M',
-        duration_seconds: 3.4,
-        workers_recycled: 1,
-        disk_bytes: 80_000_000,
+    let resolveFinish!: () => void;
+    const finishGate = new Promise<void>((resolve) => {
+      resolveFinish = resolve;
+    });
+    const streamSpy = vi
+      .spyOn(fusionClient, 'streamInstallProjectPackages')
+      .mockImplementation(async (_projectId, _req, { onEvent }) => {
+        onEvent({
+          type: 'install_started',
+          metadata: { env_id: 'proj-alpha', ecosystem: 'r', packages: ['DESeq2'], source: 'bioconductor' },
+        });
+        onEvent({ type: 'install_stdout', content: 'Downloading DESeq2 binary...\n' });
+        await finishGate;
+        onEvent({
+          type: 'install_completed',
+          metadata: {
+            env_id: 'proj-alpha',
+            ecosystem: 'r',
+            ok: true,
+            exit_code: 0,
+            timed_out: false,
+            error: null,
+            requested: ['DESeq2'],
+            installed: [{ name: 'DESeq2', version: '1.46.0', requested: true }],
+            stdout: 'Successfully installed DESeq2 1.46.0',
+            stderr: 'note: binary package downloaded from P3M',
+            duration_seconds: 3.4,
+            workers_recycled: 1,
+            disk_bytes: 80_000_000,
+          },
+        });
       });
 
     render(<ProjectPackagesModal open onClose={vi.fn()} />);
@@ -143,12 +158,25 @@ describe('ProjectPackagesModal', () => {
     });
     fireEvent.click(screen.getByTestId('pkg-install-btn'));
 
+    const liveOutput = await screen.findByTestId('pkg-live-log-output');
+    expect(liveOutput).toHaveTextContent('Downloading DESeq2 binary...');
+    expect(screen.getByTestId('pkg-live-log-panel')).toHaveTextContent('Streaming live output');
+
+    resolveFinish();
+
     await waitFor(() =>
-      expect(installSpy).toHaveBeenCalledWith('proj-alpha', {
-        ecosystem: 'r',
-        packages: ['DESeq2'],
-        source: 'bioconductor',
-      }),
+      expect(streamSpy).toHaveBeenCalledWith(
+        'proj-alpha',
+        {
+          ecosystem: 'r',
+          packages: ['DESeq2'],
+          source: 'bioconductor',
+        },
+        expect.objectContaining({
+          onEvent: expect.any(Function),
+          signal: expect.any(AbortSignal),
+        }),
+      ),
     );
 
     const result = await screen.findByTestId('pkg-install-result');
@@ -164,21 +192,28 @@ describe('ProjectPackagesModal', () => {
 
   it('displays failed install error with expanded stdout/stderr log output', async () => {
     vi.spyOn(fusionClient, 'getProjectPackages').mockResolvedValue(samplePackages);
-    vi.spyOn(fusionClient, 'installProjectPackages').mockResolvedValue({
-      env_id: 'proj-alpha',
-      ecosystem: 'python',
-      ok: false,
-      exit_code: 1,
-      timed_out: false,
-      error: 'Package not found on PyPI',
-      requested: ['no-such-pkg-xyz'],
-      installed: [],
-      stdout: 'Resolving dependencies...',
-      stderr: 'ERROR: No matching distribution found for no-such-pkg-xyz',
-      duration_seconds: 1.2,
-      workers_recycled: 0,
-      disk_bytes: 52_428_800,
-    });
+    vi.spyOn(fusionClient, 'streamInstallProjectPackages').mockImplementation(
+      async (_projectId, _req, { onEvent }) => {
+        onEvent({
+          type: 'install_completed',
+          metadata: {
+            env_id: 'proj-alpha',
+            ecosystem: 'python',
+            ok: false,
+            exit_code: 1,
+            timed_out: false,
+            error: 'Package not found on PyPI',
+            requested: ['no-such-pkg-xyz'],
+            installed: [],
+            stdout: 'Resolving dependencies...',
+            stderr: 'ERROR: No matching distribution found for no-such-pkg-xyz',
+            duration_seconds: 1.2,
+            workers_recycled: 0,
+            disk_bytes: 52_428_800,
+          },
+        });
+      },
+    );
 
     render(<ProjectPackagesModal open onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId('pkg-input')).toBeInTheDocument());
@@ -196,9 +231,9 @@ describe('ProjectPackagesModal', () => {
     expect(logs).toHaveTextContent('No matching distribution found');
   });
 
-  it('rejects bad specs client-side without calling installProjectPackages', async () => {
+  it('rejects bad specs client-side without calling streamInstallProjectPackages', async () => {
     vi.spyOn(fusionClient, 'getProjectPackages').mockResolvedValue(samplePackages);
-    const installSpy = vi.spyOn(fusionClient, 'installProjectPackages');
+    const installSpy = vi.spyOn(fusionClient, 'streamInstallProjectPackages');
 
     render(<ProjectPackagesModal open onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByTestId('pkg-input')).toBeInTheDocument());

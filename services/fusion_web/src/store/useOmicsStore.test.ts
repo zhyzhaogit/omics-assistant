@@ -38,7 +38,7 @@ vi.mock('../api/fusionClient', async (importOriginal) => {
   return { ...actual, fusionClient: client };
 });
 
-import { useOmicsStore } from './useOmicsStore';
+import { __setReconnectDelayForTests, useOmicsStore } from './useOmicsStore';
 import { useUiStore } from './uiStore';
 import { ApiStatusError } from '../api/fusionClient';
 
@@ -2519,5 +2519,72 @@ describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example
     expect(state.cloudFiles.map((f) => f.filename)).toEqual(['counts.csv']);
     expect(state.artifacts.map((a) => a.filename)).toEqual(['volcano.png']);
     expect(useUiStore.getState().toasts.some((toast) => toast.variant === 'success')).toBe(true);
+  });
+
+  it('reconnects attachToActiveRun with backoff using lastSequenceByRun and skips retries on 401', async () => {
+    __setReconnectDelayForTests(async () => undefined);
+    try {
+      useOmicsStore.setState({
+        activeSessionId: 'sess-rec',
+        activeProjectId: 'proj-1',
+        activeRunId: 'run-rec',
+        isStreaming: true,
+        locale: 'en',
+        lastSequenceByRun: { 'run-rec': 3 },
+      });
+
+      const seenCursors: number[] = [];
+      client.streamRunEvents
+        .mockImplementationOnce(async (_sid, _rid, cursor, { onEvent }) => {
+          seenCursors.push(cursor);
+          onEvent({ type: 'assistant_delta', run_id: 'run-rec', sequence: 5, content: 'chunk ' });
+          throw new TypeError('network dropped');
+        })
+        .mockImplementationOnce(async (_sid, _rid, cursor, { onEvent }) => {
+          seenCursors.push(cursor);
+          onEvent({ type: 'done', run_id: 'run-rec', sequence: 6, metadata: { ok: true } });
+        });
+      client.getProjection
+        .mockResolvedValueOnce({
+          session: { id: 'sess-rec' },
+          runs: [{ id: 'run-rec', session_id: 'sess-rec', status: 'running' }],
+          events: { latest_sequence_by_run: { 'run-rec': 5 } },
+        })
+        .mockResolvedValueOnce({
+          session: { id: 'sess-rec' },
+          runs: [{ id: 'run-rec', session_id: 'sess-rec', status: 'completed' }],
+          events: { latest_sequence_by_run: { 'run-rec': 6 } },
+        });
+
+      useOmicsStore.getState().ensureRunStreamAttached('sess-rec', 'run-rec');
+      await vi.waitFor(() => {
+        expect(seenCursors).toEqual([3, 5]);
+        expect(useOmicsStore.getState().isStreaming).toBe(false);
+      });
+
+      // Verify HTTP 401 stops retrying immediately.
+      client.streamRunEvents.mockReset();
+      client.getProjection.mockReset();
+      useOmicsStore.setState({
+        activeSessionId: 'sess-401',
+        activeRunId: 'run-401',
+        isStreaming: true,
+        lastSequenceByRun: { 'run-401': 1 },
+      });
+      client.streamRunEvents.mockRejectedValueOnce(
+        new ApiStatusError('Run stream', new Response('unauthorized', { status: 401 }), 'unauthorized'),
+      );
+      client.getProjection.mockResolvedValueOnce({
+        session: { id: 'sess-401' },
+        runs: [{ id: 'run-401', session_id: 'sess-401', status: 'running' }],
+        events: { latest_sequence_by_run: { 'run-401': 1 } },
+      });
+      useOmicsStore.getState().ensureRunStreamAttached('sess-401', 'run-401');
+      await vi.waitFor(() => {
+        expect(client.streamRunEvents).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      __setReconnectDelayForTests(null);
+    }
   });
 });

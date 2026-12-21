@@ -2499,6 +2499,13 @@ Each library is listed with its description to help you understand its functiona
                 else "plan"
             )
             if outcome.action in {"approve", "edit_and_resume"}:
+                pending_install = getattr(self, "_pending_package_install", None)
+                entering_package_install = (
+                    outcome.action == "approve"
+                    and state_data.get("next_step") == "install_packages"
+                    and isinstance(pending_install, dict)
+                    and not pending_install.get("emitted")
+                )
                 meta = {
                     "phase": "plan_resumed",
                     "approval_id": outcome.approval_id,
@@ -2507,24 +2514,22 @@ Each library is listed with its description to help you understand its functiona
                 }
                 if outcome.feedback:
                     meta["feedback"] = outcome.feedback
-                emitted = [
-                    {
-                        "type": "trace",
-                        "content": (
-                            "Plan modified by user; resuming execution with feedback."
-                            if outcome.action == "edit_and_resume"
-                            else "Plan approved; resuming execution."
-                        ),
-                        "metadata": meta,
-                    }
-                ]
-                pending_install = getattr(self, "_pending_package_install", None)
-                if (
-                    outcome.action == "approve"
-                    and state_data.get("next_step") == "install_packages"
-                    and isinstance(pending_install, dict)
-                    and not pending_install.get("emitted")
-                ):
+                emitted = (
+                    []
+                    if entering_package_install
+                    else [
+                        {
+                            "type": "trace",
+                            "content": (
+                                "Plan modified by user; resuming execution with feedback."
+                                if outcome.action == "edit_and_resume"
+                                else "Plan approved; resuming execution."
+                            ),
+                            "metadata": meta,
+                        }
+                    ]
+                )
+                if entering_package_install:
                     pending_install["emitted"] = True
                     pkg_req = (
                         pending_install.get("package_request")

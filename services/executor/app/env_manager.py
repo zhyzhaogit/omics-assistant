@@ -6,6 +6,7 @@ import fcntl
 import importlib.metadata
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -522,6 +523,7 @@ class ProjectEnvManager:
         env: dict[str, str],
         cwd: Path,
         timeout_seconds: int,
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> tuple[str, str, int, bool]:
         credentials: dict[str, Any] = {}
         if self.identity and os.geteuid() == 0:
@@ -537,21 +539,74 @@ class ProjectEnvManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            bufsize=1 if on_chunk is not None else -1,
             env=env,
             start_new_session=True,
             **credentials,
         )
+        if on_chunk is None:
+            try:
+                stdout_text, stderr_text = process.communicate(timeout=timeout_seconds)
+                return stdout_text or "", stderr_text or "", int(process.returncode or 0), False
+            except subprocess.TimeoutExpired:
+                _kill_process_group(process.pid)
+                try:
+                    stdout_text, stderr_text = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout_text, stderr_text = process.communicate()
+                return stdout_text or "", stderr_text or "", -1, True
+
+        stdout_chunks: list[str] = []
+        stderr_chunks: list[str] = []
+        stdout_bytes = 0
+        stderr_bytes = 0
+        chunk_lock = threading.Lock()
+
+        def _pump(stream_name: str, pipe: Any) -> None:
+            nonlocal stdout_bytes, stderr_bytes
+            try:
+                for line in iter(pipe.readline, ""):
+                    encoded_len = len(line.encode("utf-8"))
+                    with chunk_lock:
+                        if stream_name == "stdout":
+                            if stdout_bytes < MAX_INSTALL_OUTPUT_BYTES:
+                                stdout_chunks.append(line)
+                                stdout_bytes += encoded_len
+                        else:
+                            if stderr_bytes < MAX_INSTALL_OUTPUT_BYTES:
+                                stderr_chunks.append(line)
+                                stderr_bytes += encoded_len
+                    on_chunk(stream_name, line)
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        stdout_thread = threading.Thread(target=_pump, args=("stdout", process.stdout), daemon=True)
+        stderr_thread = threading.Thread(target=_pump, args=("stderr", process.stderr), daemon=True)
+        stdout_thread.start()
+        stderr_thread.start()
+        timed_out = False
         try:
-            stdout_text, stderr_text = process.communicate(timeout=timeout_seconds)
-            return stdout_text or "", stderr_text or "", int(process.returncode or 0), False
+            process.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
+            timed_out = True
             _kill_process_group(process.pid)
             try:
-                stdout_text, stderr_text = process.communicate(timeout=5)
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
-                stdout_text, stderr_text = process.communicate()
-            return stdout_text or "", stderr_text or "", -1, True
+                process.wait(timeout=5)
+        stdout_thread.join(timeout=2)
+        stderr_thread.join(timeout=2)
+        return (
+            "".join(stdout_chunks),
+            "".join(stderr_chunks),
+            -1 if timed_out else int(process.returncode or 0),
+            timed_out,
+        )
 
     def _make_temp_home(self) -> Path:
         tmp_dir = Path(tempfile.mkdtemp(prefix="biomni-env-install-"))
@@ -565,6 +620,7 @@ class ProjectEnvManager:
         packages: list[str],
         *,
         timeout_seconds: int,
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> tuple[bool, int, bool, str | None, str, str]:
         uv_bin = shutil.which("uv")
         if uv_bin is None:
@@ -589,8 +645,14 @@ class ProjectEnvManager:
                     sys.executable,
                     str(py_venv),
                 ]
-                out, err, rc, timed_out = self._run_subprocess(
-                    venv_cmd, env=sub_env, cwd=py_venv, timeout_seconds=timeout_seconds,
+                out, err, rc, timed_out = (
+                    self._run_subprocess(
+                        venv_cmd, env=sub_env, cwd=py_venv, timeout_seconds=timeout_seconds, on_chunk=on_chunk,
+                    )
+                    if on_chunk is not None
+                    else self._run_subprocess(
+                        venv_cmd, env=sub_env, cwd=py_venv, timeout_seconds=timeout_seconds,
+                    )
                 )
                 if out:
                     stdout_parts.append(out)
@@ -627,8 +689,14 @@ class ProjectEnvManager:
                 "--",
                 *packages,
             ]
-            out, err, rc, timed_out = self._run_subprocess(
-                install_cmd, env=sub_env, cwd=py_venv, timeout_seconds=remaining,
+            out, err, rc, timed_out = (
+                self._run_subprocess(
+                    install_cmd, env=sub_env, cwd=py_venv, timeout_seconds=remaining, on_chunk=on_chunk,
+                )
+                if on_chunk is not None
+                else self._run_subprocess(
+                    install_cmd, env=sub_env, cwd=py_venv, timeout_seconds=remaining,
+                )
             )
             if out:
                 stdout_parts.append(out)
@@ -663,12 +731,18 @@ class ProjectEnvManager:
         *,
         source: str | None,
         timeout_seconds: int,
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> tuple[bool, int, bool, str | None, str, str, list[dict[str, str]]]:
         rscript_bin = shutil.which("Rscript")
         if rscript_bin is None:
             return False, 127, False, "Rscript executable not found", "", "Rscript executable not found\n", []
         r_lib = self.r_lib_dir(env_id)
         tmp_home = self._make_temp_home()
+        r_chunk_filter = (
+            (lambda stream_name, chunk: None if (stream_name == "stdout" and chunk.startswith(_R_PKG_MARKER)) else on_chunk(stream_name, chunk))
+            if on_chunk is not None
+            else None
+        )
         try:
             sub_env = self._subprocess_env(
                 home_dir=str(tmp_home),
@@ -679,11 +753,21 @@ class ProjectEnvManager:
                     "R_LIBS_USER": str(r_lib),
                 },
             )
-            out, err, rc, timed_out = self._run_subprocess(
-                [rscript_bin, "--vanilla", "-e", _R_INSTALL_SCRIPT],
-                env=sub_env,
-                cwd=r_lib,
-                timeout_seconds=timeout_seconds,
+            out, err, rc, timed_out = (
+                self._run_subprocess(
+                    [rscript_bin, "--vanilla", "-e", _R_INSTALL_SCRIPT],
+                    env=sub_env,
+                    cwd=r_lib,
+                    timeout_seconds=timeout_seconds,
+                    on_chunk=r_chunk_filter,
+                )
+                if r_chunk_filter is not None
+                else self._run_subprocess(
+                    [rscript_bin, "--vanilla", "-e", _R_INSTALL_SCRIPT],
+                    env=sub_env,
+                    cwd=r_lib,
+                    timeout_seconds=timeout_seconds,
+                )
             )
             cleaned_out, reported = _strip_r_pkg_markers(out)
             if timed_out:
@@ -719,6 +803,7 @@ class ProjectEnvManager:
         source: str | None = None,
         timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS,
         recycle_fn: Callable[[str], int] | None = None,
+        on_chunk: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         validated_env_id = validate_env_id(env_id)
         validated_packages = validate_packages(ecosystem, packages, source=source)
@@ -734,7 +819,7 @@ class ProjectEnvManager:
             reported_r: list[dict[str, str]] | None = None
             if ecosystem == "python":
                 ok, exit_code, timed_out, error, stdout, stderr = self._install_python(
-                    validated_env_id, validated_packages, timeout_seconds=clamped_timeout,
+                    validated_env_id, validated_packages, timeout_seconds=clamped_timeout, on_chunk=on_chunk,
                 )
             else:
                 ok, exit_code, timed_out, error, stdout, stderr, reported_r = self._install_r(
@@ -742,6 +827,7 @@ class ProjectEnvManager:
                     validated_packages,
                     source=source,
                     timeout_seconds=clamped_timeout,
+                    on_chunk=on_chunk,
                 )
             workers_recycled = 0
             if ok:
@@ -782,6 +868,105 @@ class ProjectEnvManager:
                 "workers_recycled": workers_recycled,
                 "disk_bytes": self.disk_bytes(validated_env_id),
             }
+
+    def install_packages_stream(
+        self,
+        env_id: str,
+        *,
+        ecosystem: str,
+        packages: list[str],
+        source: str | None = None,
+        timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS,
+        recycle_fn: Callable[[str], int] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Preflight validation/quota synchronously, then return an SSE event iterator."""
+        validated_env_id = validate_env_id(env_id)
+        validated_packages = validate_packages(ecosystem, packages, source=source)
+        clamped_timeout = clamp_timeout_seconds(timeout_seconds)
+        if self.disk_bytes(validated_env_id) >= self.max_env_bytes:
+            raise EnvQuotaExceededError(
+                f"Environment {validated_env_id!r} reached disk quota of {self.max_env_bytes} bytes"
+            )
+
+        def _generate() -> Iterator[dict[str, Any]]:
+            yield {
+                "type": "install_started",
+                "metadata": {
+                    "env_id": validated_env_id,
+                    "ecosystem": ecosystem,
+                    "packages": list(validated_packages),
+                    "source": source,
+                },
+            }
+            event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+            def _on_chunk(stream_name: str, chunk: str) -> None:
+                if not chunk:
+                    return
+                event_queue.put(
+                    {
+                        "type": f"install_{stream_name}",
+                        "content": chunk,
+                    }
+                )
+
+            def _worker() -> None:
+                try:
+                    result = self.install_packages(
+                        validated_env_id,
+                        ecosystem=ecosystem,
+                        packages=validated_packages,
+                        source=source,
+                        timeout_seconds=clamped_timeout,
+                        recycle_fn=recycle_fn,
+                        on_chunk=_on_chunk,
+                    )
+                    event_queue.put({"type": "install_completed", "metadata": result})
+                except EnvLockBusyError as exc:
+                    event_queue.put(
+                        {
+                            "type": "error",
+                            "content": str(exc),
+                            "metadata": {"error_code": "env_lock_busy", "http_status": 409},
+                        }
+                    )
+                except EnvQuotaExceededError as exc:
+                    event_queue.put(
+                        {
+                            "type": "error",
+                            "content": str(exc),
+                            "metadata": {"error_code": "env_quota_exceeded", "http_status": 507},
+                        }
+                    )
+                except EnvValidationError as exc:
+                    event_queue.put(
+                        {
+                            "type": "error",
+                            "content": str(exc),
+                            "metadata": {"error_code": "env_validation_error", "http_status": 422},
+                        }
+                    )
+                except Exception as exc:
+                    event_queue.put(
+                        {
+                            "type": "error",
+                            "content": str(exc) or "Package installation failed.",
+                            "metadata": {"error_code": "install_failed", "http_status": 500},
+                        }
+                    )
+                finally:
+                    event_queue.put(None)
+
+            thread = threading.Thread(target=_worker, daemon=True)
+            thread.start()
+            while True:
+                item = event_queue.get()
+                if item is None:
+                    break
+                yield item
+            thread.join(timeout=2)
+
+        return _generate()
 
     def reset_packages(
         self,

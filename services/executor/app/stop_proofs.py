@@ -166,13 +166,13 @@ class StopProofStore:
 
     @staticmethod
     def _validate_target(target: str) -> None:
-        if target == "local":
+        if target in {"local", "fence"}:
             return
         if target.startswith("session:") and target != "session:":
             return
         if target.startswith("remote:") and target != "remote:":
             return
-        raise ValueError("target must be 'local', 'session:<key>', or 'remote:<url>'")
+        raise ValueError("target must be 'local', 'fence', 'session:<key>', or 'remote:<url>'")
 
     def _check_admission_in_transaction(self, connection: sqlite3.Connection, run_id: str) -> None:
         rows = connection.execute(
@@ -221,6 +221,28 @@ class StopProofStore:
                 (run_id,),
             )
             return cursor.rowcount > 0
+
+    def fence_unadmitted(self, run_id: str | None) -> bool:
+        """Write a durable fence tombstone only when no target was ever admitted for run_id."""
+        if not self._validate_run_id(run_id):
+            return False
+        with self._mutex, self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT 1 FROM stop_proofs WHERE run_id = ? LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            if existing is not None:
+                return False
+            connection.execute(
+                """
+                INSERT INTO stop_proofs (
+                    run_id, target, incarnation, cancel_requested, terminated,
+                    namespace_reset, quiescent
+                ) VALUES (?, 'fence', ?, 1, 1, 0, 1)
+                """,
+                (run_id, self.incarnation),
+            )
+            return True
 
     def targets(self, run_id: str | None) -> dict[str, dict[str, str | bool]]:
         if not self._validate_run_id(run_id):

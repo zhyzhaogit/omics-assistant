@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import queue
 import re
 import threading
 import time
@@ -17,7 +18,7 @@ from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
 from biomni.agent.runtime_factory import A1RuntimeConfig, create_a1_factory
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -439,14 +440,21 @@ def create_app(
                                 downstream,
                             )
                     raise _RuntimeRunCancelled()
-                for event in _stream_adapter_message(
-                    adapter,
-                    request.message,
-                    files=request.files,
-                    history=request.history,
-                    task_context=request.task_context,
-                    execution_mode=request.execution_mode,
+                for event in _iter_with_keepalive(
+                    _stream_adapter_message(
+                        adapter,
+                        request.message,
+                        files=request.files,
+                        history=request.history,
+                        task_context=request.task_context,
+                        execution_mode=request.execution_mode,
+                    ),
+                    cancel_event=run_cancel_event,
+                    keepalive_seconds=_sse_keepalive_seconds(),
                 ):
+                    if event is _KEEPALIVE_SENTINEL:
+                        yield ": keepalive\n\n"
+                        continue
                     error_code = str(event.metadata.get("error_code") or "")
                     execution.observe(event)
                     if event.type == "execution_completed":
@@ -697,14 +705,24 @@ def create_app(
         }
 
     @app.post("/sessions/{session_id}/runs/{run_id}/cancel")
-    def cancel_run(session_id: str, run_id: str) -> dict[str, object]:
+    def cancel_run(session_id: str, run_id: str, fence: bool = Query(default=False)) -> dict[str, object]:
         runtime_session = sessions.get(session_id)
         if runtime_session is None:
             # A Runtime restart loses its registry, not the Executor process.
             # Cancel the exact persisted identity without recreating/replaying it.
             executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
+            if not executor_url and fence:
+                return _cancel_response(
+                    session_id,
+                    run_id,
+                    {"accepted": True, "terminated": True, "namespace_reset": False},
+                )
             try:
-                downstream = ExecutorClient(executor_url).cancel_run(run_id) if executor_url else None
+                if executor_url:
+                    exec_client = ExecutorClient(executor_url)
+                    downstream = exec_client.cancel_run(run_id, fence=True) if fence else exec_client.cancel_run(run_id)
+                else:
+                    downstream = None
             except (OSError, RuntimeError, ValueError):
                 downstream = None
             return _cancel_response(session_id, run_id, _cancel_ack(downstream))
@@ -746,6 +764,80 @@ def create_app(
         return _cancel_response(session_id, run_id, _cancel_ack())
 
     return app
+
+
+_KEEPALIVE_SENTINEL = object()
+_DEFAULT_SSE_KEEPALIVE_SECONDS = 25.0
+
+
+def _sse_keepalive_seconds() -> float:
+    raw = os.environ.get("BIOMNI_RUNTIME_SSE_KEEPALIVE_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_SSE_KEEPALIVE_SECONDS
+    try:
+        value = float(raw)
+        return value if value > 0 else _DEFAULT_SSE_KEEPALIVE_SECONDS
+    except ValueError:
+        return _DEFAULT_SSE_KEEPALIVE_SECONDS
+
+
+def _iter_with_keepalive(
+    source: Iterator[AgentEvent],
+    *,
+    cancel_event: threading.Event,
+    keepalive_seconds: float,
+) -> Iterator[Any]:
+    item_queue: queue.Queue[tuple[str, Any, threading.Event | None]] = queue.Queue()
+    stop_event = threading.Event()
+    pending_consumed: threading.Event | None = None
+
+    def _produce() -> None:
+        try:
+            for item in source:
+                consumed = threading.Event()
+                item_queue.put(("event", item, consumed))
+                while not consumed.wait(timeout=0.05):
+                    if stop_event.is_set():
+                        return
+                if stop_event.is_set():
+                    return
+        except BaseException as exc:
+            item_queue.put(("error", exc, None))
+        finally:
+            close_fn = getattr(source, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+            item_queue.put(("done", None, None))
+
+    producer = threading.Thread(target=_produce, daemon=True)
+    producer.start()
+    try:
+        while True:
+            try:
+                kind, payload, consumed = item_queue.get(timeout=keepalive_seconds)
+            except queue.Empty:
+                yield _KEEPALIVE_SENTINEL
+                continue
+            if kind == "event":
+                pending_consumed = consumed
+                try:
+                    yield payload
+                finally:
+                    if pending_consumed is not None:
+                        pending_consumed.set()
+                        pending_consumed = None
+            elif kind == "error":
+                raise payload
+            else:
+                break
+    finally:
+        stop_event.set()
+        if pending_consumed is not None:
+            pending_consumed.set()
+        producer.join(timeout=1.0)
 
 
 def _format_sse(event: AgentEvent) -> str:

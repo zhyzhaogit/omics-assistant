@@ -439,6 +439,12 @@ async function requireOk(response: Response, label: string): Promise<Response> {
   return response;
 }
 
+export interface ProjectPackageInstallStreamEvent {
+  type: 'install_started' | 'install_stdout' | 'install_stderr' | 'install_completed' | 'error' | string;
+  content?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export class FusionClient {
   constructor(private readonly baseUrl = '') {}
 
@@ -519,6 +525,32 @@ export class FusionClient {
       'Project packages install',
     );
     return (await readJson(response)) as unknown as ApiProjectPackageInstallResult;
+  }
+
+  async streamInstallProjectPackages(
+    projectId: string,
+    request: ApiProjectPackageInstallRequest,
+    callbacks: {
+      onEvent: (event: ProjectPackageInstallStreamEvent) => void;
+      signal?: AbortSignal;
+    },
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      ecosystem: request.ecosystem,
+      packages: request.packages,
+      ...(request.source ? { source: request.source } : {}),
+      ...(typeof request.timeout_seconds === 'number' ? { timeout_seconds: request.timeout_seconds } : {}),
+    };
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/packages/stream`), {
+        method: 'POST',
+        headers: { ...jsonHeaders, Accept: 'text/event-stream' },
+        body: JSON.stringify(payload),
+        signal: callbacks.signal,
+      }),
+      'Project packages install',
+    );
+    await streamSseResponse<ProjectPackageInstallStreamEvent>(response, callbacks.onEvent, callbacks.signal);
   }
 
   async resetProjectPackages(
