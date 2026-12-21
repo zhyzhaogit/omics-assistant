@@ -16,11 +16,13 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from urllib import error as urllib_error
+from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from services.executor.app.budgets import (
     DEFAULT_MAX_CONCURRENT,
@@ -29,6 +31,16 @@ from services.executor.app.budgets import (
     ExecutionLease,
     configured_nonnegative_int,
     validate_service_resource_environment,
+)
+from services.executor.app.env_manager import (
+    DEFAULT_INSTALL_TIMEOUT_SECONDS,
+    EnvLockBusyError,
+    EnvQuotaExceededError,
+    EnvValidationError,
+    ProjectEnvManager,
+    clamp_timeout_seconds,
+    validate_env_id,
+    validate_packages,
 )
 from services.executor.app.profiles import build_execution_profiles, default_profile_id_for_language
 from services.executor.app.sessions import SessionRegistry
@@ -46,6 +58,21 @@ class ExecuteRequest(BaseModel):
     timeout_seconds: int = Field(default=60, ge=1, le=3600)
     session_key: str | None = Field(default=None, min_length=1)
     run_id: str | None = Field(default=None, min_length=1)
+    env_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("env_id")
+    @classmethod
+    def _check_env_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_env_id(value)
+
+
+class InstallPackagesRequest(BaseModel):
+    ecosystem: Literal["python", "r"]
+    packages: list[str]
+    source: Literal["pypi", "cran", "bioconductor"] | None = None
+    timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS
 
 
 class ExecuteResponse(BaseModel):
@@ -101,7 +128,14 @@ class _LocalExecutions:
             if run_id and (run_id in self.cancel_requested or run_id in self.cancel_outcomes):
                 raise HTTPException(status_code=409, detail="Run was cancelled")
 
-    def spawn(self, request: ExecuteRequest, command: list[str], workspace: Path) -> subprocess.Popen:
+    def spawn(
+        self,
+        request: ExecuteRequest,
+        command: list[str],
+        workspace: Path,
+        *,
+        r_lib_dir: Path | None = None,
+    ) -> subprocess.Popen:
         # Admission, spawn, and publication share the shutdown snapshot lock.
         with self.lock:
             self.check_admission(request.run_id)
@@ -115,7 +149,9 @@ class _LocalExecutions:
             try:
                 process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
                     command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, bufsize=1, env=_execution_environment(workspace, request.run_id), start_new_session=True, **credentials,
+                    text=True, bufsize=1,
+                    env=_execution_environment(workspace, request.run_id, r_lib_dir=r_lib_dir),
+                    start_new_session=True, **credentials,
                 )
             except (OSError, ValueError):
                 # Popen validates arguments/reaps a failed exec before raising.
@@ -211,6 +247,8 @@ def create_app(
     state_root: str | None = None,
     execution_concurrency: int | None = None,
     min_free_disk_bytes: int | None = None,
+    envs_root: str | None = None,
+    max_env_bytes: int | None = None,
 ) -> FastAPI:
     validate_service_resource_environment()
     root = Path(workspace_root or os.environ.get("BIOMNI_WORKSPACE_ROOT", "/tmp/biomni-workspaces")).resolve()
@@ -223,6 +261,7 @@ def create_app(
         proofs = StopProofStore(private)
     local = _LocalExecutions(proofs=proofs, identity=identity)
     sessions = SessionRegistry(proofs=proofs, identity=identity)
+    env_manager = ProjectEnvManager(envs_root=envs_root, max_env_bytes=max_env_bytes, identity=identity)
     budget = ExecutionBudget(
         configured_nonnegative_int(
             "BIOMNI_EXECUTOR_MAX_CONCURRENT", execution_concurrency, DEFAULT_MAX_CONCURRENT, positive=True,
@@ -256,6 +295,7 @@ def create_app(
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs
     app.state.executor_budget = budget
+    app.state.executor_envs = env_manager
     remote_targets: dict[str, set[str]] = {}
     remote_lock = threading.Lock()
 
@@ -371,6 +411,7 @@ def create_app(
             lease.release()
             return result
         if request.language == "python" and request.session_key:
+            overlay = env_manager.runtime_env_overlay(request.env_id)
             try:
                 result = sessions.execute(
                     request.session_key,
@@ -380,6 +421,10 @@ def create_app(
                     output_limit,
                     _truncate_output,
                     run_id=request.run_id,
+                    env_id=request.env_id,
+                    env_generation=overlay["python_generation"] if overlay else 0,
+                    overlay_venv=overlay["python_venv"] if overlay else None,
+                    overlay_site_packages=overlay["python_site_packages"] if overlay else None,
                 )
             except HTTPException as exc:
                 if "termination is unconfirmed" not in str(exc.detail).lower():
@@ -387,9 +432,11 @@ def create_app(
                 raise
             lease.release()
             return ExecuteResponse(**result)
+        r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
+        python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
         try:
-            command = _command_for(request.language, request.code)
-            process = local.spawn(request, command, workspace)
+            command = _command_for(request.language, request.code, python_executable=python_executable)
+            process = local.spawn(request, command, workspace, r_lib_dir=r_lib_dir)
         except Exception:
             # spawn() publishes only successful processes and rolls back its proof.
             lease.release()
@@ -453,6 +500,7 @@ def create_app(
                 media_type="text/event-stream",
             )
         if request.language == "python" and request.session_key:
+            overlay = env_manager.runtime_env_overlay(request.env_id)
             return StreamingResponse(
                 _stream_session_execute(
                     sessions=sessions,
@@ -462,10 +510,13 @@ def create_app(
                     workspace=workspace,
                     output_limit=output_limit,
                     lease=lease,
+                    overlay=overlay,
                 ),
                 media_type="text/event-stream",
             )
-        command = _command_for(request.language, request.code)
+        r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
+        python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        command = _command_for(request.language, request.code, python_executable=python_executable)
         return StreamingResponse(
             _stream_local_execute(
                 local=local,
@@ -475,9 +526,105 @@ def create_app(
                 command=command,
                 output_limit=output_limit,
                 lease=lease,
+                r_lib_dir=r_lib_dir,
             ),
             media_type="text/event-stream",
         )
+
+    @app.get("/envs/{env_id}/packages")
+    def list_env_packages(env_id: str) -> dict[str, object]:
+        try:
+            return env_manager.get_packages(env_id)
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/envs/{env_id}/packages")
+    def install_env_packages(env_id: str, request: InstallPackagesRequest) -> dict[str, object]:
+        try:
+            validated_env_id = validate_env_id(env_id)
+            validated_packages = validate_packages(request.ecosystem, request.packages, source=request.source)
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clamped_timeout = clamp_timeout_seconds(request.timeout_seconds)
+        if request.ecosystem == "r":
+            r_runner_url = _r_runner_url()
+            if r_runner_url:
+                return _forward_env_request(
+                    r_runner_url,
+                    f"/envs/{urllib_parse.quote(validated_env_id, safe='')}/packages",
+                    method="POST",
+                    payload={
+                        "ecosystem": request.ecosystem,
+                        "packages": validated_packages,
+                        "source": request.source,
+                        "timeout_seconds": clamped_timeout,
+                    },
+                    timeout_seconds=clamped_timeout + 30,
+                )
+        try:
+            return env_manager.install_packages(
+                validated_env_id,
+                ecosystem=request.ecosystem,
+                packages=validated_packages,
+                source=request.source,
+                timeout_seconds=clamped_timeout,
+                recycle_fn=sessions.recycle_env if request.ecosystem == "python" else None,
+            )
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except EnvLockBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except EnvQuotaExceededError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+    @app.delete("/envs/{env_id}/packages")
+    def delete_env_packages(
+        env_id: str,
+        ecosystem: Literal["all", "python", "r"] = Query(default="all"),
+    ) -> dict[str, object]:
+        try:
+            validated_env_id = validate_env_id(env_id)
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        r_runner_url = _r_runner_url()
+        if r_runner_url and ecosystem in {"all", "r"}:
+            encoded_env_id = urllib_parse.quote(validated_env_id, safe="")
+            if ecosystem == "r":
+                return _forward_env_request(
+                    r_runner_url,
+                    f"/envs/{encoded_env_id}/packages?ecosystem=r",
+                    method="DELETE",
+                    timeout_seconds=60,
+                )
+            try:
+                py_result = env_manager.reset_packages(
+                    validated_env_id, ecosystem="python", recycle_fn=sessions.recycle_env,
+                )
+            except EnvValidationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except EnvLockBusyError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            r_result = _forward_env_request(
+                r_runner_url,
+                f"/envs/{encoded_env_id}/packages?ecosystem=r",
+                method="DELETE",
+                timeout_seconds=60,
+            )
+            return {
+                "env_id": validated_env_id,
+                "ecosystem": "all",
+                "cleared": bool(py_result.get("cleared")) and bool(r_result.get("cleared")),
+                "workers_recycled": int(py_result.get("workers_recycled", 0))
+                + int(r_result.get("workers_recycled", 0)),
+            }
+        try:
+            return env_manager.reset_packages(
+                validated_env_id, ecosystem=ecosystem, recycle_fn=sessions.recycle_env,
+            )
+        except EnvValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except EnvLockBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/runs/{run_id}/cancel")
     def cancel_run(run_id: str) -> dict[str, object]:
@@ -552,7 +699,12 @@ def _max_output_bytes(configured: int | None) -> int:
         return DEFAULT_MAX_OUTPUT_BYTES
 
 
-def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[str, str]:
+def _execution_environment(
+    workspace: Path,
+    run_id: str | None = None,
+    *,
+    r_lib_dir: Path | None = None,
+) -> dict[str, str]:
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(workspace),
@@ -572,6 +724,8 @@ def _execution_environment(workspace: Path, run_id: str | None = None) -> dict[s
         env["PYTHONPATH"] = python_path
     if run_id:
         env["BIOMNI_RUN_ID"] = run_id
+    if r_lib_dir is not None:
+        env["R_LIBS_USER"] = str(r_lib_dir)
     # Optional public-science provider configuration is administrator-owned.
     # It is copied only when explicitly set; user code never supplies it.
     for key in (
@@ -598,6 +752,52 @@ def _language_environments() -> list[LanguageEnvironment]:
 
 def _execution_profiles():
     return build_execution_profiles(which=shutil.which)
+
+
+def _r_runner_url() -> str | None:
+    return next(
+        (profile.runner_url for profile in _execution_profiles() if profile.id == "r-base" and profile.runner_url),
+        None,
+    )
+
+
+def _overlay_python_executable(env_manager: ProjectEnvManager, env_id: str | None) -> str | None:
+    if env_id is None:
+        return None
+    candidate = env_manager.python_venv_dir(env_id) / "bin" / "python"
+    return str(candidate) if candidate.is_file() else None
+
+
+def _forward_env_request(
+    runner_url: str,
+    path: str,
+    *,
+    method: str,
+    timeout_seconds: int,
+    payload: dict[str, object] | None = None,
+) -> dict[str, object]:
+    data = json_module.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    http_request = urllib_request.Request(
+        f"{runner_url.rstrip('/')}{path}",
+        data=data,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urllib_request.urlopen(http_request, timeout=timeout_seconds) as response:  # nosec: internal runner URL configured by deployer
+            return json_module.loads(response.read().decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        if exc.code in {409, 422, 507}:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json_module.loads(raw).get("detail", raw)
+            except (TypeError, ValueError):
+                detail = raw or exc.reason
+            raise HTTPException(status_code=exc.code, detail=detail) from exc
+        raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
 
 
 def _validate_profile(language: str, profile_id: str | None):
@@ -760,10 +960,11 @@ def _stream_local_execute(
     command: list[str],
     output_limit: int,
     lease: ExecutionLease | None = None,
+    r_lib_dir: Path | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
-        process = local.spawn(request, command, workspace)
+        process = local.spawn(request, command, workspace, r_lib_dir=r_lib_dir)
     except HTTPException as exc:
         if lease:
             lease.release()
@@ -891,6 +1092,7 @@ def _stream_session_execute(
     workspace: Path,
     output_limit: int,
     lease: ExecutionLease | None = None,
+    overlay: dict[str, object] | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
@@ -904,8 +1106,19 @@ def _stream_session_execute(
     execution_finished = False
     started_mono = time.monotonic()
     steps = sessions.execute_steps(
-        request.session_key or "", request.code, workspace, request.timeout_seconds,
-        output_limit, _truncate_output, run_id=request.run_id,
+        request.session_key or "",
+        request.code,
+        workspace,
+        request.timeout_seconds,
+        output_limit,
+        _truncate_output,
+        run_id=request.run_id,
+        env_id=request.env_id,
+        env_generation=int(overlay["python_generation"]) if overlay else 0,
+        overlay_venv=str(overlay["python_venv"]) if overlay and overlay.get("python_venv") else None,
+        overlay_site_packages=(
+            str(overlay["python_site_packages"]) if overlay and overlay.get("python_site_packages") else None
+        ),
     )
     try:
         try:
@@ -1098,9 +1311,9 @@ def _safe_workspace_path(root: Path, workspace_path: str) -> Path:
     return workspace
 
 
-def _command_for(language: str, code: str) -> list[str]:
+def _command_for(language: str, code: str, *, python_executable: str | None = None) -> list[str]:
     if language == "python":
-        return [sys.executable, "-c", code]
+        return [python_executable or sys.executable, "-c", code]
     if language == "bash":
         return ["bash", "-lc", code]
     if language == "r":

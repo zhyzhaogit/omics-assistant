@@ -39,7 +39,7 @@ def test_current_version_reopen_never_runs_upgrade_or_rewrites_seed(tmp_path, mo
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("version", [-1, 1, 4, 2147483647])
+@pytest.mark.parametrize("version", [-1, 1, 5, 2147483647])
 def test_unsupported_version_rejected_without_modification(tmp_path, version):
     path = tmp_path / "unsupported.db"
     SQLiteFusionStorage(str(path))

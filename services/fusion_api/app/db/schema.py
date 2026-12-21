@@ -190,6 +190,7 @@ def create_schema_v2(conn: sqlite3.Connection) -> None:
             summary TEXT NOT NULL,
             steps TEXT NOT NULL,
             reason TEXT,
+            metadata TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             decided_at TEXT
@@ -375,3 +376,10 @@ def apply_schema_v3(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_plan_approvals_session_updated ON plan_approvals(session_id, updated_at, created_at)",
     ):
         conn.execute(statement)
+
+
+def apply_schema_v4(conn: sqlite3.Connection) -> None:
+    """Add JSON metadata column to plan_approvals for typed HITL approvals."""
+    approval_cols = {row[1] for row in conn.execute("PRAGMA table_info(plan_approvals)").fetchall()}
+    if "metadata" not in approval_cols:
+        conn.execute("ALTER TABLE plan_approvals ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")

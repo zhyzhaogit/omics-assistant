@@ -62,6 +62,7 @@ def instrument_a1_execution(agent: Any) -> Any:
                     timeout_seconds=self.timeout_seconds,
                     session_key=getattr(self, "session_key", None),
                     run_id=run_id or None,
+                    env_id=getattr(self, "env_id", None),
                 )
                 for raw in stream:
                     raw_type, raw_metadata = _raw_event_identity(raw)

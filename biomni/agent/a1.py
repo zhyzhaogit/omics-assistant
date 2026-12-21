@@ -1,11 +1,13 @@
 import glob
 import inspect
+import json
 import os
 import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, TypedDict
+from urllib.error import HTTPError
 from uuid import uuid4
 
 import pandas as pd
@@ -72,6 +74,7 @@ from biomni.agent.plan_tools import (
     extract_plan_tool_calls,
     format_plan_tool_contract,
     format_todo_plan_state_reminder,
+    parse_package_install_request,
     reduce_todo_plan_state,
 )
 from biomni.agent.prompt_resources import (
@@ -1446,6 +1449,7 @@ Each library is listed with its description to help you understand its functiona
                 timeout_seconds=self.timeout_seconds,
                 session_key=getattr(self, "session_key", None),
                 run_id=getattr(self, "run_id", None),
+                env_id=getattr(self, "env_id", None),
             ):
                 payload = raw if isinstance(raw, dict) else {"type": raw.type, "content": raw.content, "metadata": raw.metadata}
                 events.append(payload)
@@ -1785,10 +1789,74 @@ Each library is listed with its description to help you understand its functiona
             state["messages"].append(AIMessage(content=msg.strip()))
 
             gate = getattr(self, "_plan_approval_gate", None)
+            plan_calls = extract_plan_tool_calls(msg)
+            package_install_call = next(
+                (
+                    call
+                    for call in plan_calls
+                    if call.name.replace("_", "").replace("-", "").lower() == "requestpackageinstall"
+                ),
+                None,
+            )
+            if package_install_call is not None:
+                try:
+                    pkg_req = parse_package_install_request(package_install_call)
+                except ValueError as exc:
+                    state["messages"].append(
+                        HumanMessage(
+                            content=(
+                                f"Invalid RequestPackageInstall tool call: {exc}. "
+                                "Emit a corrected RequestPackageInstall envelope by itself with "
+                                "ecosystem ('python' or 'r'), packages (1-20 valid package specs, "
+                                "no URLs, paths, or flags), optional source ('pypi', 'cran', or "
+                                "'bioconductor'), and reason."
+                            )
+                        )
+                    )
+                    state["next_step"] = "generate"
+                    return state
+                if gate is not None:
+                    env_id = getattr(self, "env_id", None)
+                    if env_id:
+                        pkg_req["env_id"] = str(env_id)
+                    args = package_install_call.arguments
+                    approval_id = (
+                        str(args.get("approval_id") or args.get("approvalId") or "").strip()
+                        or f"approval-{uuid4().hex[:12]}"
+                    )
+                    eco_label = "Python" if pkg_req["ecosystem"] == "python" else "R"
+                    pkg_list = ", ".join(pkg_req["packages"])
+                    reason_text = pkg_req.get("reason") or ""
+                    summary = f"Request approval to install {eco_label} package(s): {pkg_list}."
+                    if reason_text:
+                        summary = f"{summary} Reason: {reason_text}"
+                    step: dict[str, Any] = {
+                        "title": f"Install {eco_label} package(s): {pkg_list}",
+                        "status": "pending",
+                    }
+                    if reason_text:
+                        step["description"] = reason_text
+                    gate.open(approval_id)
+                    self._pending_approval = {
+                        "approval_id": approval_id,
+                        "approval_kind": "package_install",
+                        "package_request": pkg_req,
+                        "summary": summary,
+                        "steps": [step],
+                        "plan_id": None,
+                        "inspected_context": None,
+                        "execution_mode": getattr(self, "execution_mode", "run"),
+                        "resume_target": "install_packages",
+                        "intercepted_execute": False,
+                        "emitted": False,
+                    }
+                    state["next_step"] = "await_approval"
+                    return state
+
             enter_plan_call = next(
                 (
                     call
-                    for call in extract_plan_tool_calls(msg)
+                    for call in plan_calls
                     if call.name.replace("_", "").replace("-", "").lower() in {"enterplanmode", "planmode"}
                 ),
                 None,
@@ -1988,8 +2056,22 @@ Each library is listed with its description to help you understand its functiona
                 cancel_event=cancel_event,
             )
             self._pending_approval = None
+            pending_kind = str(pending.get("approval_kind") or "plan")
+            pending_pkg_req = pending.get("package_request") if isinstance(pending.get("package_request"), dict) else None
+            self._last_approval_meta = {
+                "approval_kind": pending_kind,
+                "package_request": dict(pending_pkg_req) if pending_pkg_req else None,
+            }
             self._last_approval_outcome = decision
             if decision.action == "approve":
+                if pending.get("resume_target") == "install_packages" or pending_kind == "package_install":
+                    self._pending_package_install = {
+                        "approval_id": approval_id,
+                        "package_request": dict(pending_pkg_req or {}),
+                        "emitted": False,
+                    }
+                    state["next_step"] = "install_packages"
+                    return state
                 self._plan_approved_in_run = True
                 if pending.get("resume_target") == "execute":
                     state["next_step"] = "execute"
@@ -2005,8 +2087,23 @@ Each library is listed with its description to help you understand its functiona
                     state["next_step"] = "generate"
                 return state
             if decision.action == "edit_and_resume":
-                self._plan_approved_in_run = True
                 feedback_text = decision.feedback or ""
+                if pending_kind == "package_install":
+                    state["messages"].append(
+                        HumanMessage(
+                            content=(
+                                "The user did not approve installing the requested packages as-is and "
+                                "provided these instructions instead:\n"
+                                f"{feedback_text}\n\n"
+                                "Do not assume those packages were installed. Follow the user's "
+                                "instructions (use an available alternative or submit a revised "
+                                "RequestPackageInstall if needed)."
+                            )
+                        )
+                    )
+                    state["next_step"] = "generate"
+                    return state
+                self._plan_approved_in_run = True
                 extra = (
                     " Do not execute the unapproved code block from the previous turn as-is; "
                     "revise your approach according to the user's instructions."
@@ -2027,6 +2124,127 @@ Each library is listed with its description to help you understand its functiona
             state["next_step"] = "end"
             return state
 
+        def install_packages(state: AgentState) -> AgentState:
+            request = getattr(self, "_pending_package_install", None)
+            self._pending_package_install = None
+            req_dict = request if isinstance(request, dict) else {}
+            approval_id = str(req_dict.get("approval_id") or "")
+            pkg_req = req_dict.get("package_request") if isinstance(req_dict.get("package_request"), dict) else {}
+            ecosystem = str(pkg_req.get("ecosystem") or "")
+            packages = list(pkg_req.get("packages") or [])
+            source = pkg_req.get("source")
+            env_id = str(pkg_req.get("env_id") or getattr(self, "env_id", "") or "").strip()
+            started_at = time.monotonic()
+            ok = False
+            installed: list[dict[str, Any]] = []
+            stderr_text = ""
+            error_text: str | None = None
+            duration_seconds = 0.0
+
+            executor_client = getattr(self, "executor_client", None)
+            install_fn = getattr(executor_client, "install_project_packages", None)
+            if not env_id:
+                error_text = "No project environment ID (env_id) is configured for this run."
+            elif not callable(install_fn):
+                error_text = "Executor client does not support project package installation."
+            else:
+                try:
+                    result = install_fn(
+                        env_id,
+                        ecosystem=ecosystem,
+                        packages=packages,
+                        source=source,
+                    )
+                    if isinstance(result, dict):
+                        ok = result.get("ok") is True
+                        raw_installed = result.get("installed")
+                        if isinstance(raw_installed, list):
+                            installed = [dict(item) for item in raw_installed if isinstance(item, dict)]
+                        stderr_text = str(result.get("stderr") or "")
+                        raw_error = result.get("error")
+                        error_text = str(raw_error) if raw_error else None
+                        raw_duration = result.get("duration_seconds")
+                        if isinstance(raw_duration, (int, float)):
+                            duration_seconds = float(raw_duration)
+                        else:
+                            duration_seconds = round(time.monotonic() - started_at, 3)
+                        if not ok and not error_text:
+                            error_text = stderr_text.strip()[:400] or "Package installation failed."
+                    else:
+                        error_text = "Executor returned an unexpected install response."
+                        duration_seconds = round(time.monotonic() - started_at, 3)
+                except HTTPError as exc:
+                    duration_seconds = round(time.monotonic() - started_at, 3)
+                    raw_body = ""
+                    try:
+                        raw_body = exc.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        raw_body = ""
+                    detail = raw_body.strip()[:400]
+                    try:
+                        parsed = json.loads(raw_body) if raw_body else {}
+                        if isinstance(parsed, dict):
+                            err_obj = parsed.get("error")
+                            detail = str(
+                                parsed.get("detail")
+                                or (err_obj.get("message") if isinstance(err_obj, dict) else "")
+                                or detail
+                            )[:400]
+                    except (ValueError, AttributeError):
+                        pass
+                    error_text = f"HTTP {exc.code}: {detail}" if detail else f"HTTP {exc.code}"
+                except Exception as exc:
+                    duration_seconds = round(time.monotonic() - started_at, 3)
+                    error_text = str(exc)[:400] or type(exc).__name__
+
+            on_changed = getattr(self, "_on_project_env_changed", None)
+            if ok and callable(on_changed):
+                try:
+                    on_changed(env_id)
+                except Exception:
+                    pass
+
+            self._last_package_install_outcome = {
+                "approval_id": approval_id,
+                "ecosystem": ecosystem,
+                "packages": packages,
+                "env_id": env_id or None,
+                "ok": ok,
+                "installed": installed,
+                "duration_seconds": duration_seconds,
+                "error": error_text,
+            }
+
+            eco_label = "Python" if ecosystem == "python" else "R"
+            if ok:
+                installed_summary = ", ".join(
+                    f"{item.get('name')}=={item.get('version')}"
+                    if item.get("version")
+                    else str(item.get("name"))
+                    for item in installed
+                ) or ", ".join(packages)
+                message = (
+                    f"User approved and the runtime successfully installed {eco_label} package(s) "
+                    f"into the project environment: {installed_summary}. "
+                    "Continue with the analysis using the newly installed package(s)."
+                )
+            else:
+                stderr_excerpt = f"\nStderr:\n{stderr_text.strip()[:1200]}" if stderr_text.strip() else ""
+                message = (
+                    f"User approved installing {eco_label} package(s) ({', '.join(packages)}), "
+                    f"but installation failed: {error_text or 'unknown error'}.{stderr_excerpt}\n"
+                    "Do not assume these packages are installed. Choose an available alternative "
+                    "or report the failure clearly."
+                )
+            state["messages"].append(HumanMessage(content=message))
+            state["next_step"] = "generate"
+            return state
+
+        def _route_approval_next_step(state: AgentState) -> str:
+            if state.get("next_step") == "install_packages":
+                return "install_packages"
+            return route_a1_approval_next_step(state)
+
         def execute_self_critic(state: AgentState) -> AgentState:
             return self._execute_self_critic_graph_step(state, test_time_scale_round=test_time_scale_round)
 
@@ -2037,6 +2255,7 @@ Each library is listed with its description to help you understand its functiona
         workflow.add_node("generate", generate)
         workflow.add_node("execute", execute)
         workflow.add_node("await_approval", await_approval)
+        workflow.add_node("install_packages", install_packages)
 
         if self_critic:
             workflow.add_node("self_critic", execute_self_critic)
@@ -2070,10 +2289,16 @@ Each library is listed with its description to help you understand its functiona
             )
         workflow.add_conditional_edges(
             "await_approval",
-            route_a1_approval_next_step,
-            path_map={"execute": "execute", "generate": "generate", "end": END},
+            _route_approval_next_step,
+            path_map={
+                "execute": "execute",
+                "generate": "generate",
+                "install_packages": "install_packages",
+                "end": END,
+            },
         )
         workflow.add_edge("execute", "generate")
+        workflow.add_edge("install_packages", "generate")
         workflow.add_edge(START, "generate")
 
         # Compile the workflow
@@ -2214,6 +2439,9 @@ Each library is listed with its description to help you understand its functiona
     def _reset_plan_approval_state(self) -> None:
         self._pending_approval = None
         self._last_approval_outcome = None
+        self._last_approval_meta = None
+        self._pending_package_install = None
+        self._last_package_install_outcome = None
         self._plan_approved_in_run = False
         self._inspected_observations = []
 
@@ -2238,12 +2466,16 @@ Each library is listed with its description to help you understand its functiona
                             else plan_call.arguments
                         )
                         emitted.append({"type": "todo_write", "metadata": {"payload": dict(todo_payload)}})
+            approval_kind = str(pending.get("approval_kind") or "plan")
             meta: dict[str, Any] = {
                 "approval_id": pending["approval_id"],
+                "approval_kind": approval_kind,
                 "steps": pending.get("steps") or [],
                 "execution_mode": pending.get("execution_mode") or "run",
                 "phase": "plan_approval_requested",
             }
+            if isinstance(pending.get("package_request"), dict):
+                meta["package_request"] = dict(pending["package_request"])
             if pending.get("plan_id"):
                 meta["plan_id"] = pending["plan_id"]
             if pending.get("inspected_context"):
@@ -2260,41 +2492,81 @@ Each library is listed with its description to help you understand its functiona
         outcome = getattr(self, "_last_approval_outcome", None)
         if outcome is not None:
             self._last_approval_outcome = None
+            last_meta = getattr(self, "_last_approval_meta", None)
+            approval_kind = (
+                str(last_meta.get("approval_kind") or "plan")
+                if isinstance(last_meta, dict)
+                else "plan"
+            )
             if outcome.action in {"approve", "edit_and_resume"}:
                 meta = {
                     "phase": "plan_resumed",
                     "approval_id": outcome.approval_id,
                     "action": outcome.action,
+                    "approval_kind": approval_kind,
                 }
                 if outcome.feedback:
                     meta["feedback"] = outcome.feedback
-                return (
-                    [
+                emitted = [
+                    {
+                        "type": "trace",
+                        "content": (
+                            "Plan modified by user; resuming execution with feedback."
+                            if outcome.action == "edit_and_resume"
+                            else "Plan approved; resuming execution."
+                        ),
+                        "metadata": meta,
+                    }
+                ]
+                pending_install = getattr(self, "_pending_package_install", None)
+                if (
+                    outcome.action == "approve"
+                    and state_data.get("next_step") == "install_packages"
+                    and isinstance(pending_install, dict)
+                    and not pending_install.get("emitted")
+                ):
+                    pending_install["emitted"] = True
+                    pkg_req = (
+                        pending_install.get("package_request")
+                        if isinstance(pending_install.get("package_request"), dict)
+                        else {}
+                    )
+                    packages = list(pkg_req.get("packages") or [])
+                    ecosystem = str(pkg_req.get("ecosystem") or "")
+                    env_id = pkg_req.get("env_id") or getattr(self, "env_id", None)
+                    emitted.append(
                         {
                             "type": "trace",
-                            "content": (
-                                "Plan modified by user; resuming execution with feedback."
-                                if outcome.action == "edit_and_resume"
-                                else "Plan approved; resuming execution."
-                            ),
-                            "metadata": meta,
+                            "content": f"Installing {ecosystem} package(s): {', '.join(packages)}.",
+                            "metadata": {
+                                "phase": "package_install_started",
+                                "approval_id": pending_install.get("approval_id") or outcome.approval_id,
+                                "ecosystem": ecosystem,
+                                "packages": packages,
+                                "env_id": env_id,
+                            },
                         }
-                    ],
-                    True,
-                )
+                    )
+                return emitted, True
             if outcome.action == "reject":
                 meta = {
                     "phase": "plan_rejected_terminated",
                     "approval_id": outcome.approval_id,
                     "action": "reject",
+                    "approval_kind": approval_kind,
                 }
                 if outcome.feedback:
                     meta["feedback"] = outcome.feedback
+                content = (
+                    (outcome.feedback or "Package installation rejected by user.")
+                    if approval_kind == "package_install"
+                    else "Plan rejected by user; execution stopped."
+                )
                 return (
                     [
                         {
                             "type": "trace",
-                            "content": "Plan rejected by user; execution stopped.",
+                            "content": content,
                             "metadata": meta,
                         }
                     ],
@@ -2316,6 +2588,38 @@ Each library is listed with its description to help you understand its functiona
                     True,
                 )
             return [], True
+
+        install_outcome = getattr(self, "_last_package_install_outcome", None)
+        if isinstance(install_outcome, dict):
+            self._last_package_install_outcome = None
+            packages = list(install_outcome.get("packages") or [])
+            ecosystem = str(install_outcome.get("ecosystem") or "")
+            ok = install_outcome.get("ok") is True
+            summary_content = (
+                f"Installed {ecosystem} package(s): {', '.join(packages)}."
+                if ok
+                else f"Failed to install {ecosystem} package(s): {', '.join(packages)}."
+            )
+            return (
+                [
+                    {
+                        "type": "trace",
+                        "content": summary_content,
+                        "metadata": {
+                            "phase": "package_install_completed",
+                            "approval_id": install_outcome.get("approval_id"),
+                            "ecosystem": ecosystem,
+                            "packages": packages,
+                            "env_id": install_outcome.get("env_id"),
+                            "ok": ok,
+                            "installed": list(install_outcome.get("installed") or []),
+                            "duration_seconds": install_outcome.get("duration_seconds", 0.0),
+                            "error": install_outcome.get("error"),
+                        },
+                    }
+                ],
+                True,
+            )
         return [], False
 
     def go_stream(self, prompt, *, history: list[dict[str, str]] | None = None) -> Generator[dict, None, None]:

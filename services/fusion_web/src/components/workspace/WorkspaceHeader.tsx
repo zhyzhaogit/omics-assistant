@@ -6,6 +6,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -25,6 +26,7 @@ import { useI18n } from "../../i18n";
 import { summarizeTaskTitle } from "../../utils/taskTitler";
 import { computeDurationMs, formatDurationMs } from "../../store/reducers/traceReducer";
 import { CapabilitiesPopover } from "./CapabilitiesPopover";
+import { ProjectPackagesModal } from "./ProjectPackagesModal";
 
 interface SidebarTask {
   id: string;
@@ -91,6 +93,7 @@ export function WorkspaceHeader() {
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false);
+  const [packagesOpen, setPackagesOpen] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -474,6 +477,28 @@ export function WorkspaceHeader() {
             />
           </div>
 
+          {/* 2b. Project Dependencies Modal Trigger */}
+          <button
+            type="button"
+            data-testid="project-packages-button"
+            aria-expanded={packagesOpen}
+            aria-haspopup="dialog"
+            aria-label={t("projectDependencies")}
+            title={t("projectDependenciesTitle")}
+            onClick={() => {
+              setCapabilitiesOpen(false);
+              setPackagesOpen(true);
+            }}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition cursor-pointer ${
+              packagesOpen
+                ? "border-emerald-600/40 bg-emerald-50/70 text-emerald-900"
+                : "border-[#E6E4DD] bg-white text-slate-700 hover:bg-[#FAF9F6] hover:text-slate-950"
+            }`}
+          >
+            <Package className="h-3.5 w-3.5 text-slate-500" />
+            <span className="hidden xl:inline">{t("projectDependencies")}</span>
+          </button>
+
           {/* 3. Contextual Export Dossier Button (shown only when right pane is hidden and artifacts exist) */}
           {showHeaderExportDossier ? (
             <button
@@ -554,6 +579,7 @@ export function WorkspaceHeader() {
           </button>
         </div>
       ) : null}
+      <ProjectPackagesModal open={packagesOpen} onClose={() => setPackagesOpen(false)} />
     </header>
   );
 }

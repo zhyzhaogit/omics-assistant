@@ -31,7 +31,7 @@ from services.fusion_api.app.main_models import (
     default_project_id_for_user,
 )
 
-FUSION_SCHEMA_VERSION = 3
+FUSION_SCHEMA_VERSION = 4
 RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
 
 
@@ -305,6 +305,8 @@ def _event_record_from_row(row: sqlite3.Row) -> EventRecord:
 
 def _plan_approval_from_row(row: sqlite3.Row) -> PlanApprovalRecord:
     steps = json.loads(row["steps"])
+    raw_metadata = row["metadata"] if "metadata" in row.keys() and row["metadata"] else "{}"
+    parsed_metadata = json.loads(raw_metadata) if isinstance(raw_metadata, str) else {}
     return PlanApprovalRecord(
         approval_id=row["approval_id"],
         session_id=row["session_id"],
@@ -314,6 +316,7 @@ def _plan_approval_from_row(row: sqlite3.Row) -> PlanApprovalRecord:
         summary=row["summary"],
         steps=steps if isinstance(steps, list) else [],
         reason=row["reason"],
+        metadata=parsed_metadata if isinstance(parsed_metadata, dict) else {},
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         decided_at=row["decided_at"],

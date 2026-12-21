@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import multiprocessing
 import os
 import signal
@@ -11,101 +9,44 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
+from services.executor.app.python_worker import WORKER_THREAD_DEFAULTS, _worker
+
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from pathlib import Path
 
     from services.executor.app.stop_proofs import StopProofStore
 
-os.environ.setdefault("MPLBACKEND", "Agg")
-_WORKER_THREAD_DEFAULTS = {
-    "MPLBACKEND": "Agg",
-    "OPENBLAS_NUM_THREADS": "1",
-    "OMP_NUM_THREADS": "1",
-    "MKL_NUM_THREADS": "1",
-    "NUMEXPR_NUM_THREADS": "1",
-    "VECLIB_MAXIMUM_THREADS": "1",
-}
+os.environ.setdefault("MPLBACKEND", WORKER_THREAD_DEFAULTS["MPLBACKEND"])
 MAX_SESSIONS = 8
 MAX_CANCEL_OUTCOMES = 256
 WORKER_READY_TIMEOUT_SECONDS = 5
 
+SessionPoolKey = tuple[str, str, str | None, int]
 
-def _worker(connection, identity: tuple[int, int] | None = None) -> None:
-    os.setsid()
-    if identity:
-        # Spawned, with no control-plane descriptors or journal objects. Drop
-        # all privileges before readiness and before receiving submitted code.
-        os.setgroups([])
-        os.setgid(identity[1])
-        os.setuid(identity[0])
-        os.umask(0o077)
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if key in {
-                "PATH",
-                "PYTHONPATH",
-                "LANG",
-                "LC_ALL",
-                "BIOMNI_TOOLUNIVERSE_COMMAND",
-                "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
-                "BIOMNI_MCP_SERVERS",
-                "BIOMNI_MCP_CONFIG_PATH",
-                *_WORKER_THREAD_DEFAULTS,
-            }
-        }
-        os.environ.clear()
-        os.environ.update(environment)
-    os.environ.setdefault("PYTHONPATH", str(Path(__file__).resolve().parents[3]))
-    for key, default in _WORKER_THREAD_DEFAULTS.items():
-        os.environ.setdefault(key, default)
-    connection.send({"type": "ready", "pid": os.getpid(), "pgid": os.getpgrp()})
-    namespace: dict[str, Any] = {"__name__": "__biomni_session__"}
-    while True:
-        try:
-            command = connection.recv()
-        except EOFError:
-            break
-        if command.get("type") == "close":
-            break
-        previous_run_id = os.environ.get("BIOMNI_RUN_ID")
-        if command.get("run_id"):
-            os.environ["BIOMNI_RUN_ID"] = str(command["run_id"])
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        exit_code = 0
-        previous_cwd = os.getcwd()
-        try:
-            os.chdir(command["workspace"])
-            if identity:
-                os.environ.update(HOME=command["workspace"], TMPDIR=command["workspace"])
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                try:
-                    exec(command["code"], namespace)
-                except Exception as exc:
-                    exit_code = 1
-                    print(f"{type(exc).__name__}: {exc}", file=stderr)
-        finally:
-            if previous_run_id is None:
-                os.environ.pop("BIOMNI_RUN_ID", None)
-            else:
-                os.environ["BIOMNI_RUN_ID"] = previous_run_id
-            os.chdir(previous_cwd)
-        try:
-            connection.send({"stdout": stdout.getvalue(), "stderr": stderr.getvalue(), "exit_code": exit_code})
-        except (BrokenPipeError, EOFError, OSError):
-            break
+
+def _pool_key(
+    session_key: str,
+    workspace: Path | None = None,
+    env_id: str | None = None,
+    env_generation: int = 0,
+) -> SessionPoolKey:
+    return (session_key, str(workspace) if workspace is not None else "", env_id, int(env_generation))
 
 
 class _Session:
     def __init__(
-        self, *, pending_reset_reason: str | None = None, proofs: StopProofStore | None = None,
+        self,
+        *,
+        pending_reset_reason: str | None = None,
+        proofs: StopProofStore | None = None,
         identity: tuple[int, int] | None = None,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
     ) -> None:
         self.execution_lock = threading.Lock()
         self.state_lock = threading.RLock()
@@ -118,6 +59,8 @@ class _Session:
         self.cancel_event = threading.Event()
         self.proofs = proofs
         self.identity = identity
+        self.overlay_venv = overlay_venv
+        self.overlay_site_packages = overlay_site_packages
         self.worker_token: str | None = None
         self.verified_stopped: multiprocessing.Process | None = None
 
@@ -174,7 +117,10 @@ class _Session:
                 self.proofs.admit(self.run_id, "session:" + self.worker_token, namespace_reset=True)
             try:
                 parent, child = context.Pipe()
-                process = context.Process(target=_worker, args=(child, self.identity), daemon=True)
+                worker_args: tuple[Any, ...] = (child, self.identity)
+                if self.overlay_venv is not None or self.overlay_site_packages is not None:
+                    worker_args = (child, self.identity, self.overlay_venv, self.overlay_site_packages)
+                process = context.Process(target=_worker, args=worker_args, daemon=True)
             except Exception:
                 # Pipe/Process construction cannot start a worker.
                 if self.proofs:
@@ -302,9 +248,9 @@ class SessionRegistry:
         proofs: StopProofStore | None = None,
         identity: tuple[int, int] | None = None,
     ) -> None:
-        self.sessions: OrderedDict[str, _Session] = OrderedDict()
+        self._pool: OrderedDict[SessionPoolKey, _Session] = OrderedDict()
         self.run_sessions: dict[str, _Session] = {}
-        self.session_reset_tombstones: dict[str, str] = {}
+        self.session_reset_tombstones: dict[SessionPoolKey, str] = {}
         self._cancel_outcomes: OrderedDict[str, dict[str, bool]] = OrderedDict()
         self._lock = threading.Lock()
         self._shutdown = False
@@ -313,30 +259,67 @@ class SessionRegistry:
         self.proofs = proofs
         self.identity = identity
 
+    @property
+    def sessions(self) -> dict[str, _Session]:
+        with self._lock:
+            return {key[0]: session for key, session in self._pool.items()}
+
     def _ensure_accepting(self) -> None:
         if self._shutdown:
             raise HTTPException(status_code=503, detail="Executor session registry is shut down")
 
-    def _acquire_locked(self, session_key: str) -> _Session:
-        session = self.sessions.get(session_key)
+    def _acquire_locked(
+        self,
+        session_key: str,
+        *,
+        workspace: Path | None = None,
+        env_id: str | None = None,
+        env_generation: int = 0,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
+    ) -> _Session:
+        key = _pool_key(session_key, workspace, env_id, env_generation)
+        session = self._pool.get(key)
         if session is not None:
-            self.sessions.move_to_end(session_key)
+            self._pool.move_to_end(key)
             return session
-        pending_reset_reason = self.session_reset_tombstones.pop(session_key, None)
-        if len(self.sessions) >= self._max_sessions:
-            evicted_key, evicted = next(iter(self.sessions.items()))
+        pending_reset_reason = self.session_reset_tombstones.pop(key, None)
+        if len(self._pool) >= self._max_sessions:
+            evicted_key, evicted = next(iter(self._pool.items()))
             if not evicted.terminate("evicted"):
                 raise HTTPException(status_code=503, detail="Unable to confirm session worker eviction")
-            self.sessions.pop(evicted_key)
+            self._pool.pop(evicted_key)
             self.session_reset_tombstones[evicted_key] = "evicted"
-        session = _Session(pending_reset_reason=pending_reset_reason, proofs=self.proofs, identity=self.identity)
-        self.sessions[session_key] = session
+        session = _Session(
+            pending_reset_reason=pending_reset_reason,
+            proofs=self.proofs,
+            identity=self.identity,
+            overlay_venv=overlay_venv,
+            overlay_site_packages=overlay_site_packages,
+        )
+        self._pool[key] = session
         return session
 
-    def _acquire(self, session_key: str) -> _Session:
+    def _acquire(
+        self,
+        session_key: str,
+        *,
+        workspace: Path | None = None,
+        env_id: str | None = None,
+        env_generation: int = 0,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
+    ) -> _Session:
         with self._lock:
             self._ensure_accepting()
-            return self._acquire_locked(session_key)
+            return self._acquire_locked(
+                session_key,
+                workspace=workspace,
+                env_id=env_id,
+                env_generation=env_generation,
+                overlay_venv=overlay_venv,
+                overlay_site_packages=overlay_site_packages,
+            )
 
     def _remember_cancel_locked(self, run_id: str, ack: dict[str, bool]) -> None:
         self._cancel_outcomes[run_id] = ack
@@ -390,9 +373,23 @@ class SessionRegistry:
         truncate,
         *,
         run_id: str | None = None,
+        env_id: str | None = None,
+        env_generation: int = 0,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
     ) -> dict[str, Any]:
         steps = self.execute_steps(
-            session_key, code, workspace, timeout_seconds, output_limit, truncate, run_id=run_id,
+            session_key,
+            code,
+            workspace,
+            timeout_seconds,
+            output_limit,
+            truncate,
+            run_id=run_id,
+            env_id=env_id,
+            env_generation=env_generation,
+            overlay_venv=overlay_venv,
+            overlay_site_packages=overlay_site_packages,
         )
         try:
             while True:
@@ -412,10 +409,21 @@ class SessionRegistry:
         truncate,
         *,
         run_id: str | None = None,
+        env_id: str | None = None,
+        env_generation: int = 0,
+        overlay_venv: str | None = None,
+        overlay_site_packages: str | None = None,
     ) -> Generator[None, None, dict[str, Any]]:
         # The first phase owns/publishes the worker and run before a stream
         # announces admission. Code starts only when the caller resumes it.
-        session = self._acquire(session_key)
+        session = self._acquire(
+            session_key,
+            workspace=workspace,
+            env_id=env_id,
+            env_generation=env_generation,
+            overlay_venv=overlay_venv,
+            overlay_site_packages=overlay_site_packages,
+        )
         with session.execution_lock:
             retain_run = False
             worker_prepared = False
@@ -575,7 +583,7 @@ class SessionRegistry:
     def cancel_worker(self, run_id: str, worker_token: str) -> None:
         """Stop only the journal-bound worker, never a recycled session key."""
         with self._lock:
-            session = next((item for item in self.sessions.values() if item.worker_token == worker_token), None)
+            session = next((item for item in self._pool.values() if item.worker_token == worker_token), None)
             if session is None:
                 return
             active_run = session.run_id
@@ -589,10 +597,43 @@ class SessionRegistry:
                 return
         self.cancel_run(run_id)
 
+    def recycle_env(self, env_id: str) -> int:
+        """Terminate and evict all pooled Python workers bound to env_id."""
+        with self._lock:
+            snapshot = [(key, session) for key, session in self._pool.items() if key[2] == env_id]
+            for _key, session in snapshot:
+                session.cancel_event.set()
+        terminated_keys: list[tuple[SessionPoolKey, _Session]] = []
+        unconfirmed_keys: list[SessionPoolKey] = []
+        recycled = 0
+        for key, session in snapshot:
+            with session.state_lock:
+                has_worker = session.process is not None
+            if not has_worker:
+                terminated_keys.append((key, session))
+                continue
+            if session.terminate("env_updated"):
+                terminated_keys.append((key, session))
+                recycled += 1
+            else:
+                unconfirmed_keys.append(key)
+        with self._lock:
+            for key, session in terminated_keys:
+                if self._pool.get(key) is session:
+                    self._pool.pop(key, None)
+                if session.reset_reason == "env_updated":
+                    for run_id, active_session in list(self.run_sessions.items()):
+                        if active_session is session:
+                            self.run_sessions.pop(run_id, None)
+        if unconfirmed_keys:
+            joined = ", ".join(sorted({key[0] for key in unconfirmed_keys}))
+            raise RuntimeError(f"Environment worker recycle is unconfirmed: {joined}")
+        return recycled
+
     def shutdown(self) -> None:
         with self._lock:
             self._shutdown = True
-            snapshot = list(self.sessions.items())
+            snapshot = list(self._pool.items())
             for _key, session in snapshot:
                 session.cancel_event.set()
         terminated_keys = []
@@ -611,8 +652,8 @@ class SessionRegistry:
                 unconfirmed_keys.append(key)
         with self._lock:
             for key, session in terminated_keys:
-                if self.sessions.get(key) is session:
-                    self.sessions.pop(key, None)
+                if self._pool.get(key) is session:
+                    self._pool.pop(key, None)
             for run_id, session in list(self.run_sessions.items()):
                 if session.reset_reason == "cancelled":
                     if run_id in self._cancel_outcomes:
@@ -624,7 +665,7 @@ class SessionRegistry:
         if failures:
             raise ExceptionGroup("Session shutdown proof failed", failures)
         if unconfirmed_keys:
-            joined = ", ".join(sorted(unconfirmed_keys))
+            joined = ", ".join(sorted({key[0] for key in unconfirmed_keys}))
             raise RuntimeError(f"Session worker termination is unconfirmed: {joined}")
 
 

@@ -162,6 +162,8 @@ def enter_plan_mode(
     plan_id: str | None = None,
     inspected_context: dict[str, Any] | None = None,
     execution_mode: str | None = None,
+    approval_kind: str = "plan",
+    package_request: dict[str, Any] | None = None,
     session_id: str | None = None,
     run_id: str | None = None,
 ) -> AgentEvent:
@@ -171,11 +173,16 @@ def enter_plan_mode(
         raise ValueError("approval_id is required")
     if not isinstance(steps, list):
         raise ValueError("plan steps must be a list")
+    if approval_kind not in {"plan", "package_install"}:
+        raise ValueError("approval_kind must be 'plan' or 'package_install'")
     metadata: dict[str, Any] = {
         "approval_id": approval_id,
+        "approval_kind": approval_kind,
         "steps": steps,
         "phase": "plan_approval_requested",
     }
+    if isinstance(package_request, dict) and package_request:
+        metadata["package_request"] = dict(package_request)
     if plan_id:
         metadata["plan_id"] = plan_id
     if isinstance(inspected_context, dict) and inspected_context:

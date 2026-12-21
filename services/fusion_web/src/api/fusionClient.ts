@@ -1,7 +1,11 @@
 import type {
   ExecutionMode,
   GovernanceState,
+  PackageEcosystem,
+  PackageInstallRequestPayload,
+  PackageSource,
   PlanApprovalAction,
+  PlanApprovalKind,
   ScientistSignoffState,
   ScientificReportState,
   StudyDesignContext,
@@ -26,6 +30,58 @@ export interface ApiProject {
   description?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ProjectPackageEntry {
+  name: string;
+  version: string;
+  requested?: boolean;
+}
+
+export interface ProjectEcosystemPackages {
+  packages: ProjectPackageEntry[];
+  requested: string[];
+  ready: boolean;
+  generation: number;
+}
+
+export interface ApiProjectPackages {
+  env_id: string;
+  python: ProjectEcosystemPackages;
+  r: ProjectEcosystemPackages;
+  disk_bytes: number;
+  disk_limit_bytes: number;
+  updated_at?: string | null;
+}
+
+export interface ApiProjectPackageInstallRequest {
+  ecosystem: PackageEcosystem;
+  packages: string[];
+  source?: PackageSource | null;
+  timeout_seconds?: number;
+}
+
+export interface ApiProjectPackageInstallResult {
+  env_id: string;
+  ecosystem: PackageEcosystem;
+  ok: boolean;
+  exit_code: number;
+  timed_out: boolean;
+  error?: string | null;
+  requested: string[];
+  installed: ProjectPackageEntry[];
+  stdout: string;
+  stderr: string;
+  duration_seconds: number;
+  workers_recycled: number;
+  disk_bytes: number;
+}
+
+export interface ApiProjectPackageResetResult {
+  env_id: string;
+  ecosystem: string;
+  cleared: boolean;
+  workers_recycled: number;
 }
 
 export interface SessionDetail extends SessionSummary {
@@ -110,6 +166,8 @@ export interface ApiPlanApproval {
   inspection_summary?: string | null;
   inspected_context?: Record<string, unknown> | string | null;
   execution_mode?: ExecutionMode | string | null;
+  approval_kind?: PlanApprovalKind | string | null;
+  package_request?: PackageInstallRequestPayload | null;
   steps?: unknown[];
   reason?: string | null;
   feedback?: string | null;
@@ -432,6 +490,50 @@ export class FusionClient {
 
   async deleteProject(projectId: string): Promise<void> {
     await requireOk(await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}`), { method: 'DELETE' }), 'Project delete');
+  }
+
+  async getProjectPackages(projectId: string): Promise<ApiProjectPackages> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/packages`)),
+      'Project packages load',
+    );
+    return (await readJson(response)) as unknown as ApiProjectPackages;
+  }
+
+  async installProjectPackages(
+    projectId: string,
+    request: ApiProjectPackageInstallRequest,
+  ): Promise<ApiProjectPackageInstallResult> {
+    const payload: Record<string, unknown> = {
+      ecosystem: request.ecosystem,
+      packages: request.packages,
+      ...(request.source ? { source: request.source } : {}),
+      ...(typeof request.timeout_seconds === 'number' ? { timeout_seconds: request.timeout_seconds } : {}),
+    };
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/packages`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Project packages install',
+    );
+    return (await readJson(response)) as unknown as ApiProjectPackageInstallResult;
+  }
+
+  async resetProjectPackages(
+    projectId: string,
+    ecosystem: 'all' | PackageEcosystem = 'all',
+  ): Promise<ApiProjectPackageResetResult> {
+    const params = new URLSearchParams({ ecosystem });
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/packages?${params.toString()}`),
+        { method: 'DELETE' },
+      ),
+      'Project packages reset',
+    );
+    return (await readJson(response)) as unknown as ApiProjectPackageResetResult;
   }
 
   async getCapabilities(): Promise<ApiCapabilities> {

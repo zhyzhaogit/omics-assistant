@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import json as json_module
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib import request as urllib_request
+from urllib.parse import quote, urlencode
 
 Transport = Callable[..., Any]
 StreamTransport = Callable[..., Any]
@@ -84,6 +86,7 @@ class ExecutorClient:
         timeout_seconds: int,
         session_key: str | None = None,
         run_id: str | None = None,
+        env_id: str | None = None,
     ) -> ExecutionResult:
         payload = {
             "language": language,
@@ -97,6 +100,8 @@ class ExecutorClient:
             payload["session_key"] = session_key
         if run_id:
             payload["run_id"] = run_id
+        if env_id:
+            payload["env_id"] = env_id
         data = self._transport("POST", f"{self.base_url}/execute", json=payload)
         response_profile_id = data.get("profile_id") or profile_id
         return ExecutionResult(
@@ -123,6 +128,7 @@ class ExecutorClient:
         timeout_seconds: int,
         session_key: str | None = None,
         run_id: str | None = None,
+        env_id: str | None = None,
     ):
         payload = {
             "language": language,
@@ -136,6 +142,8 @@ class ExecutorClient:
             payload["session_key"] = session_key
         if run_id:
             payload["run_id"] = run_id
+        if env_id:
+            payload["env_id"] = env_id
         for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
             if isinstance(event, ExecutionStreamEvent):
                 yield event
@@ -159,16 +167,75 @@ class ExecutorClient:
     def list_profiles(self) -> dict[str, Any]:
         return self._transport("GET", f"{self.base_url}/profiles")
 
-    def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None) -> Any:
+    def list_project_packages(self, env_id: str) -> dict[str, Any]:
+        encoded_env_id = quote(env_id, safe="")
+        return self._transport("GET", f"{self.base_url}/envs/{encoded_env_id}/packages")
+
+    def install_project_packages(
+        self,
+        env_id: str,
+        *,
+        ecosystem: str,
+        packages: list[str],
+        source: str | None = None,
+        timeout_seconds: int = 300,
+    ) -> dict[str, Any]:
+        encoded_env_id = quote(env_id, safe="")
+        payload: dict[str, Any] = {
+            "ecosystem": ecosystem,
+            "packages": list(packages),
+            "timeout_seconds": int(timeout_seconds),
+        }
+        if source is not None:
+            payload["source"] = source
+        return self._call_transport(
+            "POST",
+            f"{self.base_url}/envs/{encoded_env_id}/packages",
+            json=payload,
+            timeout=int(timeout_seconds) + 30,
+        )
+
+    def reset_project_packages(self, env_id: str, *, ecosystem: str = "all") -> dict[str, Any]:
+        encoded_env_id = quote(env_id, safe="")
+        query = urlencode({"ecosystem": ecosystem})
+        return self._transport("DELETE", f"{self.base_url}/envs/{encoded_env_id}/packages?{query}")
+
+    def _call_transport(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ) -> Any:
+        if timeout is not None and self._transport_accepts_timeout():
+            return self._transport(method, url, json=json, timeout=timeout)
+        return self._transport(method, url, json=json)
+
+    def _transport_accepts_timeout(self) -> bool:
+        try:
+            params = inspect.signature(self._transport).parameters
+        except (TypeError, ValueError):
+            return False
+        return "timeout" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    def _default_transport(
+        self,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ) -> Any:
         body = None
         headers = {"Content-Type": "application/json"}
-        timeout = 60
+        effective_timeout = int(timeout) if timeout is not None else 60
         if json is not None:
-            if json.get("timeout_seconds") is not None:
-                timeout = int(json["timeout_seconds"]) + 10
+            if timeout is None and json.get("timeout_seconds") is not None:
+                effective_timeout = int(json["timeout_seconds"]) + 10
             body = json_module.dumps(json).encode("utf-8")
         req = urllib_request.Request(url, data=body, headers=headers, method=method)
-        with urllib_request.urlopen(req, timeout=timeout) as response:  # nosec: internal executor URL configured by deployer
+        with urllib_request.urlopen(req, timeout=effective_timeout) as response:  # nosec: internal executor URL configured by deployer
             return json_module.loads(response.read().decode("utf-8"))
 
     def _default_stream_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None):

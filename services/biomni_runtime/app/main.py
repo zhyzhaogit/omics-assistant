@@ -352,6 +352,21 @@ def create_app(
             execution_failures = 0
             self_heal_recovered = False
             tracker: RunProvenanceTracker | None = None
+            adapter: Any | None = None
+            env_id = _resolve_env_id(request.task_context)
+
+            def refresh_project_env(target_env_id: str | None = None) -> None:
+                effective_env_id = target_env_id or env_id
+                if not effective_env_id or tracker is None or adapter is None:
+                    return
+                project_env = _fetch_project_env(adapter, effective_env_id)
+                if project_env is not None:
+                    tracker.set_project_env(project_env)
+
+            def emit_provenance() -> AgentEvent:
+                if tracker is not None:
+                    refresh_project_env(env_id)
+                return _provenance_event(tracker, session_id=session_id, run_id=run_id)
 
             def retain_unresolved_execution(adapter: Any) -> AgentEvent:
                 run_cancel_event.set()
@@ -398,6 +413,17 @@ def create_app(
                     bind_run(run_id)
                 else:
                     adapter.run_id = run_id
+                try:
+                    adapter._on_project_env_changed = refresh_project_env
+                except (AttributeError, TypeError):
+                    pass
+                existing_a1 = getattr(adapter, "_a1", None)
+                if existing_a1 is not None:
+                    try:
+                        existing_a1._on_project_env_changed = refresh_project_env
+                    except (AttributeError, TypeError):
+                        pass
+                refresh_project_env(env_id)
                 with runtime_session.run_lock:
                     if runtime_session.active_run_id == run_id:
                         runtime_session.bound_run_id = run_id
@@ -488,7 +514,7 @@ def create_app(
                         pending_final = None if execution.has_unresolved else event
                         continue
                     if event.type == "done" and not provenance_emitted:
-                        yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                        yield _format_sse(emit_provenance())
                         provenance_emitted = True
                     if event.type == "done":
                         telemetry_meta = {
@@ -524,7 +550,7 @@ def create_app(
                     ok = False
                     yield _format_sse(retain_unresolved_execution(adapter))
                 if not provenance_emitted:
-                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    yield _format_sse(emit_provenance())
                     provenance_emitted = True
             except GeneratorExit:
                 generator_closed = True
@@ -544,7 +570,7 @@ def create_app(
             except _RuntimeRunCancelled:
                 ok = False
                 if tracker is not None and not provenance_emitted:
-                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    yield _format_sse(emit_provenance())
                     provenance_emitted = True
                 yield _format_sse(
                     error_event(
@@ -564,7 +590,7 @@ def create_app(
                     tracker.bind_run(run_id)
                     tracker.mark_not_reported("adapter_factory_error")
                 if not provenance_emitted:
-                    yield _format_sse(_provenance_event(tracker, session_id=session_id, run_id=run_id))
+                    yield _format_sse(emit_provenance())
                     provenance_emitted = True
                 yield _format_sse(
                     error_event(
@@ -726,6 +752,27 @@ def _format_sse(event: AgentEvent) -> str:
     import json
 
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+
+
+def _resolve_env_id(task_context: dict[str, Any] | None) -> str | None:
+    if not isinstance(task_context, dict):
+        return None
+    raw = task_context.get("env_id") or task_context.get("project_id")
+    return str(raw).strip() if raw else None
+
+
+def _fetch_project_env(adapter: Any, env_id: str | None) -> dict[str, Any] | None:
+    if not env_id:
+        return None
+    executor_client = getattr(adapter, "executor_client", None)
+    list_packages = getattr(executor_client, "list_project_packages", None)
+    if not callable(list_packages):
+        return None
+    try:
+        report = list_packages(env_id)
+    except Exception:
+        return None
+    return report if isinstance(report, dict) else None
 
 
 def _provenance_event(tracker: RunProvenanceTracker, *, session_id: str, run_id: str) -> AgentEvent:

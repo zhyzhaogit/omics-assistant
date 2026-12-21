@@ -80,9 +80,16 @@ Run status lifecycle across HITL suspension:
 ### Plan Approval Events
 
 - **`enter_plan_mode`** (approval requested):
-  - `content`: human-readable summary of the proposed plan
+  - `content`: human-readable summary of the proposed plan or package installation request
   - `metadata`:
     - `approval_id`: required string
+    - `approval_kind`: `'plan' | 'package_install'` (default `'plan'`, always included)
+    - `package_request`: optional object (included when `approval_kind === 'package_install'`):
+      - `ecosystem`: `'python' | 'r'`
+      - `packages`: array of 1–20 validated package specs (PEP 508 for Python; CRAN/Bioconductor name for R)
+      - `source`: optional `'pypi' | 'cran' | 'bioconductor' | null`
+      - `reason`: optional string
+      - `env_id`: optional string (project environment identifier, 1:1 with `project_id`)
     - `plan_id`: optional string
     - `steps`: array of `{ id?, title, status?, description? }`
     - `inspected_context`: optional object summarizing automated read-only inspection findings
@@ -149,6 +156,33 @@ Response JSON (`200 OK`):
 - On `edit_and_resume`: injects `feedback` into the suspended A1 conversation state, wakes the checkpoint in-place, transitions run status back to `running`, and continues execution on the same run & SSE stream.
 - On `reject`: wakes the suspended checkpoint cleanly, marks the approval `rejected`, transitions the suspended run to `cancelled`, and emits terminal `done` (`ok: false, rejected: true`) without raising a runtime error.
 - On checkpoint timeout (`BIOMNI_PLAN_APPROVAL_TIMEOUT_SECONDS`): marks the approval `expired`, emits `error` (`error_code: "plan_approval_timeout"`), and fails the run cleanly without leaking threads/tasks.
+
+### Phase 2 HITL Package Install Approval (`RequestPackageInstall`)
+
+When A1 needs a missing Python or R package in the current project's isolated overlay environment, it MUST NOT run `pip install`, `uv pip install`, `conda install`, `install.packages()`, or `BiocManager::install()` inside `<execute>`. Instead it emits a structured control-plane tool call by itself:
+
+```xml
+<tool_call>{"name":"RequestPackageInstall","arguments":{"ecosystem":"python","packages":["pkg1"],"reason":"...","source":"pypi"}}</tool_call>
+```
+
+- `ecosystem`: `'python' | 'r'`
+- `packages`: non-empty list of at most 20 specs matching strict PEP 508 (Python) or CRAN/Bioconductor (R) regexes (no leading `-`, URLs, paths, whitespace, or shell metacharacters).
+- `source`: optional `'pypi'` (Python) or `'cran' | 'bioconductor'` (R).
+- `reason`: optional rationale string.
+
+The runtime reuses the existing `enter_plan_mode` event (with `approval_kind: 'package_install'` and `package_request`) and `PlanApprovalGate` / `POST /api/v1/sessions/{session_id}/runs/{run_id}/plan-approval`:
+
+- **`approve`**: routes A1 to the `install_packages` LangGraph node on the SAME run and SSE stream:
+  1. Emits `trace` (`metadata.phase = 'package_install_started'`, `approval_id`, `ecosystem`, `packages`, `env_id`) **before** the blocking install call starts.
+  2. Calls executor `POST /envs/{env_id}/packages` and invokes the runtime provenance refresh hook.
+  3. Emits `trace` (`metadata.phase = 'package_install_completed'`, `approval_id`, `ecosystem`, `packages`, `env_id`, `ok`, `installed`, `duration_seconds`, `error`) once finished.
+  4. Feeds a concise installation summary (or failure/stderr) back into `generate` so A1 resumes in-place and continues its analysis.
+- **`edit_and_resume`**: does **not** install unapproved packages; feeds user instructions back into `generate`.
+- **`reject`**: terminates cleanly without calling `install_project_packages`, emitting `plan_rejected_terminated` trace with `feedback || 'Package installation rejected by user.'`.
+
+### Runtime Provenance `project_env` Snapshot
+
+The `trace` event with `metadata.phase = 'runtime_provenance'` includes an optional `metadata.provenance.project_env` object (from executor `GET /envs/{env_id}/packages`) capturing the project's Python and R overlay packages, requested specs, generations, and disk usage. It is fetched at run start, refreshed after mid-run HITL package installs, and refreshed again immediately before emitting `runtime_provenance`.
 
 ## Artifact & File Preview Contract
 

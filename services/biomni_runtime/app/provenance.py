@@ -155,6 +155,7 @@ class RunProvenanceTracker:
         self._environment = environment if environment is not None else {}
         self._lock = threading.Lock()
         self._run_id: str | None = None
+        self._project_env: dict[str, Any] | None = None
         self._retrieval: dict[str, Any] = {
             "status": "not_reported",
             "reason": "retrieval_hook_not_called",
@@ -167,11 +168,16 @@ class RunProvenanceTracker:
             if environment is not None:
                 self._environment = environment
             self._run_id = run_id
+            self._project_env = None
             self._retrieval = {
                 "status": "not_reported",
                 "reason": "retrieval_hook_not_called",
                 "skills": [],
             }
+
+    def set_project_env(self, project_env: dict[str, Any] | None) -> None:
+        with self._lock:
+            self._project_env = dict(project_env) if isinstance(project_env, dict) else None
 
     def mark_not_reported(self, reason: str) -> None:
         with self._lock:
@@ -188,19 +194,16 @@ class RunProvenanceTracker:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            payload: dict[str, Any] = {
+                "schema_version": 1,
+                "run_id": self._run_id,
+                "retrieval": self._retrieval,
+                "environment": self._environment,
+            }
+            if self._project_env is not None:
+                payload["project_env"] = self._project_env
             # JSON round-trip also prevents callers from mutating tracker state.
-            return json.loads(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "run_id": self._run_id,
-                        "retrieval": self._retrieval,
-                        "environment": self._environment,
-                    },
-                    ensure_ascii=False,
-                    allow_nan=False,
-                )
-            )
+            return json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
 
 
 def instrument_a1_retrieval(agent: Any, tracker: RunProvenanceTracker) -> Any:
