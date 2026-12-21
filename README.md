@@ -41,6 +41,16 @@ flowchart TB
     PyExec -- "Profile Route" --> RExec
 ```
 
+### 上游 Biomni 与自研工程层边界
+
+| 层级 | 路径 | 归属与主要改动 |
+| --- | --- | --- |
+| **上游智能体内核** | `biomni/` | 基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni)（Apache-2.0），保留原始署名、命名空间与许可证（详见 [`NOTICE`](NOTICE)）；在此基础上补充了运行溯源、统计诚实守卫与治理契约 |
+| **前后端解耦控制面** | `services/fusion_api/`、`services/fusion_web/` | **自研**：FastAPI 控制面（认证、SQLite schema 管理、SSE 流、产物 SHA-256 对账、卷宗 ZIP 导出）与 React 19 / Vite 三栏工作台 |
+| **隔离沙箱与生命周期** | `services/executor/`、`docker/standalone/` | **自研**：Python / Bash 与可选 Bioconductor R 容器分离，配额限制（2C / 3G / 128 PID）、进程组超时强杀与持久停止证明（Durable Stop Proof） |
+| **运行时桥接与 MCP 工具** | `services/biomni_runtime/`、`services/mcp_registry.py`、`services/chem_mcp.py` | **自研**：受控运行时桥接、动态 stdio MCP 白名单注册、RDKit 成药性筛选与 ChEMBL / PubChem 查询服务 |
+| **测试、烟测与领域评测** | `tests/`、`scripts/eval_domain.py`、`scripts/smoke_dev_stack.py` | **自研**：1,400+ Python 离线用例、377 前端用例、独立栈 12/12 烟测及 22 项端到端领域 Eval（含报错自愈与防幻觉） |
+
 ---
 
 ## 三步快速启动（从零构建，开箱即用）

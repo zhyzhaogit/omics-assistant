@@ -13,15 +13,15 @@
 
 - [22 项领域评测与 RDKit + ChEMBL/PubChem MCP 验证报告（2026-12-05）](benchmark-eval-2026-12-05.md) — 核心组学、防幻觉边界、自愈恢复与 AI 制药（RDKit/ChEMBL/PubChem）22 题 Eval Scorecard 与 Token/时延遥测
 - [端到端烟测与 7 项领域评测报告（2026-12-02）](benchmark-eval-2026-12-02.md) — 独立构建栈 `smoke_dev_stack.py`（12/12）与初版 `eval_domain.py`（7/7）实测记录
-- [核心用户流程增量验收](core-journey-acceptance-2026-10-20.md)
-- [科学设计与交付一致性验证](scientific-design-followup-2026-10-20.md)
-- [报告协议故障隔离与公式顺序诊断](report-protocol-followup-2026-10-20.md)
-- [真实公开数据（RNA-seq / 代谢组）验收](real-data-acceptance-2026-10-09.md) · [公开数据验收脚本](../scripts/acceptance/README.md)
-- [工作流加固验收](workflow-hardening-acceptance-2026-10-20.md)
-- [正确性修复验收](correctness-repair-acceptance-2026-10-20.md)
-- [运行级证据与归档验收](run-evidence-acceptance-2026-10-11.md)
-- [执行器生命周期与持久停止证明](executor-durable-proof-acceptance-2026-10-11.md)
-- [SQLite Schema 原子升级验收](sqlite-schema-acceptance-2026-10-11.md)
+- [核心用户流程增量验收](archive/core-journey-acceptance-2026-10-20.md)
+- [科学设计与交付一致性验证](archive/scientific-design-followup-2026-10-20.md)
+- [报告协议故障隔离与公式顺序诊断](archive/report-protocol-followup-2026-10-20.md)
+- [真实公开数据（RNA-seq / 代谢组）验收](archive/real-data-acceptance-2026-10-09.md) · [公开数据验收脚本](../scripts/acceptance/README.md)
+- [工作流加固验收](archive/workflow-hardening-acceptance-2026-10-20.md)
+- [正确性修复验收](archive/correctness-repair-acceptance-2026-10-20.md)
+- [运行级证据与归档验收](archive/run-evidence-acceptance-2026-10-11.md)
+- [执行器生命周期与持久停止证明](archive/executor-durable-proof-acceptance-2026-10-11.md)
+- [SQLite Schema 原子升级验收](archive/sqlite-schema-acceptance-2026-10-11.md)
 
 ## 历史调研与交接归档
 

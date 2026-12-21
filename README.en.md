@@ -41,6 +41,16 @@ flowchart TB
     PyExec -- "Profile Route" --> RExec
 ```
 
+### Upstream Biomni vs. Custom Engineering Boundary
+
+| Layer | Path | Ownership & Scope |
+| --- | --- | --- |
+| **Upstream Agent Kernel** | `biomni/` | Incorporates Stanford [Biomni](https://github.com/snap-stanford/Biomni) (Apache-2.0) with original authorship, namespace, and license retained (see [`NOTICE`](NOTICE)); augmented with provenance tracking, statistical-honesty guardrails, and governance contracts |
+| **Decoupled Control Plane & UI** | `services/fusion_api/`, `services/fusion_web/` | **Custom**: FastAPI control plane (auth, SQLite schema versioning, SSE streaming, SHA-256 artifact reconciliation, ZIP dossier export) and React 19 / Vite three-pane workbench |
+| **Isolated Sandbox & Lifecycle** | `services/executor/`, `docker/standalone/` | **Custom**: separate Python/Bash and optional Bioconductor R containers with resource quotas (2C / 3G / 128 PID), process-group timeout kills, and durable stop proofs |
+| **Runtime Bridge & MCP Tools** | `services/biomni_runtime/`, `services/mcp_registry.py`, `services/chem_mcp.py` | **Custom**: runtime bridge, whitelisted stdio MCP registry, RDKit drug-likeness screening, and ChEMBL / PubChem MCP server |
+| **Tests, Smoke & Agent Eval** | `tests/`, `scripts/eval_domain.py`, `scripts/smoke_dev_stack.py` | **Custom**: 1,400+ Python offline tests, 377 frontend tests, 12/12 standalone smoke test, and 22-task end-to-end domain eval suite (self-healing & anti-hallucination) |
+
 ---
 
 ## Quick Start (Build from Scratch)
