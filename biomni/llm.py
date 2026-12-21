@@ -5,7 +5,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from biomni.llm_config import ALLOWED_SOURCES, SourceType, build_custom_headers, resolve_llm_config
 
-__all__ = ["ALLOWED_SOURCES", "SourceType", "get_llm"]
+__all__ = ["ALLOWED_SOURCES", "DEFAULT_LLM_TIMEOUT_SECONDS", "SourceType", "get_llm"]
+
+DEFAULT_LLM_TIMEOUT_SECONDS = 180.0
+DEFAULT_LLM_SDK_MAX_RETRIES = 1
 
 if TYPE_CHECKING:
     from biomni.config import BiomniConfig
@@ -14,6 +17,20 @@ if TYPE_CHECKING:
 def _token_streaming_enabled() -> bool:
     value = os.getenv("BIOMNI_ENABLE_A1_TOKEN_STREAMING", "")
     return value.strip().lower() in {"1", "true", "yes", "on", "y", "t"}
+
+
+def _resolve_llm_timeout_seconds(timeout: float | None = None) -> float:
+    if timeout is not None and timeout > 0:
+        return float(timeout)
+    raw = os.getenv("BIOMNI_LLM_TIMEOUT_SECONDS", "").strip()
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = 0.0
+        if parsed > 0:
+            return parsed
+    return DEFAULT_LLM_TIMEOUT_SECONDS
 
 
 def _supports_stop_sequences(model: str) -> bool:
@@ -75,6 +92,7 @@ def get_llm(
     base_url: str | None = None,
     api_key: str | None = None,
     config: Optional["BiomniConfig"] = None,
+    timeout: float | None = None,
 ) -> BaseChatModel:
     """
     Get a language model instance based on the specified model name and source.
@@ -104,6 +122,7 @@ def get_llm(
     api_key = resolved.api_key
     streaming_enabled = _token_streaming_enabled()
     effective_stop_sequences = stop_sequences if (stop_sequences and _supports_stop_sequences(model)) else None
+    effective_timeout = _resolve_llm_timeout_seconds(timeout)
 
     # Create appropriate model based on source
     if source == "OpenAI":
@@ -143,6 +162,8 @@ def get_llm(
                 use_responses_api=True,
                 output_version="v0",
                 streaming=streaming_enabled,
+                timeout=effective_timeout,
+                max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
             )
         else:
             return ChatOpenAI(
@@ -150,6 +171,8 @@ def get_llm(
                 temperature=temperature,
                 stop_sequences=effective_stop_sequences,
                 streaming=streaming_enabled,
+                timeout=effective_timeout,
+                max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
             )
 
     elif source == "AzureOpenAI":
@@ -168,6 +191,8 @@ def get_llm(
             openai_api_version=API_VERSION,
             temperature=temperature,
             streaming=streaming_enabled,
+            timeout=effective_timeout,
+            max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
         )
 
     elif source == "Anthropic":
@@ -201,6 +226,8 @@ def get_llm(
             max_tokens=8192,
             stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
+            default_request_timeout=effective_timeout,
+            max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
         )
 
     elif source == "Gemini":
@@ -223,6 +250,8 @@ def get_llm(
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
+            timeout=effective_timeout,
+            max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
         )
 
     elif source == "Groq":
@@ -239,6 +268,8 @@ def get_llm(
             base_url="https://api.groq.com/openai/v1",
             stop_sequences=effective_stop_sequences,
             streaming=streaming_enabled,
+            timeout=effective_timeout,
+            max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
         )
 
     elif source == "Ollama":
@@ -289,6 +320,8 @@ def get_llm(
             api_key=api_key,
             default_headers=default_headers,
             streaming=streaming_enabled,
+            timeout=effective_timeout,
+            max_retries=DEFAULT_LLM_SDK_MAX_RETRIES,
         )
         return llm
 

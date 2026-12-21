@@ -245,9 +245,8 @@ def _clean_generated_title(raw: Any) -> str | None:
 
 def _default_title_generator(message: str) -> str | None:
     try:
-        from langchain_core.messages import HumanMessage, SystemMessage
-
         from biomni.llm import get_llm
+        from langchain_core.messages import HumanMessage, SystemMessage
 
         cfg = A1RuntimeConfig.from_env()
         llm = get_llm(
@@ -256,6 +255,7 @@ def _default_title_generator(message: str) -> str | None:
             source=cfg.source,
             base_url=cfg.base_url,
             api_key=cfg.api_key,
+            timeout=30.0,
         )
         response = llm.invoke(
             [

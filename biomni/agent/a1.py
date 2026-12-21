@@ -1,6 +1,7 @@
 import glob
 import inspect
 import os
+import time
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any, TypedDict
@@ -152,6 +153,165 @@ def _conversation_messages(history: list[dict[str, str]] | None) -> list[BaseMes
         elif role == "assistant":
             messages.append(AIMessage(content=content))
     return messages
+
+
+_TRANSIENT_LLM_EXCEPTION_NAMES = frozenset(
+    {
+        "APITimeoutError",
+        "APIConnectionError",
+        "InternalServerError",
+        "RateLimitError",
+        "ModelConnectionError",
+        "ModelTimeoutError",
+        "ModelRateLimitError",
+        "TimeoutException",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "RemoteProtocolError",
+        "ReadError",
+        "ConnectError",
+        "NetworkError",
+        "TransportError",
+        "ProtocolError",
+        "StreamError",
+        "SSEError",
+        "CloseError",
+        "ProxyError",
+    }
+)
+_NON_RETRYABLE_LLM_EXCEPTION_NAMES = frozenset(
+    {
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "BadRequestError",
+        "NotFoundError",
+        "UnprocessableEntityError",
+        "ModelAuthenticationError",
+        "ModelInvalidRequestError",
+    }
+)
+_TRANSIENT_LLM_ERROR_PHRASES = (
+    "maximum stream duration",
+    "no available channel",
+    "connection error",
+    "stream closed",
+    "connection reset",
+    "incomplete chunked read",
+    "peer closed connection",
+    "temporarily unavailable",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "overloaded",
+    "timed out",
+    "timeout",
+)
+_NON_RETRYABLE_LLM_ERROR_PHRASES = (
+    "context_length_exceeded",
+    "maximum context length",
+    "invalid_api_key",
+    "incorrect api key",
+    "authentication failed",
+)
+
+
+def _resolve_llm_max_retries(max_retries: int | None = None) -> int:
+    if max_retries is not None:
+        return max(0, min(5, int(max_retries)))
+    raw = os.getenv("BIOMNI_LLM_MAX_RETRIES", "").strip()
+    if raw:
+        try:
+            return max(0, min(5, int(raw)))
+        except ValueError:
+            pass
+    return 3
+
+
+def _is_transient_llm_error(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(seen) < 6:
+        seen.add(id(current))
+        if isinstance(current, (KeyboardInterrupt, SystemExit, ValueError, TypeError)):
+            return False
+        mro_names = {cls.__name__ for cls in type(current).__mro__}
+        if mro_names & _NON_RETRYABLE_LLM_EXCEPTION_NAMES:
+            return False
+        status_code = getattr(current, "status_code", None)
+        if isinstance(status_code, int):
+            if status_code in {400, 401, 403, 404, 422}:
+                return False
+            if status_code in {408, 429} or 500 <= status_code < 600:
+                return True
+        lowered = str(current).lower()
+        if any(phrase in lowered for phrase in _NON_RETRYABLE_LLM_ERROR_PHRASES):
+            return False
+        if isinstance(current, (TimeoutError, ConnectionError)):
+            return True
+        if mro_names & _TRANSIENT_LLM_EXCEPTION_NAMES:
+            return True
+        if any(phrase in lowered for phrase in _TRANSIENT_LLM_ERROR_PHRASES):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _call_with_transient_llm_retry(
+    fn: Any,
+    *,
+    max_retries: int | None = None,
+    cancel_event: Any = None,
+    base_delay_seconds: float = 2.0,
+    max_wall_seconds: float = 360.0,
+) -> Any:
+    retries = _resolve_llm_max_retries(max_retries)
+    started_at = time.monotonic()
+    for attempt in range(retries + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt >= retries or not _is_transient_llm_error(exc):
+                raise
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            if time.monotonic() - started_at >= max_wall_seconds:
+                raise
+            delay = min(8.0, base_delay_seconds * (2**attempt))
+            print(
+                f"[a1-llm-retry] attempt {attempt + 1}/{retries + 1} failed "
+                f"({type(exc).__name__}: {str(exc)[:180]}); retrying in {delay:.1f}s",
+                flush=True,
+            )
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise
+            else:
+                time.sleep(delay)
+
+
+def _invoke_llm_with_retry(
+    llm: Any,
+    messages: Any,
+    *,
+    max_retries: int | None = None,
+    cancel_event: Any = None,
+    base_delay_seconds: float = 2.0,
+    max_wall_seconds: float | None = None,
+) -> Any:
+    request_timeout = getattr(llm, "request_timeout", None)
+    if max_wall_seconds is None:
+        timeout_val = float(request_timeout) if isinstance(request_timeout, (int, float)) and request_timeout > 0 else 180.0
+        max_wall_seconds = max(360.0, 2.0 * timeout_val)
+
+    return _call_with_transient_llm_retry(
+        lambda: llm.invoke(messages),
+        max_retries=max_retries,
+        cancel_event=cancel_event,
+        base_delay_seconds=base_delay_seconds,
+        max_wall_seconds=max_wall_seconds,
+    )
 
 
 class AgentState(TypedDict):
@@ -1422,7 +1582,11 @@ Each library is listed with its description to help you understand its functiona
                 Think hard what are missing to solve the task.
                 No question asked, just feedbacks.
                 """
-            feedback = self.llm.invoke(messages + [HumanMessage(content=feedback_prompt)])
+            feedback = _invoke_llm_with_retry(
+                self.llm,
+                messages + [HumanMessage(content=feedback_prompt)],
+                cancel_event=getattr(self, "_cancel_event", None),
+            )
 
             state["messages"].append(
                 HumanMessage(
@@ -1586,7 +1750,11 @@ Each library is listed with its description to help you understand its functiona
                 state["messages"],
                 include_continuation_hint=not wrapping_up,
             )
-            response = self.llm.invoke(messages)
+            response = _invoke_llm_with_retry(
+                self.llm,
+                messages,
+                cancel_event=getattr(self, "_cancel_event", None),
+            )
             self._accumulate_run_usage(response)
 
             msg = normalize_a1_model_response_content(response.content)
@@ -1919,7 +2087,10 @@ Each library is listed with its description to help you understand its functiona
         )
 
         # Use prompt-based retrieval with the agent's LLM
-        selected_resources = self.retriever.prompt_based_retrieval(prompt, resources, llm=self.llm)
+        selected_resources = _call_with_transient_llm_retry(
+            lambda: self.retriever.prompt_based_retrieval(prompt, resources, llm=self.llm),
+            cancel_event=getattr(self, "_cancel_event", None),
+        )
         print("\n" + "=" * 60)
         print("🔍 RESOURCE RETRIEVAL")
         print("=" * 60)
