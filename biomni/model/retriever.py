@@ -9,7 +9,7 @@ class ToolRetriever:
     """Retrieve tools from the tool registry."""
 
     def __init__(self):
-        pass
+        self.last_response = None
 
     def prompt_based_retrieval(self, query: str, resources: dict, llm=None) -> dict:
         """Use a prompt-based approach to retrieve the most relevant resources for a query.
@@ -93,9 +93,11 @@ IMPORTANT GUIDELINES:
             llm = ChatOpenAI(model="gpt-4o")
 
         # Invoke the LLM
+        self.last_response = None
         if hasattr(llm, "invoke"):
             # For LangChain-style LLMs
             response = llm.invoke([HumanMessage(content=prompt)])
+            self.last_response = response
             response_content = response.content
         else:
             # For other LLM interfaces
@@ -173,19 +175,19 @@ IMPORTANT GUIDELINES:
         selected_indices = {"tools": [], "data_lake": [], "libraries": [], "know_how": []}
 
         # Extract indices for each category
-        tools_match = re.search(r"TOOLS:\s*\[(.*?)\]", response, re.IGNORECASE)
+        tools_match = re.search(r"TOOLS:\s*\[(.*?)\]", response, re.IGNORECASE | re.DOTALL)
         if tools_match and tools_match.group(1).strip():
             with contextlib.suppress(ValueError):
                 selected_indices["tools"] = [int(idx.strip()) for idx in tools_match.group(1).split(",") if idx.strip()]
 
-        data_lake_match = re.search(r"DATA_LAKE:\s*\[(.*?)\]", response, re.IGNORECASE)
+        data_lake_match = re.search(r"DATA_LAKE:\s*\[(.*?)\]", response, re.IGNORECASE | re.DOTALL)
         if data_lake_match and data_lake_match.group(1).strip():
             with contextlib.suppress(ValueError):
                 selected_indices["data_lake"] = [
                     int(idx.strip()) for idx in data_lake_match.group(1).split(",") if idx.strip()
                 ]
 
-        libraries_match = re.search(r"LIBRARIES:\s*\[(.*?)\]", response, re.IGNORECASE)
+        libraries_match = re.search(r"LIBRARIES:\s*\[(.*?)\]", response, re.IGNORECASE | re.DOTALL)
         if libraries_match and libraries_match.group(1).strip():
             with contextlib.suppress(ValueError):
                 selected_indices["libraries"] = [
@@ -193,7 +195,7 @@ IMPORTANT GUIDELINES:
                 ]
 
         # Extract know-how indices
-        know_how_match = re.search(r"KNOW[-_]HOW:\s*\[(.*?)\]", response, re.IGNORECASE)
+        know_how_match = re.search(r"KNOW[-_]HOW:\s*\[(.*?)\]", response, re.IGNORECASE | re.DOTALL)
         if know_how_match and know_how_match.group(1).strip():
             with contextlib.suppress(ValueError):
                 selected_indices["know_how"] = [

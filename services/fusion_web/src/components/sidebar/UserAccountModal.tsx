@@ -70,6 +70,17 @@ export function UserAccountModal({
     setActiveTab(initialTab);
   }, [initialTab, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const languageRows = resolveLanguageRows(
     capabilities?.executor?.languages,

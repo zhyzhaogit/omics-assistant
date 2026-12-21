@@ -20,10 +20,7 @@ def build_session_projection(
     """Build the compact Fusion Web hydration payload for a stored session."""
     contract = current_session_contract(storage, session, workspace)
     runs = storage.list_runs(session.id)
-    events = storage.list_events(session.id)
-    latest_sequence_by_run: dict[str, int] = {}
-    for event in events:
-        latest_sequence_by_run[event.run_id] = max(latest_sequence_by_run.get(event.run_id, 0), event.sequence)
+    latest_sequence_by_run, event_count = storage.get_event_summary(session.id)
     plan_approval = storage.get_plan_approval(session.id)
     analysis_run = latest_analysis_run(storage, session.id)
     analysis = analysis_run.metadata["governance"] if analysis_run else None
@@ -39,7 +36,7 @@ def build_session_projection(
         "messages": [message.to_dict() for message in session.messages],
         "runs": [run.to_dict() for run in runs],
         "active_run": _active_run(runs),
-        "events": {"latest_sequence_by_run": latest_sequence_by_run, "count": len(events)},
+        "events": {"latest_sequence_by_run": latest_sequence_by_run, "count": event_count},
         "plan": {"steps": [step.to_dict() for step in _active_plan_steps(session)]},
         "plan_approval": plan_approval.to_dict() if plan_approval else None,
         "files": [file.to_dict() for file in session.files],

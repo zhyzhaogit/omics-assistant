@@ -27,7 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
-import { type PromptTemplate, useOmicsStore } from "../../store/useOmicsStore";
+import { isAwaitingStopConfirmation, type PromptTemplate, useOmicsStore } from "../../store/useOmicsStore";
 import { getEffectiveContextTokens } from "../../store/storeHelpers";
 import { useI18n } from "../../i18n";
 
@@ -126,9 +126,8 @@ export function InputConsole() {
     (state) => state.composerHistoryCursor !== null,
   );
   const isStreaming = useOmicsStore((state) => state.isStreaming);
-  const statusText = useOmicsStore((state) => state.statusText);
-  const isStopping = isStreaming && statusText.startsWith("正在停止");
-  const messages = useOmicsStore((state) => state.messages);
+  const isStopping = useOmicsStore(isAwaitingStopConfirmation);
+  const hasMessages = useOmicsStore((state) => state.messages.length > 0);
   const prevFocusNonceRef = useRef(inputFocusNonce);
 
   const [cursorPos, setCursorPos] = useState<number>(draft.length);
@@ -578,7 +577,7 @@ export function InputConsole() {
       ) : null}
 
       {/* Quick Start Onboarding Chip for empty session only (hidden once conversation starts) */}
-      {messages.length === 0 && !isStreaming && (
+      {!hasMessages && !isStreaming && (
         <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[12px]">
           <span className="text-slate-400 font-medium flex items-center gap-1 shrink-0 select-none text-[11px]">
             <Sparkles className="h-3 w-3 text-emerald-600" />

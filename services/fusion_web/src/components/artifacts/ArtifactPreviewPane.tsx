@@ -50,6 +50,17 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
     setCopied(false);
   }, [artifactPreview.name, artifactPreview.contentUrl, artifactPreview.artifactId]);
 
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isFullscreen]);
+
   const matchedArtifact = useMemo(
     () =>
       artifacts.find(
@@ -273,6 +284,9 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
   return (
     <aside
       data-testid="artifact-preview-pane"
+      role={isFullscreen ? "dialog" : undefined}
+      aria-modal={isFullscreen ? true : undefined}
+      aria-label={isFullscreen ? (artifactPreview.name ?? t("artifactPreviewAlt")) : undefined}
       className={
         isFullscreen
           ? "fixed inset-0 z-50 flex flex-col bg-white text-slate-900 shadow-2xl p-6"

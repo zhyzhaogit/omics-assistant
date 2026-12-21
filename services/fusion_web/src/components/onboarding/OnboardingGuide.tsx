@@ -103,7 +103,7 @@ const TEMPLATES: TemplateItem[] = [
 export function OnboardingGuide() {
   const [dismissed, setDismissed] = useState(false);
   const { t, locale } = useI18n();
-  const messages = useOmicsStore((s) => s.messages);
+  const hasMessages = useOmicsStore((s) => s.messages.length > 0);
   const setComposerDraft = useOmicsStore((s) => s.setComposerDraft);
   const prefillComposer = useOmicsStore((s) => s.prefillComposer);
   const dismissOnboarding = useOmicsStore((s) => s.dismissOnboarding);
@@ -111,7 +111,7 @@ export function OnboardingGuide() {
   const isLoadingExample = useOmicsStore((s) => s.isLoadingExample);
   const isStreaming = useOmicsStore((s) => s.isStreaming);
 
-  if (dismissed || messages.length > 0) return null;
+  if (dismissed || hasMessages) return null;
 
   const handleSelectTemplate = (template: TemplateItem) => {
     dismissOnboarding();

@@ -52,7 +52,13 @@ interface AnalysisOverviewCardProps {
 export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh";
-  const messages = useOmicsStore((state) => state.messages);
+  const userTextsKey = useOmicsStore((state) => {
+    const parts: string[] = [];
+    for (const msg of state.messages) {
+      if (msg.role === "user") parts.push(msg.content);
+    }
+    return parts.join("\u0000");
+  });
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const runs = useOmicsStore((state) => state.runs);
   const activeRunId = useOmicsStore((state) => state.activeRunId);
@@ -61,8 +67,8 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
 
   const userTexts = useMemo(
-    () => messages.filter((m) => m.role === "user").map((m) => m.content),
-    [messages],
+    () => (userTextsKey ? userTextsKey.split("\u0000") : []),
+    [userTextsKey],
   );
 
   const publicSources = useMemo(() => {

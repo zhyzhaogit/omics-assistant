@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { downloadSvgElement } from "../../utils/exportUtils";
+import { useI18n } from "../../i18n";
 
 export interface GenePoint {
   gene: string;
@@ -38,6 +39,7 @@ export function VolcanoPlotStudio({
   onAskAi,
   onOpenValidationStudio,
 }: VolcanoPlotStudioProps) {
+  const { locale, t } = useI18n();
   const [fdrCutoff, setFdrCutoff] = useState<number>(0.05);
   const [fcCutoff, setFcCutoff] = useState<number>(1.0);
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -124,8 +126,12 @@ export function VolcanoPlotStudio({
   };
 
   const handleAskAiClick = (g: GenePoint) => {
-    const target = studyQuestion ? `结合【${studyQuestion}】` : "结合当前实验研究";
-    const prompt = `请深入解读差异表达基因 ${g.gene}（log2FC = ${g.log2fc > 0 ? "+" : ""}${g.log2fc}, FDR = ${g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2)}）：${target}，其具体分子机制、生物学通路与关键文献报道是什么？`;
+    const formattedFdr = g.deseq2_fdr < 1e-10 ? "< 1e-10" : g.deseq2_fdr.toExponential(2);
+    const formattedFc = `${g.log2fc > 0 ? "+" : ""}${g.log2fc}`;
+    const prompt =
+      locale === "en"
+        ? `Please interpret the differentially expressed gene ${g.gene} (log2FC = ${formattedFc}, FDR = ${formattedFdr}) in the context of ${studyQuestion ? `[${studyQuestion}]` : "the current study"}: describe its molecular mechanism, biological pathways, and key literature.`
+        : `请深入解读差异表达基因 ${g.gene}（log2FC = ${formattedFc}, FDR = ${formattedFdr}）：${studyQuestion ? `结合【${studyQuestion}】` : "结合当前实验研究"}，其具体分子机制、生物学通路与关键文献报道是什么？`;
     setComposerDraft(prompt);
     if (onAskAi) onAskAi(g.gene);
   };
@@ -148,7 +154,7 @@ export function VolcanoPlotStudio({
         data-testid="volcano-empty-state"
         className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500"
       >
-        当前预览中没有可用于绘制火山图的有效差异统计结果。
+        {t("volcanoEmptyState")}
       </div>
     );
   }
@@ -209,7 +215,7 @@ export function VolcanoPlotStudio({
                       ? "bg-blue-600 text-white font-semibold"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
-                  title={`${Math.pow(2, val).toFixed(1)}x 变化`}
+                  title={t("volcanoFoldChangeTitle", { fold: Math.pow(2, val).toFixed(1) })}
                 >
                   {val === 0.585 ? "1.5x" : `${Math.pow(2, val).toFixed(0)}x`}
                 </button>
@@ -225,7 +231,7 @@ export function VolcanoPlotStudio({
             <input
               type="text"
               data-testid="volcano-search-input"
-              placeholder="定位基因 (如 CRISPLD2)"
+              placeholder={t("volcanoSearchPlaceholder")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-2 text-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
@@ -238,10 +244,10 @@ export function VolcanoPlotStudio({
             data-testid="volcano-export-svg-btn"
             onClick={handleExportSvg}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-slate-900 transition"
-            title="导出高分辨率出版级 SVG 矢量图"
+            title={t("volcanoExportSvgTitle")}
           >
             <Download className="h-3.5 w-3.5 text-blue-600" />
-            <span>导出矢量图 (SVG)</span>
+            <span>{t("volcanoExportSvg")}</span>
           </button>
         </div>
       </div>
@@ -249,19 +255,19 @@ export function VolcanoPlotStudio({
       {/* Metrics Banner */}
       <div className="grid grid-cols-4 gap-2 text-center text-xs">
         <div className="rounded border border-slate-200 bg-white p-2">
-          <div className="text-[11px] text-slate-500">检测基因总数</div>
+          <div className="text-[11px] text-slate-500">{t("volcanoTotalGenes")}</div>
           <div className="font-mono font-semibold text-slate-800">{genes.length.toLocaleString()}</div>
         </div>
         <div className="rounded border border-red-200 bg-red-50/50 p-2">
-          <div className="text-[11px] text-red-600 font-medium">显著上调 (Up)</div>
+          <div className="text-[11px] text-red-600 font-medium">{t("volcanoUpGenes")}</div>
           <div className="font-mono font-bold text-red-700">{upGenes.length}</div>
         </div>
         <div className="rounded border border-blue-200 bg-blue-50/50 p-2">
-          <div className="text-[11px] text-blue-600 font-medium">显著下调 (Down)</div>
+          <div className="text-[11px] text-blue-600 font-medium">{t("volcanoDownGenes")}</div>
           <div className="font-mono font-bold text-blue-700">{downGenes.length}</div>
         </div>
         <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2">
-          <div className="text-[11px] text-emerald-600 font-medium">当前阈值内总数</div>
+          <div className="text-[11px] text-emerald-600 font-medium">{t("volcanoThresholdTotal")}</div>
           <div className="font-mono font-bold text-emerald-700">
             {upGenes.length + downGenes.length}
           </div>
@@ -571,8 +577,8 @@ export function VolcanoPlotStudio({
                   }`}
                 >
                   {selectedGeneIsSignificant
-                    ? selectedGene.log2fc > 0 ? "显著上调" : "显著下调"
-                    : "未达当前阈值"}{" "}
+                    ? selectedGene.log2fc > 0 ? t("volcanoSigUp") : t("volcanoSigDown")
+                    : t("volcanoNotSig")}{" "}
                   ({selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc})
                 </span>
                 <span className="font-mono text-[11px] text-slate-500">
@@ -582,8 +588,8 @@ export function VolcanoPlotStudio({
               <p className="text-xs leading-relaxed text-slate-700">
                 {selectedGene.detail ||
                   (selectedGeneIsSignificant
-                    ? "该基因在当前阈值下表现出统计学显著的表达变化。"
-                    : "该基因未达到当前设置的 FDR 与倍数变化阈值。")}
+                    ? t("volcanoDefaultSigDetail")
+                    : t("volcanoDefaultNotSigDetail"))}
               </p>
             </div>
 
@@ -594,10 +600,10 @@ export function VolcanoPlotStudio({
                   data-testid="volcano-design-primers-btn"
                   onClick={() => onOpenValidationStudio(selectedGene.gene)}
                   className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 transition"
-                  title="一键前往分子验证向导，自动配置该靶点的 RT-qPCR 引物与实验配液体系"
+                  title={t("volcanoDesignPrimersTitle")}
                 >
                   <FlaskConical className="h-3.5 w-3.5" />
-                  <span>🔬 设计验证引物</span>
+                  <span>{t("volcanoDesignPrimers")}</span>
                 </button>
               )}
               <button
@@ -606,7 +612,7 @@ export function VolcanoPlotStudio({
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>向 AI 深入探讨该靶点</span>
+                <span>{t("volcanoAskAi")}</span>
               </button>
             </div>
           </div>

@@ -461,7 +461,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
             >
               <Database className="h-3.5 w-3.5" />
-              <span>数据表格</span>
+              <span>{t("tablePreviewTabTable")}</span>
             </button>
             <button
               type="button"
@@ -469,22 +469,22 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-blue-700 shadow-xs transition"
             >
               <Flame className="h-3.5 w-3.5 text-blue-600" />
-              <span>交互火山图</span>
+              <span>{t("tablePreviewTabVolcano")}</span>
             </button>
           </div>
           <span className="text-[11px] text-slate-500 font-mono">
-            {parsedGenes.length} 个基因动态渲染
+            {t("tablePreviewGenesRendered", { count: parsedGenes.length })}
           </span>
         </div>
         <p data-testid="chart-preview-source" className="px-1 text-xs text-slate-600 break-all">
-          来源：{name ?? "当前文件"} · 仅基于当前文件预览行绘制，非重新分析或智能体原始图。
+          {t("tablePreviewChartSource", { name: name ?? t("tablePreviewCurrentFileFallback") })}
         </p>
         {truncated ? (
           <p
             data-testid="chart-preview-truncated-warning"
             className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800"
           >
-            该图仅基于当前预览行生成，文件其余行未载入，不能代表完整结果。
+            {t("tablePreviewChartTruncated")}
           </p>
         ) : null}
         <div className="flex-1 overflow-auto">
@@ -505,7 +505,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
             >
               <Database className="h-3.5 w-3.5" />
-              <span>数据表格</span>
+              <span>{t("tablePreviewTabTable")}</span>
             </button>
             <button
               type="button"
@@ -513,22 +513,22 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-purple-700 shadow-xs transition"
             >
               <BarChart2 className="h-3.5 w-3.5 text-purple-600" />
-              <span>富集气泡图</span>
+              <span>{t("tablePreviewTabDotplot")}</span>
             </button>
           </div>
           <span className="text-[11px] text-slate-500 font-mono">
-            {parsedTerms.length} 条通路动态渲染
+            {t("tablePreviewPathwaysRendered", { count: parsedTerms.length })}
           </span>
         </div>
         <p data-testid="chart-preview-source" className="px-1 text-xs text-slate-600 break-all">
-          来源：{name ?? "当前文件"} · 仅基于当前文件预览行绘制，非重新分析或智能体原始图。
+          {t("tablePreviewChartSource", { name: name ?? t("tablePreviewCurrentFileFallback") })}
         </p>
         {truncated ? (
           <p
             data-testid="chart-preview-truncated-warning"
             className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800"
           >
-            该图仅基于当前预览行生成，文件其余行未载入，不能代表完整结果。
+            {t("tablePreviewChartTruncated")}
           </p>
         ) : null}
         <div className="flex-1 overflow-auto">
@@ -541,7 +541,7 @@ function TableArtifactPreview({
   return (
     <div className={`flex flex-col gap-2 ${expanded ? "h-full" : ""}`}>
       {!expanded && name ? (
-        <p className="px-1 text-xs text-slate-600 break-all">当前文件：{name}</p>
+        <p className="px-1 text-xs text-slate-600 break-all">{t("tablePreviewCurrentFileLabel", { name })}</p>
       ) : null}
       <div className="flex items-center justify-between gap-2 px-1">
         {isDeg && (
@@ -552,7 +552,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-slate-800 shadow-xs transition"
             >
               <Database className="h-3.5 w-3.5 text-slate-600" />
-              <span>数据表格</span>
+              <span>{t("tablePreviewTabTable")}</span>
             </button>
             <button
               type="button"
@@ -560,7 +560,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
             >
               <Flame className="h-3.5 w-3.5 text-blue-600" />
-              <span>交互火山图</span>
+              <span>{t("tablePreviewTabVolcano")}</span>
             </button>
           </div>
         )}
@@ -572,7 +572,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-semibold text-slate-800 shadow-xs transition"
             >
               <Database className="h-3.5 w-3.5 text-slate-600" />
-              <span>数据表格</span>
+              <span>{t("tablePreviewTabTable")}</span>
             </button>
             <button
               type="button"
@@ -580,7 +580,7 @@ function TableArtifactPreview({
               className="inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium text-slate-500 hover:text-slate-700 transition"
             >
               <BarChart2 className="h-3.5 w-3.5 text-purple-600" />
-              <span>富集气泡图</span>
+              <span>{t("tablePreviewTabDotplot")}</span>
             </button>
           </div>
         )}
@@ -677,6 +677,17 @@ function ImageArtifactPreview({
   const { t } = useI18n();
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setLightboxOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [lightboxOpen]);
+
   return (
     <>
       <div
@@ -706,6 +717,9 @@ function ImageArtifactPreview({
 
       {lightboxOpen ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={name ?? t("artifactPreviewAlt")}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs p-6"
           onClick={() => setLightboxOpen(false)}
         >
@@ -717,6 +731,7 @@ function ImageArtifactPreview({
               <span className="text-xs font-medium text-slate-700">{name ?? t("artifactPreviewAlt")}</span>
               <button
                 type="button"
+                aria-label={t("close")}
                 onClick={() => setLightboxOpen(false)}
                 className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
               >
@@ -1435,7 +1450,7 @@ function DirectoryTreeBranch({
 export function ArtifactTree() {
   const { locale, t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
-  const messages = useOmicsStore((state) => state.messages);
+  const hasMessages = useOmicsStore((state) => state.messages.length > 0);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const replayUrl = useOmicsStore((state) => state.replayUrl);
@@ -1454,7 +1469,7 @@ export function ArtifactTree() {
   const [treeNodes, setTreeNodes] = useState<ArtifactTreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
 
-  const prioritizeDeliverables = cloudFiles.length === 0 && messages.length > 0;
+  const prioritizeDeliverables = cloudFiles.length === 0 && hasMessages;
   const inputsExpanded = inputsExpandedOverride ?? !prioritizeDeliverables;
 
   useEffect(() => {
@@ -1736,7 +1751,7 @@ export function ArtifactTree() {
           ) : null}
           <Button
             type="button"
-            aria-label="复现"
+            aria-label={t("replayAria")}
             title={t("replayTooltip")}
             className={`inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium transition ${
               artifacts.length > 0

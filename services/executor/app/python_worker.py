@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import io
 import os
 import site
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +80,74 @@ def activate_overlay_venv(
     return site_pkg
 
 
+_STREAM_FLUSH_BYTES = 4096
+_DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
+
+
+class _BoundedPipeWriter:
+    """Bounded pure-stdlib text writer that streams chunks over a Pipe connection."""
+
+    encoding = "utf-8"
+
+    def __init__(self, connection: Any, stream_name: str, max_bytes: int) -> None:
+        self._connection = connection
+        self._stream_name = stream_name
+        self._max_bytes = max(1, int(max_bytes))
+        self._bytes_sent = 0
+        self._buffer: list[str] = []
+        self._buffer_bytes = 0
+        self._closed_pipe = False
+        self.truncated = False
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, text: str) -> int:
+        if not text:
+            return 0
+        length = len(text)
+        if self.truncated or self._closed_pipe:
+            return length
+        remaining = self._max_bytes - self._bytes_sent - self._buffer_bytes
+        if remaining <= 0:
+            self.truncated = True
+            self.flush()
+            return length
+        encoded = text.encode("utf-8")
+        if len(encoded) > remaining:
+            partial = encoded[:remaining].decode("utf-8", errors="ignore")
+            if partial:
+                self._buffer.append(partial)
+                self._buffer_bytes += len(partial.encode("utf-8"))
+            self.truncated = True
+            self.flush()
+            return length
+        self._buffer.append(text)
+        self._buffer_bytes += len(encoded)
+        if "\n" in text or self._buffer_bytes >= _STREAM_FLUSH_BYTES:
+            self.flush()
+        return length
+
+    def writelines(self, lines: Any) -> None:
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        if not self._buffer or self._closed_pipe:
+            return
+        chunk = "".join(self._buffer)
+        self._buffer.clear()
+        self._buffer_bytes = 0
+        self._bytes_sent += len(chunk.encode("utf-8"))
+        try:
+            self._connection.send({"type": "stream", "stream": self._stream_name, "content": chunk})
+        except (BrokenPipeError, EOFError, OSError):
+            self._closed_pipe = True
+
+
 def _worker(
     connection: Any,
     identity: tuple[int, int] | None = None,
@@ -116,8 +184,10 @@ def _worker(
         previous_run_id = os.environ.get("BIOMNI_RUN_ID")
         if command.get("run_id"):
             os.environ["BIOMNI_RUN_ID"] = str(command["run_id"])
-        stdout = io.StringIO()
-        stderr = io.StringIO()
+        raw_limit = command.get("max_output_bytes")
+        max_output_bytes = _DEFAULT_MAX_OUTPUT_BYTES if raw_limit is None else max(1, int(raw_limit))
+        stdout = _BoundedPipeWriter(connection, "stdout", max_output_bytes)
+        stderr = _BoundedPipeWriter(connection, "stderr", max_output_bytes)
         exit_code = 0
         previous_cwd = os.getcwd()
         try:
@@ -127,16 +197,35 @@ def _worker(
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 try:
                     exec(command["code"], namespace)
-                except Exception as exc:
+                except SystemExit as exc:
+                    if exc.code is None:
+                        exit_code = 0
+                    elif isinstance(exc.code, bool):
+                        exit_code = int(exc.code)
+                    elif isinstance(exc.code, int):
+                        exit_code = exc.code
+                    else:
+                        exit_code = 1
+                        print(str(exc.code), file=stderr)
+                except Exception:
                     exit_code = 1
-                    print(f"{type(exc).__name__}: {exc}", file=stderr)
+                    stderr.write(traceback.format_exc(limit=8))
         finally:
+            stdout.flush()
+            stderr.flush()
             if previous_run_id is None:
                 os.environ.pop("BIOMNI_RUN_ID", None)
             else:
                 os.environ["BIOMNI_RUN_ID"] = previous_run_id
             os.chdir(previous_cwd)
         try:
-            connection.send({"stdout": stdout.getvalue(), "stderr": stderr.getvalue(), "exit_code": exit_code})
+            connection.send(
+                {
+                    "type": "result",
+                    "exit_code": exit_code,
+                    "stdout_truncated": stdout.truncated,
+                    "stderr_truncated": stderr.truncated,
+                }
+            )
         except (BrokenPipeError, EOFError, OSError):
             break

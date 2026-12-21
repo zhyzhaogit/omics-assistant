@@ -110,7 +110,9 @@ def build_sessions_router(
     router = APIRouter(tags=["sessions"])
     _current_user = main_helpers["_current_user"]
     _session_summary = session_summary or main_helpers["_session_summary"]
+    _pure_session_summary = main_helpers["_session_summary"]
     _get_session_or_404 = main_helpers["_get_session_or_404"]
+    _get_session_meta_or_404 = main_helpers["_get_session_meta_or_404"]
     _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
     _cleanup_session_workspace = main_helpers["_cleanup_session_workspace"]
     _workspace_path_for_session = main_helpers["_workspace_path_for_session"]
@@ -131,7 +133,14 @@ def build_sessions_router(
 
     @router.get("/api/v1/sessions")
     def list_sessions() -> dict[str, Any]:
-        return {"sessions": [_session_summary(session) for session in storage.list_sessions_for_user(_current_user())]}
+        sessions = storage.list_sessions_for_user(_current_user())
+        statuses = storage.latest_run_statuses([session.id for session in sessions])
+        return {
+            "sessions": [
+                _pure_session_summary(session, latest_run_status=statuses.get(session.id))
+                for session in sessions
+            ]
+        }
 
     @router.post("/api/v1/sessions")
     def create_session(request: CreateChatSessionRequest) -> dict[str, Any]:
@@ -172,7 +181,7 @@ def build_sessions_router(
 
     @router.patch("/api/v1/sessions/{session_id}")
     def update_session(session_id: str, request: UpdateChatSessionRequest) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
+        session = _get_session_meta_or_404(storage, session_id)
         clean_title = request.title.strip()
         if not clean_title:
             raise HTTPException(status_code=400, detail="Session title cannot be empty")
@@ -184,7 +193,7 @@ def build_sessions_router(
     def delete_session(session_id: str) -> Response:
         with session_lifecycle_lock:
             current_user = _current_user()
-            session = storage.get_session_for_user(session_id, current_user)
+            session = storage.get_session_meta_for_user(session_id, current_user)
             if session is None:
                 raise HTTPException(status_code=404, detail="Session not found")
             try:
@@ -194,6 +203,12 @@ def build_sessions_router(
             if not deleted:
                 raise HTTPException(status_code=404, detail="Session not found")
             _cleanup_session_workspace(storage, artifact_workspace_root, session)
+            try:
+                delete_fn = getattr(make_runtime_client(), "delete_session", None)
+                if callable(delete_fn):
+                    delete_fn(session_id)
+            except Exception:
+                _logger.warning("Best-effort runtime delete_session failed for %s", session_id, exc_info=True)
             return Response(status_code=204)
 
     @router.get("/api/v1/sessions/{session_id}/projection")
@@ -211,7 +226,7 @@ def build_sessions_router(
         limit: int = 200,
         exclude_deltas: bool = False,
     ) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
+        _get_session_meta_or_404(storage, session_id)
         current_user = _current_user()
         if run_id is not None and storage.get_run_for_user(session_id, run_id, current_user) is None:
             raise HTTPException(status_code=404, detail="Run not found")

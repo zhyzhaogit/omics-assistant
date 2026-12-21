@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Ban,
@@ -1020,10 +1020,8 @@ function groupConsecutiveStreamNodes(turnId: string, nodes: TurnStreamNode[]): G
 
 function buildConversationTurns(
   messages: ChatMessageView[],
-  traces: TracePanelRecord[],
-  planSteps: PlanStep[] | undefined,
-  translateTraceLabel: (key: I18nKey) => string,
-  runs: RunSummary[],
+  compactedTraces: TracePanelRecord[],
+  runStatusById: Map<string, string>,
 ): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
   let currentTurn: ConversationTurn | null = null;
@@ -1060,38 +1058,7 @@ function buildConversationTurns(
     return [];
   }
 
-  const runStatusById = new Map(
-    runs.map((run) => {
-      const rawStatus = run.rawStatus?.trim().toLowerCase();
-      const status = rawStatus === "cancelled" || rawStatus === "canceled"
-        ? "cancelled"
-        : getRunLifecycleStatus(run);
-      return [run.id, status];
-    }),
-  );
-  const timelineTraces = traces
-    .filter((trace) =>
-      trace.visibleInTimeline !== false ||
-      (trace.status === "in_progress" && trace.runId && runStatusById.get(trace.runId) === "cancelled"),
-    )
-    .map((trace) => {
-      if (trace.status !== "in_progress" || !trace.runId || runStatusById.get(trace.runId) !== "cancelled") {
-        return trace;
-      }
-      return {
-        ...trace,
-        status: "pending" as const,
-        terminalOutcome: "cancelled" as const,
-        visibleInTimeline: true,
-      };
-    });
-  const meaningfulTraces = compactToolInvocationTraces(
-    timelineTraces,
-    planSteps,
-    translateTraceLabel
-  );
-
-  meaningfulTraces.forEach((trace) => {
+  compactedTraces.forEach((trace) => {
     const traceTime = parsedTime(trace.createdAt);
     if (traceTime === null) {
       turns[turns.length - 1].traces.push(trace);
@@ -1163,16 +1130,8 @@ function hasCompletedAssistantReply(turn: ConversationTurn): boolean {
   return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
 }
 
-function formatTraceClipboard(
-  traces: TracePanelRecord[],
-  planSteps: PlanStep[] | undefined,
-  translateTraceLabel: (key: I18nKey) => string
-): string {
-  return compactToolInvocationTraces(
-    traces.filter((trace) => trace.visibleInTimeline !== false),
-    planSteps,
-    translateTraceLabel
-  )
+function formatTraceClipboard(traces: TracePanelRecord[]): string {
+  return traces
     .map((trace, index) => {
       const lines = [
         `#${index + 1} ${trace.title}`,
@@ -1185,6 +1144,124 @@ function formatTraceClipboard(
     })
     .join("\n\n---\n\n");
 }
+
+const UserMessageCard = memo(function UserMessageCard({
+  content,
+  userLabel,
+  tweakLabel,
+  tweakTitle,
+  onPrefill,
+}: {
+  content: string;
+  userLabel: string;
+  tweakLabel: string;
+  tweakTitle: string;
+  onPrefill: (text: string) => void;
+}) {
+  return (
+    <article className="group mx-auto w-full max-w-[960px] rounded-xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
+            <User className="h-3 w-3" />
+          </div>
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            {userLabel}
+          </span>
+        </div>
+        {content.trim() ? (
+          <button
+            type="button"
+            data-testid="tweak-rerun-button"
+            aria-label={tweakLabel}
+            title={tweakTitle}
+            onClick={() => onPrefill(content)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-500 opacity-0 transition hover:bg-white/90 hover:text-slate-800 focus-visible:opacity-100 group-hover:opacity-100 cursor-pointer"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>{tweakLabel}</span>
+          </button>
+        ) : null}
+      </div>
+      <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-emerald-100">
+        {content}
+      </p>
+    </article>
+  );
+});
+
+const AssistantMessageCard = memo(function AssistantMessageCard({
+  itemId,
+  message,
+  assistantLabel,
+  copyResponseLabel,
+  copiedLabel,
+  generatingResponseLabel,
+  isCopied,
+  onCopy,
+}: {
+  itemId: string;
+  message: ChatMessageView;
+  assistantLabel: string;
+  copyResponseLabel: string;
+  copiedLabel: string;
+  generatingResponseLabel: string;
+  isCopied: boolean;
+  onCopy: (messageId: string, content: string) => void;
+}) {
+  return (
+    <article className="mx-auto w-full max-w-[1000px] rounded-xl border border-[#E6E4DD] bg-white p-4">
+      <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
+        <div className="flex items-center gap-2">
+          <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
+            <Sparkles className="h-3 w-3" />
+          </div>
+          <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+            {assistantLabel}
+          </span>
+        </div>
+        {!message.isPending && message.content.trim() ? (
+          <button
+            type="button"
+            data-testid="copy-assistant-message"
+            aria-label={copyResponseLabel}
+            title={copyResponseLabel}
+            onClick={() => onCopy(itemId, message.content)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-[#F4F3EE] hover:text-slate-700 cursor-pointer"
+          >
+            {isCopied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-600" />
+                <span className="text-emerald-700">{copiedLabel}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>{copyResponseLabel}</span>
+              </>
+            )}
+          </button>
+        ) : null}
+      </div>
+      {message.isPending && !message.content ? (
+        <div
+          className="flex items-center gap-2 py-1 text-[14px] leading-6 text-slate-500"
+          aria-label={generatingResponseLabel}
+        >
+          <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
+          <span>{message.pendingLabel ?? generatingResponseLabel}</span>
+        </div>
+      ) : (
+        <div className="text-[14px] leading-relaxed text-slate-800">
+          <MarkdownRenderer
+            content={message.content}
+            density="chat"
+          />
+        </div>
+      )}
+    </article>
+  );
+});
 
 function matchesFocusedStep(trace: TracePanelRecord, focusedStepId: string | null): boolean {
   if (!focusedStepId) return false;
@@ -1217,9 +1294,44 @@ export function ChatStream() {
   const autoExpandedStepsRef = useRef<Set<string>>(new Set());
   const autoCollapsedSupersededRef = useRef<Set<string>>(new Set());
 
+  const runStatusById = useMemo(
+    () =>
+      new Map(
+        runs.map((run) => {
+          const rawStatus = run.rawStatus?.trim().toLowerCase();
+          const status = rawStatus === "cancelled" || rawStatus === "canceled"
+            ? "cancelled"
+            : getRunLifecycleStatus(run);
+          return [run.id, status] as const;
+        }),
+      ),
+    [runs],
+  );
+
+  // Compact traces independently of messages so incoming streaming tokens never re-compact traces.
+  const compactedTraces = useMemo(() => {
+    const timelineTraces = traces
+      .filter((trace) =>
+        trace.visibleInTimeline !== false ||
+        (trace.status === "in_progress" && trace.runId && runStatusById.get(trace.runId) === "cancelled"),
+      )
+      .map((trace) => {
+        if (trace.status !== "in_progress" || !trace.runId || runStatusById.get(trace.runId) !== "cancelled") {
+          return trace;
+        }
+        return {
+          ...trace,
+          status: "pending" as const,
+          terminalOutcome: "cancelled" as const,
+          visibleInTimeline: true,
+        };
+      });
+    return compactToolInvocationTraces(timelineTraces, planSteps, t);
+  }, [traces, runStatusById, planSteps, t]);
+
   const turns = useMemo(
-    () => buildConversationTurns(messages, traces, planSteps, t, runs),
-    [messages, traces, planSteps, runs, t]
+    () => buildConversationTurns(messages, compactedTraces, runStatusById),
+    [messages, compactedTraces, runStatusById],
   );
   const [showTraces, setShowTraces] = useState(true);
   const [_allGroupsExpanded, setAllGroupsExpanded] = useState(false);
@@ -1335,7 +1447,7 @@ export function ChatStream() {
   }, [turns]);
 
   const copyTraces = () => {
-    void navigator.clipboard.writeText(formatTraceClipboard(traces, planSteps, t));
+    void navigator.clipboard.writeText(formatTraceClipboard(compactedTraces));
   };
 
   const expandAllTraces = () => {
@@ -1432,7 +1544,7 @@ export function ChatStream() {
     }
   }, [turns.length, messages.length, latestMessageLength, isStreaming, scrollToBottom]);
 
-  async function copyAssistantMessage(messageId: string, content: string) {
+  const copyAssistantMessage = useCallback(async (messageId: string, content: string) => {
     if (!content.trim() || !navigator.clipboard?.writeText) return;
     try {
       await navigator.clipboard.writeText(content);
@@ -1444,7 +1556,7 @@ export function ChatStream() {
     } catch {
       // ignore clipboard denial
     }
-  }
+  }, [pushToast, t]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1576,38 +1688,17 @@ export function ChatStream() {
             return (
             <section key={turn.id} className="space-y-3.5">
               {turn.user ? (
-                <article className="group mx-auto w-full max-w-[960px] rounded-xl border border-[#E6E4DD] bg-[#F1EFE9]/90 px-4 py-3">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-white">
-                        <User className="h-3 w-3" />
-                      </div>
-                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                        {t("user")}
-                      </span>
-                    </div>
-                    {turn.user.content.trim() ? (
-                      <button
-                        type="button"
-                        data-testid="tweak-rerun-button"
-                        aria-label={isZh ? "微调重跑" : "Edit & Re-run"}
-                        title={
-                          isZh
-                            ? "回填到输入框微调参数后线性重跑"
-                            : "Prefill composer to tweak parameters and re-run linearly"
-                        }
-                        onClick={() => prefillComposer(turn.user!.content)}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-500 opacity-0 transition hover:bg-white/90 hover:text-slate-800 focus-visible:opacity-100 group-hover:opacity-100 cursor-pointer"
-                      >
-                        <SlidersHorizontal className="h-3 w-3" />
-                        <span>{isZh ? "微调重跑" : "Edit & Re-run"}</span>
-                      </button>
-                    ) : null}
-                  </div>
-                  <p className="text-[14px] leading-relaxed text-slate-900 whitespace-pre-wrap selection:bg-emerald-100">
-                    {turn.user.content}
-                  </p>
-                </article>
+                <UserMessageCard
+                  content={turn.user.content}
+                  userLabel={t("user")}
+                  tweakLabel={isZh ? "微调重跑" : "Edit & Re-run"}
+                  tweakTitle={
+                    isZh
+                      ? "回填到输入框微调参数后线性重跑"
+                      : "Prefill composer to tweak parameters and re-run linearly"
+                  }
+                  onPrefill={prefillComposer}
+                />
               ) : null}
 
               {/* Interleaved Timeline: turn.user -> turn.traces -> turn.assistants */}
@@ -1819,56 +1910,17 @@ export function ChatStream() {
                     }
 
                     return (
-                      <article key={item.id} className="mx-auto w-full max-w-[1000px] rounded-xl border border-[#E6E4DD] bg-white p-4">
-                        <div className="mb-3 flex items-center justify-between border-b border-[#F1EFE9] pb-2">
-                          <div className="flex items-center gap-2">
-                            <div className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-2xs">
-                              <Sparkles className="h-3 w-3" />
-                            </div>
-                            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-                              {t("assistant")}
-                            </span>
-                          </div>
-                          {!item.message.isPending && item.message.content.trim() ? (
-                            <button
-                              type="button"
-                              data-testid="copy-assistant-message"
-                              aria-label={t("copyResponse")}
-                              title={t("copyResponse")}
-                              onClick={() => void copyAssistantMessage(item.id, item.message.content)}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-slate-400 transition hover:bg-[#F4F3EE] hover:text-slate-700 cursor-pointer"
-                            >
-                              {copiedMessageId === item.id ? (
-                                <>
-                                  <Check className="h-3 w-3 text-emerald-600" />
-                                  <span className="text-emerald-700">{t("copied")}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3 w-3" />
-                                  <span>{t("copyResponse")}</span>
-                                </>
-                              )}
-                            </button>
-                          ) : null}
-                        </div>
-                        {item.message.isPending && !item.message.content ? (
-                          <div
-                            className="flex items-center gap-2 py-1 text-[14px] leading-6 text-slate-500"
-                            aria-label={t("generatingResponse")}
-                          >
-                            <span className="h-2 w-2 rounded-full bg-slate-500 animate-pulse" />
-                            <span>{item.message.pendingLabel ?? t("generatingResponse")}</span>
-                          </div>
-                        ) : (
-                          <div className="text-[14px] leading-relaxed text-slate-800">
-                            <MarkdownRenderer
-                              content={item.message.content}
-                              density="chat"
-                            />
-                          </div>
-                        )}
-                      </article>
+                      <AssistantMessageCard
+                        key={item.id}
+                        itemId={item.id}
+                        message={item.message}
+                        assistantLabel={t("assistant")}
+                        copyResponseLabel={t("copyResponse")}
+                        copiedLabel={t("copied")}
+                        generatingResponseLabel={t("generatingResponse")}
+                        isCopied={copiedMessageId === item.id}
+                        onCopy={copyAssistantMessage}
+                      />
                     );
                   });
                 })()}
