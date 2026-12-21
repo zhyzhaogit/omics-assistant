@@ -248,7 +248,7 @@ function RunRow({
           ) : null}
           {usage && usage.selfHealCount > 0 ? (
             <span className="rounded bg-amber-100/80 px-1 py-0 text-amber-800">
-              {isZh ? `自愈 ×${usage.selfHealCount}` : `heal ×${usage.selfHealCount}`}
+              {isZh ? `自动重试 ×${usage.selfHealCount}` : `retry ×${usage.selfHealCount}`}
             </span>
           ) : null}
         </div>

@@ -1451,8 +1451,8 @@ export function ChatStream() {
     <ScrollArea ref={scrollViewportRef} onScroll={handleScroll} className="flex-1 px-4 py-4 md:px-6">
       <div className="w-full space-y-6">
         {showTraceToolbar ? (
-          <div data-testid="trace-toolbar" className="flex items-center justify-end">
-            <div className="inline-flex items-center gap-1 rounded-full border border-[#E6E4DD] bg-white/90 px-2 py-1 text-[12px] text-slate-600 shadow-2xs">
+          <div data-testid="trace-toolbar" className="mx-auto -mt-1 -mb-3 flex w-full max-w-[1200px] items-center justify-end">
+            <div className="inline-flex items-center gap-0.5 rounded-full border border-[#E6E4DD] bg-white/90 px-1.5 py-0.5 text-[11.5px] text-slate-600">
               <button
                 type="button"
                 aria-label={showTraces ? t("hideTraces") : t("showTraces")}
@@ -1682,9 +1682,9 @@ export function ChatStream() {
                           data-testid="turn-trace-group"
                           data-expanded={isExpanded ? "true" : "false"}
                           data-recovered={summary.isRecovered ? "true" : "false"}
-                          className="my-2 pl-2 sm:pl-3"
+                          className="my-1.5"
                         >
-                          <div className="overflow-hidden rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/90 shadow-2xs">
+                          <div className="overflow-hidden rounded-lg border border-[#E6E4DD] bg-[#FAF9F6]/75">
                             <div className="flex items-center justify-between gap-1">
                               <button
                                 type="button"
@@ -1743,13 +1743,16 @@ export function ChatStream() {
                                   className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-300/90 bg-white px-2 py-1 text-[11px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                                 >
                                   <RotateCcw className="h-3 w-3" />
-                                  <span>{isZh ? "一键重试" : "Retry"}</span>
+                                  <span>{isZh ? "重新运行" : "Retry"}</span>
                                 </button>
                               ) : null}
                             </div>
 
                             {isExpanded ? (
-                              <div className="border-t border-[#E6E4DD]/80 bg-white/60 px-2.5 pt-2.5 pb-1">
+                              <div
+                                data-testid="trace-timeline-rail"
+                                className="relative border-t border-[#E6E4DD]/80 bg-white/75 py-2 pl-4 pr-2.5 before:pointer-events-none before:absolute before:left-[15px] before:top-3 before:bottom-3 before:w-px before:bg-[#E6E4DD]"
+                              >
                                 {item.traces.map((trace, idx) => {
                                   const recovered =
                                     summary.isRecovered ||

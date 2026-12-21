@@ -17,7 +17,17 @@ export default {
         danger: '#991B1B',
       },
       fontFamily: {
-        sans: ['Inter', 'Geist', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        sans: [
+          'Inter',
+          '"PingFang SC"',
+          '"Hiragino Sans GB"',
+          '"Microsoft YaHei"',
+          '"Noto Sans CJK SC"',
+          '"Source Han Sans SC"',
+          'ui-sans-serif',
+          'system-ui',
+          'sans-serif',
+        ],
         mono: ['Fira Code', 'JetBrains Mono', 'Geist Mono', 'ui-monospace', 'monospace'],
       },
     },

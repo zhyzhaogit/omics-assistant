@@ -180,7 +180,7 @@ describe('TracePanel syntax highlighting and line numbers', () => {
 
     const badge = screen.getByTestId('trace-recovered-badge');
     expect(badge).toBeInTheDocument();
-    expect(badge.textContent).toMatch(/已自愈|Recovered/);
+    expect(badge.textContent).toMatch(/已自动恢复|Recovered/);
     expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
     expect(screen.queryByText(/执行失败/)).not.toBeInTheDocument();
     // Outcome summary explains the recovered issue without dumping raw code/logs by default
