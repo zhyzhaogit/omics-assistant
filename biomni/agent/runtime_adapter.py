@@ -610,14 +610,28 @@ class BiomniRuntimeAdapter:
             )
         except Exception as exc:  # pragma: no cover - covered by behavior tests
             ok = False
-            safe_message = sanitize_error_message(str(exc)) or "Biomni runtime failed."
-            yield error_event(
-                "runtime_error",
-                safe_message,
-                session_id=self.session_id,
-                run_id=self.run_id,
-                details={"retryable": False},
-            )
+            if self._cancel_event.is_set():
+                yield error_event(
+                    "run_cancelled",
+                    "Run cancelled.",
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    details={"retryable": False},
+                )
+            else:
+                print(
+                    f"[runtime-adapter] unhandled {type(exc).__name__}: {str(exc)[:240]} "
+                    f"(cause={type(exc.__cause__).__name__ if exc.__cause__ else None})",
+                    flush=True,
+                )
+                safe_message = sanitize_error_message(str(exc)) or "Biomni runtime failed."
+                yield error_event(
+                    "runtime_error",
+                    safe_message,
+                    session_id=self.session_id,
+                    run_id=self.run_id,
+                    details={"retryable": False},
+                )
             failure = self.failure_tracker.record(
                 "runtime_error",
                 safe_message,
