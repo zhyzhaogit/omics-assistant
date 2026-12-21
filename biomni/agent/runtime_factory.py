@@ -57,7 +57,10 @@ class A1RuntimeConfig:
             base_url=os.getenv("BIOMNI_CUSTOM_BASE_URL"),
             api_key=os.getenv("BIOMNI_CUSTOM_API_KEY"),
             path=os.getenv("BIOMNI_PATH") or "./data",
-            timeout_seconds=_parse_timeout_seconds(os.getenv("BIOMNI_TIMEOUT_SECONDS"), default=600),
+            timeout_seconds=_parse_timeout_seconds(
+                os.getenv("BIOMNI_EXECUTOR_TIMEOUT_SECONDS") or os.getenv("BIOMNI_TIMEOUT_SECONDS"),
+                default=600,
+            ),
             commercial_mode=parse_bool_env(os.getenv("BIOMNI_COMMERCIAL_MODE"), default=False),
             use_tool_retriever=parse_bool_env(os.getenv("BIOMNI_USE_TOOL_RETRIEVER"), default=True),
             load_datalake=parse_bool_env(os.getenv("BIOMNI_LOAD_DATALAKE"), default=True),

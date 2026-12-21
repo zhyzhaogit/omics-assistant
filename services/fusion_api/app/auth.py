@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -91,7 +92,7 @@ class LocalAuthUser:
 
 
 def install_auth_routes(app: FastAPI) -> None:
-    app.state.auth_csrf_tokens = set()
+    app.state.auth_csrf_tokens = OrderedDict()
     app.state.auth_login_failures = {}
     router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -127,11 +128,11 @@ def install_auth_routes(app: FastAPI) -> None:
 
     @router.get("/csrf")
     def csrf(request: Request, response: Response) -> dict[str, str]:
-        # Cap CSRF token set to prevent unbounded growth
-        if len(app.state.auth_csrf_tokens) > 1000:
-            app.state.auth_csrf_tokens.clear()
+        # Cap CSRF token cache with FIFO eviction to preserve recent logins
+        while len(app.state.auth_csrf_tokens) >= 1000:
+            app.state.auth_csrf_tokens.popitem(last=False)
         token = uuid4().hex
-        app.state.auth_csrf_tokens.add(token)
+        app.state.auth_csrf_tokens[token] = None
         session_token = request.cookies.get(SESSION_COOKIE_NAME)
         if session_token:
             _storage(app).update_user_session_csrf(_hash_token(session_token), _hash_token(token))

@@ -28,6 +28,7 @@ class SQLiteFusionStorage(
         if str(path) == ":memory:":
             self._memory_conn = sqlite3.connect(":memory:")
             self._memory_conn.row_factory = sqlite3.Row
+            self._memory_conn.execute("PRAGMA foreign_keys = ON")
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -49,3 +50,7 @@ class SQLiteFusionStorage(
                 target_version=FUSION_SCHEMA_VERSION,
                 initial_schema_fn=create_schema_v2,
             )
+            if self._memory_conn is None:
+                current_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                if str(current_mode).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode = WAL")

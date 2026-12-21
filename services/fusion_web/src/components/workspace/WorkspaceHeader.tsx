@@ -247,9 +247,11 @@ export function WorkspaceHeader() {
 
   const handleExportDossier = async () => {
     if (!activeSessionId || isExportingDossier) return;
-    await exportDossier();
-    if (!useOmicsStore.getState().errorMessage) {
+    const ok = await exportDossier();
+    if (ok) {
       pushToast(t("toastDossierExported"), "success");
+    } else {
+      pushToast(t("toastDossierExportFailed"), "error");
     }
   };
 

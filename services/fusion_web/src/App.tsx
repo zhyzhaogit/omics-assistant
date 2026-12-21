@@ -52,8 +52,12 @@ function CenterPane() {
     setIsDraggingFiles(false);
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length === 0) return;
-    void uploadCloudFiles(files).then(() => {
-      pushToast(t("toastUploaded", { count: files.length }), "success");
+    void uploadCloudFiles(files).then((ok) => {
+      if (ok) {
+        pushToast(t("toastUploaded", { count: files.length }), "success");
+      } else {
+        pushToast(t("toastUploadFailed"), "error");
+      }
     });
   }
 

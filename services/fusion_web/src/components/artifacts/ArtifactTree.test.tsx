@@ -93,7 +93,7 @@ describe('ArtifactTree core result actions', () => {
 
   it('triggers dossier ZIP export when artifacts are present', async () => {
     const originalExport = useOmicsStore.getState().exportDossier;
-    const exportDossier = vi.fn().mockResolvedValue(undefined);
+    const exportDossier = vi.fn().mockResolvedValue(true);
     const digest = 'c'.repeat(64);
     const artifacts = handleArtifactCreated([], {
       type: 'artifact_created',
@@ -204,8 +204,8 @@ describe('ArtifactTree 3-tier unification and directory tree toggle (P1-2)', () 
   it('displays Inputs (upload/preview/download/delete), Deliverables, and collapsed-by-default Intermediates', async () => {
     const user = userEvent.setup();
     const previewCloudFile = vi.fn().mockResolvedValue(undefined);
-    const deleteCloudFile = vi.fn().mockResolvedValue(undefined);
-    const uploadCloudFiles = vi.fn().mockResolvedValue(undefined);
+    const deleteCloudFile = vi.fn().mockResolvedValue(true);
+    const uploadCloudFiles = vi.fn().mockResolvedValue(true);
     const digest = 'e'.repeat(64);
 
     useOmicsStore.setState({
@@ -406,5 +406,64 @@ describe('ArtifactTree 3-tier unification and directory tree toggle (P1-2)', () 
     // Empty inputs tier auto-collapses when session uses public APIs with 0 uploaded files
     const inputsTier = screen.getByTestId('tier-inputs');
     expect(within(inputsTier).queryByText(/暂无上传数据/)).not.toBeInTheDocument();
+  });
+
+  it('shows error toasts and never success/info toasts when upload, delete, or export fails', async () => {
+    const user = userEvent.setup();
+    const deleteCloudFile = vi.fn().mockResolvedValue(false);
+    const uploadCloudFiles = vi.fn().mockResolvedValue(false);
+    const exportDossier = vi.fn().mockResolvedValue(false);
+    const originalExport = useOmicsStore.getState().exportDossier;
+    const digest = 'f'.repeat(64);
+
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-fail',
+      cloudFiles: [
+        {
+          id: 'file-fail-1',
+          filename: 'counts.csv',
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '10:00',
+          path: 'uploads/counts.csv',
+        },
+      ],
+      artifacts: [
+        {
+          id: 'artifact-fail-1',
+          filename: 'de.csv',
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '10:01',
+          path: `.artifacts/run-fail/${digest}/de.csv`,
+          sha256: digest,
+        },
+      ],
+      deleteCloudFile,
+      uploadCloudFiles,
+      exportDossier,
+      isExportingDossier: false,
+    });
+
+    try {
+      render(<ArtifactTree />);
+      await user.click(screen.getByTestId('export-dossier-button'));
+      await user.click(within(screen.getByTestId('tier-inputs')).getByRole('button', { name: '删除文件 counts.csv' }));
+      useUiStore.getState().dialog?.onConfirm?.();
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      const sampleFile = new File(['a,b\n1,2\n'], 'bad.csv', { type: 'text/csv' });
+      fireEvent.change(fileInput, { target: { files: [sampleFile] } });
+
+      await vi.waitFor(() => {
+        const toasts = useUiStore.getState().toasts;
+        expect(toasts.filter((item) => item.variant === 'error')).toHaveLength(3);
+      });
+      const toasts = useUiStore.getState().toasts;
+      expect(toasts.some((item) => item.variant === 'success' || item.variant === 'info')).toBe(false);
+    } finally {
+      useOmicsStore.setState({ exportDossier: originalExport });
+    }
   });
 });

@@ -44,7 +44,16 @@ def build_session_projection(
         "plan_approval": plan_approval.to_dict() if plan_approval else None,
         "files": [file.to_dict() for file in session.files],
         "artifacts": [artifact.to_dict() for artifact in session.artifacts],
-        "replays": [],
+        "replays": [
+            {
+                "id": replay.share_id,
+                "replay_id": replay.id,
+                "session_id": replay.session_id,
+                "view_url": f"/replay/{replay.share_id}/view",
+                "created_at": replay.created_at,
+            }
+            for replay in storage.list_replays_for_session(session.id)
+        ],
         "governance": {
             "contract": contract,
             "analysis_run_id": analysis_run.id if analysis_run else None,

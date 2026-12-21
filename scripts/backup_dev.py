@@ -21,12 +21,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -52,24 +52,29 @@ def copy_database_online(source: Path, destination: Path) -> None:
     """Copy a live SQLite database, retrying briefly if a write is in flight."""
     last_error: Exception | None = None
     for attempt in range(1, SQLITE_LOCK_RETRIES + 1):
+        src: sqlite3.Connection | None = None
+        dst: sqlite3.Connection | None = None
         try:
             src = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=30)
             dst = sqlite3.connect(destination)
             with dst:
                 src.backup(dst)
-            dst.close()
-            src.close()
             return
         except sqlite3.OperationalError as error:
             last_error = error
             destination.unlink(missing_ok=True)
             if attempt < SQLITE_LOCK_RETRIES:
                 time.sleep(SQLITE_LOCK_RETRY_SECONDS)
+        finally:
+            if dst is not None:
+                dst.close()
+            if src is not None:
+                src.close()
     raise RuntimeError(f"could not back up {source}: {last_error}") from last_error
 
 
-def create_backup(root: Path, backup_dir: Path) -> Path:
-    database = root / ".runtime" / "db" / "fusion-dev.sqlite3"
+def create_backup(root: Path, backup_dir: Path, database: Path | None = None) -> Path:
+    database = database or (root / ".runtime" / "db" / "fusion-dev.sqlite3")
     workspace = root / ".runtime" / "workspace"
     if not database.is_file():
         raise SystemExit(f"database not found: {database}")
@@ -136,28 +141,41 @@ def prune_backups(backups: list[Path], keep_daily: int, keep_weekly: int) -> lis
 
 
 def main() -> int:
+    root = repo_root()
+    default_db = os.environ.get("BIOMNI_FUSION_DB_PATH") or str(root / ".runtime" / "db" / "fusion-dev.sqlite3")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--db", type=Path, default=Path(default_db),
+                        help="override source SQLite database path")
     parser.add_argument("--backup-dir", type=Path, default=None,
                         help="override backup destination (default: .runtime/backups)")
     parser.add_argument("--keep-daily", type=int, default=7)
     parser.add_argument("--keep-weekly", type=int, default=4)
     parser.add_argument("--dry-run", action="store_true",
-                        help="report what would be pruned without deleting")
+                        help="report planned backup and pruning without writing or deleting")
     args = parser.parse_args()
 
-    root = repo_root()
     backup_dir = args.backup_dir or root / ".runtime" / "backups"
-    target = create_backup(root, backup_dir)
+    database = args.db
+    workspace = root / ".runtime" / "workspace"
+    if not database.is_file():
+        raise SystemExit(f"database not found: {database}")
+
+    if args.dry_run:
+        stamp = datetime.now().strftime(BACKUP_NAME_FORMAT)
+        print(f"would create backup: {backup_dir / stamp} (db={database}, workspace={workspace})")
+        stale = prune_backups(list_backups(backup_dir), args.keep_daily, args.keep_weekly)
+        for path in stale:
+            print(f"would prune: {path}")
+        return 0
+
+    target = create_backup(root, backup_dir, database=database)
     total = sum(entry.stat().st_size for entry in target.iterdir())
     print(f"backup created: {target} ({total} bytes)")
 
     stale = prune_backups(list_backups(backup_dir), args.keep_daily, args.keep_weekly)
     for path in stale:
-        if args.dry_run:
-            print(f"would prune: {path}")
-        else:
-            shutil.rmtree(path)
-            print(f"pruned: {path}")
+        shutil.rmtree(path)
+        print(f"pruned: {path}")
     return 0
 
 

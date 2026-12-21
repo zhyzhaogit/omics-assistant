@@ -28,7 +28,9 @@ def test_fusion_openapi_snapshot_fixture_exists_and_documents_phase_1_routes():
 
     assert fixture.is_file()
     snapshot = json.loads(fixture.read_text())
-    assert snapshot["info"]["title"] == _client().app.title
+    actual = _client().app.openapi()
+    assert snapshot["info"]["title"] == actual["info"]["title"]
+    assert actual == snapshot
     paths = snapshot["paths"]
     assert "/api/v1/sessions/{session_id}/projection" in paths
     assert "/api/v1/sessions/{session_id}/events" in paths

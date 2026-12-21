@@ -204,7 +204,8 @@ def create_app(
     async def enforce_chat_auth(request: Request, call_next: Any) -> Response:
         token = None
         path = request.url.path
-        if path.startswith("/api/v1/") and not path.startswith("/api/v1/auth/") and not path.startswith("/api/v1/replays/"):
+        is_public_replay_read = path.startswith("/api/v1/replays/") and request.method in {"GET", "HEAD"}
+        if path.startswith("/api/v1/") and not path.startswith("/api/v1/auth/") and not is_public_replay_read:
             try:
                 current_user = current_user_from_request(request)
                 request.state.current_user = current_user
@@ -337,10 +338,12 @@ def create_app(
         return RedirectResponse(url="/app", status_code=307)
 
     @app.get("/app", response_class=HTMLResponse)
+    @app.head("/app", include_in_schema=False)
     def fusion_react_app() -> Response:
         return _react_index_response(fusion_web_dist)
 
     @app.get("/app/{path:path}", response_class=HTMLResponse)
+    @app.head("/app/{path:path}", include_in_schema=False)
     def fusion_react_app_fallback(path: str) -> Response:
         return _react_index_response(fusion_web_dist)
 
@@ -364,6 +367,17 @@ def create_app(
     async def log_requests(request: Request, call_next: Any) -> Response:
         start = time.monotonic()
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+            "frame-src 'self'; frame-ancestors 'self'; object-src 'self'; base-uri 'self'",
+        )
+        if request.url.path.startswith(("/assets/", "/app/assets/")) and response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
         duration_ms = round((time.monotonic() - start) * 1000, 1)
         _logger.info(
             "%s %s -> %d (%.1fms)",
@@ -1024,27 +1038,165 @@ def _run_workspace_snapshot(metadata: dict[str, Any] | None) -> dict[str, dict[s
     return snapshot
 
 
+_REPLAY_ALLOWED_METADATA_KEYS = frozenset(
+    {
+        "phase",
+        "ok",
+        "exit_code",
+        "timed_out",
+        "cancelled",
+        "profile_id",
+        "language",
+        "tool_name",
+        "name",
+        "path",
+        "mime_type",
+        "size_bytes",
+        "sha256",
+        "step_id",
+        "steps",
+        "approval_id",
+        "status",
+        "error_code",
+        "retryable",
+        "rejected",
+    }
+)
+_REPLAY_REDACTED_CONTENT_TYPES = frozenset(
+    {
+        "execution_started",
+        "execution_stdout",
+        "execution_stderr",
+        "tool_call_started",
+        "tool_result",
+    }
+)
+_REPLAY_INTERNAL_PHASES = frozenset({"runtime_started", "runtime_provenance"})
+
+
+def _sanitize_replay_metadata(metadata: Any) -> dict[str, Any]:
+    if not isinstance(metadata, dict):
+        return {}
+    return {k: v for k, v in metadata.items() if k in _REPLAY_ALLOWED_METADATA_KEYS}
+
+
+def _sanitize_replay_payload(event_type: str, payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"type": event_type}
+    sanitized: dict[str, Any] = {
+        "type": str(payload.get("type") or event_type),
+        "metadata": _sanitize_replay_metadata(payload.get("metadata")),
+    }
+    for field in ("session_id", "run_id", "timestamp"):
+        if field in payload and payload[field] is not None:
+            sanitized[field] = payload[field]
+    if "content" in payload and event_type not in _REPLAY_REDACTED_CONTENT_TYPES:
+        sanitized["content"] = payload["content"]
+    return sanitized
+
+
+def _is_internal_replay_metadata(metadata: Any) -> bool:
+    return isinstance(metadata, dict) and metadata.get("phase") in _REPLAY_INTERNAL_PHASES
+
+
 def _replay_snapshot(session: ChatSession, storage: FusionStorage) -> dict[str, Any]:
     runs = storage.list_runs(session.id)
-    run_events = storage.list_events(session.id)
+    run_events = [
+        event for event in storage.list_events(session.id) if not _is_internal_replay_metadata(event.metadata)
+    ]
+    sanitized_events = [
+        {
+            "event_id": event.event_id,
+            "run_id": event.run_id,
+            "session_id": event.session_id,
+            "sequence": event.sequence,
+            "type": event.type,
+            "payload": _sanitize_replay_payload(event.type, event.payload),
+            "error_summary": event.error_summary,
+            "metadata": _sanitize_replay_metadata(event.metadata),
+            "created_at": event.created_at,
+        }
+        for event in run_events
+    ]
     traces = [
-        event.to_trace().to_dict() for event in run_events if not _is_internal_runtime_trace(event.to_trace())
-    ] or [trace.to_dict() for trace in session.traces]
+        {"type": event["type"], "payload": event["payload"], "created_at": event["created_at"]}
+        for event in sanitized_events
+    ] or [
+        {
+            "type": trace.type,
+            "payload": _sanitize_replay_payload(trace.type, trace.payload),
+            "created_at": trace.created_at,
+        }
+        for trace in session.traces
+        if not _is_internal_runtime_trace(trace)
+        and not _is_internal_replay_metadata(trace.payload.get("metadata") if isinstance(trace.payload, dict) else None)
+    ]
+    approval = storage.get_plan_approval(session.id)
+    sanitized_approval: dict[str, Any] = (
+        {
+            "approval_id": approval.approval_id,
+            "status": approval.status,
+            "summary": approval.summary,
+            "steps": approval.steps,
+            "created_at": approval.created_at,
+            "updated_at": approval.updated_at,
+            "decided_at": approval.decided_at,
+        }
+        if approval is not None
+        else {"status": "idle"}
+    )
     return {
-        "session": session.to_dict(),
-        "messages": [message.to_dict() for message in session.messages],
+        "session": {
+            "id": session.id,
+            "title": session.title or session.id,
+            "message_count": len(session.messages),
+            "created_at": session.created_at,
+            "updated_at": session.updated_at,
+        },
+        "messages": [
+            {"role": message.role, "content": message.content, "created_at": message.created_at}
+            for message in session.messages
+        ],
         "traces": traces,
         "plan": _plan_to_dict(session),
-        "files": [file.to_dict() for file in session.files],
-        "artifacts": [artifact.to_dict() for artifact in session.artifacts],
+        "files": [
+            {
+                "id": file.id,
+                "name": file.name,
+                "path": file.path,
+                "mime_type": file.mime_type,
+                "size_bytes": file.size_bytes,
+                "sha256": file.sha256,
+                "created_at": file.created_at,
+            }
+            for file in session.files
+        ],
+        "artifacts": [
+            {
+                "id": artifact.id,
+                "name": artifact.name,
+                "path": artifact.path,
+                "mime_type": artifact.mime_type,
+                "size_bytes": artifact.size_bytes,
+                "sha256": artifact.sha256,
+                "created_at": artifact.created_at,
+            }
+            for artifact in session.artifacts
+        ],
         "artifact_tree": _artifact_tree(session.artifacts),
-        "runs": [run.to_dict() for run in runs],
-        "run_events": [event.to_dict() for event in run_events],
-        "plan_approval": (
-            approval.to_dict()
-            if (approval := storage.get_plan_approval(session.id)) is not None
-            else {"status": "idle"}
-        ),
+        "runs": [
+            {
+                "id": run.id,
+                "session_id": run.session_id,
+                "status": run.status,
+                "started_at": run.started_at,
+                "ended_at": run.ended_at,
+                "error_summary": run.error_summary,
+            }
+            for run in runs
+        ],
+        "run_events": sanitized_events,
+        "plan_approval": sanitized_approval,
     }
 
 

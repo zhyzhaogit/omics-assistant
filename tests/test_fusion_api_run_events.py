@@ -116,8 +116,9 @@ def test_fusion_api_reconstructs_traces_and_replay_from_sqlite_events_after_trac
         "done",
     ]
     assert replay["runs"][0]["status"] == "completed"
-    assert replay["run_events"][0]["sequence"] == 1
-    assert [event["type"] for event in replay["run_events"]][0] == "trace"
+    # Sequence 1 is the internal runtime_started trace, filtered out of public replays.
+    assert replay["run_events"][0]["sequence"] == 2
+    assert replay["run_events"][0]["type"] == "retrieval_started"
 
 
 def test_fusion_api_run_events_store_sanitized_failures_without_secret_leaks(tmp_path):

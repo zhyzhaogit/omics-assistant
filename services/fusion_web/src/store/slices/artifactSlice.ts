@@ -71,17 +71,19 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
   },
   exportDossier: async () => {
     const sessionId = get().activeSessionId;
-    if (!sessionId) return;
+    if (!sessionId) return false;
     set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
     try {
       await fusionClient.downloadResearchDossier(sessionId, get().governance?.analysis_run_id ?? undefined);
       set({ isExportingDossier: false, statusText: 'Dossier exported' });
+      return true;
     } catch (error) {
       set({
         isExportingDossier: false,
         statusText: 'Export needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   },
   previewCloudFile: async (fileId) => {

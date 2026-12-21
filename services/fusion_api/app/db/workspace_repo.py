@@ -468,7 +468,10 @@ class WorkspaceRepoMixin:
 
     def get_replay(self, share_id: str) -> StoredReplay | None:
         with self._connection_context() as conn:
-            row = conn.execute("SELECT * FROM replay_snapshots WHERE share_id = ?", (share_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM replay_snapshots WHERE share_id = ? AND revoked_at IS NULL",
+                (share_id,),
+            ).fetchone()
             if row is None:
                 return None
             return StoredReplay(
@@ -478,7 +481,48 @@ class WorkspaceRepoMixin:
                 snapshot=json.loads(row["snapshot"]),
                 created_at=row["created_at"],
                 owner_user_id=row["owner_user_id"],
+                revoked_at=row["revoked_at"] if "revoked_at" in row.keys() else None,
             )
+
+    def list_replays_for_session(self, session_id: str) -> list[StoredReplay]:
+        with self._connection_context() as conn:
+            rows = conn.execute(
+                "SELECT * FROM replay_snapshots WHERE session_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+                (session_id,),
+            ).fetchall()
+            return [
+                StoredReplay(
+                    id=row["id"],
+                    share_id=row["share_id"],
+                    session_id=row["session_id"],
+                    snapshot=json.loads(row["snapshot"]),
+                    created_at=row["created_at"],
+                    owner_user_id=row["owner_user_id"],
+                    revoked_at=row["revoked_at"] if "revoked_at" in row.keys() else None,
+                )
+                for row in rows
+            ]
+
+    def list_replays_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> list[StoredReplay]:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return []
+        return self.list_replays_for_session(session_id)
+
+    def revoke_replay_for_user(self, share_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
+        user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE replay_snapshots
+                    SET revoked_at = ?
+                    WHERE share_id = ? AND owner_user_id = ? AND revoked_at IS NULL
+                    """,
+                    (_now(), share_id, user_id),
+                )
+                return result.rowcount == 1
 
     def delete_session(self, session_id: str) -> bool:
         return self._delete_session_where(session_id)
@@ -506,7 +550,25 @@ class WorkspaceRepoMixin:
                     (session_id,),
                 ).fetchone() is not None:
                     raise ValueError("Session has an active run; stop it before deleting.")
-                for table in ("messages", "traces", "files", "plan_steps", "plan_approvals", "replay_snapshots", "events", "runs"):
+                for table in (
+                    "messages",
+                    "traces",
+                    "files",
+                    "plan_steps",
+                    "plan_approvals",
+                    "replay_snapshots",
+                    "events",
+                    "runs",
+                    "research_contracts",
+                    "dataset_manifests",
+                    "validation_results",
+                    "claims",
+                    "evidences",
+                    "research_briefs",
+                    "critic_reviews",
+                    "scientist_signoffs",
+                    "scientific_memories",
+                ):
                     conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
                 return True

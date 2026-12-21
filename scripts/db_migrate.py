@@ -15,7 +15,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Inspect or apply Fusion SQLite schema migrations.")
     parser.add_argument(
         "--db",
-        default=os.environ.get("BIOMNI_FUSION_DB_PATH", ".runtime/fusion.db"),
+        default=os.environ.get("BIOMNI_FUSION_DB_PATH", ".runtime/db/fusion-dev.sqlite3"),
         help="Path to the Fusion SQLite database file.",
     )
     parser.add_argument("--apply", action="store_true", help="Apply pending migrations.")

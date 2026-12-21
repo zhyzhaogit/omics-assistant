@@ -31,7 +31,7 @@ from services.fusion_api.app.main_models import (
     default_project_id_for_user,
 )
 
-FUSION_SCHEMA_VERSION = 2
+FUSION_SCHEMA_VERSION = 3
 RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
 
 
@@ -143,6 +143,11 @@ class FusionStorage:
     def save_replay(self, replay: StoredReplay) -> None: ...
     def save_replay_for_user(self, replay: StoredReplay, user_scope: UserScope | AuthenticatedUser | str) -> None: ...
     def get_replay(self, share_id: str) -> StoredReplay | None: ...
+    def list_replays_for_session(self, session_id: str) -> list[StoredReplay]: ...
+    def list_replays_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> list[StoredReplay]: ...
+    def revoke_replay_for_user(self, share_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def delete_session(self, session_id: str) -> bool: ...
     def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def update_session_timestamp(self, session_id: str) -> None: ...
@@ -197,6 +202,10 @@ class _closing_connection:
     def __enter__(self) -> sqlite3.Connection:
         self._conn = sqlite3.connect(self._path, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000")
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
+        self._conn.execute("PRAGMA temp_store = MEMORY")
         return self._conn
 
     def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: Any) -> None:

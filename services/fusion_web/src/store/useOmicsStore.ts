@@ -1262,7 +1262,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     }
   },
   uploadCloudFiles: async (files) => {
-    if (files.length === 0) return;
+    if (files.length === 0) return false;
     const projectId = get().activeProjectId;
     const originalSessionId = get().activeSessionId;
     const streamGeneration = activeStreamGeneration;
@@ -1335,15 +1335,16 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     const upload = { projectId, streamGeneration, promise: uploadTask };
     inFlightUploads.add(upload);
     try {
-      await uploadTask;
+      return await uploadTask;
     } finally {
       inFlightUploads.delete(upload);
     }
   },
   deleteCloudFile: async (fileId) => {
     const sessionId = get().activeSessionId;
-    if (!sessionId) return;
+    if (!sessionId) return false;
     const previousFiles = get().cloudFiles;
+    const previousPendingMessageFiles = get().pendingMessageFiles;
     const target = previousFiles.find((file) => file.id === fileId);
     const targetPath = target?.path ?? target?.filename;
     set((state) => ({
@@ -1358,12 +1359,15 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     try {
       await fusionClient.deleteFile(sessionId, fileId);
       set({ statusText: 'Ready' });
+      return true;
     } catch (error) {
       set({
         cloudFiles: previousFiles,
+        pendingMessageFiles: previousPendingMessageFiles,
         statusText: 'File delete needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   },
   removePendingMessageFile: (path) => {

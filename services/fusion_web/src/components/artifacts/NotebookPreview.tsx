@@ -3,6 +3,7 @@ import { AlertTriangle, BookOpen, Code2, FileText, Terminal } from "lucide-react
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { useI18n } from "../../i18n";
 import { formatLanguageBadge, highlightCode } from "../../utils/codeHighlight";
+import { wrapSandboxedHtmlDoc } from "../../utils/sandboxHtml";
 import {
   normalizeNotebookCell,
   normalizeNotebookOutput,
@@ -157,7 +158,8 @@ function NotebookCellOutput({ output }: { output: NotebookOutputPreview }) {
           data-testid="notebook-output-html"
           title="Notebook HTML output"
           sandbox="allow-scripts"
-          srcDoc={output.html}
+          referrerPolicy="no-referrer"
+          srcDoc={wrapSandboxedHtmlDoc(output.html)}
           className="h-64 w-full rounded-lg border border-[#E6E4DD] bg-white"
         />
       ) : null}

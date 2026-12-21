@@ -189,12 +189,14 @@ def test_fusion_web_document_scroll_is_locked_at_html_body_and_root():
     shutil.which("npm") is None or not (FRONTEND / "node_modules").is_dir(),
     reason="frontend dependencies are not installed; run npm ci in services/fusion_web",
 )
-def test_fusion_web_typechecks_and_builds():
-    for command in (["npm", "run", "typecheck"], ["npm", "run", "build"]):
+def test_fusion_web_typechecks_and_builds(tmp_path: Path):
+    out_dir = tmp_path / "dist"
+    for command in (["npm", "run", "typecheck"], ["npm", "run", "build", "--", "--outDir", str(out_dir)]):
         result = subprocess.run(
             command, cwd=FRONTEND, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180
         )
         assert result.returncode == 0, result.stdout
+    assert (out_dir / "index.html").is_file()
 
 
 def test_fusion_web_dependencies_are_ignored_from_git():

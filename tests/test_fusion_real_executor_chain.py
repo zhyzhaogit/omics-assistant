@@ -152,4 +152,10 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     replay_response = fusion_client.post("/api/v1/sessions/sess-real-chain/replay")
     replay = fusion_client.get(f"/api/v1/replays/{replay_response.json()['id']}").json()
     assert [artifact["path"] for artifact in replay["artifacts"]] == [artifacts[0]["path"]]
-    assert [event["type"] for event in replay["run_events"]] == event_types
+    expected_replay_types = [
+        event["type"]
+        for event in run_detail["events"]
+        if (event.get("metadata") or {}).get("phase") not in {"runtime_started", "runtime_provenance"}
+    ]
+    assert [event["type"] for event in replay["run_events"]] == expected_replay_types
+    assert "runtime_provenance" not in str(replay)

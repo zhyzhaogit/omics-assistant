@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -133,9 +134,21 @@ class AuthRepoMixin:
             ).fetchone()
             if row is None:
                 return None
-            conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE id = ?", (now, session_id))
             session = _user_session_from_row(row)
-            session.last_seen_at = now
+            should_update = True
+            try:
+                last_seen_dt = datetime.fromisoformat(str(row["last_seen_at"]))
+                if last_seen_dt.tzinfo is None:
+                    last_seen_dt = last_seen_dt.replace(tzinfo=UTC)
+                now_dt = datetime.fromisoformat(now)
+                if now_dt.tzinfo is None:
+                    now_dt = now_dt.replace(tzinfo=UTC)
+                should_update = (now_dt - last_seen_dt).total_seconds() >= 60
+            except (TypeError, ValueError):
+                should_update = True
+            if should_update:
+                conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE id = ?", (now, session_id))
+                session.last_seen_at = now
             return session
 
     def update_user_session_csrf(self, session_id: str, csrf_token_hash: str) -> bool:

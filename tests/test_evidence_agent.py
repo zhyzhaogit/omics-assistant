@@ -1,5 +1,6 @@
 """Unit tests for Evidence Agent, retrieval clients, and research brief generation."""
 
+import httpx
 import pytest
 from biomni.evidence.models import Citation, ResearchBrief
 from biomni.evidence.retrieval import (
@@ -11,6 +12,24 @@ from biomni.evidence.retrieval import (
 )
 from biomni.evidence.agent import EvidenceAgent
 from biomni.governance.contract import ResearchContract
+
+
+@pytest.fixture(autouse=True)
+def _offline_retrieval(monkeypatch):
+    class OfflineClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, *args, **kwargs):
+            raise httpx.ConnectError("offline test mode")
+
+    monkeypatch.setattr("biomni.evidence.retrieval.httpx.Client", OfflineClient)
 
 
 def test_citation_to_dict():
