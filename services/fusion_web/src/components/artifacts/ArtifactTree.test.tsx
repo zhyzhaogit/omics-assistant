@@ -345,4 +345,66 @@ describe('ArtifactTree 3-tier unification and directory tree toggle (P1-2)', () 
     await user.click(fileItem);
     expect(previewArtifact).toHaveBeenCalledWith('artifact-fig-1');
   });
+
+  it('shows dynamic AnalysisOverviewCard for public API tasks, tracks requested deliverables, and collapses empty inputs', async () => {
+    const user = userEvent.setup();
+    const previewArtifact = vi.fn().mockResolvedValue(undefined);
+    const digest = 'a'.repeat(64);
+
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeSessionId: 'session-public-api',
+      isStreaming: true,
+      cloudFiles: [],
+      messages: [
+        {
+          id: 'u-1',
+          role: 'user',
+          content: '请直接调用 cBioPortal 公开 API 获取 TCGA-LUAD 数据，输出 km_tp53.png 和 luad_driver_mutations.csv',
+          createdAt: '2026-12-21T10:00:00Z',
+        },
+      ],
+      runs: [
+        {
+          id: 'run-luad',
+          status: 'in_progress',
+          startedAt: '2026-12-21T10:00:01Z',
+          errorSummary: null,
+        },
+      ],
+      activeRunId: 'run-luad',
+      artifacts: [
+        {
+          id: 'artifact-csv-1',
+          filename: 'luad_driver_mutations.csv',
+          size: '34 KB',
+          type: 'data',
+          generatedAt: '10:02',
+          path: `.artifacts/run-luad/${digest}/luad_driver_mutations.csv`,
+          sha256: digest,
+        },
+      ],
+      previewArtifact,
+    });
+
+    render(<ArtifactTree />);
+
+    const overview = screen.getByTestId('analysis-overview-card');
+    expect(overview).toHaveTextContent('分析概览');
+    expect(overview).toHaveTextContent('公开 API · cBioPortal / TCGA');
+    expect(overview).toHaveTextContent('1/2');
+
+    const checklist = screen.getByTestId('overview-deliverables-checklist');
+    expect(within(checklist).getByText('luad_driver_mutations.csv')).toBeVisible();
+    expect(within(checklist).getByText('已生成')).toBeVisible();
+    expect(within(checklist).getByText('km_tp53.png')).toBeVisible();
+    expect(within(checklist).getByText('待生成')).toBeVisible();
+
+    await user.click(within(checklist).getByRole('button', { name: 'luad_driver_mutations.csv' }));
+    expect(previewArtifact).toHaveBeenCalledWith('artifact-csv-1');
+
+    // Empty inputs tier auto-collapses when session uses public APIs with 0 uploaded files
+    const inputsTier = screen.getByTestId('tier-inputs');
+    expect(within(inputsTier).queryByText(/暂无上传数据/)).not.toBeInTheDocument();
+  });
 });

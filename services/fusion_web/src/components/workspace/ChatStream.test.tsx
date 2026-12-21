@@ -622,7 +622,7 @@ describe('ChatStream Timeline Interleaving', () => {
 
         // Failed trace group header retry + failed trace card retry both call retryMessage
         const groupRetryBtn = screen.getByTestId('turn-retry-button');
-        expect(groupRetryBtn).toHaveTextContent('一键重试');
+        expect(groupRetryBtn).toHaveTextContent('重新运行');
         fireEvent.click(groupRetryBtn);
         expect(retryMessage).toHaveBeenCalledWith('请用 padj < 0.05 运行 DESeq2 并绘制火山图');
 
@@ -870,14 +870,14 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(group).toHaveAttribute('data-expanded', 'false');
       expect(group).toHaveAttribute('data-recovered', 'true');
       expect(group).toHaveTextContent('已完成 2 步');
-      expect(group).toHaveTextContent('自愈 1 次');
+      expect(group).toHaveTextContent('自动重试 1 次');
       expect(group).not.toHaveTextContent('失败');
       expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
 
       // Manually expanding the group reveals the failed step with amber recovered badge, still collapsed itself (not auto-expanded)
       fireEvent.click(screen.getByTestId('turn-trace-group-toggle'));
       expect(group).toHaveAttribute('data-expanded', 'true');
-      expect(screen.getByTestId('trace-recovered-badge')).toHaveTextContent('已自愈');
+      expect(screen.getByTestId('trace-recovered-badge')).toHaveTextContent('已自动恢复');
       expect(screen.queryByTestId('trace-retry-button')).not.toBeInTheDocument();
       // Step content was NOT auto-expanded
       expect(screen.queryByTestId('trace-stderr-block')).not.toBeInTheDocument();
@@ -931,7 +931,7 @@ describe('ChatStream Timeline Interleaving', () => {
       expect(group).toHaveAttribute('data-expanded', 'false');
       expect(group).toHaveAttribute('data-recovered', 'true');
       expect(group).toHaveTextContent('已完成 2 步');
-      expect(group).toHaveTextContent('自愈 1 次');
+      expect(group).toHaveTextContent('自动重试 1 次');
       expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
     });
 
@@ -1062,7 +1062,7 @@ describe('ChatStream Timeline Interleaving', () => {
       const group = screen.getByTestId('turn-trace-group');
       expect(group).toHaveAttribute('data-expanded', 'false');
       expect(group).toHaveAttribute('data-recovered', 'true');
-      expect(group).toHaveTextContent('自愈 1 次');
+      expect(group).toHaveTextContent('自动重试 1 次');
       expect(group).not.toHaveTextContent('执行中');
       expect(screen.queryByTestId('turn-retry-button')).not.toBeInTheDocument();
     });

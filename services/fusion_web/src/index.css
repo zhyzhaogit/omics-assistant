@@ -11,12 +11,12 @@
   --border-subtle: #E6E4DD;
   --text-primary: #14171A;
   --text-secondary: #4B5563;
-  --text-tertiary: #8B93A1;
+  --text-tertiary: #64748B;
   --accent-brand: #0F766E;
   --accent-emerald: #059669;
   --state-success: #166534;
   --state-error: #991B1B;
-  font-family: Inter, Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

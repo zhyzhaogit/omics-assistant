@@ -133,7 +133,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     expect(capsule.getAttribute('title')).toContain('14.2k');
     expect(capsule.getAttribute('title')).toContain('4.2k');
     expect(capsule.getAttribute('title')).toContain('执行 6 次');
-    expect(capsule.getAttribute('title')).toContain('自愈 1 次');
+    expect(capsule.getAttribute('title')).toContain('自动重试 1 次');
     expect(capsule.getAttribute('title')).toContain('3% (6.0k / 200.0k)');
 
     // Strictly read-only: no select / model dropdown

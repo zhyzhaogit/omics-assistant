@@ -568,6 +568,11 @@ export function TracePanel({
     ) : null;
 
   const artifactCount = trace.artifactNames?.length ?? 0;
+  const isHighlightedStep =
+    isCancelledStep ||
+    trace.status === "in_progress" ||
+    (trace.status === "failed" && !isRecoveredFailure && !isSupersededFailure) ||
+    focused;
 
   return (
     <AccordionItem
@@ -579,19 +584,26 @@ export function TracePanel({
       data-recovered={isRecoveredFailure ? "true" : "false"}
       data-superseded={isSupersededFailure ? "true" : "false"}
       data-terminal-outcome={trace.terminalOutcome}
-      className={`rounded-xl border border-[#E6E4DD] border-l-2 ${
-        isCancelledStep
-          ? "border-l-amber-400 bg-amber-50/40 text-amber-800"
-          : isSupersededFailure
-          ? "border-l-slate-300 bg-[#FAF9F6]/75 text-slate-500"
-          : isRecoveredFailure
-            ? "border-l-amber-400 bg-white text-amber-700"
-            : `${statusTone[trace.status]} bg-white`
-      } mb-2 shadow-2xs transition-colors hover:border-[#D6D3CB] ${
-        focused ? "ring-2 ring-emerald-500/50 bg-emerald-50/15" : ""
-      }`}
+      data-highlighted={isHighlightedStep ? "true" : "false"}
+      className={`${
+        isHighlightedStep
+          ? `rounded-lg border border-[#E6E4DD] border-l-2 mb-1.5 shadow-2xs ${
+              isCancelledStep
+                ? "border-l-amber-400 bg-amber-50/40 text-amber-800"
+                : `${statusTone[trace.status]} bg-white`
+            }`
+          : `rounded-lg border border-transparent mb-0.5 ${
+              isSupersededFailure
+                ? "bg-transparent text-slate-500"
+                : isRecoveredFailure
+                  ? "bg-transparent text-amber-700"
+                  : "bg-transparent text-slate-700"
+            }`
+      } transition-colors ${
+        isHighlightedStep ? "hover:border-[#D6D3CB]" : "hover:bg-[#FAF9F6]"
+      } ${focused ? "ring-2 ring-emerald-500/50 bg-emerald-50/15" : ""}`}
     >
-      <AccordionTrigger className="hover:no-underline py-2 px-3 hover:bg-[#FAF9F6] rounded-xl transition-colors">
+      <AccordionTrigger className="hover:no-underline py-1.5 px-2.5 hover:bg-[#FAF9F6]/80 rounded-lg transition-colors">
         <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <StatusIcon
             status={trace.status}
@@ -624,7 +636,7 @@ export function TracePanel({
               data-testid="trace-recovered-badge"
               className="rounded-full border border-amber-200/90 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 shrink-0"
             >
-              {isZh ? "已自愈" : "Recovered"}
+              {isZh ? "已自动恢复" : "Recovered"}
             </span>
           ) : null}
           {artifactCount > 0 ? (
@@ -869,7 +881,7 @@ export function TracePanel({
               className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-300/90 bg-white px-2.5 py-1 text-[11.5px] font-medium text-rose-800 shadow-2xs transition hover:bg-rose-100/60 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" />
-              <span>{isZh ? "一键重试" : "Retry"}</span>
+              <span>{isZh ? "重新运行" : "Retry"}</span>
             </button>
           </div>
         ) : null}

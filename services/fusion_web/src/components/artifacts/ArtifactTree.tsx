@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "../ui/button";
+import { AnalysisOverviewCard } from "./AnalysisOverviewCard";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { ScrollArea } from "../ui/scroll-area";
 import {
@@ -1428,6 +1429,7 @@ function DirectoryTreeBranch({
 export function ArtifactTree() {
   const { locale, t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const messages = useOmicsStore((state) => state.messages);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const replayUrl = useOmicsStore((state) => state.replayUrl);
@@ -1439,12 +1441,19 @@ export function ArtifactTree() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copied, setCopied] = useState(false);
-  const [inputsExpanded, setInputsExpanded] = useState(true);
+  const [inputsExpandedOverride, setInputsExpandedOverride] = useState<boolean | null>(null);
   const [deliverablesExpanded, setDeliverablesExpanded] = useState(true);
   const [intermediatesExpanded, setIntermediatesExpanded] = useState(false);
   const [viewMode, setViewMode] = useState<"list" | "tree">("list");
   const [treeNodes, setTreeNodes] = useState<ArtifactTreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
+
+  const prioritizeDeliverables = cloudFiles.length === 0 && messages.length > 0;
+  const inputsExpanded = inputsExpandedOverride ?? !prioritizeDeliverables;
+
+  useEffect(() => {
+    setInputsExpandedOverride(null);
+  }, [activeSessionId]);
 
   const { deliverables, intermediates } = useMemo(() => {
     const del: Artifact[] = [];
@@ -1521,7 +1530,7 @@ export function ArtifactTree() {
   function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     if (files.length > 0) {
-      setInputsExpanded(true);
+      setInputsExpandedOverride(true);
       void uploadCloudFiles(files).then(() => {
         pushToast(t("toastUploaded", { count: files.length }), "success");
       });
@@ -1549,6 +1558,149 @@ export function ArtifactTree() {
     );
   };
 
+  const inputsTierSection = (
+    <div data-testid="tier-inputs" className="rounded-lg border border-[#E6E4DD] bg-[#FAF9F6]/60 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={inputsExpanded}
+          onClick={() => setInputsExpandedOverride(!inputsExpanded)}
+          className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-700 hover:text-slate-950"
+        >
+          {inputsExpanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          )}
+          <span className="truncate">
+            {locale === "zh" ? "输入数据" : "Inputs"}
+          </span>
+          <span className="sr-only">{t("cloud")}</span>
+          <span className="rounded-full bg-[#EAE8E1] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-600">
+            {cloudFiles.length}
+          </span>
+        </button>
+        <Button
+          type="button"
+          data-testid="inputs-upload-button"
+          className="h-6 gap-1 px-2 text-[11px]"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload className="h-3 w-3" />
+          {t("upload")}
+        </Button>
+        <input
+          id="file-upload-input"
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={handleUpload}
+        />
+      </div>
+      {inputsExpanded ? (
+        cloudFiles.length > 0 ? (
+          <ul className="mt-2 space-y-0.5 pl-0">
+            {cloudFiles.map((file) => (
+              <InputFileRow key={file.id} file={file} />
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 rounded-md border border-dashed border-[#E6E4DD] bg-white/80 px-2.5 py-2 text-[11.5px] text-slate-500">
+            {locale === "zh"
+              ? "暂无上传数据，可点击上传或拖拽文件到中央区域"
+              : "No input files yet. Upload or drop files into the workspace."}
+          </p>
+        )
+      ) : null}
+    </div>
+  );
+
+  const deliverablesTierSection = (
+    <div data-testid="tier-deliverables" className="rounded-lg border border-[#E6E4DD] bg-white p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={deliverablesExpanded}
+          onClick={() => setDeliverablesExpanded((v) => !v)}
+          className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-800 hover:text-slate-950"
+        >
+          {deliverablesExpanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          )}
+          <span className="truncate">
+            {locale === "zh" ? "交付成果" : "Deliverables"}
+          </span>
+          <span className="rounded-full bg-emerald-50 px-1.5 py-0 font-mono text-[10px] font-medium text-emerald-700">
+            {deliverables.length}
+          </span>
+        </button>
+        <div
+          role="group"
+          aria-label={locale === "zh" ? "交付物视图切换" : "Deliverables view mode"}
+          className="flex items-center rounded-md border border-[#E6E4DD] bg-[#F4F3EE] p-0.5"
+        >
+          <button
+            type="button"
+            data-testid="artifact-view-list"
+            aria-pressed={viewMode === "list"}
+            title={locale === "zh" ? "列表视图" : "List view"}
+            onClick={() => setViewMode("list")}
+            className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
+              viewMode === "list"
+                ? "bg-white text-slate-900 shadow-2xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <List className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            data-testid="artifact-view-tree"
+            aria-pressed={viewMode === "tree"}
+            title={locale === "zh" ? "目录树视图" : "Directory tree view"}
+            onClick={() => setViewMode("tree")}
+            className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
+              viewMode === "tree"
+                ? "bg-white text-slate-900 shadow-2xs"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <FolderTree className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      {deliverablesExpanded ? (
+        <div className="mt-2">
+          {artifacts.length === 0 ? (
+            <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12.5px] leading-5 text-slate-500">
+              {t("resultsEmpty")}
+            </p>
+          ) : deliverables.length === 0 ? (
+            <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-2.5 py-2 text-[11.5px] text-slate-500">
+              {locale === "zh"
+                ? "暂无主要交付成果，请查看下方过程文件"
+                : "No primary deliverables yet; check intermediates below."}
+            </p>
+          ) : viewMode === "tree" ? (
+            treeLoading ? (
+              <p className="px-2 py-2 text-[12px] text-slate-500">
+                {locale === "zh" ? "正在加载目录树…" : "Loading directory tree…"}
+              </p>
+            ) : (
+              <DirectoryTreeBranch nodes={displayTreeNodes} />
+            )
+          ) : (
+            renderArtifactList(deliverables)
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <section id="artifact-tree" className="flex min-h-0 flex-1 flex-col p-3.5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1575,7 +1727,7 @@ export function ArtifactTree() {
             className={`inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium transition ${
               artifacts.length > 0
                 ? "text-slate-700 hover:text-slate-900 border border-slate-200 bg-white hover:bg-slate-50 shadow-xs"
-                : "text-slate-400 hover:text-slate-700 border border-transparent bg-transparent hover:bg-[#F4F3EE] shadow-none"
+                : "text-slate-500 hover:text-slate-800 border border-transparent bg-transparent hover:bg-[#F4F3EE] shadow-none"
             }`}
             onClick={() => void createReplayLink()}
           >
@@ -1586,150 +1738,22 @@ export function ArtifactTree() {
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-3.5 pb-2">
-          {/* Tier 1: Inputs (Uploaded Session Files) */}
-          <div data-testid="tier-inputs" className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/60 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                aria-expanded={inputsExpanded}
-                onClick={() => setInputsExpanded((v) => !v)}
-                className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-700 hover:text-slate-950"
-              >
-                {inputsExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                )}
-                <span className="truncate">
-                  {locale === "zh" ? "输入数据" : "Inputs"}
-                </span>
-                <span className="sr-only">{t("cloud")}</span>
-                <span className="rounded-full bg-[#EAE8E1] px-1.5 py-0 font-mono text-[10px] font-medium text-slate-600">
-                  {cloudFiles.length}
-                </span>
-              </button>
-              <Button
-                type="button"
-                data-testid="inputs-upload-button"
-                className="h-6 gap-1 px-2 text-[11px]"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="h-3 w-3" />
-                {t("upload")}
-              </Button>
-              <input
-                id="file-upload-input"
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={handleUpload}
-              />
-            </div>
-            {inputsExpanded ? (
-              cloudFiles.length > 0 ? (
-                <ul className="mt-2 space-y-0.5 pl-0">
-                  {cloudFiles.map((file) => (
-                    <InputFileRow key={file.id} file={file} />
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-2 rounded-md border border-dashed border-[#E6E4DD] bg-white/80 px-2.5 py-2 text-[11.5px] text-slate-400">
-                  {locale === "zh"
-                    ? "暂无上传数据，可点击上传或拖拽文件到中央区域"
-                    : "No input files yet. Upload or drop files into the workspace."}
-                </p>
-              )
-            ) : null}
-          </div>
-
-          {/* Tier 2: Verified Deliverables */}
-          <div data-testid="tier-deliverables" className="rounded-xl border border-[#E6E4DD] bg-white p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                aria-expanded={deliverablesExpanded}
-                onClick={() => setDeliverablesExpanded((v) => !v)}
-                className="flex min-w-0 items-center gap-1.5 text-left text-[12px] font-semibold text-slate-800 hover:text-slate-950"
-              >
-                {deliverablesExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                )}
-                <span className="truncate">
-                  {locale === "zh" ? "校验交付物" : "Verified Deliverables"}
-                </span>
-                <span className="rounded-full bg-emerald-50 px-1.5 py-0 font-mono text-[10px] font-medium text-emerald-700">
-                  {deliverables.length}
-                </span>
-              </button>
-              <div
-                role="group"
-                aria-label={locale === "zh" ? "交付物视图切换" : "Deliverables view mode"}
-                className="flex items-center rounded-md border border-[#E6E4DD] bg-[#F4F3EE] p-0.5"
-              >
-                <button
-                  type="button"
-                  data-testid="artifact-view-list"
-                  aria-pressed={viewMode === "list"}
-                  title={locale === "zh" ? "列表视图" : "List view"}
-                  onClick={() => setViewMode("list")}
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
-                    viewMode === "list"
-                      ? "bg-white text-slate-900 shadow-2xs"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  <List className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="artifact-view-tree"
-                  aria-pressed={viewMode === "tree"}
-                  title={locale === "zh" ? "目录树视图" : "Directory tree view"}
-                  onClick={() => setViewMode("tree")}
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded transition ${
-                    viewMode === "tree"
-                      ? "bg-white text-slate-900 shadow-2xs"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  <FolderTree className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-
-            {deliverablesExpanded ? (
-              <div className="mt-2">
-                {artifacts.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-[12.5px] leading-5 text-slate-500">
-                    {t("resultsEmpty")}
-                  </p>
-                ) : deliverables.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-2.5 py-2 text-[11.5px] text-slate-400">
-                    {locale === "zh"
-                      ? "暂无主要交付物，请查看下方过程文件"
-                      : "No primary deliverables yet; check intermediates below."}
-                  </p>
-                ) : viewMode === "tree" ? (
-                  treeLoading ? (
-                    <p className="px-2 py-2 text-[12px] text-slate-400">
-                      {locale === "zh" ? "正在加载目录树…" : "Loading directory tree…"}
-                    </p>
-                  ) : (
-                    <DirectoryTreeBranch nodes={displayTreeNodes} />
-                  )
-                ) : (
-                  renderArtifactList(deliverables)
-                )}
-              </div>
-            ) : null}
-          </div>
+        <div className="space-y-3 pb-2">
+          <AnalysisOverviewCard deliverables={deliverables} />
+          {prioritizeDeliverables ? (
+            <>
+              {deliverablesTierSection}
+              {inputsTierSection}
+            </>
+          ) : (
+            <>
+              {inputsTierSection}
+              {deliverablesTierSection}
+            </>
+          )}
 
           {/* Tier 3: Intermediates (Collapsed by default) */}
-          <div data-testid="tier-intermediates" className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/40 p-2.5">
+          <div data-testid="tier-intermediates" className="rounded-lg border border-[#E6E4DD] bg-[#FAF9F6]/40 p-2.5">
             <button
               type="button"
               data-testid="intermediates-toggle"
