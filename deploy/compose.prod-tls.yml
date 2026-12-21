@@ -3,7 +3,18 @@
 #   BIOMNI_PUBLIC_DOMAIN=omics.example.com \
 #     docker compose -f docker-compose.yml -f deploy/compose.prod-tls.yml up -d
 services:
+  executor-r-base:
+    restart: unless-stopped
+
+  executor:
+    restart: unless-stopped
+
+  biomni-runtime:
+    restart: unless-stopped
+
   fusion-api:
+    restart: unless-stopped
+    ports: !reset []
     environment:
       BIOMNI_COOKIE_SECURE: "true"
 

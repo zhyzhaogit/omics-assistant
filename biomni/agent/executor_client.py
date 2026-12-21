@@ -162,10 +162,13 @@ class ExecutorClient:
     def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None) -> Any:
         body = None
         headers = {"Content-Type": "application/json"}
+        timeout = 60
         if json is not None:
+            if json.get("timeout_seconds") is not None:
+                timeout = int(json["timeout_seconds"]) + 10
             body = json_module.dumps(json).encode("utf-8")
         req = urllib_request.Request(url, data=body, headers=headers, method=method)
-        with urllib_request.urlopen(req, timeout=60) as response:  # nosec: internal executor URL configured by deployer
+        with urllib_request.urlopen(req, timeout=timeout) as response:  # nosec: internal executor URL configured by deployer
             return json_module.loads(response.read().decode("utf-8"))
 
     def _default_stream_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None):

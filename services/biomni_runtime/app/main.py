@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,22 +107,23 @@ def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
 def _cancel_response(session_id: str, run_id: str, ack: dict[str, bool]) -> dict[str, object]:
     return {"session_id": session_id, "run_id": run_id, **_cancel_ack(ack)}
 
-_available_libraries: dict[str, frozenset[str] | None] = {}
-_environment_thread_started = False
+_available_libraries: dict[str, frozenset[str]] = {}
+_environment_lock = threading.Lock()
+_environment_probe_in_flight = False
 
 
-def _fetch_available_libraries() -> frozenset[str] | None:
-    """Fetch the executor's real package inventory once (background thread).
+def _fetch_available_libraries(timeout: float = 10.0) -> frozenset[str] | None:
+    """Fetch the executor's real package inventory (background thread).
 
     The agent's library catalog is filtered against this inventory, so the
     model is never steered toward packages the environment cannot provide.
-    A failed probe returns None and leaves the catalog untouched.
+    A failed probe returns None and leaves the catalog untouched for retry.
     """
     executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
     if not executor_url:
         return None
     try:
-        with urllib_request.urlopen(f"{executor_url}/environment", timeout=330) as response:
+        with urllib_request.urlopen(f"{executor_url}/environment", timeout=timeout) as response:
             report = json.loads(response.read().decode("utf-8"))
         names = {str(name).lower() for group in ("python", "r") for name in (report.get(group) or [])}
         return frozenset(names)
@@ -129,12 +131,30 @@ def _fetch_available_libraries() -> frozenset[str] | None:
         return None
 
 
-def _start_environment_inventory_thread() -> None:
-    global _environment_thread_started
-    if _environment_thread_started:
+def _start_environment_inventory_thread(*, max_attempts: int = 3, retry_delay_seconds: float = 2.0) -> None:
+    global _environment_probe_in_flight
+    if "value" in _available_libraries:
         return
-    _environment_thread_started = True
-    threading.Thread(target=lambda: _available_libraries.setdefault("value", _fetch_available_libraries()), daemon=True).start()
+    with _environment_lock:
+        if "value" in _available_libraries or _environment_probe_in_flight:
+            return
+        _environment_probe_in_flight = True
+
+    def _probe() -> None:
+        global _environment_probe_in_flight
+        try:
+            for attempt in range(max(1, max_attempts)):
+                inventory = _fetch_available_libraries()
+                if inventory is not None:
+                    _available_libraries["value"] = inventory
+                    return
+                if attempt + 1 < max_attempts and retry_delay_seconds > 0:
+                    time.sleep(retry_delay_seconds)
+        finally:
+            with _environment_lock:
+                _environment_probe_in_flight = False
+
+    threading.Thread(target=_probe, daemon=True).start()
 
 
 def _default_adapter_factory(

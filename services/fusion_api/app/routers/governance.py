@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
+from biomni.memory.models import MemoryScope, MemoryType
 from biomni.report import ScientistSignoff
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from services.fusion_api.app.artifact_helpers import (
     _ensure_workspace_dir,
@@ -41,6 +42,24 @@ class ScientistSignoffRequest(BaseModel):
     signer_role: str = Field(default="Principal Investigator")
     decision: str = Field(default="APPROVED_FOR_PUBLICATION")
     review_notes: str = Field(default="")
+
+
+class CreateProjectMemoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    statement: str = Field(min_length=1, max_length=4000)
+    memory_type: Literal["semantic", "procedural", "episodic"] = "semantic"
+    source: str = Field(default="user_input", max_length=500)
+    organism: str | None = None
+    assay: str | None = None
+    condition: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApproveScientificMemoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    generalizable: bool = False
 
 
 def build_governance_router(
@@ -184,34 +203,64 @@ def build_governance_router(
         return {"memories": [m.to_dict() for m in memories]}
 
     @router.post("/api/v1/projects/{project_id}/memories")
-    def create_project_memory(project_id: str, memory_data: dict[str, Any]) -> dict[str, Any]:
-        if storage.get_project(project_id) is None:
+    def create_project_memory(project_id: str, memory_data: CreateProjectMemoryRequest) -> dict[str, Any]:
+        if storage.get_project_for_user(project_id, current_user()) is None:
             raise HTTPException(status_code=404, detail="Project not found")
         memory_svc = GovernedMemoryService(storage)
         memory = memory_svc.record_memory(
-            statement=memory_data.get("statement", ""),
-            memory_type=memory_data.get("memory_type", "semantic"),
-            source=memory_data.get("source", "user_input"),
+            statement=memory_data.statement,
+            memory_type=MemoryType(memory_data.memory_type),
+            source=memory_data.source,
             project_id=project_id,
-            scope=memory_data.get("scope", "project"),
-            organism=memory_data.get("organism"),
-            assay=memory_data.get("assay"),
-            condition=memory_data.get("condition"),
-            generalizable=bool(memory_data.get("generalizable", False)),
-            approved_by=memory_data.get("approved_by"),
-            metadata=memory_data.get("metadata", {}),
+            scope=MemoryScope.PROJECT,
+            organism=memory_data.organism,
+            assay=memory_data.assay,
+            condition=memory_data.condition,
+            generalizable=False,
+            approved_by=None,
+            metadata=memory_data.metadata,
         )
         return {"status": "ok", "memory": memory.to_dict()}
 
     @router.post("/api/v1/memories/{memory_id}/approve")
-    def approve_scientific_memory(memory_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        approver = payload.get("approved_by", "Dr. Lead Biologist")
-        generalizable = bool(payload.get("generalizable", False))
+    def approve_scientific_memory(memory_id: str, payload: ApproveScientificMemoryRequest) -> dict[str, Any]:
+        existing = storage.get_scientific_memory(memory_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Scientific memory not found")
+        user = current_user()
+        proj_id = existing.get("project_id")
+        sess_id = existing.get("session_id")
+        if proj_id:
+            if storage.get_project_for_user(str(proj_id), user) is None:
+                raise HTTPException(status_code=404, detail="Scientific memory not found")
+        elif sess_id:
+            if storage.get_session_for_user(str(sess_id), user) is None:
+                raise HTTPException(status_code=404, detail="Scientific memory not found")
+        else:
+            raise HTTPException(status_code=404, detail="Scientific memory not found")
+        approver = user.display_name or user.username or user.id
         memory_svc = GovernedMemoryService(storage)
-        updated = memory_svc.approve_memory(memory_id, approver, generalizable=generalizable)
+        updated = memory_svc.approve_memory(memory_id, approver, generalizable=payload.generalizable)
         if updated is None:
             raise HTTPException(status_code=404, detail="Scientific memory not found")
         return {"status": "ok", "memory": updated.to_dict()}
+
+    @router.get("/api/v1/sessions/{session_id}/replays")
+    def list_session_replays(session_id: str) -> dict[str, Any]:
+        get_session_or_404(storage, session_id)
+        replays = storage.list_replays_for_user(session_id, current_user())
+        return {
+            "replays": [
+                {
+                    "id": replay.share_id,
+                    "replay_id": replay.id,
+                    "session_id": replay.session_id,
+                    "view_url": f"/replay/{replay.share_id}/view",
+                    "created_at": replay.created_at,
+                }
+                for replay in replays
+            ]
+        }
 
     @router.post("/api/v1/sessions/{session_id}/replay", status_code=201)
     def create_replay(session_id: str) -> dict[str, Any]:
@@ -230,6 +279,12 @@ def build_governance_router(
             "view_url": f"/replay/{replay.share_id}/view",
             "created_at": replay.created_at,
         }
+
+    @router.delete("/api/v1/replays/{share_id}", status_code=204)
+    def revoke_replay(share_id: str) -> Response:
+        if not storage.revoke_replay_for_user(share_id, current_user()):
+            raise HTTPException(status_code=404, detail="Replay not found")
+        return Response(status_code=204)
 
     @router.get("/api/v1/replays/{share_id}")
     def get_replay(share_id: str) -> dict[str, Any]:

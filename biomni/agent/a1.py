@@ -1,6 +1,7 @@
 import glob
 import inspect
 import os
+import threading
 import time
 from collections.abc import Generator
 from pathlib import Path
@@ -133,6 +134,8 @@ from biomni.utils import (
 if os.path.exists(".env"):
     load_dotenv(".env", override=False)
     print("Loaded environment variables from .env")
+
+_LOCAL_EXECUTE_CWD_LOCK = threading.Lock()
 
 
 def _redact_secret_for_display(value: str | None) -> str | None:
@@ -1499,11 +1502,13 @@ Each library is listed with its description to help you understand its functiona
             result = run_a1_execution_block(
                 execution_block,
                 timeout_seconds=self.timeout_seconds,
-                run_with_timeout_fn=run_with_timeout,
+                run_with_timeout_fn=(
+                    (lambda fn, args, *, timeout: fn(*args)) if delegating else run_with_timeout
+                ),
                 python_runner=self._delegating_runner("python", "python-general") if delegating else run_python_repl,
                 r_runner=self._delegating_runner("r", "r-base") if delegating else run_r_code,
                 bash_runner=self._delegating_runner("bash", "bash-general") if delegating else run_bash_script,
-                before_python=before_python_execution,
+                before_python=None if delegating else before_python_execution,
                 workspace_path=workspace_path,
                 step_index=step_index,
                 run_id=run_id,
@@ -1923,15 +1928,14 @@ Each library is listed with its description to help you understand its functiona
 
         def execute(state: AgentState) -> AgentState:
             self._execution_rounds = getattr(self, "_execution_rounds", 0) + 1
-            # Local (in-runtime) execution must see the session workspace, or
-            # uploads in users/<id>/... are invisible and outputs litter the
-            # workspace root. chdir is process-global; restored afterwards.
             workspace = getattr(self, "session_workspace_path", None)
-            previous_cwd = None
-            if workspace and os.path.isdir(workspace):
-                previous_cwd = os.getcwd()
-                os.chdir(workspace)
-            try:
+            delegating = (
+                getattr(self, "delegate_execution", False)
+                and getattr(self, "executor_client", None) is not None
+                and bool(workspace)
+            )
+
+            def _run_step() -> AgentState:
                 result_state = self._execute_graph_step(state)
                 if (
                     getattr(self, "execution_mode", "run") == "plan"
@@ -1946,9 +1950,23 @@ Each library is listed with its description to help you understand its functiona
                             self._inspected_observations = obs
                         obs.append(last_content.strip()[:600])
                 return result_state
-            finally:
-                if previous_cwd is not None:
-                    os.chdir(previous_cwd)
+
+            if delegating:
+                return _run_step()
+
+            # Local (in-runtime) execution must see the session workspace, or
+            # uploads in users/<id>/... are invisible and outputs litter the
+            # workspace root. chdir is process-global; serialize and restore it.
+            with _LOCAL_EXECUTE_CWD_LOCK:
+                previous_cwd = None
+                if workspace and os.path.isdir(workspace):
+                    previous_cwd = os.getcwd()
+                    os.chdir(workspace)
+                try:
+                    return _run_step()
+                finally:
+                    if previous_cwd is not None:
+                        os.chdir(previous_cwd)
 
         def await_approval(state: AgentState) -> AgentState:
             pending = getattr(self, "_pending_approval", None)

@@ -132,49 +132,21 @@ class GovernanceRepoMixin:
         now = _now()
         claim_id = claim.get("claim_id", f"claim-{uuid4().hex[:8]}")
         with self._connection_context() as conn:
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(claims)").fetchall()}
-            if "statement" in cols:
-                conn.execute(
-                    """
-                    INSERT INTO claims (claim_id, session_id, statement, claim_type, supporting_artifacts, effect_summary, confidence, created_at, claim_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(claim_id) DO UPDATE SET
-                        session_id = excluded.session_id,
-                        statement = excluded.statement,
-                        claim_type = excluded.claim_type,
-                        supporting_artifacts = excluded.supporting_artifacts,
-                        effect_summary = excluded.effect_summary,
-                        confidence = excluded.confidence,
-                        claim_json = excluded.claim_json
-                    """,
-                    (
-                        claim_id,
-                        session_id,
-                        claim.get("statement", ""),
-                        claim.get("claim_type", "association"),
-                        json.dumps(claim.get("supporting_artifacts", []), ensure_ascii=False),
-                        json.dumps(claim.get("effect_summary", {}), ensure_ascii=False),
-                        claim.get("confidence", "high"),
-                        now,
-                        json.dumps(claim, ensure_ascii=False),
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO claims (claim_id, session_id, claim_json, created_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(claim_id) DO UPDATE SET
-                        session_id = excluded.session_id,
-                        claim_json = excluded.claim_json
-                    """,
-                    (
-                        claim_id,
-                        session_id,
-                        json.dumps(claim, ensure_ascii=False),
-                        now,
-                    ),
-                )
+            conn.execute(
+                """
+                INSERT INTO claims (claim_id, session_id, claim_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(claim_id) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    claim_json = excluded.claim_json
+                """,
+                (
+                    claim_id,
+                    session_id,
+                    json.dumps(claim, ensure_ascii=False),
+                    now,
+                ),
+            )
             self._touch(conn, session_id)
 
     def get_claims(self, session_id: str) -> list[dict[str, Any]]:

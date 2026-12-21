@@ -103,6 +103,9 @@ describe('NotebookPreview', () => {
     const iframe = screen.getByTestId('notebook-output-html');
     expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(iframe.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(iframe.getAttribute('srcdoc')).toContain('<div>Plotly chart</div>');
   });
 
   it('falls back cleanly when notebook JSON is truncated or malformed', () => {

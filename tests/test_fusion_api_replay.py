@@ -66,7 +66,8 @@ def test_fusion_api_creates_replay_snapshot_with_session_activity(tmp_path):
     replay = client.get(f"/api/v1/replays/{created['id']}").json()
     assert replay["id"] == created["id"]
     assert replay["session_id"] == "sess-replay"
-    assert replay["session"]["workspace_path"] == "workspace/sess-replay"
+    assert replay["session"]["id"] == "sess-replay"
+    assert "workspace_path" not in replay["session"]
     assert [message["role"] for message in replay["messages"]] == ["user", "assistant"]
     assert replay["messages"][1]["content"] == "answer: summarize"
     assert [trace["type"] for trace in replay["traces"]] == [

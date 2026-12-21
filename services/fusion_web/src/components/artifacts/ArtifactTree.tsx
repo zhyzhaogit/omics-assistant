@@ -43,6 +43,7 @@ import {
 } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { useI18n } from "../../i18n";
+import { wrapSandboxedHtmlDoc } from "../../utils/sandboxHtml";
 import { fusionClient, type ArtifactTreeNode } from "../../api/fusionClient";
 import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { isDegTable, parseDegTable } from "../../utils/degParser";
@@ -855,7 +856,7 @@ function PdfArtifactPreview({
             data-testid="pdf-open-new-tab"
             href={embedSrc}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:bg-stone-100"
           >
             <ExternalLink className="h-3 w-3" />
@@ -984,7 +985,8 @@ function HtmlArtifactPreview({
           data-testid="html-preview-iframe"
           title={name ?? "HTML Report Preview"}
           sandbox="allow-scripts"
-          srcDoc={htmlContent}
+          referrerPolicy="no-referrer"
+          srcDoc={wrapSandboxedHtmlDoc(htmlContent)}
           className="min-h-0 w-full flex-1 border-0 bg-white"
         />
       ) : (
@@ -1214,8 +1216,12 @@ function InputFileRow({ file }: { file: Artifact }) {
       message: t("deleteFileConfirm", { title: file.filename }),
       destructive: true,
       onConfirm: () => {
-        void deleteCloudFile(file.id).then(() => {
-          pushToast(t("toastFileDeleted", { title: file.filename }), "info");
+        void deleteCloudFile(file.id).then((ok) => {
+          if (ok) {
+            pushToast(t("toastFileDeleted", { title: file.filename }), "info");
+          } else {
+            pushToast(t("toastFileDeleteFailed", { title: file.filename }), "error");
+          }
         });
       },
     });
@@ -1523,16 +1529,24 @@ export function ArtifactTree() {
   };
 
   const handleExportDossier = async () => {
-    await exportDossier();
-    pushToast(t("toastDossierExported"), "success");
+    const ok = await exportDossier();
+    if (ok) {
+      pushToast(t("toastDossierExported"), "success");
+    } else {
+      pushToast(t("toastDossierExportFailed"), "error");
+    }
   };
 
   function handleUpload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     if (files.length > 0) {
       setInputsExpandedOverride(true);
-      void uploadCloudFiles(files).then(() => {
-        pushToast(t("toastUploaded", { count: files.length }), "success");
+      void uploadCloudFiles(files).then((ok) => {
+        if (ok) {
+          pushToast(t("toastUploaded", { count: files.length }), "success");
+        } else {
+          pushToast(t("toastUploadFailed"), "error");
+        }
       });
     }
     event.target.value = "";
@@ -1820,7 +1834,7 @@ export function ArtifactTree() {
                 <a
                   href={replayUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="shrink-0 text-slate-400 hover:text-blue-600"
                   title={t("openInNewTab")}
                 >

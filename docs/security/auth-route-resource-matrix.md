@@ -61,7 +61,9 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/api/v1/sessions/{session_id}/memories` | public/global | protected | owner-scoped session memories read | not required | Recalls memories for session. |
 | POST | `/api/v1/projects/{project_id}/memories` | public/global mutation | protected | owner-scoped project memories write | CSRF required | Creates memory in project. |
 | POST | `/api/v1/memories/{memory_id}/approve` | public/global mutation | protected | owner-scoped memory approve | CSRF required | Approves candidate memory. |
+| GET | `/api/v1/sessions/{session_id}/replays` | public/global | protected | owner-scoped replay list | not required | Lists active (unrevoked) replay shares for session owner. |
 | POST | `/api/v1/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
+| DELETE | `/api/v1/replays/{share_id}` | public/global mutation | protected | owner-scoped replay revocation | CSRF required | Marks replay revoked so public reads return 404. |
 | POST | `/api/v1/sessions/{session_id}/messages` | public/global mutation/SSE | protected | owner-scoped message send and SSE stream | CSRF required | User cannot stream into another user's session. |
 | GET | `/api/v1/replays/{share_id}` | public | public sanitized replay | share-id scoped, not owner-scoped | not required | Only sanitized, revocable public snapshot is visible. |
 | GET | `/replay/{share_id}/view` | public | public sanitized replay view | share-id scoped, not owner-scoped | not required | Static HTML wrapper for sanitized snapshot. |

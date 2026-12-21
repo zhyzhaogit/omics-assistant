@@ -137,6 +137,7 @@ def test_unmatched_context_does_not_invent_biological_or_methodological_evidence
     assert svc.match_methodological_evidence(modality="unspecified", text_context="explore the uploaded matrix") == []
 
 
+@pytest.mark.live
 def test_search_europe_pmc_integration():
     svc = LiteratureEvidenceService(timeout=5.0)
     results = svc.search_europe_pmc("DESeq2 RNA-seq differential expression", limit=2)
@@ -145,3 +146,38 @@ def test_search_europe_pmc_integration():
         first = results[0]
         assert isinstance(first, MethodologicalEvidence)
         assert first.title
+
+
+def test_search_europe_pmc_parses_mocked_response(monkeypatch):
+    from unittest.mock import Mock
+
+    import biomni.governance.literature as lit_module
+
+    fake_resp = Mock(status_code=200)
+    fake_resp.json.return_value = {
+        "resultList": {
+            "result": [
+                {
+                    "title": "DESeq2 benchmark.",
+                    "pmid": "25516281",
+                    "doi": "10.1186/s13059-014-0550-8",
+                    "pubYear": "2014",
+                    "authorString": "Love MI, Huber W",
+                    "journalInfo": {"journal": {"title": "Genome Biology"}},
+                    "abstractText": "Shrinkage estimation for RNA-seq.",
+                }
+            ]
+        }
+    }
+    fake_client = Mock()
+    fake_client.get.return_value = fake_resp
+    fake_client.__enter__ = Mock(return_value=fake_client)
+    fake_client.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(lit_module.httpx, "Client", lambda timeout=None: fake_client)
+
+    svc = LiteratureEvidenceService(timeout=5.0)
+    results = svc.search_europe_pmc("DESeq2", limit=1)
+    assert len(results) == 1
+    assert results[0].pmid == "25516281"
+    assert results[0].title == "DESeq2 benchmark"
+    assert results[0].source == "Genome Biology"

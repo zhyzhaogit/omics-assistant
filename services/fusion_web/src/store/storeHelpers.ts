@@ -461,15 +461,15 @@ export interface OmicsState {
   switchSession: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
-  uploadCloudFiles: (files: File[]) => Promise<void>;
-  deleteCloudFile: (fileId: string) => Promise<void>;
+  uploadCloudFiles: (files: File[]) => Promise<boolean>;
+  deleteCloudFile: (fileId: string) => Promise<boolean>;
   removePendingMessageFile: (path: string) => void;
   clearErrorMessage: () => void;
   submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
   disconnectActiveStream: () => void;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
-  exportDossier: () => Promise<void>;
+  exportDossier: () => Promise<boolean>;
   previewCloudFile: (fileId: string) => Promise<void>;
   previewArtifact: (artifactId: string) => Promise<void>;
   previewArtifactByName: (filename: string) => Promise<boolean>;

@@ -362,3 +362,16 @@ def create_schema_v2(conn: sqlite3.Connection) -> None:
             now,
         ),
     )
+
+
+def apply_schema_v3(conn: sqlite3.Connection) -> None:
+    """Add replay revocation column and missing hot-path indexes."""
+    replay_cols = {row[1] for row in conn.execute("PRAGMA table_info(replay_snapshots)").fetchall()}
+    if "revoked_at" not in replay_cols:
+        conn.execute("ALTER TABLE replay_snapshots ADD COLUMN revoked_at TEXT")
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)",
+        "CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(session_id)",
+        "CREATE INDEX IF NOT EXISTS idx_plan_approvals_session_updated ON plan_approvals(session_id, updated_at, created_at)",
+    ):
+        conn.execute(statement)

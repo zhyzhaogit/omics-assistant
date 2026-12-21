@@ -435,7 +435,36 @@ class MemoryFusionStorage(FusionStorage):
         self.save_replay(replay)
 
     def get_replay(self, share_id: str) -> StoredReplay | None:
-        return self.replays.get(share_id)
+        replay = self.replays.get(share_id)
+        if replay is None or replay.revoked_at is not None:
+            return None
+        return replay
+
+    def list_replays_for_session(self, session_id: str) -> list[StoredReplay]:
+        return sorted(
+            (
+                replay
+                for replay in self.replays.values()
+                if replay.session_id == session_id and replay.revoked_at is None
+            ),
+            key=lambda replay: replay.created_at,
+            reverse=True,
+        )
+
+    def list_replays_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> list[StoredReplay]:
+        if self.get_session_for_user(session_id, user_scope) is None:
+            return []
+        return self.list_replays_for_session(session_id)
+
+    def revoke_replay_for_user(self, share_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
+        user_id = _user_id_from_scope(user_scope)
+        replay = self.replays.get(share_id)
+        if replay is None or replay.owner_user_id != user_id or replay.revoked_at is not None:
+            return False
+        replay.revoked_at = _now()
+        return True
 
     def delete_session(self, session_id: str) -> bool:
         return self._delete_session_where(session_id)
@@ -458,6 +487,24 @@ class MemoryFusionStorage(FusionStorage):
             self.runs = {key: run for key, run in self.runs.items() if run.session_id != session_id}
             self.events = [event for event in self.events if event.session_id != session_id]
             self.plan_approvals.pop(session_id, None)
+            for attr in (
+                "_research_contracts",
+                "_dataset_manifests",
+                "_validation_results",
+                "_claims",
+                "_evidences",
+                "_research_briefs",
+                "_critic_reviews",
+                "_signoffs",
+            ):
+                store = getattr(self, attr, None)
+                if isinstance(store, dict):
+                    store.pop(session_id, None)
+            memories = getattr(self, "_scientific_memories", None)
+            if isinstance(memories, dict):
+                self._scientific_memories = {
+                    mem_id: mem for mem_id, mem in memories.items() if mem.get("session_id") != session_id
+                }
             return True
 
     def update_session_timestamp(self, session_id: str) -> None:

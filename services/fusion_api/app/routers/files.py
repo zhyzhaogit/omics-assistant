@@ -93,22 +93,55 @@ from services.fusion_api.app.schemas import (
 _logger = logging.getLogger("biomni.fusion")
 
 
+_SAFE_INLINE_MIME_TYPES = frozenset(
+    {
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "text/plain",
+    }
+)
+_DANGEROUS_INLINE_EXTENSIONS = frozenset(
+    {".svg", ".svgz", ".xml", ".xhtml", ".html", ".htm", ".mhtml", ".js", ".mjs"}
+)
+_PDF_INLINE_CSP = "frame-ancestors 'self'"
+_ISOLATED_FILE_CSP = "default-src 'none'; sandbox; frame-ancestors 'self'"
+
+
+def _sanitize_mime_type(filename: str, client_mime: str | None) -> str:
+    normalized = (client_mime or "").split(";", 1)[0].strip().lower()
+    guessed = (mimetypes.guess_type(filename)[0] or "").lower()
+    ext = Path(filename).suffix.lower()
+    if ext in _DANGEROUS_INLINE_EXTENSIONS:
+        return guessed or "application/octet-stream"
+    if not normalized or normalized == "application/octet-stream":
+        return guessed or "application/octet-stream"
+    return normalized
+
+
 def _content_file_response(path: Path, *, filename: str, mime_type: str, inline: bool) -> FileResponse:
-    resolved_mime = mime_type
-    if not resolved_mime or resolved_mime.lower() == "application/octet-stream":
-        resolved_mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    resolved_mime = _sanitize_mime_type(filename, mime_type)
     lower_mime = resolved_mime.lower()
-    is_html = lower_mime == "text/html" or filename.lower().endswith((".html", ".htm"))
+    ext = Path(filename).suffix.lower()
     allow_inline = (
         inline
-        and not is_html
-        and (lower_mime == "application/pdf" or lower_mime.startswith(("image/", "text/")))
+        and ext not in _DANGEROUS_INLINE_EXTENSIONS
+        and lower_mime in _SAFE_INLINE_MIME_TYPES
     )
+    csp = _PDF_INLINE_CSP if (allow_inline and lower_mime == "application/pdf") else _ISOLATED_FILE_CSP
     return FileResponse(
         path,
         media_type=resolved_mime,
         filename=filename,
         content_disposition_type="inline" if allow_inline else "attachment",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Content-Security-Policy": csp,
+        },
     )
 
 
@@ -141,7 +174,7 @@ def build_files_router(
             id=f"file-{uuid4().hex}",
             name=request.name,
             path=request.path,
-            mime_type=request.mime_type,
+            mime_type=_sanitize_mime_type(request.name, request.mime_type),
             size_bytes=request.size_bytes,
         )
         storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
@@ -182,7 +215,7 @@ def build_files_router(
                 raise
         else:
             size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
-        mime_type = request.headers.get("content-type") or mimetypes.guess_type(clean_filename)[0] or "application/octet-stream"
+        mime_type = _sanitize_mime_type(clean_filename, request.headers.get("content-type"))
         stored = StoredFile(
             id=f"file-{uuid4().hex}",
             name=clean_filename,

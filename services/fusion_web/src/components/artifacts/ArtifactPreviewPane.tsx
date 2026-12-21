@@ -444,7 +444,7 @@ export function ArtifactPreviewPane({ embedded = false }: ArtifactPreviewPanePro
             <a
               href={isPdf ? (artifactPreview.inlineUrl ?? artifactPreview.contentUrl) : artifactPreview.contentUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               aria-label={t("openInNewTab")}
               title={t("openInNewTab")}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E6E4DD] bg-white text-slate-500 transition hover:bg-stone-100 hover:text-slate-800"

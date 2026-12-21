@@ -2072,9 +2072,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Memory Data"
+                "$ref": "#/components/schemas/CreateProjectMemoryRequest"
               }
             }
           }
@@ -2125,9 +2123,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Payload"
+                "$ref": "#/components/schemas/ApproveScientificMemoryRequest"
               }
             }
           }
@@ -2141,6 +2137,47 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Approve Scientific Memory Api V1 Memories  Memory Id  Approve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{session_id}/replays": {
+      "get": {
+        "summary": "List Session Replays",
+        "operationId": "list_session_replays_api_v1_sessions__session_id__replays_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Session Replays Api V1 Sessions  Session Id  Replays Get"
                 }
               }
             }
@@ -2200,6 +2237,36 @@
       }
     },
     "/api/v1/replays/{share_id}": {
+      "delete": {
+        "summary": "Revoke Replay",
+        "operationId": "revoke_replay_api_v1_replays__share_id__delete",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "summary": "Get Replay",
         "operationId": "get_replay_api_v1_replays__share_id__get",
@@ -2788,6 +2855,18 @@
   },
   "components": {
     "schemas": {
+      "ApproveScientificMemoryRequest": {
+        "properties": {
+          "generalizable": {
+            "type": "boolean",
+            "title": "Generalizable",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ApproveScientificMemoryRequest"
+      },
       "ChatMessageRequest": {
         "properties": {
           "message": {
@@ -2900,6 +2979,76 @@
         },
         "type": "object",
         "title": "CreateChatSessionRequest"
+      },
+      "CreateProjectMemoryRequest": {
+        "properties": {
+          "statement": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Statement"
+          },
+          "memory_type": {
+            "type": "string",
+            "enum": [
+              "semantic",
+              "procedural",
+              "episodic"
+            ],
+            "title": "Memory Type",
+            "default": "semantic"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Source",
+            "default": "user_input"
+          },
+          "organism": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organism"
+          },
+          "assay": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assay"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metadata"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "statement"
+        ],
+        "title": "CreateProjectMemoryRequest"
       },
       "CreateProjectRequest": {
         "properties": {

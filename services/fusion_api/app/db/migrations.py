@@ -8,7 +8,6 @@ to ``MIGRATIONS`` and increment ``FUSION_SCHEMA_VERSION``.
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
-from services.fusion_api.app.db.schema import create_schema_v2, validate_schema_identity
+from services.fusion_api.app.db.schema import apply_schema_v3, create_schema_v2, validate_schema_identity
 
 
 @dataclass(frozen=True)
@@ -47,13 +46,19 @@ def _apply_v2_initial(conn: sqlite3.Connection) -> None:
     create_schema_v2(conn)
 
 
-# Ordered migration chain. Future schema bumps (e.g. 2 -> 3) append here.
+# Ordered migration chain. Future schema bumps (e.g. 3 -> 4) append here.
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         from_version=0,
-        to_version=FUSION_SCHEMA_VERSION,
+        to_version=2,
         name="initial_normalized_v2_schema",
         apply=_apply_v2_initial,
+    ),
+    Migration(
+        from_version=2,
+        to_version=3,
+        name="v3_replay_revocation_and_indexes",
+        apply=apply_schema_v3,
     ),
 )
 
@@ -164,7 +169,14 @@ def migrate_database_file(
     if backup_first and db_path.exists():
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
-        shutil.copy2(db_path, backup_path)
+        src = sqlite3.connect(str(db_path), timeout=30.0)
+        dst = sqlite3.connect(str(backup_path))
+        try:
+            with dst:
+                src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:

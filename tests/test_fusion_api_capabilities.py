@@ -31,9 +31,9 @@ def test_fusion_capabilities_uses_executor_environment_report_without_leaking_in
     body = response.json()
     assert body["executor"]["browser_direct_access"] is False
     assert body["executor"]["languages"] == [
-        {"id": "python", "available": True, "timeout_max_seconds": 3600},
-        {"id": "bash", "available": True, "timeout_max_seconds": 3600},
-        {"id": "r", "available": False, "timeout_max_seconds": 3600, "reason": "Rscript not found"},
+        {"id": "python", "available": True, "timeout_max_seconds": 60},
+        {"id": "bash", "available": True, "timeout_max_seconds": 60},
+        {"id": "r", "available": False, "timeout_max_seconds": 60, "reason": "Rscript not found"},
     ]
     assert body["limits"]["executor_output_max_bytes"] == 321
     assert "/opt/conda" not in response.text
@@ -138,7 +138,7 @@ def test_fusion_capabilities_exposes_executor_profiles_without_internal_runner_u
             "description": "General Python execution environment",
             "packages": [],
             "default": True,
-            "timeout_max_seconds": 3600,
+            "timeout_max_seconds": 60,
         },
         {
             "id": "r-base",
@@ -147,7 +147,7 @@ def test_fusion_capabilities_exposes_executor_profiles_without_internal_runner_u
             "description": "Standalone base R execution environment",
             "packages": ["base", "stats"],
             "default": True,
-            "timeout_max_seconds": 3600,
+            "timeout_max_seconds": 60,
         },
     ]
     assert "executor-r-base:8011" not in response.text
@@ -301,3 +301,12 @@ def test_fusion_capabilities_exposes_read_only_skills_catalog_and_handles_empty(
         ],
     }
     assert str(skills_dir) not in response.text
+
+
+def test_fusion_capabilities_respects_executor_timeout_override(monkeypatch):
+    monkeypatch.setenv("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "125")
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
+
+    body = client.get("/api/v1/capabilities").json()
+    assert all(lang["timeout_max_seconds"] == 125 for lang in body["executor"]["languages"])
+    assert all(prof["timeout_max_seconds"] == 125 for prof in body["executor"]["profiles"])

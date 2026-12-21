@@ -435,6 +435,7 @@ class BiomniRuntimeAdapter:
                 self.a1.session_key = self.session_id
                 self.a1.run_id = self.run_id
                 self.a1.delegate_execution = True
+                self.a1.timeout_seconds = self.executor_timeout_seconds
             a1_steps = iter(self._stream_a1_steps(a1_message, history=history))
             while True:
                 self._raise_if_cancelled()
@@ -632,24 +633,24 @@ class BiomniRuntimeAdapter:
                     run_id=self.run_id,
                     details={"retryable": False},
                 )
-            failure = self.failure_tracker.record(
-                "runtime_error",
-                safe_message,
-                context={"scope": self.session_id},
-            )
-            if failure.converged:
-                yield AgentEvent(
-                    type="failure_converged",
-                    session_id=self.session_id,
-                    run_id=self.run_id,
-                    content=f"Repeated {failure.error_code} occurred {failure.count} times.",
-                    metadata={
-                        "error_code": failure.error_code,
-                        "fingerprint": failure.fingerprint,
-                        "count": failure.count,
-                        "recommendation": "Stop retrying this exact path; inspect configuration, credentials, network, or tool availability.",
-                    },
+                failure = self.failure_tracker.record(
+                    "runtime_error",
+                    safe_message,
+                    context={"scope": self.session_id},
                 )
+                if failure.converged:
+                    yield AgentEvent(
+                        type="failure_converged",
+                        session_id=self.session_id,
+                        run_id=self.run_id,
+                        content=f"Repeated {failure.error_code} occurred {failure.count} times.",
+                        metadata={
+                            "error_code": failure.error_code,
+                            "fingerprint": failure.fingerprint,
+                            "count": failure.count,
+                            "recommendation": "Stop retrying this exact path; inspect configuration, credentials, network, or tool availability.",
+                        },
+                    )
         finally:
             if sys.exc_info()[0] is not GeneratorExit:
                 for artifact_event in self._discover_workspace_artifacts(workspace_before, emitted_artifact_paths):

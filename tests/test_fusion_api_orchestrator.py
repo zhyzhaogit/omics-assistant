@@ -72,7 +72,12 @@ def test_fusion_api_opt_in_orchestrator_streams_plan_trace_artifact_final_answer
 
     replay_id = client.post("/api/v1/sessions/sess-orch/replay").json()["id"]
     replay = client.get(f"/api/v1/replays/{replay_id}").json()
-    assert [event["type"] for event in replay["run_events"]] == event_types
+    expected_replay_event_types = [
+        payload["type"]
+        for payload in payloads
+        if (payload.get("metadata") or {}).get("phase") not in {"runtime_started", "runtime_provenance"}
+    ]
+    assert [event["type"] for event in replay["run_events"]] == expected_replay_event_types
     assert replay["plan"]["steps"][0]["status"] == "completed"
     assert replay["artifacts"][0]["name"] == "orchestrator_summary.csv"
 

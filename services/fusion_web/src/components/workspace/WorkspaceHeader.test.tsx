@@ -220,7 +220,7 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
 
   it('supports inline session title editing, Focus Mode toggle, Export Dossier, and Durable Stop Proof status pill', async () => {
     const renameSession = vi.fn().mockResolvedValue(undefined);
-    const exportDossier = vi.fn().mockResolvedValue(undefined);
+    const exportDossier = vi.fn().mockResolvedValue(true);
     useOmicsStore.setState({
       renameSession,
       exportDossier,
@@ -315,5 +315,33 @@ describe('WorkspaceHeader & CapabilitiesPopover (P1-4)', () => {
     expect(screen.getByTestId('telemetry-steps')).toHaveTextContent('0 步');
     expect(screen.queryByTestId('telemetry-tokens')).not.toBeInTheDocument();
     expect(screen.queryByTestId('header-export-dossier-button')).not.toBeInTheDocument();
+  });
+
+  it('shows error toast instead of success toast when header dossier export fails', async () => {
+    const exportDossier = vi.fn().mockResolvedValue(false);
+    useUiStore.setState({ rightSidebarCollapsed: true, isFocusMode: false, toasts: [] });
+    useOmicsStore.setState({
+      activeSessionId: 'sess-1',
+      exportDossier,
+      isExportingDossier: false,
+      artifacts: [
+        {
+          id: 'art-1',
+          filename: 'results.csv',
+          path: 'results/results.csv',
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '10:00',
+        },
+      ],
+    });
+
+    render(<WorkspaceHeader />);
+    fireEvent.click(screen.getByTestId('header-export-dossier-button'));
+    await waitFor(() => {
+      const toasts = useUiStore.getState().toasts;
+      expect(toasts.some((item) => item.variant === 'error')).toBe(true);
+    });
+    expect(useUiStore.getState().toasts.some((item) => item.variant === 'success')).toBe(false);
   });
 });

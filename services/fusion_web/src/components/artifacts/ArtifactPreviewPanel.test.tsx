@@ -203,7 +203,9 @@ describe('ArtifactPreviewPanel', () => {
     const iframe = screen.getByTestId('html-preview-iframe');
     expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
-    expect(iframe).toHaveAttribute('srcdoc', htmlDoc);
+    expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(iframe.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(iframe.getAttribute('srcdoc')).toContain('<div id="plotly">Interactive Chart</div>');
 
     // Toggle to source code view
     fireEvent.click(screen.getByTestId('html-toggle-source'));

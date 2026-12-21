@@ -271,6 +271,7 @@ class StoredReplay:
     snapshot: dict[str, Any]
     created_at: str = field(default_factory=_now)
     owner_user_id: str = DEFAULT_DISABLED_USER_ID
+    revoked_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
