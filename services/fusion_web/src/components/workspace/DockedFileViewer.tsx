@@ -181,6 +181,9 @@ export function DockedFileViewer({
       lastFetchedTabRef.current = null;
       return;
     }
+    if (activeTab.sessionId && activeTab.sessionId !== activeSessionId) {
+      return;
+    }
     const targetId = activeTab.kind === 'artifact' ? activeTab.artifactId : activeTab.fileId;
     const alreadyLoaded = artifactPreview.kind !== 'empty' && artifactPreview.artifactId === targetId;
     const requestKey = `${activeSessionId}:${activeTab.kind}:${targetId}`;
@@ -227,7 +230,7 @@ export function DockedFileViewer({
   })();
 
   const downloadHref = (() => {
-    if (!activeSessionId) return undefined;
+    if (!activeSessionId || (activeTab.sessionId && activeTab.sessionId !== activeSessionId)) return undefined;
     if (activeTab.kind === 'artifact' && activeTab.artifactId.startsWith('artifact-')) {
       return fusionClient.artifactContentUrl(activeSessionId, activeTab.artifactId);
     }

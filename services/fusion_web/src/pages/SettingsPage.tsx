@@ -31,7 +31,7 @@ import {
 import { MemoriesPanel } from '../components/governance/MemoriesPanel';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';
-import { useI18n, type Locale } from '../i18n';
+import { translate, useI18n, type Locale } from '../i18n';
 import { cn } from '../lib/utils';
 
 type TabKey = 'profile' | 'personalization' | 'memories' | 'projects' | 'compute' | 'connectors';
@@ -123,12 +123,15 @@ export function SettingsPage() {
       .updatePreferences(patch)
       .then((saved) => {
         setPrefs(saved);
-        pushToast(t('settingsPrefsSaved'), 'success');
+        const activeLocale = patch.ui_locale ?? useOmicsStore.getState().locale;
+        pushToast(translate(activeLocale, 'settingsPrefsSaved'), 'success');
       })
       .catch((err) => {
         setPrefs(previous);
         pushToast(
-          t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+          translate(useOmicsStore.getState().locale, 'toastActionFailed', {
+            message: err instanceof Error ? err.message : String(err),
+          }),
           'error',
         );
       });
@@ -782,7 +785,9 @@ export function SettingsPage() {
                     </select>
                   </div>
                 ) : null}
-                <MemoriesPanel projectId={memoryProjectId} />
+                {projects.some((project) => project.id === memoryProjectId) ? (
+                  <MemoriesPanel projectId={memoryProjectId} />
+                ) : null}
               </div>
             ) : null}
 

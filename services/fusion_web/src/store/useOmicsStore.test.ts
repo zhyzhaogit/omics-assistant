@@ -45,6 +45,7 @@ import {
   useOmicsStore,
 } from './useOmicsStore';
 import { useUiStore } from './uiStore';
+import { clearActiveSessionId, persistActiveSessionId } from './storeHelpers';
 import { ApiStatusError } from '../api/fusionClient';
 
 const storageValues = new Map<string, string>();
@@ -2741,5 +2742,149 @@ describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () 
 
     releaseStream();
     await streamPromise;
+  });
+
+  it('preserves deep-link URL task across switchSession -> hydrateFromApi race and clears loading when already active', async () => {
+    window.history.replaceState({}, '', '/app/projects/proj-real/tasks/task-1');
+    try {
+      let resolveProjects!: (value: Array<{ id: string; title: string }>) => void;
+      client.listProjects.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveProjects = resolve; }),
+      );
+      client.listProjectTasks.mockResolvedValueOnce([
+        { id: 'task-2', project_id: 'proj-real', title: 'Task Two' },
+        { id: 'task-1', project_id: 'proj-real', title: 'Task One' },
+      ]);
+      client.getProjection.mockResolvedValue({
+        session: { id: 'task-1', project_id: 'proj-real', title: 'Task One', messages: [] },
+        runs: [],
+        files: [],
+        artifacts: [],
+        plan: { steps: [] },
+        plan_approval: { status: 'idle' },
+        governance: null,
+      });
+
+      const hydratePromise = useOmicsStore.getState().hydrateFromApi();
+      const switchPromise = useOmicsStore.getState().switchSession('task-1');
+      await switchPromise;
+      resolveProjects([{ id: 'proj-real', title: 'Real Project' }]);
+      await hydratePromise;
+
+      expect(useOmicsStore.getState()).toMatchObject({
+        activeProjectId: 'proj-real',
+        activeSessionId: 'task-1',
+        isLoading: false,
+      });
+      expect(useOmicsStore.getState().sessions.map((s) => s.id)).toEqual(
+        expect.arrayContaining(['task-1', 'task-2']),
+      );
+
+      // Re-hydrating while urlSessionId is already loaded must clear isLoading instead of deadlocking true.
+      client.listProjects.mockResolvedValueOnce([{ id: 'proj-real', title: 'Real Project' }]);
+      client.listProjectTasks.mockResolvedValueOnce([
+        { id: 'task-2', project_id: 'proj-real', title: 'Task Two' },
+        { id: 'task-1', project_id: 'proj-real', title: 'Task One' },
+      ]);
+      await useOmicsStore.getState().hydrateFromApi();
+      expect(useOmicsStore.getState()).toMatchObject({
+        activeProjectId: 'proj-real',
+        activeSessionId: 'task-1',
+        isLoading: false,
+      });
+
+      // Simulate cold page reload where localStorage pre-seeded activeSessionId === urlSessionId with empty messages.
+      useOmicsStore.getState().startNewSession();
+      persistActiveSessionId('task-1');
+      useOmicsStore.setState({
+        activeProjectId: 'proj-real',
+        activeSessionId: 'task-1',
+        messages: [],
+      });
+      client.listProjects.mockResolvedValueOnce([{ id: 'proj-real', title: 'Real Project' }]);
+      client.listProjectTasks.mockResolvedValueOnce([
+        { id: 'task-1', project_id: 'proj-real', title: 'Task One' },
+      ]);
+      client.getProjection.mockResolvedValueOnce({
+        session: {
+          id: 'task-1',
+          project_id: 'proj-real',
+          title: 'Task One',
+          messages: [{ role: 'assistant', content: 'Loaded after reload', created_at: '2026-12-22T00:00:00Z' }],
+        },
+        messages: [{ role: 'assistant', content: 'Loaded after reload', created_at: '2026-12-22T00:00:00Z' }],
+        runs: [],
+        files: [],
+        artifacts: [],
+        plan: { steps: [] },
+        plan_approval: { status: 'idle' },
+        governance: null,
+      });
+      await useOmicsStore.getState().hydrateFromApi();
+      expect(useOmicsStore.getState().messages.map((m) => m.content)).toEqual(['Loaded after reload']);
+      expect(useOmicsStore.getState().isLoading).toBe(false);
+    } finally {
+      clearActiveSessionId();
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('recovers activeProjectId and does not leak in-flight switch guard after supersede or failed deep link', async () => {
+    window.history.replaceState({}, '', '/app/projects/biomni-general-biology-0123456789ab/tasks/task-deleted');
+    try {
+      useOmicsStore.setState({
+        activeProjectId: 'biomni-general-biology',
+        activeSessionId: '',
+        projects: [],
+        sessions: [],
+      });
+      let resolveProjects!: (value: Array<{ id: string; title: string }>) => void;
+      client.listProjects.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveProjects = resolve; }),
+      );
+      client.listProjectTasks.mockResolvedValueOnce([
+        { id: 'task-live', project_id: 'biomni-general-biology-0123456789ab', title: 'Live Task' },
+      ]);
+      client.getProjection.mockRejectedValueOnce(new Error('Session not found'));
+
+      const hydratePromise = useOmicsStore.getState().hydrateFromApi();
+      await useOmicsStore.getState().switchSession('task-deleted');
+      resolveProjects([{ id: 'biomni-general-biology-0123456789ab', title: 'Omics Research' }]);
+      await hydratePromise;
+
+      expect(useOmicsStore.getState().activeProjectId).toBe('biomni-general-biology-0123456789ab');
+      expect(useOmicsStore.getState().isLoading).toBe(false);
+
+      // Superseding an in-flight switchSession with startNewSession must not leave urlSessionId permanently guarded.
+      let rejectStaleSwitch!: (error: Error) => void;
+      client.getProjection.mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectStaleSwitch = reject; }),
+      );
+      const staleSwitch = useOmicsStore.getState().switchSession('task-deleted');
+      useOmicsStore.getState().startNewSession();
+      rejectStaleSwitch(new Error('aborted'));
+      await staleSwitch;
+
+      client.listProjects.mockResolvedValueOnce([
+        { id: 'biomni-general-biology-0123456789ab', title: 'Omics Research' },
+      ]);
+      client.listProjectTasks.mockResolvedValueOnce([
+        { id: 'task-live', project_id: 'biomni-general-biology-0123456789ab', title: 'Live Task' },
+      ]);
+      client.getProjection.mockResolvedValueOnce({
+        session: { id: 'task-deleted', project_id: 'biomni-general-biology-0123456789ab', messages: [] },
+        runs: [],
+        files: [],
+        artifacts: [],
+        plan: { steps: [] },
+        plan_approval: { status: 'idle' },
+        governance: null,
+      });
+      await useOmicsStore.getState().hydrateFromApi();
+      expect(useOmicsStore.getState().activeSessionId).toBe('task-deleted');
+      expect(useOmicsStore.getState().isLoading).toBe(false);
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
   });
 });

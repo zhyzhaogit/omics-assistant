@@ -65,6 +65,7 @@ from services.fusion_api.app.routers.runs import build_runs_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
 from services.fusion_api.app.routers.workbench import build_workbench_router
 from services.fusion_api.app.run_manager import RunManager
+from services.fusion_api.app.schemas import ChatMessageRequest  # noqa: TC001
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG
 
@@ -72,7 +73,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from services.fusion_api.app.schemas import (
-        ChatMessageRequest,
         ExecutorClientFactory,
         ExecutorEnvironmentsFactory,
         OrchestratorToolsFactory,

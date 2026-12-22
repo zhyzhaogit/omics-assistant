@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { SettingsPage } from './SettingsPage';
+import { fusionClient } from '../api/fusionClient';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';
 
@@ -77,5 +78,42 @@ describe('SettingsPage', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('ncbi')).toBeInTheDocument();
+  });
+
+  it('uses the newly selected locale for the save toast and gates MemoriesPanel until project loads', async () => {
+    const updatePrefsSpy = vi.spyOn(fusionClient, 'updatePreferences').mockResolvedValueOnce({
+      preferred_language: 'auto',
+      plot_format: 'png',
+      theme_mode: 'classic',
+      color_scheme: 'light',
+      ui_locale: 'en',
+      updated_at: '2026-12-22T00:00:00Z',
+    });
+    const listMemoriesSpy = vi.spyOn(fusionClient, 'listProjectMemories').mockResolvedValue([]);
+
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/app/settings?tab=personalization']}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+
+    await user.selectOptions(document.getElementById('settings-language-select')!, 'en');
+    await vi.waitFor(() => {
+      expect(useUiStore.getState().toasts.some((toast) => toast.message === 'Preferences saved')).toBe(true);
+    });
+    expect(useUiStore.getState().toasts.some((toast) => toast.message === '偏好设置已保存')).toBe(false);
+    unmount();
+
+    useOmicsStore.setState({ activeProjectId: 'biomni-general-biology', projects: [] });
+    render(
+      <MemoryRouter initialEntries={['/app/settings?tab=memories']}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    expect(listMemoriesSpy).not.toHaveBeenCalled();
+
+    updatePrefsSpy.mockRestore();
+    listMemoriesSpy.mockRestore();
   });
 });

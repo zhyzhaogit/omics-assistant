@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock, Loader2, Plus, Sparkles } from 'lucide-react';
 import { fusionClient, type ApiScientificMemory } from '../../api/fusionClient';
 import { useI18n } from '../../i18n';
@@ -26,20 +26,26 @@ export function MemoriesPanel({ projectId, sessionId, compact = false }: Memorie
   const [saving, setSaving] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [generalizableById, setGeneralizableById] = useState<Record<string, boolean>>({});
+  const loadSeqRef = useRef(0);
 
   const loadMemories = useCallback(async () => {
     if (!projectId && !sessionId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const items = sessionId
         ? await fusionClient.listSessionMemories(sessionId)
         : await fusionClient.listProjectMemories(projectId, true);
+      if (loadSeqRef.current !== seq) return;
       setMemories(items);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [projectId, sessionId]);
 
