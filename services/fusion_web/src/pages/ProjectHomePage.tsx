@@ -59,16 +59,20 @@ export function ProjectHomePage() {
   const [computePopOpen, setComputePopOpen] = useState(false);
   const computePopRef = useRef<HTMLDivElement | null>(null);
 
+  const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
+
   useEffect(() => {
-    if (
-      projectId &&
-      projectId !== activeProjectId &&
-      !isLoading &&
-      projects.some((project) => project.id === projectId)
-    ) {
-      void switchProject(projectId);
+    if (!projectId || isLoading || projects.length === 0) return;
+    if (projects.some((project) => project.id === projectId)) {
+      if (projectId !== activeProjectId) {
+        void switchProject(projectId);
+      }
+      return;
     }
-  }, [projectId, activeProjectId, isLoading, projects, switchProject]);
+    if (hasLoadedActiveProject) {
+      navigate(`/app/projects/${encodeURIComponent(activeProjectId)}`, { replace: true });
+    }
+  }, [projectId, activeProjectId, isLoading, projects, hasLoadedActiveProject, switchProject, navigate]);
 
   useEffect(() => {
     if (templates.length === 0) {
@@ -405,9 +409,11 @@ export function ProjectHomePage() {
         </section>
 
         {/* Project-Scoped Shared Drive */}
-        <section className="mx-auto mt-10 w-full max-w-[920px] pb-12">
-          <ProjectDrivePanel projectId={activeProjectId} />
-        </section>
+        {activeProjectId && hasLoadedActiveProject ? (
+          <section className="mx-auto mt-10 w-full max-w-[920px] pb-12">
+            <ProjectDrivePanel projectId={activeProjectId} />
+          </section>
+        ) : null}
       </div>
     </div>
   );

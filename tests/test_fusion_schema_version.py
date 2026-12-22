@@ -3,12 +3,10 @@ from __future__ import annotations
 import sqlite3
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-
-from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db import schema as db_schema
+from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.main_models import DEFAULT_DISABLED_USER_ID
 from services.fusion_api.app.storage import SQLiteFusionStorage
 
@@ -109,10 +107,7 @@ def test_init_failure_rolls_back_schema_and_version_and_can_retry(tmp_path, monk
 
 def test_independent_processes_serialize_init(tmp_path):
     path = tmp_path / "concurrent.db"
-    code = (
-        "from services.fusion_api.app.storage import SQLiteFusionStorage; "
-        f"SQLiteFusionStorage({str(path)!r})"
-    )
+    code = f"from services.fusion_api.app.storage import SQLiteFusionStorage; SQLiteFusionStorage({str(path)!r})"
     procs = [subprocess.Popen([sys.executable, "-c", code]) for _ in range(4)]
     for proc in procs:
         assert proc.wait(timeout=15) == 0

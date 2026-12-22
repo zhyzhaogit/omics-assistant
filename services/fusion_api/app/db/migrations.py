@@ -9,10 +9,9 @@ to ``MIGRATIONS`` and increment ``FUSION_SCHEMA_VERSION``.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.schema import (
@@ -22,6 +21,10 @@ from services.fusion_api.app.db.schema import (
     create_schema_v2,
     validate_schema_identity,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -33,7 +36,7 @@ class Migration:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
@@ -95,9 +98,7 @@ def inspect_migration_status(db_path: Path) -> dict[str, object]:
     try:
         current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         has_table = (
-            conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
-            ).fetchone()
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").fetchone()
             is not None
         )
         applied = (
@@ -185,7 +186,7 @@ def migrate_database_file(
     db_path.parent.mkdir(parents=True, exist_ok=True)
     backup_path: Path | None = None
     if backup_first and db_path.exists():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
         src = sqlite3.connect(str(db_path), timeout=30.0)
         dst = sqlite3.connect(str(backup_path))

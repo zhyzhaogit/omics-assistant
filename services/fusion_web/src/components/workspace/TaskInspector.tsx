@@ -117,6 +117,8 @@ export function TaskInspector({
   const { t } = useI18n();
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const activeProjectId = useOmicsStore((state) => state.activeProjectId);
+  const projects = useOmicsStore((state) => state.projects);
+  const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
   const planSteps = useOmicsStore((state) => state.planSteps);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
@@ -1270,7 +1272,7 @@ export function TaskInspector({
             ) : null}
 
             {/* 2.4 Project Shared Drive (Attach into current task) */}
-            {activeSessionId && activeProjectId ? (
+            {activeSessionId && activeProjectId && hasLoadedActiveProject ? (
               <section className="flex shrink-0 flex-col border-b border-border/15">
                 <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button

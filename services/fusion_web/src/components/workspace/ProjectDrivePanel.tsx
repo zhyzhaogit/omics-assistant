@@ -210,23 +210,38 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
           {files.map((file) => (
             <li
               key={file.id}
-              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]"
+              className={cn(
+                compact
+                  ? 'flex flex-col items-stretch gap-1.5 px-2.5 py-2 text-[12px]'
+                  : 'flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]',
+              )}
             >
-              <div className="min-w-0 flex-1">
+              <div className={cn('min-w-0', compact ? 'w-full' : 'min-w-[160px] flex-1')}>
                 <div className="flex items-center gap-2">
-                  <span className="truncate font-mono font-medium text-foreground">{file.name}</span>
+                  <span className="truncate font-mono font-medium text-foreground" title={file.name}>
+                    {file.name}
+                  </span>
                   <span className="shrink-0 rounded-full bg-sidebar px-2 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                     {file.category}
                   </span>
                 </div>
-                <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
-                  <span>{formatBytes(file.size_bytes)}</span>
-                  {file.source_session_id ? (
-                    <span>· {t('driveFromTask')} {file.source_session_id.slice(-8)}</span>
-                  ) : null}
-                </div>
+                {!compact ? (
+                  <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
+                    <span>{formatBytes(file.size_bytes)}</span>
+                    {file.source_session_id ? (
+                      <span>· {t('driveFromTask')} {file.source_session_id.slice(-8)}</span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              <div className="flex items-center gap-1">
+              <div className={cn('flex items-center gap-1', compact && 'justify-between')}>
+                {compact ? (
+                  <span className="truncate font-mono text-[10.5px] text-muted-foreground">
+                    {formatBytes(file.size_bytes)}
+                    {file.source_session_id ? ` · ${t('driveFromTask')} ${file.source_session_id.slice(-8)}` : ''}
+                  </span>
+                ) : null}
+                <div className="flex shrink-0 items-center gap-1">
                 {activeSessionId ? (
                   <button
                     type="button"
@@ -255,6 +270,7 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
+                </div>
               </div>
             </li>
           ))}

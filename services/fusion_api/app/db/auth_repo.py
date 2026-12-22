@@ -1,41 +1,19 @@
 from __future__ import annotations
 
-import json
 import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
 
+from services.fusion_api.app.db.base import _user_session_from_row
 from services.fusion_api.app.main_models import (
-    DEFAULT_DISABLED_USER_ID,
-    DEFAULT_PROJECT_DESCRIPTION,
-    DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_TITLE,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    PlanApprovalRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
-    StoredTrace,
-    UserScope,
     UserSessionRecord,
     _now,
-    default_project_id_for_user,
 )
-from services.fusion_api.app.db.base import _user_session_from_row
 
 
 class AuthRepoMixin:
-    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool:
+    def create_user(
+        self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str
+    ) -> bool:
         now = _now()
         with self._connection_context() as conn:
             result = conn.execute(
@@ -181,7 +159,14 @@ class AuthRepoMixin:
             )
             return result.rowcount
 
-    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
+    def record_audit(
+        self,
+        user_id: str,
+        action: str,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        ip_address: str | None = None,
+    ) -> None:
         with self._connection_context() as conn:
             conn.execute(
                 "INSERT INTO audit_log (user_id, action, resource_type, resource_id, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -202,13 +187,12 @@ class AuthRepoMixin:
                 ).fetchall()
             return [
                 {
-                    'user_id': row['user_id'],
-                    'action': row['action'],
-                    'resource_type': row['resource_type'] or '',
-                    'resource_id': row['resource_id'] or '',
-                    'ip_address': row['ip_address'] or '',
-                    'created_at': row['created_at'],
+                    "user_id": row["user_id"],
+                    "action": row["action"],
+                    "resource_type": row["resource_type"] or "",
+                    "resource_id": row["resource_id"] or "",
+                    "ip_address": row["ip_address"] or "",
+                    "created_at": row["created_at"],
                 }
                 for row in rows
             ]
-

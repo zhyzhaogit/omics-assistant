@@ -2,18 +2,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
-from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from services.fusion_api.app.main_models import (
     DEFAULT_DISABLED_USER_ID,
-    DEFAULT_PROJECT_DESCRIPTION,
     DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_TITLE,
     AuthenticatedUser,
     ChatSession,
     EventRecord,
@@ -27,8 +20,6 @@ from services.fusion_api.app.main_models import (
     StoredTrace,
     UserScope,
     UserSessionRecord,
-    _now,
-    default_project_id_for_user,
 )
 
 FUSION_SCHEMA_VERSION = 5
@@ -200,9 +191,7 @@ class FusionStorage:
         user_scope: UserScope | AuthenticatedUser | str,
         updates: dict[str, Any],
     ) -> dict[str, Any] | None: ...
-    def delete_user_skill(
-        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> bool: ...
+    def delete_user_skill(self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def get_user_skill_overrides(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, bool]: ...
     def set_user_skill_override(
         self, skill_id: str, enabled: bool, user_scope: UserScope | AuthenticatedUser | str
@@ -237,7 +226,9 @@ class FusionStorage:
     ) -> list[EventRecord]: ...
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None: ...
     def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None: ...
-    def decide_plan_approval(self, session_id: str, approval_id: str, *, status: str, reason: str | None = None) -> PlanApprovalRecord | None: ...
+    def decide_plan_approval(
+        self, session_id: str, approval_id: str, *, status: str, reason: str | None = None
+    ) -> PlanApprovalRecord | None: ...
     def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None: ...
     def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None: ...
     def archive_task(self, session_id: str, task_id: str) -> bool: ...
@@ -256,7 +247,9 @@ class FusionStorage:
     def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def update_session_timestamp(self, session_id: str) -> None: ...
     def update_session_title(self, session_id: str, title: str) -> None: ...
-    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool: ...
+    def create_user(
+        self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str
+    ) -> bool: ...
     def upsert_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool: ...
     def get_user_by_username(self, username: str) -> dict[str, str] | None: ...
     def get_user_by_id(self, user_id: str) -> dict[str, str] | None: ...
@@ -265,9 +258,25 @@ class FusionStorage:
     def update_user_session_csrf(self, session_id: str, csrf_token_hash: str) -> bool: ...
     def revoke_user_session(self, session_id: str) -> bool: ...
     def revoke_user_sessions_for_user(self, user_id: str) -> int: ...
-    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None: ...
+    def record_audit(
+        self,
+        user_id: str,
+        action: str,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        ip_address: str | None = None,
+    ) -> None: ...
     def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]: ...
-    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None: ...
+    def save_template(
+        self,
+        template_id: str,
+        owner_user_id: str,
+        title: str,
+        description: str,
+        prompt: str,
+        category: str | None = None,
+        is_builtin: bool = False,
+    ) -> None: ...
     def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]: ...
     def get_template(self, template_id: str, owner_user_id: str | None = None) -> dict[str, str] | None: ...
     def delete_template(self, template_id: str, owner_user_id: str) -> bool: ...
@@ -296,9 +305,9 @@ class FusionStorage:
     ) -> list[dict[str, Any]]: ...
 
 
-
 class _closing_connection:
     """Context manager that creates and properly closes a SQLite connection."""
+
     def __init__(self, path: str) -> None:
         self._path = path
         self._conn: sqlite3.Connection | None = None
@@ -322,7 +331,6 @@ class _closing_connection:
             finally:
                 self._conn.close()
                 self._conn = None
-
 
 
 def _stored_file_from_row(row: sqlite3.Row) -> tuple[StoredFile, str]:

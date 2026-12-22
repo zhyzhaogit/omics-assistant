@@ -182,9 +182,9 @@ def test_fusion_shadow_ui_delete_archive_controls_are_guarded_and_console_clean(
             dialogs: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
 
@@ -272,9 +272,9 @@ def test_fusion_react_app_delete_archive_controls_are_guarded_and_console_clean(
             dialogs: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
@@ -287,7 +287,9 @@ def test_fusion_react_app_delete_archive_controls_are_guarded_and_console_clean(
             expect(page.get_by_text("React delete/archive smoke complete.")).to_be_visible(timeout=5000)
             expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
 
-            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator("xpath=ancestor::li[1]")
+            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator(
+                "xpath=ancestor::li[1]"
+            )
             task_row.hover()
             page.get_by_role("button", name=re.compile("归档 Check best practices", re.I)).click()
             expect(page.get_by_text("Check best practices")).not_to_be_visible(timeout=5000)
@@ -363,11 +365,14 @@ def test_fusion_react_app_delete_archive_cancel_keeps_state(tmp_path):
             requested_mutations: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
-            page.on("request", lambda request: requested_mutations.append(request.url) if request.method == "DELETE" else None)
+            page.on(
+                "request",
+                lambda request: requested_mutations.append(request.url) if request.method == "DELETE" else None,
+            )
             page.on("dialog", lambda dialog: dialog.dismiss())
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -379,7 +384,9 @@ def test_fusion_react_app_delete_archive_cancel_keeps_state(tmp_path):
             expect(page.get_by_text("React cancel smoke complete.")).to_be_visible(timeout=5000)
             expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
 
-            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator("xpath=ancestor::li[1]")
+            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator(
+                "xpath=ancestor::li[1]"
+            )
             task_row.hover()
             page.get_by_role("button", name=re.compile("归档 Check best practices", re.I)).click()
             expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
@@ -453,9 +460,9 @@ def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_
             dialog_actions = iter(["React Project Renamed", False, True])
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
 
             def handle_dialog(dialog):
@@ -552,9 +559,9 @@ def test_fusion_react_app_replay_link_is_created_from_artifact_panel(tmp_path):
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -632,9 +639,9 @@ def test_fusion_shadow_ui_restores_active_session_history_after_reload(tmp_path)
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
             page.evaluate("localStorage.clear()")
@@ -644,7 +651,9 @@ def test_fusion_shadow_ui_restores_active_session_history_after_reload(tmp_path)
             expect(page.get_by_text("History answer: persist this conversation")).to_be_visible(timeout=5000)
 
             page.reload(wait_until="networkidle")
-            expect(page.locator("#event-stream").get_by_text("persist this conversation", exact=True)).to_be_visible(timeout=5000)
+            expect(page.locator("#event-stream").get_by_text("persist this conversation", exact=True)).to_be_visible(
+                timeout=5000
+            )
             expect(page.get_by_text("History answer: persist this conversation")).to_be_visible(timeout=5000)
             expect(page.locator("#event-stream")).to_contain_text("History restore trace", timeout=5000)
             assert console_problems == []
@@ -710,9 +719,9 @@ def test_fusion_react_app_restores_active_session_history_after_reload(tmp_path)
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -731,7 +740,9 @@ def test_fusion_react_app_restores_active_session_history_after_reload(tmp_path)
             expect(
                 center_pane.get_by_role("paragraph").filter(has_text=re.compile(r"^persist this react conversation$"))
             ).to_be_visible(timeout=5000)
-            expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(timeout=5000)
+            expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(
+                timeout=5000
+            )
             page.get_by_role("button", name=re.compile("显示轨迹", re.I)).click()
             page.get_by_role("button", name=re.compile("全部展开", re.I)).click()
             expect(center_pane.get_by_text("React history restore trace.")).to_be_visible(timeout=5000)
@@ -799,9 +810,9 @@ def test_fusion_react_app_task_focus_reveals_related_trace_context(tmp_path):
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -881,9 +892,9 @@ def test_fusion_react_app_composer_arrow_keys_recall_prompt_history(tmp_path):
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -970,9 +981,9 @@ def test_fusion_react_app_composer_enter_sends_and_ctrl_enter_keeps_newline(tmp_
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -1061,9 +1072,9 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
             console_problems: list[str] = []
             page.on(
                 "console",
-                lambda msg: console_problems.append(f"{msg.type}: {msg.text}")
-                if msg.type in {"error", "warning"}
-                else None,
+                lambda msg: (
+                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
+                ),
             )
             page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
             expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
@@ -1074,7 +1085,9 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
             page.get_by_role("button", name="发送").click()
 
             approval_card = page.get_by_label("计划审批待处理")
-            expect(approval_card.get_by_text("Approve the reproducible analysis plan before execution.")).to_be_visible(timeout=5000)
+            expect(approval_card.get_by_text("Approve the reproducible analysis plan before execution.")).to_be_visible(
+                timeout=5000
+            )
             expect(page.get_by_text("Inspect uploaded inputs").first).to_be_visible(timeout=5000)
             expect(page.get_by_text("Run approved model").first).to_be_visible(timeout=5000)
             approval_card.get_by_role("button", name="批准", exact=True).click()

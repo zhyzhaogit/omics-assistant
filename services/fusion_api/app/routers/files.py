@@ -1,93 +1,37 @@
 """Session uploaded files and verified artifacts routes (/api/v1)."""
 
-
-import inspect
-import json
 import logging
 import mimetypes
-import os
-import queue
 import re
-import threading
-import time
-from collections.abc import Callable, Iterator
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
-from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.failure_tracker import sanitize_failure_message
-from biomni.agent.orchestrator import FusionAgentOrchestrator
-from biomni.agent.runtime_client import BiomniRuntimeClient
-from biomni.governance.contract import StudyDesign
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from fastapi import HTTPException, Request
+from fastapi.responses import FileResponse, Response
 
 from services.fusion_api.app.artifact_helpers import (
-    _artifact_preview,
     _artifact_tree,
-    _cleanup_session_workspace,
-    _ensure_workspace_dir,
     _file_content_url,
-    _has_analysis_evidence,
-    _is_safe_identifier,
-    _is_safe_relative_path,
-    _reconcile_workspace_artifacts,
-    _safe_artifact_file,
-    _safe_workspace_write_file,
-    _snapshot_run_artifact,
-    _stored_file_preview,
-    _workspace_file_snapshot,
 )
 from services.fusion_api.app.artifact_policy import is_core_dump
-from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
-from services.fusion_api.app.capabilities import build_capabilities
-from services.fusion_api.app.event_records import build_events_page
 from services.fusion_api.app.governance_pipeline import (
     compute_file_sha256,
-    ensure_session_contract,
-    finalize_session_governance,
-    persist_session_evidence,
-    prepare_confirmed_design,
 )
 from services.fusion_api.app.main_models import (
-    DEFAULT_PROJECT_ID,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    ProjectRecord,
     RunRecord,
     StoredFile,
-    StoredMessage,
-    StoredTrace,
-    default_project_id_for_user,
 )
-from services.fusion_api.app.plan_sync import (
-    _active_plan_steps,
-    _apply_plan_event,
-    _plan_to_dict,
-)
-from services.fusion_api.app.projections import build_session_projection
 from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
-from services.fusion_api.app.run_evidence import (
-    latest_analysis_run,
-)
-from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
-from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import FusionStorage
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from fastapi import APIRouter
+
 from services.fusion_api.app.example_datasets import resolve_example_dataset
 from services.fusion_api.app.schemas import (
-    ChatMessageRequest,
-    CreateChatSessionRequest,
     FileMetadataRequest,
     LoadExampleRequest,
-    PlanApprovalDecisionRequest,
 )
 
 _logger = logging.getLogger("biomni.fusion")
@@ -104,9 +48,7 @@ _SAFE_INLINE_MIME_TYPES = frozenset(
         "text/plain",
     }
 )
-_DANGEROUS_INLINE_EXTENSIONS = frozenset(
-    {".svg", ".svgz", ".xml", ".xhtml", ".html", ".htm", ".mhtml", ".js", ".mjs"}
-)
+_DANGEROUS_INLINE_EXTENSIONS = frozenset({".svg", ".svgz", ".xml", ".xhtml", ".html", ".htm", ".mhtml", ".js", ".mjs"})
 _PDF_INLINE_CSP = "frame-ancestors 'self'"
 _ISOLATED_FILE_CSP = "default-src 'none'; sandbox; frame-ancestors 'self'"
 
@@ -126,11 +68,7 @@ def _content_file_response(path: Path, *, filename: str, mime_type: str, inline:
     resolved_mime = _sanitize_mime_type(filename, mime_type)
     lower_mime = resolved_mime.lower()
     ext = Path(filename).suffix.lower()
-    allow_inline = (
-        inline
-        and ext not in _DANGEROUS_INLINE_EXTENSIONS
-        and lower_mime in _SAFE_INLINE_MIME_TYPES
-    )
+    allow_inline = inline and ext not in _DANGEROUS_INLINE_EXTENSIONS and lower_mime in _SAFE_INLINE_MIME_TYPES
     csp = _PDF_INLINE_CSP if (allow_inline and lower_mime == "application/pdf") else _ISOLATED_FILE_CSP
     return FileResponse(
         path,
@@ -407,8 +345,7 @@ def _metadata_references_artifact(value: Any, *, art_path: str, art_sha: str, ar
         )
     if isinstance(value, (list, tuple, set)):
         return any(
-            _metadata_references_artifact(item, art_path=art_path, art_sha=art_sha, art_name=art_name)
-            for item in value
+            _metadata_references_artifact(item, art_path=art_path, art_sha=art_sha, art_name=art_name) for item in value
         )
     return False
 
@@ -423,7 +360,9 @@ def _is_artifact_protected_by_signoff(
     has_session_signoff = storage.get_signoff(session_id) is not None
     if has_session_signoff:
         return True
-    signed_runs = [run for run in runs if isinstance(run.metadata, dict) and isinstance(run.metadata.get("signoff"), dict)]
+    signed_runs = [
+        run for run in runs if isinstance(run.metadata, dict) and isinstance(run.metadata.get("signoff"), dict)
+    ]
     if not signed_runs:
         return False
     art_path = artifact.path

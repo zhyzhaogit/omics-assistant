@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from services.fusion_api.app.main_models import ChatSession
@@ -36,7 +36,9 @@ def build_follow_up_suggestions(
     failed_checks = [
         str(v.get("check_name") or "").strip()
         for v in validations
-        if isinstance(v, dict) and not v.get("passed", True) and str(v.get("severity") or "").upper() in {"ERROR", "WARN", "WARNING", "CRITICAL"}
+        if isinstance(v, dict)
+        and not v.get("passed", True)
+        and str(v.get("severity") or "").upper() in {"ERROR", "WARN", "WARNING", "CRITICAL"}
     ]
     failed_checks = [name for name in failed_checks if name]
 
@@ -57,8 +59,13 @@ def build_follow_up_suggestions(
             }
         )
 
-    has_de = any(token in joined_artifacts for token in ("deseq", "deg", "de_results", "diff_expr", "differential", "edger", "limma"))
-    has_enrichment = any(token in joined_artifacts for token in ("enrich", "go_", "kegg", "gsea", "pathway", "reactome"))
+    has_de = any(
+        token in joined_artifacts
+        for token in ("deseq", "deg", "de_results", "diff_expr", "differential", "edger", "limma")
+    )
+    has_enrichment = any(
+        token in joined_artifacts for token in ("enrich", "go_", "kegg", "gsea", "pathway", "reactome")
+    )
     has_plot = any(name.endswith((".png", ".pdf", ".svg")) for name in artifact_names)
     has_counts = any(token in joined_files for token in ("count", "matrix", "expr", "tpm", "fpkm"))
 

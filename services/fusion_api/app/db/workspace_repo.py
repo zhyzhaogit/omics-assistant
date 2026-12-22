@@ -1,35 +1,8 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from typing import TYPE_CHECKING
 
-from services.fusion_api.app.main_models import (
-    DEFAULT_DISABLED_USER_ID,
-    DEFAULT_PROJECT_DESCRIPTION,
-    DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_TITLE,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    PlanApprovalRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
-    StoredTrace,
-    UserScope,
-    UserSessionRecord,
-    _now,
-    default_project_id_for_user,
-)
 from services.fusion_api.app.db.base import (
     _event_record_from_row,
     _is_internal_runtime_trace,
@@ -38,6 +11,24 @@ from services.fusion_api.app.db.base import (
     _stored_session_from_row,
     _user_id_from_scope,
 )
+from services.fusion_api.app.main_models import (
+    DEFAULT_PROJECT_DESCRIPTION,
+    DEFAULT_PROJECT_TITLE,
+    AuthenticatedUser,
+    ChatSession,
+    ProjectRecord,
+    StoredFile,
+    StoredMessage,
+    StoredPlanStep,
+    StoredReplay,
+    StoredTrace,
+    UserScope,
+    _now,
+    default_project_id_for_user,
+)
+
+if TYPE_CHECKING:
+    import sqlite3
 
 
 class WorkspaceRepoMixin:
@@ -87,10 +78,14 @@ class WorkspaceRepoMixin:
         with self._connection_context() as conn:
             return [
                 _project_from_row(row)
-                for row in conn.execute("SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at ASC, id ASC")
+                for row in conn.execute(
+                    "SELECT * FROM projects WHERE archived_at IS NULL ORDER BY created_at ASC, id ASC"
+                )
             ]
 
-    def get_project_for_user(self, project_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord | None:
+    def get_project_for_user(
+        self, project_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ProjectRecord | None:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn:
             row = conn.execute(
@@ -110,11 +105,15 @@ class WorkspaceRepoMixin:
                 )
             ]
 
-    def update_project(self, project_id: str, *, title: str | None = None, description: str | None = None) -> ProjectRecord | None:
+    def update_project(
+        self, project_id: str, *, title: str | None = None, description: str | None = None
+    ) -> ProjectRecord | None:
         updated_at = _now()
         with self._connection_context() as conn:
             with conn:
-                row = conn.execute("SELECT * FROM projects WHERE id = ? AND archived_at IS NULL", (project_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE id = ? AND archived_at IS NULL", (project_id,)
+                ).fetchone()
                 if row is None:
                     return None
                 next_title = title if title is not None else row["title"]
@@ -145,7 +144,12 @@ class WorkspaceRepoMixin:
 
     def save_session(self, session: ChatSession) -> None:
         with self._connection_context() as conn:
-            if conn.execute("SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (session.project_id,)).fetchone() is None:
+            if (
+                conn.execute(
+                    "SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (session.project_id,)
+                ).fetchone()
+                is None
+            ):
                 raise ValueError("project does not exist")
             conn.execute(
                 """
@@ -254,7 +258,9 @@ class WorkspaceRepoMixin:
             ).fetchone()
         return _stored_session_from_row(row) if row is not None else None
 
-    def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
+    def get_session_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ChatSession | None:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn:
             row = conn.execute(
@@ -435,7 +441,6 @@ class WorkspaceRepoMixin:
             self._touch(conn, session_id)
             return stored_file
 
-
     def save_replay(self, replay: StoredReplay) -> None:
         with self._connection_context() as conn:
             session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (replay.session_id,)).fetchone()
@@ -542,10 +547,13 @@ class WorkspaceRepoMixin:
                     ).fetchone()
                 if existing is None:
                     return False
-                if conn.execute(
-                    "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')",
-                    (session_id,),
-                ).fetchone() is not None:
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')",
+                        (session_id,),
+                    ).fetchone()
+                    is not None
+                ):
                     raise ValueError("Session has an active run; stop it before deleting.")
                 for table in (
                     "messages",
@@ -572,7 +580,6 @@ class WorkspaceRepoMixin:
                 conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
                 return True
 
-
     def update_session_timestamp(self, session_id: str) -> None:
         with self._connection_context() as conn:
             self._touch(conn, session_id)
@@ -581,16 +588,38 @@ class WorkspaceRepoMixin:
         with self._connection_context() as conn:
             conn.execute("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", (title, _now(), session_id))
 
-
-    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None:
+    def save_template(
+        self,
+        template_id: str,
+        owner_user_id: str,
+        title: str,
+        description: str,
+        prompt: str,
+        category: str | None = None,
+        is_builtin: bool = False,
+    ) -> None:
         now = _now()
         with self._connection_context() as conn:
             conn.execute(
                 """INSERT INTO task_templates (id, owner_user_id, title, description, prompt, category, is_builtin, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET title=?, description=?, prompt=?, category=?, updated_at=?""",
-                (template_id, owner_user_id, title, description, prompt, category, 1 if is_builtin else 0, now, now,
-                 title, description, prompt, category, now),
+                (
+                    template_id,
+                    owner_user_id,
+                    title,
+                    description,
+                    prompt,
+                    category,
+                    1 if is_builtin else 0,
+                    now,
+                    now,
+                    title,
+                    description,
+                    prompt,
+                    category,
+                    now,
+                ),
             )
 
     def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]:
@@ -605,10 +634,16 @@ class WorkspaceRepoMixin:
                     "SELECT id, owner_user_id, title, description, prompt, category, is_builtin, created_at FROM task_templates ORDER BY created_at DESC"
                 ).fetchall()
             return [
-                {'id': r['id'], 'owner_user_id': r['owner_user_id'], 'title': r['title'],
-                 'description': r['description'] or '', 'prompt': r['prompt'],
-                 'category': r['category'] or '', 'is_builtin': str(bool(r['is_builtin'])).lower(),
-                 'created_at': r['created_at']}
+                {
+                    "id": r["id"],
+                    "owner_user_id": r["owner_user_id"],
+                    "title": r["title"],
+                    "description": r["description"] or "",
+                    "prompt": r["prompt"],
+                    "category": r["category"] or "",
+                    "is_builtin": str(bool(r["is_builtin"])).lower(),
+                    "created_at": r["created_at"],
+                }
                 for r in rows
             ]
 
@@ -620,12 +655,18 @@ class WorkspaceRepoMixin:
             ).fetchone()
             if row is None:
                 return None
-            if owner_user_id and row['owner_user_id'] != owner_user_id and not row['is_builtin']:
+            if owner_user_id and row["owner_user_id"] != owner_user_id and not row["is_builtin"]:
                 return None
-            return {'id': row['id'], 'owner_user_id': row['owner_user_id'], 'title': row['title'],
-                    'description': row['description'] or '', 'prompt': row['prompt'],
-                    'category': row['category'] or '', 'is_builtin': str(bool(row['is_builtin'])).lower(),
-                    'created_at': row['created_at']}
+            return {
+                "id": row["id"],
+                "owner_user_id": row["owner_user_id"],
+                "title": row["title"],
+                "description": row["description"] or "",
+                "prompt": row["prompt"],
+                "category": row["category"] or "",
+                "is_builtin": str(bool(row["is_builtin"])).lower(),
+                "created_at": row["created_at"],
+            }
 
     def delete_template(self, template_id: str, owner_user_id: str) -> bool:
         with self._connection_context() as conn:
@@ -635,7 +676,5 @@ class WorkspaceRepoMixin:
             )
             return result.rowcount > 0
 
-
     def _touch(self, conn: sqlite3.Connection, session_id: str) -> None:
         conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
-

@@ -16,7 +16,10 @@ if TYPE_CHECKING:
 
 
 def build_session_projection(
-    storage: FusionStorage, session: ChatSession, *, workspace: Path | None = None,
+    storage: FusionStorage,
+    session: ChatSession,
+    *,
+    workspace: Path | None = None,
 ) -> dict[str, Any]:
     """Build the compact Fusion Web hydration payload for a stored session."""
     contract = current_session_contract(storage, session, workspace)

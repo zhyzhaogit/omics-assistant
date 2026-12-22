@@ -43,9 +43,7 @@ _ARTIFACT_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _WORKSPACE_PATH_RE = re.compile(r"(?<![\w/.-])([\w.-]+(?:/[\w.-]+)+\.[A-Za-z0-9]{1,12})(?![\w/.-])")
-_SECRET_RE = re.compile(
-    r"(?i)(api[_-]?key|secret[_-]?key|token|password)\s*=\s*[^\s,;]+"
-)
+_SECRET_RE = re.compile(r"(?i)(api[_-]?key|secret[_-]?key|token|password)\s*=\s*[^\s,;]+")
 _EXPLICIT_EXECUTION_REQUEST_RE = re.compile(
     r"(?i)(使用|用|通过|调用|运行|执行|run|execute|use)\s*(python|r语言|r\b|bash|shell|代码|code)"
     r"|(python|r语言|r\b|bash|shell)\s*(计算|运行|执行|run|execute|code)",
@@ -191,7 +189,9 @@ class BiomniRuntimeAdapter:
         self.failure_tracker = failure_tracker or FailureTracker()
         self.executor_client = executor_client
         self.executor_language = executor_language
-        self.executor_profile_id = executor_profile_id or _DEFAULT_EXECUTOR_PROFILES.get(executor_language, executor_language)
+        self.executor_profile_id = executor_profile_id or _DEFAULT_EXECUTOR_PROFILES.get(
+            executor_language, executor_language
+        )
         self.executor_timeout_seconds = executor_timeout_seconds
         self.env_id: str | None = None
         self._cancel_event = threading.Event()
@@ -267,8 +267,7 @@ class BiomniRuntimeAdapter:
             current = self._validated_cancel_outcome(self._cancel_outcome)
             incoming = self._validated_cancel_outcome(outcome)
             self._cancel_outcome = {
-                field: current[field] or incoming[field]
-                for field in ("accepted", "terminated", "namespace_reset")
+                field: current[field] or incoming[field] for field in ("accepted", "terminated", "namespace_reset")
             }
 
     @staticmethod
@@ -412,7 +411,14 @@ class BiomniRuntimeAdapter:
                     {
                         k: v
                         for k, v in task_context.items()
-                        if k not in {"custom_skills", "disabled_builtin_skill_ids", "user_preferences", "custom_instructions", "selected_skill_ids"}
+                        if k
+                        not in {
+                            "custom_skills",
+                            "disabled_builtin_skill_ids",
+                            "user_preferences",
+                            "custom_instructions",
+                            "selected_skill_ids",
+                        }
                     },
                     ensure_ascii=False,
                     sort_keys=True,
@@ -526,7 +532,10 @@ class BiomniRuntimeAdapter:
                                     content=f"Agent has made {tool_call_count} tool calls. Consider providing your best answer with uncertainty caveats.",
                                     metadata={"phase": "tool_loop_warning", "count": tool_call_count},
                                 )
-                    if structured_event.type == "trace" and structured_event.metadata.get("phase") == "plan_rejected_terminated":
+                    if (
+                        structured_event.type == "trace"
+                        and structured_event.metadata.get("phase") == "plan_rejected_terminated"
+                    ):
                         plan_rejected_terminated = True
                         ok = False
                     if structured_event.type == "failure_converged":
@@ -781,7 +790,7 @@ class BiomniRuntimeAdapter:
                 replacement = (
                     f"{header}{know_how_text}\n\n"
                     "IMPORTANT: These documents are ALREADY AVAILABLE in your context. You do NOT need to\n"
-                    "retrieve them or \"review\" them as a separate step. You can DIRECTLY reference and use\n"
+                    'retrieve them or "review" them as a separate step. You can DIRECTLY reference and use\n'
                     "the information from these documents to answer questions, provide protocols, suggest\n"
                     "parameters, and offer troubleshooting guidance.\n\n"
                 )
@@ -812,9 +821,7 @@ class BiomniRuntimeAdapter:
         loader = getattr(self.a1, "know_how_loader", None)
         has_loader = loader is not None and isinstance(getattr(loader, "documents", None), dict)
         disabled = {
-            str(item).strip()
-            for item in (task_context.get("disabled_builtin_skill_ids") or [])
-            if str(item).strip()
+            str(item).strip() for item in (task_context.get("disabled_builtin_skill_ids") or []) if str(item).strip()
         }
         custom_skills = [
             item
@@ -837,11 +844,7 @@ class BiomniRuntimeAdapter:
             base_docs = self._base_know_how_docs
         else:
             base_docs = {}
-        filtered = {
-            doc_id: doc
-            for doc_id, doc in base_docs.items()
-            if doc_id not in disabled
-        }
+        filtered = {doc_id: doc for doc_id, doc in base_docs.items() if doc_id not in disabled}
         custom_docs: dict[str, dict[str, Any]] = {}
         for skill in custom_skills:
             sid = str(skill["id"]).strip()
@@ -1100,11 +1103,23 @@ class BiomniRuntimeAdapter:
                 self.cancel_run(self.run_id)
                 self._raise_if_cancelled()
                 return
-            event_type = str(getattr(raw_event, "type", "") if not isinstance(raw_event, dict) else raw_event.get("type", ""))
-            if event_type not in {"execution_started", "execution_stdout", "execution_stderr", "execution_completed", "error"}:
+            event_type = str(
+                getattr(raw_event, "type", "") if not isinstance(raw_event, dict) else raw_event.get("type", "")
+            )
+            if event_type not in {
+                "execution_started",
+                "execution_stdout",
+                "execution_stderr",
+                "execution_completed",
+                "error",
+            }:
                 continue
-            content = getattr(raw_event, "content", None) if not isinstance(raw_event, dict) else raw_event.get("content")
-            raw_metadata = getattr(raw_event, "metadata", None) if not isinstance(raw_event, dict) else raw_event.get("metadata")
+            content = (
+                getattr(raw_event, "content", None) if not isinstance(raw_event, dict) else raw_event.get("content")
+            )
+            raw_metadata = (
+                getattr(raw_event, "metadata", None) if not isinstance(raw_event, dict) else raw_event.get("metadata")
+            )
             metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
             metadata.update(
                 {
@@ -1183,7 +1198,11 @@ class BiomniRuntimeAdapter:
                 self.cancel_run(self.run_id)
                 self._raise_if_cancelled()
             return
-        ok = bool(completed_metadata.get("ok", completed_metadata.get("exit_code") == 0 and not completed_metadata.get("timed_out")))
+        ok = bool(
+            completed_metadata.get(
+                "ok", completed_metadata.get("exit_code") == 0 and not completed_metadata.get("timed_out")
+            )
+        )
         yield AgentEvent(
             type="tool_result",
             session_id=self.session_id,
@@ -1352,7 +1371,9 @@ class BiomniRuntimeAdapter:
                 content=f"Retrieving {kind}.",
                 metadata={"kind": kind},
             )
-            result = self.retrieval_policy.get_or_load(kind, query=message, loader=lambda retriever=retriever: retriever(message))
+            result = self.retrieval_policy.get_or_load(
+                kind, query=message, loader=lambda retriever=retriever: retriever(message)
+            )
             yield AgentEvent(
                 type="retrieval_completed",
                 session_id=self.session_id,
@@ -1427,7 +1448,9 @@ class BiomniRuntimeAdapter:
         workspace = self._resolved_workspace()
         if workspace is None:
             return
-        current = {path.relative_to(workspace).as_posix(): path for path in self._iter_workspace_artifact_files(workspace)}
+        current = {
+            path.relative_to(workspace).as_posix(): path for path in self._iter_workspace_artifact_files(workspace)
+        }
         changed_paths = {
             relative
             for relative, path in current.items()
@@ -1560,7 +1583,9 @@ class BiomniRuntimeAdapter:
         )
 
 
-def _call_stream_with_optional_history(stream: Any, message: str, history: list[dict[str, str]] | None) -> Iterator[Any]:
+def _call_stream_with_optional_history(
+    stream: Any, message: str, history: list[dict[str, str]] | None
+) -> Iterator[Any]:
     """Use conversation history when the installed A1 stream API supports it."""
 
     try:

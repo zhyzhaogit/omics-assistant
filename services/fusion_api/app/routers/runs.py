@@ -102,11 +102,7 @@ def build_runs_router(
             )
         except Exception:
             siblings = []
-        taken = {
-            item.title.strip()
-            for item in siblings
-            if item.id != session.id and item.title and item.title.strip()
-        }
+        taken = {item.title.strip() for item in siblings if item.id != session.id and item.title and item.title.strip()}
         if base not in taken:
             return base
         index = 2
@@ -304,7 +300,11 @@ def build_runs_router(
             raise HTTPException(status_code=404, detail="Run not found")
         action = request.action
         decision = "approved" if action in {"approve", "edit_and_resume"} else "rejected"
-        feedback = sanitize_failure_message(request.feedback.strip()) if request.feedback and request.feedback.strip() else None
+        feedback = (
+            sanitize_failure_message(request.feedback.strip())
+            if request.feedback and request.feedback.strip()
+            else None
+        )
         pending = storage.get_plan_approval(session_id)
         if pending is None or pending.approval_id != request.approval_id:
             raise HTTPException(status_code=404, detail="Plan approval not found")
@@ -600,14 +600,10 @@ def build_runs_router(
                     if item.get("enabled")
                 ]
                 skill_overrides = storage.get_user_skill_overrides(owner_scope)
-                disabled_builtin_skill_ids = sorted(
-                    sid for sid, enabled in skill_overrides.items() if not enabled
-                )
+                disabled_builtin_skill_ids = sorted(sid for sid, enabled in skill_overrides.items() if not enabled)
                 all_user_skills = storage.list_user_skills(owner_scope)
                 requested_skill_ids = [
-                    str(sid).strip()
-                    for sid in (getattr(request, "selected_skills", None) or [])
-                    if str(sid).strip()
+                    str(sid).strip() for sid in (getattr(request, "selected_skills", None) or []) if str(sid).strip()
                 ]
                 enabled_custom_skills = [
                     {
@@ -624,10 +620,7 @@ def build_runs_router(
                         sid
                         for sid in requested_skill_ids
                         if sid not in disabled_builtin_skill_ids
-                        and (
-                            not sid.startswith("custom:")
-                            or any(c["id"] == sid for c in enabled_custom_skills)
-                        )
+                        and (not sid.startswith("custom:") or any(c["id"] == sid for c in enabled_custom_skills))
                     )
                 )
                 task_context = {
@@ -656,10 +649,7 @@ def build_runs_router(
                 if not suppress_lifecycle_noise:
                     event_task_context = {
                         **task_context,
-                        "custom_skills": [
-                            {"id": item["id"], "name": item["name"]}
-                            for item in enabled_custom_skills
-                        ],
+                        "custom_skills": [{"id": item["id"], "name": item["name"]} for item in enabled_custom_skills],
                     }
                     started = AgentEvent(
                         type="trace",
@@ -953,7 +943,11 @@ def build_runs_router(
                 current_run = storage.get_run(session_id, run_id)
                 if plan_rejected_run:
                     ok = False
-                    error_summary = error_summary or (current_run.error_summary if current_run else None) or "Plan rejected by user."
+                    error_summary = (
+                        error_summary
+                        or (current_run.error_summary if current_run else None)
+                        or "Plan rejected by user."
+                    )
                 elif cancel_event.is_set() or (current_run is not None and current_run.status == "cancelled"):
                     ok = False
                     error_summary = (current_run.error_summary if current_run else None) or "Run cancelled by user."
