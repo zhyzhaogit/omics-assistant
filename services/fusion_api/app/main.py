@@ -61,6 +61,7 @@ from services.fusion_api.app.replay_render import _render_replay_html as _render
 from services.fusion_api.app.routers.files import build_files_router
 from services.fusion_api.app.routers.governance import build_governance_router
 from services.fusion_api.app.routers.projects import build_projects_router
+from services.fusion_api.app.routers.protocols import build_protocols_router
 from services.fusion_api.app.routers.runs import build_runs_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
 from services.fusion_api.app.routers.workbench import build_workbench_router
@@ -468,6 +469,15 @@ def create_app(
             make_runtime_client=make_runtime_client,
             main_helpers=main_helpers,
             executor_client_factory=make_executor_client,
+        )
+    )
+    app.include_router(
+        build_protocols_router(
+            storage=storage,
+            run_manager=run_manager,
+            artifact_workspace_root=artifact_workspace_root,
+            executor_client_factory=make_executor_client,
+            main_helpers=main_helpers,
         )
     )
 

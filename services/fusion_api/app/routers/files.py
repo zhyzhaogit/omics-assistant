@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from services.fusion_api.app.artifact_helpers import (
     _artifact_tree,
     _file_content_url,
+    _preview_kind,
+    _query_tabular_slice,
 )
 from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.governance_pipeline import (
@@ -26,7 +28,6 @@ from services.fusion_api.app.replay_render import _render_replay_html as _render
 from services.fusion_api.app.storage import FusionStorage
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-from fastapi import APIRouter
 
 from services.fusion_api.app.example_datasets import resolve_example_dataset
 from services.fusion_api.app.schemas import (
@@ -229,6 +230,38 @@ def build_files_router(
             content_url=_file_content_url(session_id, stored_file.id),
         )
 
+    @router.get("/api/v1/sessions/{session_id}/files/{file_id}/table")
+    def get_file_table_slice(
+        session_id: str,
+        file_id: str,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        sort_by: str = Query(default="", max_length=200),
+        sort_dir: str = Query(default="asc", pattern="^(asc|desc)$"),
+        q: str = Query(default="", max_length=200),
+    ) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        stored_file = _get_file_or_404(session, file_id)
+        if _preview_kind(stored_file) != "table":
+            raise HTTPException(status_code=422, detail="File is not a tabular CSV/TSV dataset")
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        delimiter = "\t" if stored_file.path.lower().endswith(".tsv") else ","
+        try:
+            return _query_tabular_slice(
+                stored_file.name,
+                path,
+                delimiter=delimiter,
+                offset=offset,
+                limit=limit,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                q=q,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+
     @router.get("/api/v1/sessions/{session_id}/files/{file_id}/content")
     def get_file_content(session_id: str, file_id: str, inline: bool = False) -> FileResponse:
         session = _get_session_or_404(storage, session_id)
@@ -277,6 +310,40 @@ def build_files_router(
         if is_core_dump(path):
             raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         return _artifact_preview(session_id, artifact, path)
+
+    @router.get("/api/v1/sessions/{session_id}/artifacts/{artifact_id}/table")
+    def get_artifact_table_slice(
+        session_id: str,
+        artifact_id: str,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+        sort_by: str = Query(default="", max_length=200),
+        sort_dir: str = Query(default="asc", pattern="^(asc|desc)$"),
+        q: str = Query(default="", max_length=200),
+    ) -> dict[str, Any]:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        if _preview_kind(artifact) != "table":
+            raise HTTPException(status_code=422, detail="Artifact is not a tabular CSV/TSV dataset")
+        path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        if is_core_dump(path):
+            raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
+        delimiter = "\t" if artifact.path.lower().endswith(".tsv") else ","
+        try:
+            return _query_tabular_slice(
+                artifact.name,
+                path,
+                delimiter=delimiter,
+                offset=offset,
+                limit=limit,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                q=q,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     @router.get("/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content")
     def get_artifact_content(session_id: str, artifact_id: str, inline: bool = False) -> FileResponse:

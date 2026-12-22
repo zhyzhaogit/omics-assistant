@@ -443,6 +443,101 @@ export interface SkillsCapabilitySummary {
   items: SkillCapabilityItem[];
 }
 
+export interface ApiModelProfile {
+  id: string;
+  label: string;
+  provider: string;
+  model: string;
+  description?: string;
+  default?: boolean;
+}
+
+export interface ApiTabularSliceResponse {
+  name: string;
+  columns: string[];
+  numeric_columns: string[];
+  rows: string[][];
+  total_rows: number;
+  filtered_rows: number;
+  offset: number;
+  limit: number;
+  sort_by: string | null;
+  sort_dir: 'asc' | 'desc';
+  q: string;
+}
+
+export interface ApiComputeMetrics {
+  available: boolean;
+  cpu_count: number;
+  load_avg_1m: number;
+  load_avg_5m: number;
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  memory_used_pct: number;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  active_leases: number;
+  max_concurrent_leases: number;
+  active_sessions: number;
+  max_sessions: number;
+  uptime_seconds: number;
+}
+
+export interface ApiChemInspection {
+  name?: string | null;
+  smiles: string;
+  canonical_smiles?: string;
+  molecular_formula?: string;
+  valid: boolean;
+  error?: string;
+  mw?: number;
+  clogp?: number;
+  hbd?: number;
+  hba?: number;
+  tpsa?: number;
+  rotatable_bonds?: number;
+  qed?: number;
+  lipinski_violations?: number;
+  lipinski_pass?: boolean;
+  svg?: string | null;
+}
+
+export interface ApiProtocolParameter {
+  key: string;
+  label_zh: string;
+  label_en: string;
+  type: 'string' | 'number';
+  default: string | number;
+}
+
+export interface ApiProtocolStage {
+  id: string;
+  language: 'python' | 'r';
+  title_zh: string;
+  title_en: string;
+}
+
+export interface ApiProtocolItem {
+  id: string;
+  modality: string;
+  title_zh: string;
+  title_en: string;
+  summary_zh: string;
+  summary_en: string;
+  runtimes: string[];
+  qc_gates: string[];
+  parameters: ApiProtocolParameter[];
+  stages: ApiProtocolStage[];
+}
+
+export interface ApiProtocolLaunchResponse {
+  protocol_id: string;
+  project_id: string;
+  session_id: string;
+  run_id: string;
+  status: string;
+}
+
 export interface ApiCapabilities {
   fusion_api?: {
     version?: string;
@@ -454,6 +549,7 @@ export interface ApiCapabilities {
     a1_available?: boolean | null;
     availability_status?: string;
     model?: string | null;
+    model_profiles?: ApiModelProfile[];
     max_steps?: number | null;
     context_window_tokens?: number | null;
     streaming?: Record<string, unknown>;
@@ -580,6 +676,8 @@ export interface ApiFinalizeGovernanceResponse {
 
 export interface ValidationPrimersResponse {
   query: string;
+  status?: string;
+  source?: string | null;
   total: number;
   targets: ValidationPrimerTarget[];
 }
@@ -1130,6 +1228,7 @@ export class FusionClient {
     designContext?: StudyDesignContext,
     executionMode?: ExecutionMode,
     selectedSkills?: string[],
+    modelProfileId?: string | null,
   ): Promise<void> {
     const controller = signal ? null : new AbortController();
     const streamSignal = signal ?? controller?.signal;
@@ -1147,6 +1246,7 @@ export class FusionClient {
           ...(designContext ? { design_context: designContext } : {}),
           ...(executionMode ? { execution_mode: executionMode } : {}),
           ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
+          ...(modelProfileId ? { model_profile_id: modelProfileId } : {}),
         }),
         signal: streamSignal,
       }),
@@ -1633,6 +1733,91 @@ export class FusionClient {
       this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/notes`),
       { content },
     );
+  }
+
+  async queryTabularData(
+    sessionId: string,
+    targetId: string,
+    kind: 'artifact' | 'file',
+    params: {
+      offset?: number;
+      limit?: number;
+      sort_by?: string;
+      sort_dir?: 'asc' | 'desc';
+      q?: string;
+    } = {},
+  ): Promise<ApiTabularSliceResponse> {
+    const sp = new URLSearchParams();
+    if (typeof params.offset === 'number') sp.set('offset', String(params.offset));
+    if (typeof params.limit === 'number') sp.set('limit', String(params.limit));
+    if (params.sort_by) sp.set('sort_by', params.sort_by);
+    if (params.sort_dir) sp.set('sort_dir', params.sort_dir);
+    if (params.q) sp.set('q', params.q);
+    const segment = kind === 'file' ? 'files' : 'artifacts';
+    const qs = sp.toString();
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(
+          `/api/v1/sessions/${encodePathPart(sessionId)}/${segment}/${encodePathPart(targetId)}/table${qs ? `?${qs}` : ''}`,
+        ),
+      ),
+      'Tabular slice query',
+    );
+    return (await readJson(response)) as unknown as ApiTabularSliceResponse;
+  }
+
+  async getComputeMetrics(): Promise<ApiComputeMetrics> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/compute/metrics')),
+      'Compute metrics load',
+    );
+    return (await readJson(response)) as unknown as ApiComputeMetrics;
+  }
+
+  async inspectMolecule(smiles: string, name?: string): Promise<ApiChemInspection> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/chem/inspect'), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ smiles, ...(name ? { name } : {}) }),
+      }),
+      'Molecule RDKit inspection',
+    );
+    return (await readJson(response)) as unknown as ApiChemInspection;
+  }
+
+  async listProtocols(): Promise<ApiProtocolItem[]> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/protocols')),
+      'Protocols catalog load',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.protocols) ? (data.protocols as ApiProtocolItem[]) : [];
+  }
+
+  async launchProtocol(
+    protocolId: string,
+    payload: {
+      project_id?: string | null;
+      title?: string;
+      use_demo_cohort?: boolean;
+      matrix_project_file_id?: string | null;
+      metadata_project_file_id?: string | null;
+      parameters?: Record<string, unknown>;
+    },
+  ): Promise<ApiProtocolLaunchResponse> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/protocols/${encodePathPart(protocolId)}/launch`),
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(payload),
+        },
+      ),
+      'Launch executable protocol',
+    );
+    return (await readJson(response)) as unknown as ApiProtocolLaunchResponse;
   }
 
   disconnectActiveStream(): void {

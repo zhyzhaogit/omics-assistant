@@ -16,6 +16,7 @@ import {
   FileOutput,
   FileSearch,
   FileText,
+  FlaskConical,
   FolderInput,
   Loader2,
   Minimize2,
@@ -177,8 +178,12 @@ export function PromptComposer({
   const uiPrefill = useUiStore((state) => state.composerPrefill);
   const clearUiPrefill = useUiStore((state) => state.clearComposerPrefill);
   const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
+  const setMoleculeStudioOpen = useUiStore((state) => state.setMoleculeStudioOpen);
   const selectedSkills = useUiStore((state) => state.selectedSkills);
   const toggleSelectedSkill = useUiStore((state) => state.toggleSelectedSkill);
+  const selectedModelProfileId = useUiStore((state) => state.selectedModelProfileId);
+  const setSelectedModelProfileId = useUiStore((state) => state.setSelectedModelProfileId);
+  const modelProfiles = capabilities?.runtime?.model_profiles ?? [];
 
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const [availableSkills, setAvailableSkills] = useState<ApiSkillItem[]>([]);
@@ -1307,6 +1312,19 @@ export function PromptComposer({
                   <button
                     type="button"
                     role="menuitem"
+                    data-testid="composer-molecule-studio-menuitem"
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      setMoleculeStudioOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-sidebar-accent"
+                  >
+                    <FlaskConical className="h-4 w-4 text-primary-text" aria-hidden="true" />
+                    <span>{t('composerMoleculeStudioBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       setAddMenuOpen(false);
                       setPackagesModalOpen(true);
@@ -1503,6 +1521,43 @@ export function PromptComposer({
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Quick RDKit Molecule Studio button */}
+            <button
+              type="button"
+              data-testid="composer-molecule-studio-btn"
+              title={t('composerMoleculeStudioBtn')}
+              aria-label={t('composerMoleculeStudioBtn')}
+              onClick={() => setMoleculeStudioOpen(true)}
+              className="hidden h-7 w-7 items-center justify-center rounded-full border border-border/20 bg-muted text-muted-foreground transition hover:border-border/45 hover:text-foreground sm:inline-flex cursor-pointer"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+            </button>
+
+            {/* Server-Allowlisted Model Profile Switcher */}
+            {modelProfiles.length > 0 ? (
+              <select
+                data-testid="composer-model-profile-select"
+                aria-label={t('composerModelProfileAria')}
+                value={
+                  selectedModelProfileId ||
+                  modelProfiles.find((p) => p.default)?.id ||
+                  modelProfiles[0].id
+                }
+                onChange={(e) => {
+                  const chosen = e.target.value;
+                  const defId = modelProfiles.find((p) => p.default)?.id ?? modelProfiles[0].id;
+                  setSelectedModelProfileId(chosen === defId ? null : chosen);
+                }}
+                className="hidden h-7 max-w-[165px] truncate rounded-full border border-border/25 bg-muted px-2.5 font-mono text-[11px] font-medium text-foreground outline-none transition hover:border-border/50 sm:inline-block cursor-pointer"
+              >
+                {modelProfiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.label} · {profile.model}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
             {/* Context utilization + /compact pill */}
             {contextRatio !== null && contextWindowTokens ? (
               <button

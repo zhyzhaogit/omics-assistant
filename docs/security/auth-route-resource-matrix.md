@@ -96,6 +96,12 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | POST | `/api/v1/skills` | new mutation | protected | owner-scoped custom skill create | CSRF required | Creates a custom `SKILL.md` record for the current user. |
 | PATCH | `/api/v1/skills/{skill_id}` | new mutation | protected | owner-scoped custom skill update | CSRF required | Updates an owned custom skill; cross-user returns 404. |
 | DELETE | `/api/v1/skills/{skill_id}` | new mutation | protected | owner-scoped custom skill delete | CSRF required | Deletes an owned custom skill; cross-user returns 404. |
+| GET | `/api/v1/sessions/{session_id}/files/{file_id}/table` | new | protected | owner-scoped paginated tabular file slice | not required | Paginated, sorted, and filtered slice of an owned session CSV/TSV file. |
+| GET | `/api/v1/sessions/{session_id}/artifacts/{artifact_id}/table` | new | protected | owner-scoped paginated tabular artifact slice | not required | Paginated, sorted, and filtered slice of an owned session CSV/TSV artifact. |
+| GET | `/api/v1/compute/metrics` | new | protected | owner-scoped compute telemetry read | not required | Read-only executor CPU, memory, disk, and active worker lease telemetry without internal URLs. |
+| POST | `/api/v1/chem/inspect` | new mutation | protected | owner-scoped RDKit molecule inspection | CSRF required | Validates SMILES, computes Lipinski/QED descriptors, and renders 2D SVG via RDKit. |
+| GET | `/api/v1/protocols` | new | protected | owner-scoped executable protocols catalog | not required | Lists parameterized multi-stage reproducible research playbooks. |
+| POST | `/api/v1/protocols/{protocol_id}/launch` | new mutation | protected | owner-scoped executable protocol launch | CSRF required | Launches a governed multi-stage protocol run in an owned project workspace. |
 | GET | `/api/v1/sessions/{session_id}/replays` | public/global | protected | owner-scoped replay list | not required | Lists active (unrevoked) replay shares for session owner. |
 | POST | `/api/v1/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
 | DELETE | `/api/v1/replays/{share_id}` | public/global mutation | protected | owner-scoped replay revocation | CSRF required | Marks replay revoked so public reads return 404. |

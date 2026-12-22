@@ -11,6 +11,7 @@ from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rej
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.governance.contract import StudyDesign
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
+from biomni.model_profiles import resolve_model_profile
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
@@ -406,6 +407,12 @@ def build_runs_router(
             path not in available_by_path for path in request.files
         ):
             raise HTTPException(status_code=422, detail="Every message attachment must belong to this session.")
+        resolved_profile = None
+        if request.model_profile_id is not None:
+            try:
+                resolved_profile = resolve_model_profile(request.model_profile_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         request_inputs = [available_by_path[path] for path in request.files]
         reusable_input_context = None
         if not request_inputs and request.design_context is None:
@@ -691,6 +698,14 @@ def build_runs_router(
                     "custom_skills": enabled_custom_skills,
                     "selected_skill_ids": valid_selected_ids,
                     "recalled_memories": recalled_memories,
+                    **(
+                        {
+                            "model_profile_id": resolved_profile.id,
+                            "model_profile_model": resolved_profile.model,
+                        }
+                        if resolved_profile is not None
+                        else {}
+                    ),
                 }
                 if not suppress_lifecycle_noise:
                     event_task_context = {

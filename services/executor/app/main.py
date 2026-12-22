@@ -313,6 +313,7 @@ def create_app(
         local.check_admission(run_id)
         sessions.check_admission(run_id)
     output_limit = _max_output_bytes(max_output_bytes)
+    started_monotonic = time.monotonic()
 
     def prepare_workspace(workspace_path: str) -> Path:
         workspace = _safe_workspace_path(root, workspace_path)
@@ -342,6 +343,55 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "omics-assistant-executor"}
+
+    @app.get("/metrics")
+    def metrics() -> dict[str, object]:
+        """Read-only compute resource and worker lease telemetry."""
+        cpu_count = os.cpu_count() or 1
+        try:
+            load_1, load_5, _load_15 = os.getloadavg()
+        except OSError:
+            load_1, load_5 = 0.0, 0.0
+        mem_total = 0
+        mem_avail = 0
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) * 1024
+                elif line.startswith("MemAvailable:"):
+                    mem_avail = int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        mem_used_pct = (
+            round(((mem_total - mem_avail) / float(mem_total)) * 100.0, 1)
+            if mem_total > 0 and mem_avail <= mem_total
+            else 0.0
+        )
+        try:
+            usage = budget._disk_usage(root)
+            disk_total = int(getattr(usage, "total", 0))
+            disk_free = int(getattr(usage, "free", 0))
+        except Exception:
+            disk_total, disk_free = 0, 0
+        s_stats = sessions.pool_stats()
+        return {
+            "status": "ok",
+            "service": "omics-assistant-executor",
+            "cpu_count": cpu_count,
+            "load_avg_1m": round(float(load_1), 2),
+            "load_avg_5m": round(float(load_5), 2),
+            "memory_total_bytes": mem_total,
+            "memory_available_bytes": mem_avail,
+            "memory_used_pct": mem_used_pct,
+            "disk_total_bytes": disk_total,
+            "disk_free_bytes": disk_free,
+            "active_leases": budget.active_count,
+            "max_concurrent_leases": budget.max_concurrent,
+            "active_sessions": s_stats["active_sessions"],
+            "max_sessions": s_stats["max_sessions"],
+            "uptime_seconds": round(max(0.0, time.monotonic() - started_monotonic), 1),
+        }
 
     @app.get("/environments", response_model=EnvironmentsResponse)
     def environments() -> EnvironmentsResponse:

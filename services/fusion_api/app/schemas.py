@@ -47,6 +47,16 @@ class ChatMessageRequest(BaseModel):
     mode: str | None = None
     execution_mode: Literal["run", "plan"] = "run"
     selected_skills: list[str] = Field(default_factory=list, max_length=20)
+    model_profile_id: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _forbid_client_llm_credentials(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            forbidden = {"base_url", "api_key", "llm_base_url", "llm_api_key"} & set(data.keys())
+            if forbidden:
+                raise ValueError("Client-supplied LLM base_url or api_key overrides are forbidden")
+        return data
 
 
 class FileMetadataRequest(BaseModel):
@@ -207,6 +217,21 @@ class UserSkillUpdateRequest(BaseModel):
 
 class BuiltinSkillToggleRequest(BaseModel):
     enabled: bool
+
+
+class ChemInspectRequest(BaseModel):
+    smiles: str = Field(min_length=1, max_length=2000)
+    name: str | None = Field(default=None, max_length=120)
+
+
+class ProtocolLaunchRequest(BaseModel):
+    project_id: str | None = Field(default=None, max_length=128)
+    title: str | None = Field(default=None, max_length=200)
+    use_demo_cohort: bool = True
+    matrix_project_file_id: str | None = Field(default=None, max_length=128)
+    metadata_project_file_id: str | None = Field(default=None, max_length=128)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    run_synchronously: bool = False
 
 
 RuntimeClientFactory = Callable[[], Any]

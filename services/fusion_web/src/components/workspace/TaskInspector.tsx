@@ -36,7 +36,12 @@ import {
 } from 'lucide-react';
 import { useOmicsStore, type Artifact, type PlanStep, type RunSummary } from '../../store/useOmicsStore';
 import { clampInspectorWidth, useUiStore } from '../../store/uiStore';
-import { fusionClient, type ApiProjectPackages, type ArtifactTreeNode } from '../../api/fusionClient';
+import {
+  fusionClient,
+  type ApiComputeMetrics,
+  type ApiProjectPackages,
+  type ArtifactTreeNode,
+} from '../../api/fusionClient';
 import { ApiStatusError } from '../../api/fusionClient';
 import { MemoriesPanel } from '../governance/MemoriesPanel';
 import { ProjectDrivePanel } from './ProjectDrivePanel';
@@ -334,6 +339,25 @@ export function TaskInspector({
 
   const [projectPackages, setProjectPackages] = useState<ApiProjectPackages | null>(null);
   const [loadingPackages, setLoadingPackages] = useState(false);
+  const [computeMetrics, setComputeMetrics] = useState<ApiComputeMetrics | null>(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  const refreshComputeMetrics = () => {
+    const fetchMetrics = fusionClient.getComputeMetrics?.bind(fusionClient);
+    if (typeof fetchMetrics !== 'function') return;
+    setLoadingMetrics(true);
+    void fetchMetrics()
+      .then((res) => {
+        if (res && typeof res === 'object') setComputeMetrics(res);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingMetrics(false));
+  };
+
+  useEffect(() => {
+    if (!layoutConfig.compute) return;
+    refreshComputeMetrics();
+  }, [layoutConfig.compute, activeSessionId]);
   const prevPackagesModalOpenRef = useRef(packagesModalOpen);
 
   const sortMenuRef = useRef<HTMLDivElement>(null);
@@ -1440,6 +1464,52 @@ export function TaskInspector({
 
                 {computeExpanded ? (
                   <div className="space-y-2 overflow-y-auto p-2.5 text-[11.5px]">
+                    {/* Live Executor Compute Telemetry */}
+                    {computeMetrics?.available ? (
+                      <div
+                        data-testid="inspector-compute-metrics"
+                        className="space-y-1.5 rounded-lg border border-border/20 bg-sidebar/40 p-2 text-[10.5px]"
+                      >
+                        <div className="flex items-center justify-between gap-1 font-semibold uppercase tracking-wider text-muted-foreground">
+                          <span>{t('computeLiveMetricsHeading')}</span>
+                          <button
+                            type="button"
+                            onClick={refreshComputeMetrics}
+                            disabled={loadingMetrics}
+                            className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <RefreshCw className={cn('h-3 w-3', loadingMetrics && 'animate-spin')} />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono">
+                          <div className="rounded border border-border/15 bg-card px-2 py-1">
+                            <div className="text-[9.5px] text-muted-foreground">{t('computeLeasesLabel')}</div>
+                            <div className="font-semibold text-foreground">
+                              {computeMetrics.active_leases} / {computeMetrics.max_concurrent_leases}
+                            </div>
+                          </div>
+                          <div className="rounded border border-border/15 bg-card px-2 py-1">
+                            <div className="text-[9.5px] text-muted-foreground">{t('computeCpuLoadLabel')}</div>
+                            <div className="font-semibold text-foreground">
+                              {computeMetrics.load_avg_1m} ({computeMetrics.cpu_count}c)
+                            </div>
+                          </div>
+                          <div className="rounded border border-border/15 bg-card px-2 py-1">
+                            <div className="text-[9.5px] text-muted-foreground">{t('computeMemoryLabel')}</div>
+                            <div className="font-semibold text-foreground">
+                              {computeMetrics.memory_used_pct}%
+                            </div>
+                          </div>
+                          <div className="rounded border border-border/15 bg-card px-2 py-1">
+                            <div className="text-[9.5px] text-muted-foreground">{t('computeDiskFreeLabel')}</div>
+                            <div className="font-semibold text-foreground">
+                              {(computeMetrics.disk_free_bytes / (1024 ** 3)).toFixed(1)} GB
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+
                     {/* Executor Profiles */}
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
