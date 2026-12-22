@@ -22,10 +22,23 @@ class StreamingExecutorClient:
                 "timeout_seconds": timeout_seconds,
             }
         )
-        yield {"type": "execution_started", "content": code, "metadata": {"language": language, "profile_id": profile_id}}
+        yield {
+            "type": "execution_started",
+            "content": code,
+            "metadata": {"language": language, "profile_id": profile_id},
+        }
         yield {"type": "execution_stdout", "content": "hello\n", "metadata": {"stream": "stdout"}}
         yield {"type": "execution_stderr", "content": "warn\n", "metadata": {"stream": "stderr"}}
-        yield {"type": "execution_completed", "metadata": {"language": language, "profile_id": profile_id, "exit_code": 0, "timed_out": False, "ok": True}}
+        yield {
+            "type": "execution_completed",
+            "metadata": {
+                "language": language,
+                "profile_id": profile_id,
+                "exit_code": 0,
+                "timed_out": False,
+                "ok": True,
+            },
+        }
 
 
 def test_runtime_adapter_yields_streaming_executor_logs_before_tool_result(tmp_path):
@@ -164,8 +177,7 @@ def test_runtime_adapter_does_not_invent_completion_for_error_only_executor_stre
     assert "execution_completed" not in event_types
     assert "tool_result" not in event_types
     assert (
-        next(event for event in events if event.type == "error").metadata["error_code"]
-        == "executor_execution_rejected"
+        next(event for event in events if event.type == "error").metadata["error_code"] == "executor_execution_rejected"
     )
     assert events[-1].type == "done"
     assert events[-1].metadata["ok"] is False
@@ -193,10 +205,7 @@ def test_runtime_adapter_reports_missing_executor_terminal_without_fake_result(t
     interruption = next(event for event in events if event.type == "error")
     assert interruption.metadata["error_code"] == "executor_stream_incomplete"
     assert interruption.metadata["retryable"] is True
-    assert any(
-        event.type == "error" and event.metadata["error_code"] == "run_cancelled"
-        for event in events
-    )
+    assert any(event.type == "error" and event.metadata["error_code"] == "run_cancelled" for event in events)
     assert adapter.cancellation_outcome("run-interrupted")["accepted"] is True
     assert adapter.cancellation_outcome("run-interrupted")["terminated"] is False
     assert events[-1].metadata["ok"] is False

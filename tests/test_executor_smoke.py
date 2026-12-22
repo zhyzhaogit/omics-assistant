@@ -1,4 +1,3 @@
-
 import pytest
 from scripts.smoke.executor_smoke import ExecutorSmokeFailure, run_executor_smoke, run_executor_stream_smoke
 

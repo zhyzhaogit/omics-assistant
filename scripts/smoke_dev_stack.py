@@ -21,12 +21,11 @@ Exit codes: 0 = no failures, 1 = at least one failure, 2 = stack unreachable.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import sys
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.cookiejar import CookieJar
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -68,9 +67,15 @@ class FusionClient:
             urllib_request.ProxyHandler({}), urllib_request.HTTPCookieProcessor(self.jar)
         )
 
-    def request(self, method: str, path: str, body: dict | bytes | None = None,
-                csrf: str | None = None, timeout: float | None = None,
-                content_type: str | None = None) -> Response:
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | bytes | None = None,
+        csrf: str | None = None,
+        timeout: float | None = None,
+        content_type: str | None = None,
+    ) -> Response:
         data = None
         if isinstance(body, bytes):
             data = body
@@ -113,7 +118,7 @@ class FusionClient:
                     line = raw_line.decode("utf-8").strip()
                     if line.startswith("data:"):
                         try:
-                            events.append(json.loads(line[len("data:"):].strip()))
+                            events.append(json.loads(line[len("data:") :].strip()))
                         except json.JSONDecodeError:
                             continue
         except urllib_error.HTTPError as exc:
@@ -132,8 +137,14 @@ class FusionClient:
 def _summary(events: list[dict]) -> tuple[bool, bool, str]:
     """Return (assistant_seen, error_seen, first_note)."""
     assistant = any(event.get("type") in ASSISTANT_EVENT_TYPES for event in events)
-    first_error = next((event.get("content") or event.get("metadata") for event in events
-                        if event.get("type") in {"error", "http_error"}), None)
+    first_error = next(
+        (
+            event.get("content") or event.get("metadata")
+            for event in events
+            if event.get("type") in {"error", "http_error"}
+        ),
+        None,
+    )
     return assistant, first_error is not None, str(first_error)[:200]
 
 
@@ -145,16 +156,28 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
         resp = client.request("GET", "/health")
     except StackUnavailable as exc:
         raise exc
-    steps.append(Step("health", "PASS" if resp.status == 200 and resp.json().get("status") == "ok" else "FAIL",
-                      f"HTTP {resp.status}"))
+    steps.append(
+        Step(
+            "health",
+            "PASS" if resp.status == 200 and resp.json().get("status") == "ok" else "FAIL",
+            f"HTTP {resp.status}",
+        )
+    )
 
     csrf = client.csrf_token()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     username = f"smoke-{stamp}-{uuid.uuid4().hex[:4]}"
     password = "Smoke-Test-1234"
-    resp = client.request("POST", "/api/v1/auth/register", {
-        "username": username, "password": password, "display_name": "Smoke Test",
-    }, csrf=csrf)
+    resp = client.request(
+        "POST",
+        "/api/v1/auth/register",
+        {
+            "username": username,
+            "password": password,
+            "display_name": "Smoke Test",
+        },
+        csrf=csrf,
+    )
     ok = resp.status == 200 and resp.json().get("authenticated") is True
     steps.append(Step("register", "PASS" if ok else "FAIL", f"HTTP {resp.status} user={username}"))
     if not ok:
@@ -166,9 +189,13 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
 
     resp = client.request("GET", "/api/v1/projects")
     projects = resp.json().get("projects", []) if resp.status == 200 else []
-    steps.append(Step("default project provisioned",
-                      "PASS" if resp.status == 200 and len(projects) >= 1 else "FAIL",
-                      f"{len(projects)} project(s)"))
+    steps.append(
+        Step(
+            "default project provisioned",
+            "PASS" if resp.status == 200 and len(projects) >= 1 else "FAIL",
+            f"{len(projects)} project(s)",
+        )
+    )
 
     resp = client.request("POST", "/api/v1/sessions", {}, csrf=client.csrf_token())
     session_id = resp.json().get("id") if resp.status == 200 else None
@@ -187,25 +214,26 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     upload_ok = resp.status == 201
     if upload_ok:
         listing = client.request("GET", f"/api/v1/sessions/{session_id}/files")
-        upload_ok = listing.status == 200 and any(
-            f.get("name") == "hello.txt" for f in listing.json().get("files", [])
-        )
+        upload_ok = listing.status == 200 and any(f.get("name") == "hello.txt" for f in listing.json().get("files", []))
     steps.append(Step("upload file + listing", "PASS" if upload_ok else "FAIL", f"HTTP {resp.status}"))
 
     chat_steps: list[Step] = []
     history_ok = True
-    for turn, message in enumerate([
-        "Reply with exactly: SMOKE_OK",
-        "What did I ask you to reply with in my previous message?",
-    ], start=1):
-        events = client.stream_sse(f"/api/v1/sessions/{session_id}/messages",
-                                   {"message": message}, csrf=client.csrf_token())
+    for turn, message in enumerate(
+        [
+            "Reply with exactly: SMOKE_OK",
+            "What did I ask you to reply with in my previous message?",
+        ],
+        start=1,
+    ):
+        events = client.stream_sse(
+            f"/api/v1/sessions/{session_id}/messages", {"message": message}, csrf=client.csrf_token()
+        )
         assistant_seen, error_seen, note = _summary(events)
         if assistant_seen:
             chat_steps.append(Step(f"chat turn {turn}", "PASS", f"{len(events)} event(s)"))
         elif error_seen:
-            chat_steps.append(Step(f"chat turn {turn}", "SKIP",
-                                   f"runtime error (model keys missing in .env?): {note}"))
+            chat_steps.append(Step(f"chat turn {turn}", "SKIP", f"runtime error (model keys missing in .env?): {note}"))
         else:
             chat_steps.append(Step(f"chat turn {turn}", "FAIL", f"no assistant/error event in {len(events)} event(s)"))
 
@@ -213,10 +241,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     if projection.status == 200:
         messages = projection.json().get("messages", [])
         user_messages = [m for m in messages if m.get("role") == "user"]
-        history_ok = (
-            len(user_messages) == 2
-            and user_messages[0].get("content") == "Reply with exactly: SMOKE_OK"
-        )
+        history_ok = len(user_messages) == 2 and user_messages[0].get("content") == "Reply with exactly: SMOKE_OK"
         detail = f"{len(messages)} message(s), {len(user_messages)} user message(s)"
     else:
         history_ok = False
@@ -261,8 +286,10 @@ def main() -> int:
     for step in steps:
         print(f"{step.status:<4}  {step.name:<{width}}  {step.detail}")
     failures = [step for step in steps if step.status == "FAIL"]
-    print(f"\n{len(steps) - len(failures)}/{len(steps)} steps passed; "
-          f"{sum(1 for s in steps if s.status == 'SKIP')} skipped")
+    print(
+        f"\n{len(steps) - len(failures)}/{len(steps)} steps passed; "
+        f"{sum(1 for s in steps if s.status == 'SKIP')} skipped"
+    )
     return 1 if failures else 0
 
 

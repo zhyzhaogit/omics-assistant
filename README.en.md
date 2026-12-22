@@ -1,6 +1,6 @@
 <div align="center">
 
-# Omics Assistant · 组学助手
+# Omics Assistant · 组学助手 `v2.0.0`
 
 **English** | [中文说明](README.md)
 
@@ -19,7 +19,7 @@ Upload raw data files and describe your analysis in natural language. The agent 
   <img src="docs/assets/workbench-preview.png" alt="Omics Assistant workbench showing TCGA-LUAD driver mutation & survival report, inline artifact links, dynamic analysis overview, and SHA-256 verified deliverables" width="960" />
 </p>
 
-> **Scope**: Supports multi-omics and general tabular analysis (**bulk RNA-seq** currently has the strongest end-to-end validation; other omics and tabular workflows execute through the same isolated runtime and artifact-reconciliation boundary).
+> **Scope (v2.0.0 GA)**: An original reproducible multi-omics scientific workbench featuring **Study Hub & Guided Study Launchpad**, deterministic statistical/QC gates across **Bulk RNA-seq, scRNA-seq, Clinical Cox/KM Survival, and Proteomics/Metabolomics**, **Memory-backed Adversarial Critic (`CriticAgent × ScientificMemories`)**, **Cryptographic PI Scientist Sign-off & Artifact Immutability**, **20,000+ row Virtualized Result Table Explorer**, **RDKit 2D Molecule & Druglikeness Studio**, and **Executable Multi-Stage Research Protocols (`/app/protocols`)**.
 
 ---
 
@@ -104,7 +104,7 @@ curl --fail http://127.0.0.1:18002/health
 - **Data-first clarification & statistical honesty**: inspects uploaded files before proposing plans; prompts briefly only when metadata/design clarity affects validity; degrades honestly to descriptive statistics on completely confounded designs rather than fabricating p-values or FDR.
 - **Execution isolation, mutable project overlays & reliable cancellation**: container-level resource limits (`2 CPU / 3 GiB / 128 PID`, single-threaded BLAS cap, concurrency limit `2`, pre-run free-disk check) with **real-time bounded Python streaming output**, `SystemExit`-safe persistent namespaces, `ARG_MAX`-safe large scripts, pooled stdio MCP sessions, and `chem_mcp` 429/5xx retries; every project gets an isolated persistent **Python (`uv` overlay) + R (Posit P3M `trixie` CRAN / Bioconductor precompiled binaries)** environment (default 2 GiB quota on the `omics-envs` volume) with **real-time SSE streaming install logs**, one-click overlay reset, and **HITL package-install approval** (`RequestPackageInstall`); the control plane uses incremental SSE reads, SQL aggregation, and Cartesian-free session queries, while the runtime adds `ToolRetriever` caching/usage accounting and LRU/TTL eviction; cancellation kills the process group with a durable stop proof, paired with restart fences and `rAF`-coalesced frontend streaming with bounded SSE auto-reconnect.
 - **Reproducible provenance**: preserves the final runnable script alongside skill/environment hashes and artifact SHA-256 checksums; sealed run dossier ZIPs include `environment_lock.json` locking installed Python/R overlay packages plus shareable replay views.
-- **Boundaries**: SQLite persistence managed with `user_version` (currently `v4`; not a multi-tenant public SaaS); local development with prebuilt images + read-only data lake uses [`deploy/compose.dev.yml`](deploy/compose.dev.yml) (see [`deploy/README.md`](deploy/README.md)).
+- **Boundaries**: SQLite persistence managed with `user_version` (currently `v5`), segmented across `app-net` and `executor-net` with non-root `1000:1000` `fusion-api` & `biomni-runtime` containers blocking lateral executor access to the control plane (not a multi-tenant public SaaS); local development with prebuilt images + read-only data lake uses [`deploy/compose.dev.yml`](deploy/compose.dev.yml) (see [`deploy/README.md`](deploy/README.md)).
 
 ---
 

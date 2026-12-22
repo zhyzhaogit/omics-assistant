@@ -67,7 +67,7 @@ class FakeA1ExplicitFinalPlanUpdates:
                 '"step_num":1,"status":"completed"}}</tool_call>'
                 '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
                 '"step_num":2,"status":"completed"}}</tool_call>'
-                '<solution>observed</solution>'
+                "<solution>observed</solution>"
             )
         }
 
@@ -84,10 +84,7 @@ class FakeA1MalformedPlanOnlyUpdates:
 
 class FakeA1RawPlanOnlyUpdate:
     def go_stream(self, prompt):
-        yield {
-            "output": '{"name":"TodoWrite","arguments":{"mode":"update_step",'
-            '"step_num":2,"status":"completed"}}'
-        }
+        yield {"output": '{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":2,"status":"completed"}}'}
 
 
 def test_adapter_passes_structured_plan_tool_events_through_with_session_context():
@@ -111,7 +108,14 @@ def test_adapter_maps_textual_plan_tool_calls_without_leaking_raw_payloads():
 
     events = list(adapter.stream_message("plan analysis"))
 
-    assert [event.type for event in events] == ["trace", "trace", "todo_write", "enter_plan_mode", "exit_plan_mode", "done"]
+    assert [event.type for event in events] == [
+        "trace",
+        "trace",
+        "todo_write",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "done",
+    ]
     assert events[2].metadata["payload"]["steps"][0]["title"] == "QC counts"
     assert events[3].content == "Review QC plan."
     assert events[3].metadata["approval_id"] == "approval-text"

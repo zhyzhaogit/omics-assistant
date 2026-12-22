@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib import error as urllib_error
 from urllib import request as urllib_request
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
 from biomni.agent.runtime_factory import A1RuntimeConfig, create_a1_factory
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -100,14 +101,12 @@ def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
 
 def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
     validated = tuple(_cancel_ack(ack) for ack in acks)
-    return {
-        field: any(ack[field] for ack in validated)
-        for field in ("accepted", "terminated", "namespace_reset")
-    }
+    return {field: any(ack[field] for ack in validated) for field in ("accepted", "terminated", "namespace_reset")}
 
 
 def _cancel_response(session_id: str, run_id: str, ack: dict[str, bool]) -> dict[str, object]:
     return {"session_id": session_id, "run_id": run_id, **_cancel_ack(ack)}
+
 
 _available_libraries: dict[str, frozenset[str]] = {}
 _environment_lock = threading.Lock()
@@ -125,7 +124,8 @@ def _fetch_available_libraries(timeout: float = 10.0) -> frozenset[str] | None:
     if not executor_url:
         return None
     try:
-        with urllib_request.urlopen(f"{executor_url}/environment", timeout=timeout) as response:
+        opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
+        with opener.open(f"{executor_url}/environment", timeout=timeout) as response:
             report = json.loads(response.read().decode("utf-8"))
         names = {str(name).lower() for group in ("python", "r") for name in (report.get(group) or [])}
         return frozenset(names)
@@ -294,7 +294,7 @@ def create_app(
     adapter_factory: AdapterFactory | None = None,
     title_generator: Callable[[str], str | None] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Omics Assistant Runtime", version="0.1.0")
+    app = FastAPI(title="Omics Assistant Runtime", version="2.0.0")
     sessions: dict[str, RuntimeSession] = {}
     sessions_lock = threading.Lock()
     make_adapter = adapter_factory or _default_adapter_factory
@@ -519,7 +519,9 @@ def create_app(
                     if event.type == "execution_completed":
                         execution_count += 1
                         exec_exit = event.metadata.get("exit_code")
-                        exec_failed = event.metadata.get("ok") is False or (isinstance(exec_exit, int) and exec_exit != 0)
+                        exec_failed = event.metadata.get("ok") is False or (
+                            isinstance(exec_exit, int) and exec_exit != 0
+                        )
                         if exec_failed:
                             execution_failures += 1
                         elif execution_failures > 0:
@@ -689,10 +691,7 @@ def create_app(
                                 )
                                 runtime_proved = cancelled_before_stream or (
                                     model_loop_finished
-                                    and (
-                                        execution.all_actions_terminal
-                                        or not execution.has_activity
-                                    )
+                                    and (execution.all_actions_terminal or not execution.has_activity)
                                 )
                                 if runtime_proved:
                                     final_ack = _merge_cancel_ack(
@@ -828,6 +827,90 @@ def create_app(
                 runtime_session.last_cancel_ack = _merge_cancel_ack(runtime_session.last_cancel_ack, downstream)
                 return _cancel_response(session_id, run_id, runtime_session.last_cancel_ack)
         return _cancel_response(session_id, run_id, _cancel_ack())
+
+    _EXACT_EXECUTOR_PROXY_PATHS = frozenset(
+        {
+            "health",
+            "metrics",
+            "environments",
+            "profiles",
+            "environment",
+            "execute",
+            "execute/stream",
+        }
+    )
+    _PARAM_EXECUTOR_PROXY_PATTERNS = (
+        re.compile(r"^envs/[A-Za-z0-9._-]+/packages(?:/stream)?$"),
+        re.compile(r"^runs/[A-Za-z0-9._-]+/cancel$"),
+    )
+
+    def _is_allowed_executor_proxy_path(clean_subpath: str) -> bool:
+        if not clean_subpath or ".." in clean_subpath or any(ch in clean_subpath for ch in ("\r", "\n", "?", "#")):
+            return False
+        if clean_subpath in _EXACT_EXECUTOR_PROXY_PATHS:
+            return True
+        return any(pattern.fullmatch(clean_subpath) is not None for pattern in _PARAM_EXECUTOR_PROXY_PATTERNS)
+
+    @app.api_route("/executor-proxy/{subpath:path}", methods=["GET", "POST", "DELETE"])
+    async def executor_network_bridge(subpath: str, request: Request) -> Response:
+        """One-way bridge from app-net (fusion-api) to executor-net (executor)."""
+        executor_base = os.environ.get("BIOMNI_EXECUTOR_URL", "").strip().rstrip("/")
+        if not executor_base:
+            raise HTTPException(status_code=503, detail="Executor URL is not configured on runtime")
+        clean_subpath = subpath.lstrip("/")
+        if not _is_allowed_executor_proxy_path(clean_subpath):
+            raise HTTPException(status_code=403, detail="Disallowed executor proxy path")
+        qs = request.url.query
+        target_url = f"{executor_base}/{clean_subpath}" + (f"?{qs}" if qs else "")
+        body_bytes = await request.body()
+        accept_hdr = request.headers.get("accept", "")
+        is_stream = "text/event-stream" in accept_hdr or clean_subpath.endswith("/stream")
+        headers: dict[str, str] = {}
+        if body_bytes:
+            headers["Content-Type"] = request.headers.get("content-type", "application/json")
+        if accept_hdr:
+            headers["Accept"] = accept_hdr
+        direct_opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
+
+        if is_stream:
+
+            def _iter_upstream():
+                upstream_req = urllib_request.Request(
+                    target_url,
+                    data=body_bytes if body_bytes else None,
+                    headers=headers,
+                    method=request.method,
+                )
+                with direct_opener.open(upstream_req, timeout=600) as upstream_resp:
+                    while True:
+                        chunk = upstream_resp.read(4096)
+                        if not chunk:
+                            break
+                        yield chunk
+
+            return StreamingResponse(
+                _iter_upstream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+
+        upstream_req = urllib_request.Request(
+            target_url,
+            data=body_bytes if body_bytes else None,
+            headers=headers,
+            method=request.method,
+        )
+        try:
+            with direct_opener.open(upstream_req, timeout=330) as upstream_resp:
+                resp_body = upstream_resp.read()
+                ct = upstream_resp.headers.get("Content-Type", "application/json")
+                return Response(content=resp_body, status_code=upstream_resp.status, media_type=ct)
+        except urllib_error.HTTPError as exc:
+            err_body = exc.read()
+            ct = exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json"
+            return Response(content=err_body, status_code=exc.code, media_type=ct)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Executor bridge transport error: {exc}") from exc
 
     return app
 

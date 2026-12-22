@@ -48,7 +48,9 @@ def install(source_dir: Path, target_dir: Path, *, strict_references: bool = Fal
         record = document_record(directory, "SKILL.md", source_root=directory, data=data)
         if strict_references and any(not ref["source_present"] for ref in record["references"]):
             raise ValueError(f"Missing local skill reference: {name}")
-        record.update(id=name, path=f"{name}.md", source={"path": str(document.absolute())}, provenance_status="recorded")
+        record.update(
+            id=name, path=f"{name}.md", source={"path": str(document.absolute())}, provenance_status="recorded"
+        )
         for reference in record["references"]:
             reference["installed_present"] = False
         destination = safe_file(target_dir, record["path"])
@@ -71,7 +73,8 @@ def install(source_dir: Path, target_dir: Path, *, strict_references: bool = Fal
         merged = {record["id"]: record for record in existing}
         merged.update({name: record for name, (_, record) in prepared.items()})
         catalog = {
-            "schema_version": 1, "installation_mode": "documents_only",
+            "schema_version": 1,
+            "installation_mode": "documents_only",
             "documents": [merged[name] for name in sorted(merged)],
         }
         payloads[CATALOG_NAME] = (json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -99,7 +102,9 @@ def install(source_dir: Path, target_dir: Path, *, strict_references: bool = Fal
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?", type=Path)
-    parser.add_argument("target", nargs="?", type=Path, default=Path(__file__).resolve().parent.parent / ".runtime/know_how")
+    parser.add_argument(
+        "target", nargs="?", type=Path, default=Path(__file__).resolve().parent.parent / ".runtime/know_how"
+    )
     parser.add_argument("--strict-references", action="store_true")
     parser.add_argument("--audit", type=Path)
     args = parser.parse_args()

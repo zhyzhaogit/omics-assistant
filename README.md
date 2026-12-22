@@ -1,6 +1,6 @@
 <div align="center">
 
-# 组学助手 · Omics Assistant
+# 组学助手 · Omics Assistant `v2.0.0`
 
 **中文说明** | [English](README.en.md)
 
@@ -19,7 +19,7 @@
   <img src="docs/assets/workbench-preview.png" alt="Omics Assistant 工作台界面：TCGA-LUAD 驱动基因与生存分析报告、产物锚点、动态分析概览与 SHA-256 指纹" width="960" />
 </p>
 
-> **产品定位**：支持多组学与通用表格数据分析（目前 **bulk RNA-seq** 流程端到端验证最为完整；其他组学与表格数据通过通用隔离执行与产物对账边界交付）。
+> **产品定位（v2.0.0 GA）**：面向科研 PI、生信工程师与临床研究者的原创可复现多组学工作台——支持 **课题研究台立项向导（Study Hub）**、**Bulk RNA-seq / 单细胞 scRNA-seq / 临床队列 Cox·KM 生存回归 / 蛋白与代谢组学确定性统计门禁**、**科研记忆驱动的对抗审查（CriticAgent × ScientificMemories）**、**PI 专家 SHA-256 加密签核封板与防删卷宗（Dossier ZIP）**、**20,000+ 行虚拟化结果表探索**、**RDKit 二维化学结构与成药性工作台**以及 **可执行多阶段研究方案中心（Protocols Hub）**。
 
 ---
 
@@ -104,7 +104,7 @@ curl --fail http://127.0.0.1:18002/health
 - **数据先检与统计诚实**：先读取真实输入文件再决定是否澄清；混杂设计时诚实降级为描述性统计，不跳过代码执行编造结果，不伪造调整后 p 值或 FDR。
 - **隔离执行、可变项目环境与可靠取消**：Executor 强制容器配额（**2 CPU / 3 GiB / 128 PID**、单线程 BLAS 限制、并发上限 2、磁盘预检）并支持 **Python 实时有界流式输出**、`SystemExit` 不杀会话命名空间、大脚本规避 `ARG_MAX`、持久 stdio MCP 会话复用与 `chem_mcp` 429/5xx 重试；每个项目拥有独立持久化的 **Python（`uv` overlay）+ R（Posit P3M `trixie` CRAN / Bioconductor 预编译二进制）** 覆盖环境（默认 2 GiB 配额，共享 `omics-envs` 卷），支持工作台 **SSE 实时流式装包日志**、一键重置回收与智能体缺失包 **HITL 安装审批**（`RequestPackageInstall`）；控制面采用增量 SSE 订阅、SQL 聚合与无笛卡尔积会话查询，运行时内置 `ToolRetriever` 缓存/记账与 LRU/TTL 淘汰；取消或超时强杀整棵进程组并落盘持久停止证明，配合重启围栏墓碑与前端退避重连/`rAF` 流式合并保障长任务流畅与可靠。
 - **全链路可追溯交付**：自动保存最终可重运行脚本、记录技能与环境指纹及产物 SHA-256 哈希，导出卷宗 ZIP 自动包含锁定项目 Python/R 覆盖包的 `environment_lock.json` 与只读复现链接。
-- **已知边界**：持久化使用 SQLite 原生 `user_version`（当前 `v4`）管理 schema，尚未定位为多租户公网 SaaS；本地复用预构建镜像与只读数据湖的开发编排请使用 [`deploy/compose.dev.yml`](deploy/compose.dev.yml)（详见 [`deploy/README.md`](deploy/README.md)）。
+- **已知边界**：持久化使用 SQLite 原生 `user_version`（当前 `v5`）管理 schema；容器网络采用 `app-net` 与 `executor-net` 双网段隔离（`fusion-api` 与 `biomni-runtime` 以非 root `1000:1000` 运行，阻断执行容器向控制面的横向访问）；尚未定位为多租户公网 SaaS，本地复用预构建镜像与只读数据湖的开发编排请使用 [`deploy/compose.dev.yml`](deploy/compose.dev.yml)（详见 [`deploy/README.md`](deploy/README.md)）。
 
 ---
 

@@ -1,4 +1,5 @@
 """A prose guess or stale binding is never a current analysis contrast."""
+
 import io
 import json
 import zipfile
@@ -12,12 +13,15 @@ from tests.test_confirmed_study_design import _client, _send
 from tests.test_governance_pipeline import _storage_with_session
 
 
-@pytest.mark.parametrize("prompt", [
-    "RNA-seq: compare treated and control",
-    "不要假设 treated 和 control 分组，只检查矩阵",
-    "WT vs KO proteomics",
-    "比较处理组和对照组的代谢组",
-])
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "RNA-seq: compare treated and control",
+        "不要假设 treated 和 control 分组，只检查矩阵",
+        "WT vs KO proteomics",
+        "比较处理组和对照组的代谢组",
+    ],
+)
 def test_prose_does_not_create_comparison_authority(prompt):
     storage, session = _storage_with_session()
     contract = ensure_session_contract(storage, session, prompt)
@@ -28,10 +32,16 @@ def test_prose_does_not_create_comparison_authority(prompt):
 def test_current_comparison_used_consistently_without_rewriting_history(tmp_path, monkeypatch, state):
     client, storage, contexts, design, workspace = _client(tmp_path)
     if state == "unconfirmed":
-        storage.save_research_contract("study", {
-            "session_id": "study", "primary_question": "Question", "modality": "bulk_rna_seq",
-            "comparison": "old_guessed_vs_control", "organism": "human",
-        })
+        storage.save_research_contract(
+            "study",
+            {
+                "session_id": "study",
+                "primary_question": "Question",
+                "modality": "bulk_rna_seq",
+                "comparison": "old_guessed_vs_control",
+                "organism": "human",
+            },
+        )
     else:
         assert _send(client, design).status_code == 200
         if state == "stale":
@@ -86,6 +96,7 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
 
     queries, distilled = [], []
     from biomni.memory import GovernedMemoryService
+
     monkeypatch.setattr(GovernedMemoryService, "recall_memories", lambda self, query: queries.append(query) or [])
     assert client.get("/api/v1/sessions/study/memories").status_code == 200
     assert queries[0].target_condition == expected

@@ -8,12 +8,11 @@ Maintains curated and API-backed repositories for:
 from __future__ import annotations
 
 import logging
-from typing import Any
+
 import httpx
 
 from biomni.governance.evidence import (
     BiologicalEvidence,
-    BiologicalHierarchy,
     MethodologicalEvidence,
     MethodologyHierarchy,
 )
@@ -240,7 +239,7 @@ class LiteratureEvidenceService:
     ) -> list[BiologicalEvidence]:
         """Match biological truth, experimental validations, and pathway evidence."""
         matched: list[BiologicalEvidence] = []
-        genes = set(g.upper() for g in (candidate_genes or []))
+        genes = {g.upper() for g in (candidate_genes or [])}
         ctx = text_context.upper()
 
         # Curated evidence is returned only for an explicit feature or pathway match.
@@ -281,7 +280,11 @@ class LiteratureEvidenceService:
                     title = item.get("title", "").strip().rstrip(".")
                     pmid = item.get("pmid")
                     doi = item.get("doi")
-                    journal = item.get("journalInfo", {}).get("journal", {}).get("title") or item.get("bookOrReportDetails", {}).get("publisher") or "Academic Source"
+                    journal = (
+                        item.get("journalInfo", {}).get("journal", {}).get("title")
+                        or item.get("bookOrReportDetails", {}).get("publisher")
+                        or "Academic Source"
+                    )
                     year_str = item.get("pubYear")
                     year = int(year_str) if year_str and year_str.isdigit() else None
                     author_str = item.get("authorString", "")
@@ -289,7 +292,11 @@ class LiteratureEvidenceService:
                     abstract = item.get("abstractText", "") or ""
 
                     evidence_id = f"METH-EPMC-{pmid or doi or abs(hash(title)) % 10000000}"
-                    url = f"https://doi.org/{doi}" if doi else (f"https://europepmc.org/article/MED/{pmid}" if pmid else None)
+                    url = (
+                        f"https://doi.org/{doi}"
+                        if doi
+                        else (f"https://europepmc.org/article/MED/{pmid}" if pmid else None)
+                    )
 
                     ev = MethodologicalEvidence(
                         id=evidence_id,
@@ -301,7 +308,9 @@ class LiteratureEvidenceService:
                         doi=doi,
                         pmid=pmid,
                         statistical_hypothesis="Algorithm or methodology benchmarked in peer-reviewed study.",
-                        methodology_statement=abstract[:300] + ("..." if len(abstract) > 300 else "") if abstract else title,
+                        methodology_statement=abstract[:300] + ("..." if len(abstract) > 300 else "")
+                        if abstract
+                        else title,
                         url=url,
                         confidence=0.90,
                     )

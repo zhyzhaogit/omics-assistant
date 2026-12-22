@@ -451,7 +451,7 @@ def prune_historical_observations(
             pruned_messages.append(msg)
             continue
         compacted_body = _compact_observation_body(body, max_chars=max_chars)
-        new_content = f"{content[:match.start(2)]}{compacted_body}{content[match.end(2):]}"
+        new_content = f"{content[: match.start(2)]}{compacted_body}{content[match.end(2) :]}"
         pruned_messages.append(type(msg)(content=new_content))
     return pruned_messages
 

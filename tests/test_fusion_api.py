@@ -56,13 +56,13 @@ def test_fusion_api_rejects_duplicate_active_session_id():
     first = client.post("/api/v1/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/original"})
     assert first.status_code == 200
 
-    duplicate = client.post("/api/v1/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/overwrite"})
+    duplicate = client.post(
+        "/api/v1/sessions", json={"session_id": "sess-dup", "workspace_path": "workspace/overwrite"}
+    )
 
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"] == "Session already exists"
     assert client.get("/api/v1/sessions/sess-dup").json()["workspace_path"] == "workspace/original"
-
-
 
 
 def test_fusion_api_defaults_workspace_path_to_session_id_for_executor_ready_sessions():
@@ -162,9 +162,7 @@ def test_fusion_api_streams_runtime_events_and_persists_messages_and_traces(tmp_
             yield AgentEvent(type="final_answer", session_id=session_id, content="done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-    client = TestClient(
-        create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path))
-    )
+    client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient(), workspace_root=str(tmp_path)))
     client.post("/api/v1/sessions", json={"session_id": "sess-1"})
     input_path = tmp_path / "sess-1" / "workspace" / "input.csv"
     input_path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,7 +212,12 @@ def test_fusion_api_runtime_error_event_is_persisted_as_trace():
             return {"session_id": "sess-1", "workspace_path": workspace_path}
 
         def stream_message(self, session_id, message, *, files=None):
-            yield AgentEvent(type="error", session_id=session_id, content="Runtime unavailable", metadata={"error_code": "runtime_unavailable"})
+            yield AgentEvent(
+                type="error",
+                session_id=session_id,
+                content="Runtime unavailable",
+                metadata={"error_code": "runtime_unavailable"},
+            )
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
 
     client = TestClient(create_app(runtime_client_factory=lambda: FakeRuntimeClient()))
@@ -286,9 +289,7 @@ def test_fusion_api_sets_session_title_from_first_user_message():
 
 
 def test_fusion_api_title_preserves_specific_prompt_content_without_hardcoded_template():
-    title = _title_from_message(
-        "请直接调用 cBioPortal 公开 API 获取 TCGA-LUAD 驱动基因突变与生存数据。"
-    )
+    title = _title_from_message("请直接调用 cBioPortal 公开 API 获取 TCGA-LUAD 驱动基因突变与生存数据。")
     assert "cBioPortal" in title
     assert title != "临床队列 Kaplan-Meier 生存分析"
     assert len(title) <= 36

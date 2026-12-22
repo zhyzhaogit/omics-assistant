@@ -38,7 +38,9 @@ def test_execute_rejects_concurrent_local_and_session_work_then_releases(tmp_pat
     workspace.mkdir()
     started = workspace / "started"
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
 
     first_payload = _request(
@@ -49,7 +51,9 @@ def test_execute_rejects_concurrent_local_and_session_work_then_releases(tmp_pat
     )
     result = {}
     with TestClient(app) as client:
-        thread = threading.Thread(target=lambda: result.setdefault("response", client.post("/execute", json=first_payload)))
+        thread = threading.Thread(
+            target=lambda: result.setdefault("response", client.post("/execute", json=first_payload))
+        )
         thread.start()
         _wait_for(started)
 
@@ -68,7 +72,9 @@ def test_stream_and_sync_share_one_concurrency_budget(tmp_path):
     workspace.mkdir()
     started = workspace / "stream-started"
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     result = {}
     payload = _request(
@@ -78,7 +84,9 @@ def test_stream_and_sync_share_one_concurrency_budget(tmp_path):
     )
 
     with TestClient(app) as client:
-        thread = threading.Thread(target=lambda: result.setdefault("response", client.post("/execute/stream", json=payload)))
+        thread = threading.Thread(
+            target=lambda: result.setdefault("response", client.post("/execute/stream", json=payload))
+        )
         thread.start()
         _wait_for(started)
 
@@ -96,7 +104,9 @@ def test_full_budget_rejects_stream_before_headers_without_fake_completion(tmp_p
     workspace.mkdir()
     started = workspace / "sync-started"
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     result = {}
     payload = _request(
@@ -126,9 +136,13 @@ def test_stream_disconnect_confirms_stop_before_releasing_capacity(tmp_path, ses
     budget = ExecutionBudget(1, 0, shutil.disk_usage)
     lease = budget.acquire(workspace, "disconnected-run")
     local = executor_main._LocalExecutions()
-    request = executor_main.ExecuteRequest(**_request(
-        workspace, code="import time\nprint('started', flush=True)\ntime.sleep(30)", run_id="disconnected-run",
-    ))
+    request = executor_main.ExecuteRequest(
+        **_request(
+            workspace,
+            code="import time\nprint('started', flush=True)\ntime.sleep(30)",
+            run_id="disconnected-run",
+        )
+    )
     if session_key:
         request.session_key = session_key
         sessions = executor_main.SessionRegistry()
@@ -185,7 +199,9 @@ def test_remote_stream_uses_same_budget_and_releases_only_on_terminal_event(monk
     monkeypatch.setattr(executor_main.shutil, "which", lambda command: "/bin/bash" if command == "bash" else None)
     monkeypatch.setattr(executor_main.urllib_request, "urlopen", lambda *_args, **_kwargs: StreamResponse())
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     result = {}
     with TestClient(app) as client:
@@ -225,7 +241,9 @@ def test_remote_stream_does_not_accept_completion_text_inside_stdout_as_terminal
     monkeypatch.setattr(executor_main.shutil, "which", lambda command: "/bin/bash" if command == "bash" else None)
     monkeypatch.setattr(executor_main.urllib_request, "urlopen", lambda *_args, **_kwargs: StreamResponse())
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     client = TestClient(app)
 
@@ -242,7 +260,9 @@ def test_session_stream_normal_completion_does_not_call_cancel(monkeypatch, tmp_
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     sessions = app.state.executor_sessions
     calls = []
@@ -254,19 +274,26 @@ def test_session_stream_normal_completion_does_not_call_cancel(monkeypatch, tmp_
 
     monkeypatch.setattr(sessions, "cancel_run", record_cancel)
     lease = app.state.executor_budget.acquire(workspace, "normal-session-run")
-    request = executor_main.ExecuteRequest(**_request(
-        workspace, code="value = 7\nprint(value)", session_key="normal-session", run_id="normal-session-run",
-    ))
+    request = executor_main.ExecuteRequest(
+        **_request(
+            workspace,
+            code="value = 7\nprint(value)",
+            session_key="normal-session",
+            run_id="normal-session-run",
+        )
+    )
 
-    events = list(executor_main._stream_session_execute(
-        sessions=sessions,
-        check_admission=sessions.check_admission,
-        request=request,
-        profile_id="python-general",
-        workspace=workspace,
-        output_limit=1024,
-        lease=lease,
-    ))
+    events = list(
+        executor_main._stream_session_execute(
+            sessions=sessions,
+            check_admission=sessions.check_admission,
+            request=request,
+            profile_id="python-general",
+            workspace=workspace,
+            output_limit=1024,
+            lease=lease,
+        )
+    )
 
     assert any("event: execution_completed" in event for event in events)
     assert calls == []
@@ -276,7 +303,9 @@ def test_session_non_http_failure_retains_capacity_without_termination_proof(mon
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
 
     def fail_without_proof(*_args, **_kwargs):
@@ -285,9 +314,7 @@ def test_session_non_http_failure_retains_capacity_without_termination_proof(mon
     monkeypatch.setattr(app.state.executor_sessions, "execute", fail_without_proof)
     client = TestClient(app, raise_server_exceptions=False)
 
-    failed = client.post(
-        "/execute", json=_request(workspace, session_key="uncertain-session", run_id="uncertain-run")
-    )
+    failed = client.post("/execute", json=_request(workspace, session_key="uncertain-session", run_id="uncertain-run"))
 
     assert failed.status_code == 500
     assert client.post("/execute", json=_request(workspace)).status_code == 503
@@ -298,8 +325,13 @@ def test_rejected_duplicate_session_stream_does_not_cancel_the_run_owner(monkeyp
     workspace.mkdir()
     sessions = executor_main.SessionRegistry()
     owner = sessions.execute_steps(
-        "owner-session", "import time; time.sleep(30)", workspace, 60, 1024,
-        executor_main._truncate_output, run_id="shared-run",
+        "owner-session",
+        "import time; time.sleep(30)",
+        workspace,
+        60,
+        1024,
+        executor_main._truncate_output,
+        run_id="shared-run",
     )
     next(owner)
     calls = []
@@ -312,19 +344,26 @@ def test_rejected_duplicate_session_stream_does_not_cancel_the_run_owner(monkeyp
     monkeypatch.setattr(sessions, "cancel_run", record_cancel)
     budget = ExecutionBudget(1, 0, shutil.disk_usage)
     lease = budget.acquire(workspace, "shared-run")
-    duplicate = executor_main.ExecuteRequest(**_request(
-        workspace, code="print('duplicate')", session_key="other-session", run_id="shared-run",
-    ))
+    duplicate = executor_main.ExecuteRequest(
+        **_request(
+            workspace,
+            code="print('duplicate')",
+            session_key="other-session",
+            run_id="shared-run",
+        )
+    )
 
-    events = list(executor_main._stream_session_execute(
-        sessions=sessions,
-        check_admission=sessions.check_admission,
-        request=duplicate,
-        profile_id="python-general",
-        workspace=workspace,
-        output_limit=1024,
-        lease=lease,
-    ))
+    events = list(
+        executor_main._stream_session_execute(
+            sessions=sessions,
+            check_admission=sessions.check_admission,
+            request=duplicate,
+            profile_id="python-general",
+            workspace=workspace,
+            output_limit=1024,
+            lease=lease,
+        )
+    )
 
     assert any("Run is already executing" in event for event in events)
     assert calls == []
@@ -336,9 +375,14 @@ def test_remote_terminal_chunk_releases_before_client_closes_stream(tmp_path, mo
     workspace.mkdir()
     budget = ExecutionBudget(1, 0, shutil.disk_usage)
     lease = budget.acquire(workspace, "remote-terminal")
-    request = executor_main.ExecuteRequest(**_request(
-        workspace, language="r", code="print(pi)", run_id="remote-terminal",
-    ))
+    request = executor_main.ExecuteRequest(
+        **_request(
+            workspace,
+            language="r",
+            code="print(pi)",
+            run_id="remote-terminal",
+        )
+    )
     terminal = (
         b'event: execution_completed\ndata: {"type":"execution_completed","metadata":'
         b'{"run_id":"remote-terminal","exit_code":0,"timed_out":false,"cancelled":false}}\n\n'
@@ -356,7 +400,11 @@ def test_remote_terminal_chunk_releases_before_client_closes_stream(tmp_path, mo
 
     monkeypatch.setattr(executor_main.urllib_request, "urlopen", lambda *_args, **_kwargs: StreamResponse())
     stream = executor_main._forward_execute_stream(
-        "http://runner", request, "r-base", lambda _run_id: None, lease=lease,
+        "http://runner",
+        request,
+        "r-base",
+        lambda _run_id: None,
+        lease=lease,
     )
 
     assert next(stream).encode() == terminal
@@ -371,7 +419,9 @@ def test_invalid_input_and_disk_preflight_rejection_do_not_consume_capacity(monk
     workspace.mkdir()
     usage = namedtuple("usage", "total used free")
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=256,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=256,
     )
     client = TestClient(app)
 
@@ -411,7 +461,9 @@ def test_remote_forwarding_uses_budget_and_releases_after_confirmed_response(mon
     monkeypatch.setattr(executor_main.shutil, "which", lambda command: "/bin/bash" if command == "bash" else None)
     monkeypatch.setattr(executor_main.urllib_request, "urlopen", lambda *_args, **_kwargs: Response())
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     result = {}
     with TestClient(app) as client:
@@ -443,13 +495,13 @@ def test_remote_failure_retains_capacity_until_confirmed_cancel(monkeypatch, tmp
 
     monkeypatch.setattr(executor_main.urllib_request, "urlopen", fake_urlopen)
     app = executor_main.create_app(
-        workspace_root=str(tmp_path), execution_concurrency=1, min_free_disk_bytes=0,
+        workspace_root=str(tmp_path),
+        execution_concurrency=1,
+        min_free_disk_bytes=0,
     )
     client = TestClient(app)
 
-    failed = client.post(
-        "/execute", json=_request(workspace, language="r", code="print(pi)", run_id="remote-run")
-    )
+    failed = client.post("/execute", json=_request(workspace, language="r", code="print(pi)", run_id="remote-run"))
     assert failed.status_code == 502
     assert client.post("/execute", json=_request(workspace)).status_code == 503
 

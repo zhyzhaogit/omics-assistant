@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -90,7 +90,7 @@ class ScientificReportGenerator:
         comparison = c_dict.get("comparison") or "unspecified"
         inference_level = c_dict.get("inference_level") or "exploratory"
         status = _report_status(m_dict, validations)
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        now_utc = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         title = f"Scientific Investigation Report: {question}"
 
         has_result_table = de_results is not None and not de_results.empty
@@ -178,13 +178,17 @@ class ScientificReportGenerator:
         if has_result_table:
             result_frame = de_results.copy()
             sort_column = next(
-                (name for name in ("padj", "deseq2_padj", "mean_padj", "pvalue", "p_value") if name in result_frame.columns),
+                (
+                    name
+                    for name in ("padj", "deseq2_padj", "mean_padj", "pvalue", "p_value")
+                    if name in result_frame.columns
+                ),
                 None,
             )
             if sort_column:
-                result_frame = result_frame.assign(_sort=pd.to_numeric(result_frame[sort_column], errors="coerce")).sort_values(
-                    "_sort", na_position="last"
-                )
+                result_frame = result_frame.assign(
+                    _sort=pd.to_numeric(result_frame[sort_column], errors="coerce")
+                ).sort_values("_sort", na_position="last")
             lines.extend(
                 [
                     "### Top reported features",
@@ -196,11 +200,17 @@ class ScientificReportGenerator:
             for index, row in result_frame.head(10).iterrows():
                 feature = row.get("gene", row.get("feature", index))
                 effect = next(
-                    (row.get(name) for name in ("mean_logfc", "log2FoldChange", "deseq2_log2fc", "effect_size") if name in row),
+                    (
+                        row.get(name)
+                        for name in ("mean_logfc", "log2FoldChange", "deseq2_log2fc", "effect_size")
+                        if name in row
+                    ),
                     None,
                 )
                 pvalue = next((row.get(name) for name in ("pvalue", "p_value") if name in row), None)
-                adjusted = next((row.get(name) for name in ("padj", "deseq2_padj", "edger_fdr", "mean_padj") if name in row), None)
+                adjusted = next(
+                    (row.get(name) for name in ("padj", "deseq2_padj", "edger_fdr", "mean_padj") if name in row), None
+                )
                 label = row.get("consensus_category", row.get("status", "reported"))
                 lines.append(
                     f"| **{_markdown_cell(feature)}** | {_format_number(effect)} "
@@ -271,7 +281,9 @@ class ScientificReportGenerator:
             if not has_result_table:
                 limitations.append("No result table was available; scientific findings cannot yet be assessed.")
             if status != "PASSED":
-                limitations.append(f"The current validation status is {status}; unresolved checks must be reviewed before use.")
+                limitations.append(
+                    f"The current validation status is {status}; unresolved checks must be reviewed before use."
+                )
         if inference_level not in {"causal", "causation"}:
             limitations.append("The recorded analysis does not by itself support direct causal claims.")
         for limitation in dict.fromkeys(limitations):

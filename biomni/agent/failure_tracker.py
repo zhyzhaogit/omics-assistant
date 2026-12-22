@@ -3,11 +3,12 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Mapping, Any
+from typing import TYPE_CHECKING, Any
 
-_SECRET_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b(?:api[_-]?key|secret[_-]?key|token|password)\s*[:=]\s*[^\s,;]+"
-)
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+_SECRET_ASSIGNMENT_RE = re.compile(r"(?i)\b(?:api[_-]?key|secret[_-]?key|token|password)\s*[:=]\s*[^\s,;]+")
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
 _OPENAI_STYLE_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9._-]+")
 _OPAQUE_TEST_SECRET_RE = re.compile(r"\babc123\b")

@@ -103,10 +103,15 @@ def test_interruption_retains_one_shot_termination_proof(tmp_path):
     assert "event: done" in response.text
 
 
-@pytest.mark.parametrize("error_code", [
-    "executor_stream_incomplete", "executor_execution_failed",
-    "executor_profile_runner_unavailable", "run_cancelled",
-])
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "executor_stream_incomplete",
+        "executor_execution_failed",
+        "executor_profile_runner_unavailable",
+        "run_cancelled",
+    ],
+)
 def test_executor_interruption_does_not_release_fusion_before_exact_termination(tmp_path, error_code):
     terminated = False
     calls = []
@@ -117,7 +122,12 @@ def test_executor_interruption_does_not_release_fusion_before_exact_termination(
 
         def stream_message(self, session_id, message, **kwargs):
             yield AgentEvent(type="execution_started", session_id=session_id)
-            yield AgentEvent(type="error", session_id=session_id, content="Executor termination unknown", metadata={"error_code": error_code})
+            yield AgentEvent(
+                type="error",
+                session_id=session_id,
+                content="Executor termination unknown",
+                metadata={"error_code": error_code},
+            )
             # A model loop ending is not evidence of an executor process ending.
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
 
@@ -133,8 +143,13 @@ def test_executor_interruption_does_not_release_fusion_before_exact_termination(
     assert run.status == "running"
     assert calls and all(call == ("sess-executor-interruption", run.id) for call in calls)
     assert "event: done" not in response.text
-    assert client.post("/api/v1/sessions/sess-executor-interruption/messages", json={"message": "new work"}).status_code == 409
-    restarted = TestClient(create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path)))
+    assert (
+        client.post("/api/v1/sessions/sess-executor-interruption/messages", json={"message": "new work"}).status_code
+        == 409
+    )
+    restarted = TestClient(
+        create_app(runtime_client_factory=Runtime, storage_path=str(db), workspace_root=str(tmp_path))
+    )
     detail = restarted.get(f"/api/v1/sessions/sess-executor-interruption/runs/{run.id}").json()
     assert detail["run"]["status"] == "running"
     assert sum(event["metadata"].get("phase") == "cancellation_requested" for event in detail["events"]) == 1

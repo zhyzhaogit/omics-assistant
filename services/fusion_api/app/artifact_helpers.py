@@ -395,8 +395,7 @@ def _query_tabular_slice(
     safe_limit = max(1, min(1000, int(limit)))
     page_df = df.iloc[safe_offset : safe_offset + safe_limit]
     sliced_rows = [
-        [str(cell)[:MAX_PREVIEW_CELL_CHARS] for cell in row]
-        for row in page_df.itertuples(index=False, name=None)
+        [str(cell)[:MAX_PREVIEW_CELL_CHARS] for cell in row] for row in page_df.itertuples(index=False, name=None)
     ]
     return {
         "name": name,

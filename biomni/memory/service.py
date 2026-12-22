@@ -7,7 +7,7 @@ and anti-generalization rules as required by BioMesh v2.0 Section 8.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from biomni.memory.models import (
@@ -44,7 +44,7 @@ class GovernedMemoryService:
         metadata: dict[str, Any] | None = None,
     ) -> ScientificMemory:
         """Create and persist a new Governed Scientific Memory.
-        
+
         ANTI-GENERALIZATION GUARDRAIL:
         A memory cannot be declared global/generalizable without human scientist approval.
         """
@@ -70,7 +70,7 @@ class GovernedMemoryService:
             generalizable=generalizable,
             confidence=confidence,
             approved_by=approved_by,
-            validated_at=datetime.now(timezone.utc).isoformat() if approved_by else None,
+            validated_at=datetime.now(UTC).isoformat() if approved_by else None,
             metadata=metadata or {},
         )
 
@@ -84,7 +84,7 @@ class GovernedMemoryService:
         query: MemoryRecallQuery,
     ) -> list[ScientificMemory]:
         """Retrieve admissible scientific memories matching biological and project boundaries.
-        
+
         Guarantees:
         1. Never returns expired or superseded memories.
         2. Never leaks session-private or project-private memories outside their scope.
@@ -127,7 +127,9 @@ class GovernedMemoryService:
 
         # Sort: Approved first, then HIGH confidence, then newest
         def sort_key(m: ScientificMemory):
-            conf_val = 2 if m.confidence == MemoryConfidence.HIGH else (1 if m.confidence == MemoryConfidence.MEDIUM else 0)
+            conf_val = (
+                2 if m.confidence == MemoryConfidence.HIGH else (1 if m.confidence == MemoryConfidence.MEDIUM else 0)
+            )
             app_val = 1 if m.approved_by is not None else 0
             return (app_val, conf_val, m.created_at)
 
@@ -192,7 +194,7 @@ class GovernedMemoryService:
 
         mem = ScientificMemory.from_dict(mem_dict)
         mem.approved_by = approver_name
-        mem.validated_at = datetime.now(timezone.utc).isoformat()
+        mem.validated_at = datetime.now(UTC).isoformat()
         mem.confidence = MemoryConfidence.HIGH
         if generalizable:
             mem.generalizable = True

@@ -68,7 +68,9 @@ def test_a1_system_prompt_guides_flexible_workspace_result_organization():
 
 def test_a1_system_prompt_keeps_verification_files_outside_deliverables():
     prompt = _make_minimal_agent()._generate_system_prompt(
-        tool_desc={}, data_lake_content=[], library_content_list=[],
+        tool_desc={},
+        data_lake_content=[],
+        library_content_list=[],
     )
 
     assert ".scratch/" in prompt
@@ -78,7 +80,9 @@ def test_a1_system_prompt_keeps_verification_files_outside_deliverables():
 
 def test_a1_system_prompt_guides_bounded_public_cohort_api_requests():
     prompt = _make_minimal_agent()._generate_system_prompt(
-        tool_desc={}, data_lake_content=[], library_content_list=[],
+        tool_desc={},
+        data_lake_content=[],
+        library_content_list=[],
     )
 
     assert "inspect paging and server-side filters" in prompt
@@ -112,9 +116,7 @@ def test_plan_tool_parser_accepts_canonical_and_repeated_opener_sequences():
     )
 
     assert [call.arguments["step_num"] for call in extract_plan_tool_calls(canonical)] == [1, 2, 3, 4]
-    assert [
-        call.arguments["step_num"] for call in extract_plan_tool_calls(_MALFORMED_REPEATED_OPENERS)
-    ] == [1, 2, 3, 4]
+    assert [call.arguments["step_num"] for call in extract_plan_tool_calls(_MALFORMED_REPEATED_OPENERS)] == [1, 2, 3, 4]
 
 
 def test_plan_tool_parser_keeps_exact_whole_string_json_support_without_scanning_prose():
@@ -139,12 +141,12 @@ def test_plan_tool_parser_rejects_unknown_incomplete_and_action_body_payloads():
     unknown = '<tool_call>{"name":"ExecuteCode","arguments":{"code":"print(1)"}}</tool_call>'
     incomplete = '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step"'
     execute_body = (
-        '<execute>print(1)</execute>'
+        "<execute>print(1)</execute>"
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
         '"step_num":1,"status":"completed"}}</tool_call>'
     )
     solution_body = (
-        '<solution>done</solution>'
+        "<solution>done</solution>"
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
         '"step_num":1,"status":"completed"}}</tool_call>'
     )
@@ -161,7 +163,7 @@ def test_plan_tool_parser_uses_decoded_json_end_not_markers_inside_fields():
     text = (
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"create","steps":['
         '{"title":"Explain <solution> and <tool_call> literally","status":"pending"}]}}</tool_call>'
-        '<solution>final answer</solution>'
+        "<solution>final answer</solution>"
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
         '"step_num":1,"status":"completed"}}</tool_call>'
     )
@@ -171,7 +173,7 @@ def test_plan_tool_parser_uses_decoded_json_end_not_markers_inside_fields():
     assert len(calls) == 1
     assert calls[0].arguments["steps"][0]["title"] == "Explain <solution> and <tool_call> literally"
     assert remove_plan_tool_calls(text) == (
-        '<solution>final answer</solution>'
+        "<solution>final answer</solution>"
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
         '"step_num":1,"status":"completed"}}</tool_call>'
     )
@@ -182,9 +184,9 @@ def test_plan_tool_removal_strips_only_decoded_known_malformed_spans():
 
     unknown = '<tool_call>{"name":"UnknownTool","arguments":{"value":1}}</tool_call>'
     incomplete = '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step"'
-    text = _MALFORMED_REPEATED_OPENERS + '<solution>done</solution>' + unknown + incomplete
+    text = _MALFORMED_REPEATED_OPENERS + "<solution>done</solution>" + unknown + incomplete
 
-    assert remove_plan_tool_calls(text) == '<solution>done</solution>' + unknown + incomplete
+    assert remove_plan_tool_calls(text) == "<solution>done</solution>" + unknown + incomplete
 
 
 def test_plan_state_reducer_tracks_only_normalized_model_owned_updates():
@@ -200,9 +202,7 @@ def test_plan_state_reducer_tracks_only_normalized_model_owned_updates():
         '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step",'
         '"step_num":1,"status":"completed"}}</tool_call>'
     )
-    normalized = normalize_a1_model_response_content(
-        f"{create}<execute>print('inspect')</execute>{premature}"
-    )
+    normalized = normalize_a1_model_response_content(f"{create}<execute>print('inspect')</execute>{premature}")
 
     state = reduce_todo_plan_state([], normalized)
 
@@ -220,9 +220,7 @@ def test_plan_state_reducer_tracks_only_normalized_model_owned_updates():
     assert "actual zero or numerical underflow" in format_todo_plan_state_reminder([])
     assert "CURRENT NORMALIZED TODO STATE" not in format_todo_plan_state_reminder([])
 
-    supported = normalize_a1_model_response_content(
-        f"{premature}<execute>print('run')</execute>"
-    )
+    supported = normalize_a1_model_response_content(f"{premature}<execute>print('run')</execute>")
     state = reduce_todo_plan_state(state, supported)
 
     assert [step["status"] for step in state] == ["completed", "pending"]
@@ -250,10 +248,7 @@ def test_plan_state_reducer_ignores_missing_or_out_of_range_updates():
 def test_plan_state_reducer_applies_all_recovered_repeated_opener_updates():
     from biomni.agent.plan_tools import reduce_todo_plan_state
 
-    initial = [
-        {"title": f"Step {step_num}", "status": "pending"}
-        for step_num in range(1, 5)
-    ]
+    initial = [{"title": f"Step {step_num}", "status": "pending"} for step_num in range(1, 5)]
 
     state = reduce_todo_plan_state(initial, _MALFORMED_REPEATED_OPENERS + "<solution>done</solution>")
 
@@ -298,7 +293,9 @@ def test_a1_generate_routes_plan_tool_call_to_end_without_executor_retry():
 
 def test_shared_a1_prompt_is_modality_neutral_and_keeps_inference_limits():
     prompt = _make_minimal_agent()._generate_system_prompt(
-        tool_desc={}, data_lake_content=[], library_content_list=[],
+        tool_desc={},
+        data_lake_content=[],
+        library_content_list=[],
     )
     assert "PyDESeq2" not in prompt
     assert "understand_scRNA" not in prompt
@@ -314,7 +311,9 @@ def test_shared_a1_prompt_is_modality_neutral_and_keeps_inference_limits():
 
 def test_a1_system_prompt_distinguishes_current_computation_from_discussion():
     prompt = _make_minimal_agent()._generate_system_prompt(
-        tool_desc={}, data_lake_content=[], library_content_list=[],
+        tool_desc={},
+        data_lake_content=[],
+        library_content_list=[],
     )
     assert "current request" in prompt
     assert "discussion, planning, clarification" in prompt

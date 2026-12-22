@@ -70,4 +70,3 @@ def run_a1_execution_block(
         step_index=step_index,
         run_id=run_id,
     )
-

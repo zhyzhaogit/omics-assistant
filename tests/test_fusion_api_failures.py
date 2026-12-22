@@ -1,6 +1,5 @@
-from fastapi.testclient import TestClient
-
 from biomni.agent.events import AgentEvent
+from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 
 
@@ -9,7 +8,9 @@ class FakeRuntimeClient:
         return {"session_id": session_id or "sess-1", "workspace_path": workspace_path}
 
     def stream_message(self, session_id, message, *, files=None):
-        yield AgentEvent(type="error", session_id=session_id, content="Runtime failed", metadata={"error_code": "runtime_error"})
+        yield AgentEvent(
+            type="error", session_id=session_id, content="Runtime failed", metadata={"error_code": "runtime_error"}
+        )
         yield AgentEvent(
             type="failure_converged",
             session_id=session_id,

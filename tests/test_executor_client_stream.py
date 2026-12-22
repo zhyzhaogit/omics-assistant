@@ -1,4 +1,4 @@
-from biomni.agent.executor_client import ExecutorClient, ExecutionStreamEvent
+from biomni.agent.executor_client import ExecutionStreamEvent, ExecutorClient
 
 
 def test_executor_client_stream_execute_posts_stream_request_and_preserves_order():

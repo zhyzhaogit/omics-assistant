@@ -153,8 +153,6 @@ def test_adapter_emits_artifact_when_final_answer_mentions_existing_workspace_pa
     assert [event.metadata["path"] for event in artifact_events] == ["results/markers.csv"]
 
 
-
-
 def test_adapter_does_not_duplicate_solution_artifact_during_workspace_discovery(tmp_path):
     class FakeA1WritesAndMentionsFileInFinalAnswer:
         def go_stream(self, prompt):
@@ -173,6 +171,7 @@ def test_adapter_does_not_duplicate_solution_artifact_during_workspace_discovery
     artifact_events = [event for event in events if event.type == "artifact_created"]
 
     assert [event.metadata["path"] for event in artifact_events] == ["results/markers.csv"]
+
 
 def test_adapter_discovers_new_workspace_artifacts_even_when_runtime_errors(tmp_path):
     class FakeA1WritesThenFails:
@@ -332,8 +331,13 @@ def test_adapter_discovery_and_inventory_hide_only_internal_scratch(tmp_path):
     adapter = BiomniRuntimeAdapter(a1_factory=FakeA1Artifact, session_id="sess-1", workspace_path=str(tmp_path))
     before = adapter._workspace_file_snapshot()
     for relative in [
-        ".scratch/check.csv", "results/.scratch/legitimate.csv", "results/.notes.txt", "uploads/input.csv",
-        ".hidden/ok.csv", "_repro_check/ok.csv", ".scratchpad/ok.csv",
+        ".scratch/check.csv",
+        "results/.scratch/legitimate.csv",
+        "results/.notes.txt",
+        "uploads/input.csv",
+        ".hidden/ok.csv",
+        "_repro_check/ok.csv",
+        ".scratchpad/ok.csv",
     ]:
         path = tmp_path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -342,9 +346,17 @@ def test_adapter_discovery_and_inventory_hide_only_internal_scratch(tmp_path):
     (tmp_path / ".scratch/result-link.csv").symlink_to(tmp_path / "results/.notes.txt")
 
     assert [event.metadata["path"] for event in adapter._discover_workspace_artifacts(before, set())] == [
-        ".hidden/ok.csv", ".scratchpad/ok.csv", "_repro_check/ok.csv", "results/.notes.txt", "results/.scratch/legitimate.csv",
+        ".hidden/ok.csv",
+        ".scratchpad/ok.csv",
+        "_repro_check/ok.csv",
+        "results/.notes.txt",
+        "results/.scratch/legitimate.csv",
     ]
     assert adapter._session_workspace_inventory(max_depth=4) == [
-        ".hidden/ok.csv", ".scratchpad/ok.csv", "_repro_check/ok.csv", "results/.notes.txt",
-        "results/.scratch/legitimate.csv", "uploads/input.csv",
+        ".hidden/ok.csv",
+        ".scratchpad/ok.csv",
+        "_repro_check/ok.csv",
+        "results/.notes.txt",
+        "results/.scratch/legitimate.csv",
+        "uploads/input.csv",
     ]

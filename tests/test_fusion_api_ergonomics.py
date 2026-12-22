@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi.testclient import TestClient
-
 from services.fusion_api.app.main import create_app
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class _StubRuntimeClient:

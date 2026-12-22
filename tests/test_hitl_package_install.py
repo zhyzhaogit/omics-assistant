@@ -161,7 +161,9 @@ def test_executor_client_env_id_omission_and_package_endpoints(monkeypatch):
 
     # env_id included when truthy
     client.execute(language="python", code="1+1", workspace_path="/ws", timeout_seconds=10, env_id="proj-1")
-    list(client.stream_execute(language="python", code="1+1", workspace_path="/ws", timeout_seconds=10, env_id="proj-1"))
+    list(
+        client.stream_execute(language="python", code="1+1", workspace_path="/ws", timeout_seconds=10, env_id="proj-1")
+    )
     assert calls[1][2]["env_id"] == "proj-1"
     assert stream_payloads[1]["env_id"] == "proj-1"
 
@@ -461,10 +463,7 @@ def test_hitl_package_install_reject_and_edit_and_resume_do_not_install():
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and not any(e.get("type") == "enter_plan_mode" for e in edit_events):
         time.sleep(0.01)
-    assert (
-        edit_agent._plan_approval_gate.resolve("apr-edit", "edit_and_resume", feedback="Use matplotlib only")
-        is True
-    )
+    assert edit_agent._plan_approval_gate.resolve("apr-edit", "edit_and_resume", feedback="Use matplotlib only") is True
     edit_thread.join(timeout=3.0)
     assert not install_called
     second_turn = [str(getattr(m, "content", "")) for m in edit_llm.calls[1]]

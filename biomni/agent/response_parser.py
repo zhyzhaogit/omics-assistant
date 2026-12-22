@@ -29,6 +29,10 @@ A1_FORMAT_RETRY_INSTRUCTION = (
 A1_REPEATED_PARSING_ERROR_MESSAGE = (
     "Execution terminated due to repeated parsing errors. Please check your input and try again."
 )
+A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
+    "Execution terminated without any code execution. The attached files were never read, so no "
+    "analysis results can be reported. Please retry the request."
+)
 
 
 def determine_a1_next_step(message: str) -> A1NextStep | None:

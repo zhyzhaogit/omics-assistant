@@ -24,22 +24,32 @@ BASE = "http://127.0.0.1:18002"
 c = FusionClient(BASE, chat_timeout=540)
 csrf = c.csrf_token()
 u = f"probe-{time.strftime('%H%M%S')}"
-r = c.request("POST", "/api/v1/auth/register", {"username": u, "password": "Probe-Test-1234", "display_name": "Probe"}, csrf=csrf)
+r = c.request(
+    "POST", "/api/v1/auth/register", {"username": u, "password": "Probe-Test-1234", "display_name": "Probe"}, csrf=csrf
+)
 assert r.status == 200, r.body
 sess = c.request("POST", "/api/v1/sessions", {}, csrf=c.csrf_token()).json()["id"]
 content = base64.b64encode(open("/tmp/counts.csv", "rb").read()).decode()
-up = c.request("POST", f"/api/v1/sessions/{sess}/files/upload", {
-    "name": "counts.csv", "path": "counts.csv", "mime_type": "text/csv", "content_base64": content}, csrf=c.csrf_token())
+up = c.request(
+    "POST",
+    f"/api/v1/sessions/{sess}/files/upload",
+    {"name": "counts.csv", "path": "counts.csv", "mime_type": "text/csv", "content_base64": content},
+    csrf=c.csrf_token(),
+)
 print("upload:", up.status, flush=True)
 
-task = ("The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 6 samples "
-        "(columns control_1..3 vs treated_1..3). Perform a differential expression analysis between "
-        "treated and control. Use an appropriate statistical method, produce a ranked result table of all "
-        "20 genes with log2FC and p-values, save the table as de_results.csv, and save a plot (MA plot or "
-        "volcano plot) as an artifact image file. Then summarize the top findings in your reply.")
+task = (
+    "The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 6 samples "
+    "(columns control_1..3 vs treated_1..3). Perform a differential expression analysis between "
+    "treated and control. Use an appropriate statistical method, produce a ranked result table of all "
+    "20 genes with log2FC and p-values, save the table as de_results.csv, and save a plot (MA plot or "
+    "volcano plot) as an artifact image file. Then summarize the top findings in your reply."
+)
 t0 = time.time()
-events = c.stream_sse(f"/api/v1/sessions/{sess}/messages", {"message": task, "files": ["counts.csv"]}, csrf=c.csrf_token())
-print(f"--- stream done in {time.time()-t0:.1f}s, {len(events)} events:", flush=True)
+events = c.stream_sse(
+    f"/api/v1/sessions/{sess}/messages", {"message": task, "files": ["counts.csv"]}, csrf=c.csrf_token()
+)
+print(f"--- stream done in {time.time() - t0:.1f}s, {len(events)} events:", flush=True)
 for e in events:
     et = e.get("type", "?")
     body = (e.get("content") or "")[:160].replace("\n", " ")

@@ -216,12 +216,16 @@ def test_fusion_api_todo_writes_append_new_run_steps_without_overwriting_history
     client = _client_with_runtime(runtime, tmp_path / "fusion.sqlite3")
     client.post("/api/v1/sessions", json={"session_id": "sess-todo-incremental"})
 
-    assert client.post(
-        "/api/v1/sessions/sess-todo-incremental/messages", json={"message": "first request"}
-    ).status_code == 200
-    assert client.post(
-        "/api/v1/sessions/sess-todo-incremental/messages", json={"message": "follow-up request"}
-    ).status_code == 200
+    assert (
+        client.post("/api/v1/sessions/sess-todo-incremental/messages", json={"message": "first request"}).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/sessions/sess-todo-incremental/messages", json={"message": "follow-up request"}
+        ).status_code
+        == 200
+    )
 
     steps = client.get("/api/v1/sessions/sess-todo-incremental/plan").json()["steps"]
     assert [step["title"] for step in steps] == [
@@ -245,12 +249,17 @@ def test_successful_followup_without_plan_does_not_complete_interrupted_prior_ru
         def stream_message(self, session_id, message, *, files=None):
             self.turn += 1
             if self.turn == 1:
-                yield AgentEvent(type="todo_write", session_id=session_id, metadata={
-                    "mode": "create", "steps": [
-                        {"title": "Interrupted analysis", "status": "in_progress"},
-                        {"title": "Not executed", "status": "pending"},
-                    ],
-                })
+                yield AgentEvent(
+                    type="todo_write",
+                    session_id=session_id,
+                    metadata={
+                        "mode": "create",
+                        "steps": [
+                            {"title": "Interrupted analysis", "status": "in_progress"},
+                            {"title": "Not executed", "status": "pending"},
+                        ],
+                    },
+                )
                 yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
             else:
                 yield AgentEvent(type="final_answer", session_id=session_id, content="Answered without a new plan")

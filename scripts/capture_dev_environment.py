@@ -19,7 +19,7 @@ from pathlib import Path
 
 SERVICES = {"biomni-runtime": "biomni_runtime", "executor": "executor", "executor-r-base": "executor_r_base"}
 PYTHON = "/opt/conda/envs/biomni/bin/python"
-PROBE = r'''
+PROBE = r"""
 import importlib.metadata, json, pathlib, shutil, subprocess, sys
 python = dict(sorted((dist.metadata['Name'], dist.version) for dist in importlib.metadata.distributions() if dist.metadata['Name']))
 conda = {}
@@ -39,7 +39,7 @@ if shutil.which('Rscript'):
     except (OSError, subprocess.TimeoutExpired):
         r = {'status': 'probe_failed'}
 print(json.dumps({'python_version': sys.version.split()[0], 'packages': {'python': python, 'conda': conda, 'r': r}}, sort_keys=True))
-'''
+"""
 
 
 def command(args: list[str]) -> str:
@@ -55,16 +55,23 @@ def capture(compose_file: Path, project_name: str | None = None) -> dict:
         ids = command([*compose, "ps", "-q", service]).splitlines()
         if len(ids) != 1 or not ids[0]:
             raise ValueError(f"Expected exactly one running {service} container")
-        identity = json.loads(command(["docker", "inspect", "--format", '{{json .Image}}', ids[0]]))
+        identity = json.loads(command(["docker", "inspect", "--format", "{{json .Image}}", ids[0]]))
         if not isinstance(identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
             raise ValueError(f"Missing resolved image ID: {service}")
-        image_name = json.loads(command(["docker", "inspect", "--format", '{{json .Config.Image}}', ids[0]]))
-        inventory = json.loads(command(["docker", "exec", "-e", "PYTHONDONTWRITEBYTECODE=1", ids[0], PYTHON, "-c", PROBE]))
+        image_name = json.loads(command(["docker", "inspect", "--format", "{{json .Config.Image}}", ids[0]]))
+        inventory = json.loads(
+            command(["docker", "exec", "-e", "PYTHONDONTWRITEBYTECODE=1", ids[0], PYTHON, "-c", PROBE])
+        )
         packages = inventory["packages"]
         services[key] = {
-            "image": image_name, "digest": identity, "identity_kind": "image_id",
-            "python": inventory["python_version"], "packages": packages,
-            "packages_sha256": hashlib.sha256(json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "image": image_name,
+            "digest": identity,
+            "identity_kind": "image_id",
+            "python": inventory["python_version"],
+            "packages": packages,
+            "packages_sha256": hashlib.sha256(
+                json.dumps(packages, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
         }
         r = packages.get("r")
         if isinstance(r, dict) and r.get("status") == "reported":

@@ -1,6 +1,8 @@
 """Unit tests for BioMesh v2.0 Governed Scientific Memory (Section 8)."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
+from biomni.critic.agent import CriticAgent
 from biomni.memory.models import (
     MemoryConfidence,
     MemoryRecallQuery,
@@ -9,7 +11,6 @@ from biomni.memory.models import (
     ScientificMemory,
 )
 from biomni.memory.service import GovernedMemoryService
-from biomni.critic.agent import CriticAgent
 from services.fusion_api.app.storage import MemoryFusionStorage
 
 
@@ -45,7 +46,7 @@ def test_memory_superseded_and_expired():
     assert mem_old.is_valid() is False
 
     # Expired memory
-    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     mem_exp = ScientificMemory(
         statement="Temporary pilot note",
         valid_until=yesterday,
@@ -92,36 +93,48 @@ def test_biological_boundary_enforcement():
     )
 
     # 1. Matching context -> Admissible
-    assert mem.matches_context(
-        target_organism="human",
-        target_assay="bulk_rna_seq",
-        target_condition="dexamethasone",
-        project_id="proj-1",
-    ) is True
+    assert (
+        mem.matches_context(
+            target_organism="human",
+            target_assay="bulk_rna_seq",
+            target_condition="dexamethasone",
+            project_id="proj-1",
+        )
+        is True
+    )
 
     # 2. Species mismatch (human memory -> mouse study) -> Rejected!
-    assert mem.matches_context(
-        target_organism="mouse",
-        target_assay="bulk_rna_seq",
-        target_condition="dexamethasone",
-        project_id="proj-1",
-    ) is False
+    assert (
+        mem.matches_context(
+            target_organism="mouse",
+            target_assay="bulk_rna_seq",
+            target_condition="dexamethasone",
+            project_id="proj-1",
+        )
+        is False
+    )
 
     # 3. Assay mismatch (bulk RNA-seq -> scRNA-seq) -> Rejected!
-    assert mem.matches_context(
-        target_organism="human",
-        target_assay="scrna_seq",
-        target_condition="dexamethasone",
-        project_id="proj-1",
-    ) is False
+    assert (
+        mem.matches_context(
+            target_organism="human",
+            target_assay="scrna_seq",
+            target_condition="dexamethasone",
+            project_id="proj-1",
+        )
+        is False
+    )
 
     # 4. Condition conflict (dexamethasone -> lipopolysaccharide) -> Rejected!
-    assert mem.matches_context(
-        target_organism="human",
-        target_assay="bulk_rna_seq",
-        target_condition="lipopolysaccharide",
-        project_id="proj-1",
-    ) is False
+    assert (
+        mem.matches_context(
+            target_organism="human",
+            target_assay="bulk_rna_seq",
+            target_condition="lipopolysaccharide",
+            project_id="proj-1",
+        )
+        is False
+    )
 
 
 def test_cross_session_recall_with_storage():

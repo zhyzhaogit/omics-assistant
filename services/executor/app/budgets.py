@@ -88,8 +88,7 @@ class ExecutionBudget:
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "Insufficient free workspace disk for execution preflight; "
-                    "this check is not a per-task hard quota"
+                    "Insufficient free workspace disk for execution preflight; this check is not a per-task hard quota"
                 ),
             )
         with self._lock:

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 
-class CriticVerdict(str, Enum):
+class CriticVerdict(StrEnum):
     """Overall review verdict issued by Critic Agent."""
 
     APPROVED = "APPROVED"
@@ -50,7 +50,7 @@ class CriticReview:
     summary: str = ""
     findings: list[CriticFinding] = field(default_factory=list)
     risk_score: float = 0.0  # 0.0 (safe) to 1.0 (unacceptable risk)
-    reviewed_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    reviewed_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
         return {

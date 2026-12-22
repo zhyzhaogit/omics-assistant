@@ -1,9 +1,9 @@
 # Omics Assistant Design
 
 ## Source of truth
-- Status: Active (v1.4+ Original Visual System & Study Hub)
+- Status: Active (v2.0.0 GA — Original Brand Visual System, Study Hub, Multi-Omics Governance, PI Sign-off & Executable Research Protocols)
 - Brand refreshed: 2026-12-22. Original Omics Assistant 4-theme HSL scientific workbench in `services/fusion_web/`, unified across Login, Replay snapshots, and exported Research Dossier `REPORT.html`.
-- Primary product surfaces: React workbench (`/app/`), login (`/login`), Study Hub project home (`/app/projects/:projectId`), all tasks (`/app/projects/:projectId/tasks`), task detail thread (`/app/projects/:projectId/tasks/:taskId`), skills hub (`/app/skills`), settings (`/app/settings`), multi-tab docked file/trace/report viewer, inspector (`Todo` / `Results` / `Notes` / `Compute`), replay snapshots (`/replay/:share_id/view`), and Research Dossier `REPORT.html`.
+- Primary product surfaces: React workbench (`/app/`), login (`/login`), Study Hub project home (`/app/projects/:projectId`), all tasks (`/app/projects/:projectId/tasks`), task detail thread (`/app/projects/:projectId/tasks/:taskId`), Executable Research Protocols Hub (`/app/protocols`), skills hub (`/app/skills`), settings (`/app/settings`), RDKit Molecule & Druglikeness Studio modal, virtualized 20,000+ row tabular explorer, PI Scientist Sign-off & qPCR Validation Primers panel, multi-tab docked file/trace/report viewer, inspector (`Todo` / `Results` / `Notes` / `Compute` live telemetry), replay snapshots (`/replay/:share_id/view`), and Research Dossier `REPORT.html`.
 - Evidence reviewed:
   - `services/fusion_web/src/index.css` & `services/fusion_web/tailwind.config.ts` — authoritative 4-theme HSL token definitions (`.theme-paper.light`, `.theme-paper.dark`, `.theme-slate.light`, `.theme-slate.dark`) and `.oa-*` surface utilities.
   - `services/fusion_web/src/main.tsx` — self-hosted `@fontsource` typography imports (zero external Google Fonts requests).
@@ -25,7 +25,7 @@
 
 ## Information architecture
 - Persistent desktop shell (`>=1280px`):
-  - `IconRail` (`60px`): `BrandLogo`, Projects, Skills, Help popover (shortcuts + capability modal), Profile popover (Settings + Logout).
+  - `IconRail` (`60px`): `BrandLogo`, Projects, Protocols (`/app/protocols`), Skills (`/app/skills`), Help popover (shortcuts + capability modal), Profile popover (Settings + Logout).
   - Collapsible `ProjectSidebar` (`261px` → `40px`; hidden on `/app/skills`, `/app/settings`, and Focus Mode via `Cmd/Ctrl+.`; auto-collapses when opening `DockedFileViewer` below `1440px`): project switcher, `All recent tasks`, `Search (Ctrl+K)`, sortable/filterable `Tasks` (`#session-list`), and `Drive` (`Uploads` / `Results` tabs, `#file-upload-input`, drag-to-composer chips).
   - `<main>` routes (BrowserRouter mounted at root, no `basename="/app"` so `/login` renders cleanly):
     - `/app/projects/:projectId` → `ProjectHomePage` (**Study Hub / `课题研究台`**: project asset overview bar for Shared Drive files, locked Python/R packages, signed reports, and approved memories; dual-entry switcher combining natural-language `PromptComposer` exploration + **Guided Study Launchpad / `结构化课题立项向导`** with Shared Drive CSV/TSV binding, deterministic pre-flight sample/confounding checks, `ResearchContract` lock, and governed run launch; featured `rna_seq_mini` card; collapsible capability grid; Shared Drive).

@@ -224,11 +224,14 @@ def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, m
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-finalization"})
     if stage == "snapshot":
+
         def broken(*args, **kwargs):
             raise RuntimeError("finalization exploded")
+
         monkeypatch.setattr("services.fusion_api.app.main._reconcile_workspace_artifacts", broken)
     else:
         from services.fusion_api.app import main
+
         original = main.finalize_session_governance
         calls = 0
 
@@ -238,6 +241,7 @@ def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, m
             if calls > 1:
                 raise RuntimeError("finalization exploded")
             return original(*args, **kwargs)
+
         monkeypatch.setattr(main, "finalize_session_governance", broken)
     response = client.post("/api/v1/sessions/sess-finalization/messages", json={"message": "inspect"})
     payloads = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]

@@ -79,11 +79,14 @@ def test_registration_uses_application_storage_and_provisions_default_project(mo
     assert response.status_code == 200, response.text
     projects = client.get("/api/v1/projects").json()["projects"]
     assert len(projects) == 1
-    assert client.post(
-        "/api/v1/sessions",
-        json={"session_id": "sess-new-user"},
-        headers={"X-CSRF-Token": csrf},
-    ).status_code == 200
+    assert (
+        client.post(
+            "/api/v1/sessions",
+            json={"session_id": "sess-new-user"},
+            headers={"X-CSRF-Token": csrf},
+        ).status_code
+        == 200
+    )
 
 
 def test_sqlite_default_project_provisioning_is_concurrently_idempotent(tmp_path):
@@ -109,20 +112,26 @@ def test_default_projects_are_isolated_between_users(monkeypatch, tmp_path):
     monkeypatch.setenv("BIOMNI_LOCAL_USERNAME", "alice")
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", "user-alice")
     alice_csrf = _csrf(alice)
-    assert alice.post(
-        "/api/v1/auth/login",
-        json={"username": "alice", "password": "correct horse battery staple"},
-        headers={"X-CSRF-Token": alice_csrf},
-    ).status_code == 200
+    assert (
+        alice.post(
+            "/api/v1/auth/login",
+            json={"username": "alice", "password": "correct horse battery staple"},
+            headers={"X-CSRF-Token": alice_csrf},
+        ).status_code
+        == 200
+    )
 
     monkeypatch.setenv("BIOMNI_LOCAL_USERNAME", "bob")
     monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", "user-bob")
     bob_csrf = _csrf(bob)
-    assert bob.post(
-        "/api/v1/auth/login",
-        json={"username": "bob", "password": "correct horse battery staple"},
-        headers={"X-CSRF-Token": bob_csrf},
-    ).status_code == 200
+    assert (
+        bob.post(
+            "/api/v1/auth/login",
+            json={"username": "bob", "password": "correct horse battery staple"},
+            headers={"X-CSRF-Token": bob_csrf},
+        ).status_code
+        == 200
+    )
 
     alice_projects = alice.get("/api/v1/projects").json()["projects"]
     bob_projects = bob.get("/api/v1/projects").json()["projects"]

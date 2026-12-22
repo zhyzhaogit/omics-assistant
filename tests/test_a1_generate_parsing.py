@@ -116,7 +116,6 @@ def test_generate_records_provider_reasoning_content_for_retry_when_no_xml_tags(
     assert "Each response must include" in new_state["messages"][1].content
 
 
-
 def test_generate_keeps_regenerating_after_repeated_missing_action_tags():
     agent = _make_minimal_agent()
     generate = _extract_generate_function(agent)
@@ -200,6 +199,7 @@ def test_forced_end_reports_error_when_execution_never_happened():
         state = generate(state)
 
     from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
+
     assert state["next_step"] == "end"
     assert state["messages"][-1].content == A1_EXECUTION_NEVER_HAPPENED_MESSAGE
     assert "<solution>" not in state["messages"][-1].content
@@ -211,13 +211,12 @@ def test_generate_accepts_solution_after_execution_when_required():
     agent.require_execution = True
     agent._execution_rounds = 1
     agent._execution_mandates = 0
-    agent.llm.invoke.return_value = AIMessage(
-        content="<solution>Results from the executed analysis.</solution>"
-    )
+    agent.llm.invoke.return_value = AIMessage(content="<solution>Results from the executed analysis.</solution>")
 
     state = {"messages": []}
     state = generate(state)
     assert state["next_step"] == "end"
+
 
 def test_generate_extracts_numeric_solution_from_malformed_tag_feedback_response():
     agent = _make_minimal_agent()
@@ -442,10 +441,13 @@ def test_a1_self_critic_graph_step_method_adds_feedback_until_round_limit():
     assert state["next_step"] == "end"
 
 
-@pytest.mark.parametrize("error", [
-    "Traceback (most recent call last):\nValueError: incompatible array dimensions",
-    "ValueError: design matrix is singular",
-])
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Traceback (most recent call last):\nValueError: incompatible array dimensions",
+        "ValueError: design matrix is singular",
+    ],
+)
 def test_error_recovery_advice_is_modality_neutral(error):
     agent = _make_minimal_agent()
     with patch("biomni.agent.a1.run_with_timeout", return_value=error):

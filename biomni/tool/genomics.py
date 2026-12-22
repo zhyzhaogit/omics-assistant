@@ -6,7 +6,6 @@ import gget
 import gseapy
 import numpy as np
 import pandas as pd
-import requests
 import scanpy as sc
 import torch
 from pybiomart import Dataset
@@ -294,9 +293,11 @@ def _fetch_isoform_sequences(ensembl_gene_id: str) -> list[str]:
     Returns:
         List of protein sequences as strings
     """
+    from biomni.tool._http import get_with_retry
+
     url = f"https://rest.ensembl.org/sequence/id/{ensembl_gene_id}?type=protein;multiple_sequences=1"
     headers = {"Content-Type": "text/x-fasta"}
-    response = requests.get(url, headers=headers)
+    response = get_with_retry(url, headers=headers)
     if not response.ok or not response.text.startswith(">"):
         return []
     sequences = []

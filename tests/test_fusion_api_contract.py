@@ -13,7 +13,9 @@ class ContractRuntimeClient:
         return {"session_id": session_id or "sess-contract", "workspace_path": workspace_path}
 
     def stream_message(self, session_id, message, *, files=None):
-        yield AgentEvent(type="plan_created", session_id=session_id, metadata={"steps": [{"id": "step-1", "title": "Inspect data"}]})
+        yield AgentEvent(
+            type="plan_created", session_id=session_id, metadata={"steps": [{"id": "step-1", "title": "Inspect data"}]}
+        )
         yield AgentEvent(type="plan_step_started", session_id=session_id, metadata={"step_id": "step-1"})
         yield AgentEvent(type="final_answer", session_id=session_id, content=f"answer: {message}")
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
@@ -90,7 +92,7 @@ def test_capabilities_route_is_browser_safe_and_hides_internal_executor_url(monk
 
     assert response.status_code == 200
     body = response.json()
-    assert body["fusion_api"]["version"] == "0.1.0"
+    assert body["fusion_api"]["version"] == "2.0.0"
     assert body["executor"]["browser_direct_access"] is False
     assert {language["id"] for language in body["executor"]["languages"]} >= {"python", "bash", "r"}
     assert "executor:8010" not in json.dumps(body)
@@ -101,7 +103,9 @@ def test_react_app_and_static_asset_routes_work(tmp_path):
     dist = tmp_path / "dist"
     assets = dist / "assets"
     assets.mkdir(parents=True)
-    (dist / "index.html").write_text('<!doctype html><div id="root"></div><script type="module" src="/assets/app.js"></script>')
+    (dist / "index.html").write_text(
+        '<!doctype html><div id="root"></div><script type="module" src="/assets/app.js"></script>'
+    )
     (assets / "app.js").write_text("console.log('react fusion')")
 
     client = _client(fusion_web_dist_path=str(dist))

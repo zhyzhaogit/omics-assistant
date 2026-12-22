@@ -254,6 +254,7 @@ def test_execution_advice_is_rna_specific_only_for_current_confirmed_design(tmp_
 
 def test_generic_explicit_execution_preserves_recovery_without_rna_anchoring():
     from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+
     prompt = reinforce_explicit_execution_request("用 Python 计算 2, 4, 6, 8 的均值")
     assert "PyDESeq2" not in prompt
     assert "Traceback" in prompt
@@ -301,8 +302,12 @@ def test_a1_accumulates_usage_and_runtime_adapter_forwards_to_done():
 
     agent = A1.__new__(A1)
     agent._reset_run_usage()
-    agent._accumulate_run_usage(SimpleNamespace(usage_metadata={"input_tokens": 100, "output_tokens": 25, "total_tokens": 125}))
-    agent._accumulate_run_usage(SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 80, "completion_tokens": 20}}))
+    agent._accumulate_run_usage(
+        SimpleNamespace(usage_metadata={"input_tokens": 100, "output_tokens": 25, "total_tokens": 125})
+    )
+    agent._accumulate_run_usage(
+        SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 80, "completion_tokens": 20}})
+    )
     assert agent._last_run_usage == {
         "generate_calls": 2,
         "input_tokens": 180,
@@ -348,6 +353,7 @@ def test_fusion_does_not_force_execution_from_files_or_natural_language_hints(tm
 
 def test_soft_execution_hint_does_not_override_a_no_execution_request():
     from biomni.agent.runtime_adapter import reinforce_explicit_execution_request
+
     prompt = reinforce_explicit_execution_request("Do not run Python; only explain the method.")
     assert "本次用户要求计算" in prompt
     assert "只讨论" in prompt

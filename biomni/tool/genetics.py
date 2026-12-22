@@ -787,8 +787,8 @@ def simulate_demographic_history(
         demography = msprime.Demography()
         demography.add_population(name="pop0", initial_size=N_values[0])
 
-        for i, time in enumerate(times):
-            demography.add_population_parameters_change(time=time, initial_size=N_values[i + 1])
+        for i, epoch_time in enumerate(times):
+            demography.add_population_parameters_change(time=epoch_time, initial_size=N_values[i + 1])
 
         log.append("  - Sawtooth model:")
         log.append(f"    * Population sizes: {N_values}")
@@ -871,7 +871,6 @@ def identify_transcription_factor_binding_sites(sequence, tf_name, threshold=0.8
     import datetime
     import io
 
-    import requests
     from Bio import motifs
     from Bio.Seq import Seq
 
@@ -882,9 +881,11 @@ def identify_transcription_factor_binding_sites(sequence, tf_name, threshold=0.8
     log += "## Step 1: Retrieving transcription factor PWM\n"
 
     try:
+        from biomni.tool._http import get_with_retry
+
         # Search for the TF in JASPAR database
         jaspar_url = f"https://jaspar.genereg.net/api/v1/matrix/?name={tf_name}"
-        response = requests.get(jaspar_url)
+        response = get_with_retry(jaspar_url)
         tf_data = response.json()
 
         if not tf_data["results"] or len(tf_data["results"]) == 0:
@@ -897,7 +898,7 @@ def identify_transcription_factor_binding_sites(sequence, tf_name, threshold=0.8
 
         # Retrieve the PWM
         pwm_url = f"https://jaspar.genereg.net/api/v1/matrix/{matrix_id}.pfm"
-        pwm_response = requests.get(pwm_url)
+        pwm_response = get_with_retry(pwm_url)
 
         # Parse the PWM
         handle = io.StringIO(pwm_response.text)

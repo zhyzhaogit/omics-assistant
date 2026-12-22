@@ -207,9 +207,24 @@ description = [
         "name": "query_cbioportal",
         "optional_parameters": [
             {"name": "endpoint", "type": "str", "description": "API endpoint path or full URL", "default": None},
-            {"name": "method", "type": "str", "description": "GET or POST for direct endpoint requests", "default": "GET"},
-            {"name": "params", "type": "dict", "description": "Query filters and pagination parameters", "default": None},
-            {"name": "json_data", "type": "dict", "description": "JSON body for cBioPortal POST filters", "default": None},
+            {
+                "name": "method",
+                "type": "str",
+                "description": "GET or POST for direct endpoint requests",
+                "default": "GET",
+            },
+            {
+                "name": "params",
+                "type": "dict",
+                "description": "Query filters and pagination parameters",
+                "default": None,
+            },
+            {
+                "name": "json_data",
+                "type": "dict",
+                "description": "JSON body for cBioPortal POST filters",
+                "default": None,
+            },
             {"name": "max_retries", "type": "int", "description": "Transient retries, capped at two", "default": 2},
             {"name": "verbose", "type": "bool", "description": "Return detailed results", "default": True},
         ],

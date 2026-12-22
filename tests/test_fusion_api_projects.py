@@ -70,7 +70,9 @@ def test_fusion_api_rejects_duplicate_active_project_id():
 
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"] == "Project already exists"
-    project = next(project for project in client.get("/api/v1/projects").json()["projects"] if project["id"] == "project-dup")
+    project = next(
+        project for project in client.get("/api/v1/projects").json()["projects"] if project["id"] == "project-dup"
+    )
     assert project["title"] == "Original"
 
 
@@ -174,6 +176,8 @@ def test_sqlite_persists_project_updates_and_archive(tmp_path):
 
     restarted = _client(storage_path=str(db_path))
 
-    assert all(project["id"] != "project-sql-archive" for project in restarted.get("/api/v1/projects").json()["projects"])
+    assert all(
+        project["id"] != "project-sql-archive" for project in restarted.get("/api/v1/projects").json()["projects"]
+    )
     assert restarted.get("/api/v1/projects/project-sql-archive/tasks").status_code == 404
     assert restarted.get("/api/v1/sessions/sess-sql-archive").status_code == 200

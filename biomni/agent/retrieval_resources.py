@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import glob
 import os
-from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DEFAULT_TOOL_MODULE = "biomni.tool.scRNA_tools"
 
@@ -115,16 +117,14 @@ def build_retrieval_resource_inventory(
     data_lake_path = os.path.join(biomni_data_path, "data_lake")
     data_lake_items = [os.path.basename(path) for path in glob.glob(os.path.join(data_lake_path, "*"))]
     data_lake_descriptions = [
-        {"name": item, "description": data_lake_dict.get(item, f"Data lake item: {item}")}
-        for item in data_lake_items
+        {"name": item, "description": data_lake_dict.get(item, f"Data lake item: {item}")} for item in data_lake_items
     ]
     if custom_data:
         for name, info in custom_data.items():
             data_lake_descriptions.append({"name": name, "description": info["description"]})
 
     library_descriptions = [
-        {"name": lib_name, "description": lib_desc}
-        for lib_name, lib_desc in library_content_dict.items()
+        {"name": lib_name, "description": lib_desc} for lib_name, lib_desc in library_content_dict.items()
     ]
     if custom_software:
         for name, info in custom_software.items():

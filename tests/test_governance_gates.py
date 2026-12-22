@@ -4,11 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 from biomni.governance import (
-    ResearchContract,
+    ArtifactRecord,
+    Claim,
     DatasetManifest,
     DeterministicGateRunner,
-    Claim,
-    ArtifactRecord,
+    ResearchContract,
 )
 
 
@@ -202,6 +202,8 @@ def test_completely_confounded_batch_hard_fails():
         batch_col="batch",
     )
     assert DeterministicGateRunner.has_hard_failure(results)
-    conf_check = next(r for r in results if r.check_name in ("design_matrix_full_rank", "confounded_batch_design") and not r.passed)
+    conf_check = next(
+        r for r in results if r.check_name in ("design_matrix_full_rank", "confounded_batch_design") and not r.passed
+    )
     assert not conf_check.passed
     assert conf_check.severity == "HARD_FAIL"

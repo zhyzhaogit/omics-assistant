@@ -65,19 +65,17 @@ python3 scripts/eval_domain.py                 # 完整 live 运行
 python3 scripts/backup_dev.py --dry-run && python3 scripts/backup_dev.py
 ```
 
-没有 CI：质量门禁全在本地（pytest、ruff、前端三件套、pre-commit），提交前
-自己跑全。pre-commit 会拦截向 main 的直接提交（no-commit-to-branch），并
-强制 ruff + biome-format + 私钥检测。
+没有本地自动提交门禁时：质量门禁全在本地与 GitHub Actions CI（`pytest`、`ruff check . && ruff format --check .`、前端 `typecheck`/`test`/`build`、Compose 校验、pre-commit），提交前自己跑全。pre-commit 会拦截向 main 的直接提交（no-commit-to-branch），并强制 ruff + biome-format + 私钥检测。
 
 ## 架构速览
 
-四层服务链，每层是独立 FastAPI/Uvicorn 服务（`deploy/compose.dev.yml`）：
+四层服务链，每层是独立 FastAPI/Uvicorn 服务（`docker-compose.yml` 与 `deploy/compose.dev.yml`，`v2.0.0` 双网络隔离 `app-net` + `executor-net`）：
 
 ```
-fusion_web (React/Vite SPA, zustand)
-  → fusion_api      :8002 → 宿主 18002   会话/运行/上传/SSE 事件流/产物归档/SQLite/认证
-  → biomni_runtime  :8001                包装 biomni/agent 的 A1 智能体
-  → executor        :8010 (+r-base :8011) 隔离的 Python/Bash/R 代码执行
+fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
+  → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v5/认证/Protocols/卷宗
+  → biomni_runtime  :8001                [app-net + executor-net, non-root] 包装 A1 智能体 + 单向受控 executor-proxy 桥
+  → executor        :8010 (+r-base :8011) [executor-net only] 隔离的 Python/Bash/R 代码执行与只读 /metrics
 ```
 
 - `services/fusion_api/app/main.py` 是控制面核心（约 2900 行）：REST + SSE、

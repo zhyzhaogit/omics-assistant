@@ -162,9 +162,7 @@ def _worker(
         os.setgid(identity[1])
         os.setuid(identity[0])
         os.umask(0o077)
-        environment = {
-            key: value for key, value in os.environ.items() if key in _WORKER_ENV_ALLOWLIST
-        }
+        environment = {key: value for key, value in os.environ.items() if key in _WORKER_ENV_ALLOWLIST}
         os.environ.clear()
         os.environ.update(environment)
     os.environ.setdefault("PYTHONPATH", str(Path(__file__).resolve().parents[3]))

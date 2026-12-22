@@ -1,93 +1,35 @@
 """Session lifecycle, capabilities, projection, events, and traces routes (/api/v1)."""
 
-
-import inspect
-import json
 import logging
-import mimetypes
 import os
-import queue
 import re
 import threading
-import time
-from collections.abc import Callable, Iterator
-from contextvars import ContextVar
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
-from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.failure_tracker import sanitize_failure_message
-from biomni.agent.orchestrator import FusionAgentOrchestrator
-from biomni.agent.runtime_client import BiomniRuntimeClient
-from biomni.governance.contract import StudyDesign
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from fastapi import HTTPException
+from fastapi.responses import Response
 
-from services.fusion_api.app.artifact_helpers import (
-    _artifact_preview,
-    _artifact_tree,
-    _cleanup_session_workspace,
-    _ensure_workspace_dir,
-    _file_content_url,
-    _has_analysis_evidence,
-    _is_safe_identifier,
-    _is_safe_relative_path,
-    _reconcile_workspace_artifacts,
-    _safe_artifact_file,
-    _safe_workspace_write_file,
-    _snapshot_run_artifact,
-    _stored_file_preview,
-    _workspace_file_snapshot,
-)
-from services.fusion_api.app.artifact_policy import is_core_dump
-from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
 from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import build_events_page
-from services.fusion_api.app.governance_pipeline import (
-    compute_file_sha256,
-    ensure_session_contract,
-    finalize_session_governance,
-    persist_session_evidence,
-    prepare_confirmed_design,
-)
 from services.fusion_api.app.main_models import (
     DEFAULT_PROJECT_ID,
-    AuthenticatedUser,
     ChatSession,
-    EventRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
     StoredTrace,
-    default_project_id_for_user,
-)
-from services.fusion_api.app.plan_sync import (
-    _active_plan_steps,
-    _apply_plan_event,
-    _plan_to_dict,
 )
 from services.fusion_api.app.projections import build_session_projection
 from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
-from services.fusion_api.app.run_evidence import (
-    latest_analysis_run,
-)
-from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
-from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import FusionStorage
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from fastapi import APIRouter
+
 from services.fusion_api.app.context_compaction import compact_session_messages
 from services.fusion_api.app.schemas import (
-    ChatMessageRequest,
     CompactSessionRequest,
     CreateChatSessionRequest,
-    FileMetadataRequest,
-    PlanApprovalDecisionRequest,
     UpdateChatSessionRequest,
 )
 
@@ -130,15 +72,13 @@ def build_sessions_router(
             executor_environments=_load_executor_environments(executor_environments_factory),
         )
 
-
     @router.get("/api/v1/sessions")
     def list_sessions() -> dict[str, Any]:
         sessions = storage.list_sessions_for_user(_current_user())
         statuses = storage.latest_run_statuses([session.id for session in sessions])
         return {
             "sessions": [
-                _pure_session_summary(session, latest_run_status=statuses.get(session.id))
-                for session in sessions
+                _pure_session_summary(session, latest_run_status=statuses.get(session.id)) for session in sessions
             ]
         }
 
@@ -169,7 +109,9 @@ def build_sessions_router(
             session = ChatSession(
                 id=runtime_session.get("session_id") or session_id,
                 project_id=project_id,
-                workspace_path=workspace_path if not _is_auth_disabled() else runtime_session.get("workspace_path") or workspace_path,
+                workspace_path=workspace_path
+                if not _is_auth_disabled()
+                else runtime_session.get("workspace_path") or workspace_path,
             )
             storage.save_session_for_user(session, current_user)
             return session.to_dict()
@@ -298,6 +240,5 @@ def build_sessions_router(
             "estimated_tokens_before": result.estimated_tokens_before,
             "estimated_tokens_after": result.estimated_tokens_after,
         }
-
 
     return router

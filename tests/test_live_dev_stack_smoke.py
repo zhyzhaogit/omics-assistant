@@ -7,7 +7,6 @@ Deselected by default (`pytest -m "not live"`); run explicitly with
 from __future__ import annotations
 
 import pytest
-
 import scripts.smoke_dev_stack as smoke
 
 pytestmark = pytest.mark.live

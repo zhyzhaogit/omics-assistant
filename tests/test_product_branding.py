@@ -1,9 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
-
 from services.biomni_runtime.app.main import create_app as create_runtime_app
 from services.executor.app.main import create_app as create_executor_app
-from services.fusion_api.app.main import _render_replay_html, create_app as create_fusion_app
+from services.fusion_api.app.main import _render_replay_html
+from services.fusion_api.app.main import create_app as create_fusion_app
 from services.fusion_api.app.main_models import ProjectRecord
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG
 

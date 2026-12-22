@@ -218,7 +218,9 @@ def test_publication_requires_successful_execution_or_registered_output(tmp_path
 def test_failed_run_with_outputs_does_not_publish_report(tmp_path):
     client, storage, _, design = _setup(tmp_path, done_ok=False)
     assert (
-        client.post("/api/v1/sessions/study/messages", json={"message": "analyze", "design_context": design}).status_code
+        client.post(
+            "/api/v1/sessions/study/messages", json={"message": "analyze", "design_context": design}
+        ).status_code
         == 200
     )
     run = storage.list_runs("study")[-1]

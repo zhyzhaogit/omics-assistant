@@ -1,6 +1,6 @@
 # Omics Assistant auth route/resource matrix
 
-Status: Phase 0 contract. This matrix is the acceptance source for future endpoint authorization retrofit. "Current exposure" documents the pre-auth implementation; "Target contract" is the required behavior after the relevant phase lands.
+Status: v2.0.0 GA contract. This matrix is the authoritative authorization and owner-isolation contract across all Omics Assistant `fusion_api` routes.
 
 | Method | Route | Current exposure | Target contract | Owner scope | CSRF | Notes |
 | --- | --- | --- | --- | --- | --- | --- |

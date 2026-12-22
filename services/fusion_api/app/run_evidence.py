@@ -247,7 +247,11 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
     env_lock_bytes = json.dumps(_build_environment_lock(run), indent=2, ensure_ascii=False).encode("utf-8")
     total = _add_with_budget(files, "environment_lock.json", env_lock_bytes, total)
     included.append(
-        {"path": "environment_lock.json", "size_bytes": len(env_lock_bytes), "sha256": sha256(env_lock_bytes).hexdigest()}
+        {
+            "path": "environment_lock.json",
+            "size_bytes": len(env_lock_bytes),
+            "sha256": sha256(env_lock_bytes).hexdigest(),
+        }
     )
 
     metadata = {

@@ -214,7 +214,9 @@ def test_a1_stuck_tracker_triggers_strategy_pivot_and_graceful_wrap_up(tmp_path,
         return AIMessage(content="<execute>raise KeyError('gene')</execute>")
 
     agent.llm.invoke.side_effect = fake_invoke
-    monkeypatch.setattr("biomni.agent.a1.run_python_repl", lambda _code: "Traceback (most recent call last):\nKeyError: 'gene'")
+    monkeypatch.setattr(
+        "biomni.agent.a1.run_python_repl", lambda _code: "Traceback (most recent call last):\nKeyError: 'gene'"
+    )
     agent.configure()
 
     steps = list(agent.go_stream("fetch gene"))
@@ -338,7 +340,9 @@ def test_recover_a1_action_from_reasoning_strips_cot_noise_and_keeps_tool_call()
 
 
 def test_is_premature_plan_solution_detects_plans_and_respects_no_exec_cues():
-    assert is_premature_plan_solution("<solution>我会先核实 cBioPortal 研究元数据。</solution>", user_task="请分析 TCGA 数据")
+    assert is_premature_plan_solution(
+        "<solution>我会先核实 cBioPortal 研究元数据。</solution>", user_task="请分析 TCGA 数据"
+    )
     assert is_premature_plan_solution("<solution>1. [ ] Query API\n2. [ ] Plot KM</solution>", user_task="Analyze")
     assert not is_premature_plan_solution(
         "<solution>我会先总结分析原则。</solution>",

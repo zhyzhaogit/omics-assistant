@@ -117,11 +117,15 @@ def create_backup(root: Path, backup_dir: Path, database: Path | None = None) ->
 
 
 def list_backups(backup_dir: Path) -> list[Path]:
-    return sorted(
-        (path for path in backup_dir.iterdir() if path.is_dir()),
-        key=lambda path: path.name,
-        reverse=True,
-    ) if backup_dir.is_dir() else []
+    return (
+        sorted(
+            (path for path in backup_dir.iterdir() if path.is_dir()),
+            key=lambda path: path.name,
+            reverse=True,
+        )
+        if backup_dir.is_dir()
+        else []
+    )
 
 
 def prune_backups(backups: list[Path], keep_daily: int, keep_weekly: int) -> list[Path]:
@@ -144,14 +148,15 @@ def main() -> int:
     root = repo_root()
     default_db = os.environ.get("BIOMNI_FUSION_DB_PATH") or str(root / ".runtime" / "db" / "fusion-dev.sqlite3")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--db", type=Path, default=Path(default_db),
-                        help="override source SQLite database path")
-    parser.add_argument("--backup-dir", type=Path, default=None,
-                        help="override backup destination (default: .runtime/backups)")
+    parser.add_argument("--db", type=Path, default=Path(default_db), help="override source SQLite database path")
+    parser.add_argument(
+        "--backup-dir", type=Path, default=None, help="override backup destination (default: .runtime/backups)"
+    )
     parser.add_argument("--keep-daily", type=int, default=7)
     parser.add_argument("--keep-weekly", type=int, default=4)
-    parser.add_argument("--dry-run", action="store_true",
-                        help="report planned backup and pruning without writing or deleting")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="report planned backup and pruning without writing or deleting"
+    )
     args = parser.parse_args()
 
     backup_dir = args.backup_dir or root / ".runtime" / "backups"

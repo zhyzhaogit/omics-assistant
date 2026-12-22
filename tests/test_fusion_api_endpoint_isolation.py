@@ -121,11 +121,14 @@ def test_chat_projects_are_owner_scoped_for_tasks_update_and_archive(monkeypatch
     assert bob_projects[0]["title"] == "Omics Assistant Research"
     assert all(project["id"] != "proj-secret" for project in bob_projects)
     assert bob.get("/api/v1/projects/proj-secret/tasks").status_code == 404
-    assert bob.patch(
-        "/api/v1/projects/proj-secret",
-        json={"title": "takeover"},
-        headers={"X-CSRF-Token": bob_csrf},
-    ).status_code == 404
+    assert (
+        bob.patch(
+            "/api/v1/projects/proj-secret",
+            json={"title": "takeover"},
+            headers={"X-CSRF-Token": bob_csrf},
+        ).status_code
+        == 404
+    )
     assert bob.delete("/api/v1/projects/proj-secret", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
 
     assert alice.get("/api/v1/projects/proj-secret/tasks").status_code == 200
@@ -189,25 +192,30 @@ def test_chat_artifacts_runs_events_replay_and_tasks_are_owner_scoped(monkeypatc
     for route in private_routes:
         assert bob.get(route).status_code == 404, route
 
-    assert bob.delete(
-        "/api/v1/sessions/sess-alice/tasks/task-alice",
-        headers={"X-CSRF-Token": bob_csrf},
-    ).status_code == 404
+    assert (
+        bob.delete(
+            "/api/v1/sessions/sess-alice/tasks/task-alice",
+            headers={"X-CSRF-Token": bob_csrf},
+        ).status_code
+        == 404
+    )
     assert bob.post("/api/v1/sessions/sess-alice/replay", headers={"X-CSRF-Token": bob_csrf}).status_code == 404
 
     assert alice.get("/api/v1/sessions/sess-alice/artifacts/artifact-alice/preview").status_code == 200
     assert alice.get("/api/v1/sessions/sess-alice/runs/run-alice").json()["run"]["id"] == "run-alice"
-    assert alice.delete(
-        "/api/v1/sessions/sess-alice/tasks/task-alice",
-        headers={"X-CSRF-Token": alice_csrf},
-    ).status_code == 204
+    assert (
+        alice.delete(
+            "/api/v1/sessions/sess-alice/tasks/task-alice",
+            headers={"X-CSRF-Token": alice_csrf},
+        ).status_code
+        == 204
+    )
 
 
 def test_phase_three_protected_endpoint_bodies_use_owner_scoped_storage_methods():
     app_dir = Path("services/fusion_api/app")
     source = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in [app_dir / "main.py", *sorted((app_dir / "routers").glob("*.py"))]
+        p.read_text(encoding="utf-8") for p in [app_dir / "main.py", *sorted((app_dir / "routers").glob("*.py"))]
     )
 
     for marker in [

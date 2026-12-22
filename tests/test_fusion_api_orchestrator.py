@@ -9,7 +9,9 @@ class RuntimeClientThatShouldNotStream:
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id or "sess-orch", "workspace_path": workspace_path}
 
-    def stream_message(self, session_id, message, *, files=None):  # pragma: no cover - must not be called in opt-in mode
+    def stream_message(
+        self, session_id, message, *, files=None
+    ):  # pragma: no cover - must not be called in opt-in mode
         raise AssertionError("runtime stream should not be called for opt-in orchestrator mode")
 
 
@@ -83,7 +85,9 @@ def test_fusion_api_opt_in_orchestrator_streams_plan_trace_artifact_final_answer
 
 
 def test_fusion_api_orchestrator_mode_alias_opts_in_without_breaking_default_route(tmp_path):
-    client = TestClient(create_app(runtime_client_factory=lambda: RuntimeClientForDefaultRoute(), workspace_root=str(tmp_path)))
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: RuntimeClientForDefaultRoute(), workspace_root=str(tmp_path))
+    )
     client.post("/api/v1/sessions", json={"session_id": "sess-default"})
     client.post("/api/v1/sessions", json={"session_id": "sess-mode"})
 
@@ -122,14 +126,17 @@ def test_fusion_api_orchestrator_deduplicates_repeated_artifact_path_and_preserv
     assert "execution_stdout" in event_types
     assert "execution_completed" in event_types
     execution_completed = next(
-        event for event in client.get(f"/api/v1/sessions/sess-dedupe/runs/{run['id']}").json()["events"]
+        event
+        for event in client.get(f"/api/v1/sessions/sess-dedupe/runs/{run['id']}").json()["events"]
         if event["type"] == "execution_completed"
     )
     assert execution_completed["metadata"]["ok"] is True
 
 
 def test_fusion_api_orchestrator_rejects_workspace_traversal_session_path(tmp_path):
-    client = TestClient(create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path)))
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path))
+    )
 
     response = client.post(
         "/api/v1/sessions",
@@ -148,7 +155,9 @@ def test_fusion_api_orchestrator_failure_path_sanitizes_sse_run_detail_and_repla
 
     monkeypatch.setattr(FusionAgentOrchestrator, "_write_summary_artifact", _raise_secret)
 
-    client = TestClient(create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path)))
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path))
+    )
     client.post("/api/v1/sessions", json={"session_id": "sess-orch-fail", "workspace_path": "workspace/sess-orch-fail"})
 
     response = client.post(
@@ -182,8 +191,12 @@ def test_fusion_api_orchestrator_failure_path_sanitizes_sse_run_detail_and_repla
 
 
 def test_fusion_api_orchestrator_emits_single_artifact_created_per_run(tmp_path):
-    client = TestClient(create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path)))
-    client.post("/api/v1/sessions", json={"session_id": "sess-single-art", "workspace_path": "workspace/sess-single-art"})
+    client = TestClient(
+        create_app(runtime_client_factory=lambda: RuntimeClientThatShouldNotStream(), workspace_root=str(tmp_path))
+    )
+    client.post(
+        "/api/v1/sessions", json={"session_id": "sess-single-art", "workspace_path": "workspace/sess-single-art"}
+    )
 
     response = client.post(
         "/api/v1/sessions/sess-single-art/messages",

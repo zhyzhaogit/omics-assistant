@@ -50,8 +50,8 @@ def test_docker_space_audit_renders_confirmation_required_report():
 
 
 def test_shadow_runbook_documents_non_destructive_docker_audit_command():
-    runbook = Path('docs/fusion-shadow-runbook.md').read_text(encoding='utf-8')
+    runbook = Path("docs/fusion-shadow-runbook.md").read_text(encoding="utf-8")
 
-    assert 'python3 -m services.fusion_api.app.docker_space_audit' in runbook
-    assert 'No deletion has been performed' in runbook
-    assert 'Requires confirmation' in runbook
+    assert "python3 -m services.fusion_api.app.docker_space_audit" in runbook
+    assert "No deletion has been performed" in runbook
+    assert "Requires confirmation" in runbook

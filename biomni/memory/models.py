@@ -8,29 +8,29 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 
-class MemoryType(str, Enum):
+class MemoryType(StrEnum):
     """Categorization of scientific memory according to cognitive longevity and function."""
 
-    WORKING = "working"        # Current active state, volatile execution context
-    EPISODIC = "episodic"      # Past session outcomes, scientist review feedback, fault traces
-    SEMANTIC = "semantic"      # Verified biological claims, validated biomarker priors, literature facts
+    WORKING = "working"  # Current active state, volatile execution context
+    EPISODIC = "episodic"  # Past session outcomes, scientist review feedback, fault traces
+    SEMANTIC = "semantic"  # Verified biological claims, validated biomarker priors, literature facts
     PROCEDURAL = "procedural"  # Validated tool configurations, QC thresholds, SOP rules
 
 
-class MemoryScope(str, Enum):
+class MemoryScope(StrEnum):
     """Access envelope restricting memory recall to prevent out-of-domain leakage."""
 
     SESSION = "session"  # Applicable strictly to the originating session
     PROJECT = "project"  # Applicable to any session within the same research project
-    GLOBAL = "global"    # General scientific methodology (requires explicit human scientist approval)
+    GLOBAL = "global"  # General scientific methodology (requires explicit human scientist approval)
 
 
-class MemoryConfidence(str, Enum):
+class MemoryConfidence(StrEnum):
     """Confidence calibration for memory statements."""
 
     HIGH = "high"
@@ -41,7 +41,7 @@ class MemoryConfidence(str, Enum):
 @dataclass(slots=True)
 class ScientificMemory:
     """A governed unit of scientific memory with strict context boundaries.
-    
+
     Prevents erroneous parameter over-generalization (e.g. applying a specific cell-line
     filter or disease-specific parameter to unrelated experimental assays).
     """
@@ -55,14 +55,14 @@ class ScientificMemory:
     scope: MemoryScope = MemoryScope.PROJECT
 
     # Strict biological and experimental boundary tags
-    organism: str | None = None   # e.g., 'human', 'mouse'
-    assay: str | None = None      # e.g., 'bulk_rna_seq', 'scrna_seq'
+    organism: str | None = None  # e.g., 'human', 'mouse'
+    assay: str | None = None  # e.g., 'bulk_rna_seq', 'scrna_seq'
     condition: str | None = None  # e.g., 'dexamethasone_treatment', 'airway_smooth_muscle'
 
     # Governance & Anti-Generalization Guardrails
     generalizable: bool = False  # NEVER auto-generalize specific findings across assays/species
     confidence: MemoryConfidence = MemoryConfidence.MEDIUM
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     validated_at: str | None = None
     valid_until: str | None = None
     approved_by: str | None = None  # Human scientist reviewer ID / name
@@ -77,7 +77,7 @@ class ScientificMemory:
         if self.valid_until is not None:
             try:
                 exp = datetime.fromisoformat(self.valid_until)
-                if exp < datetime.now(timezone.utc):
+                if exp < datetime.now(UTC):
                     return False
             except Exception:
                 pass
@@ -135,7 +135,9 @@ class ScientificMemory:
     def to_dict(self) -> dict[str, Any]:
         return {
             "memory_id": self.memory_id,
-            "memory_type": self.memory_type.value if isinstance(self.memory_type, MemoryType) else str(self.memory_type),
+            "memory_type": self.memory_type.value
+            if isinstance(self.memory_type, MemoryType)
+            else str(self.memory_type),
             "statement": self.statement,
             "source": self.source,
             "project_id": self.project_id,
@@ -145,7 +147,9 @@ class ScientificMemory:
             "assay": self.assay,
             "condition": self.condition,
             "generalizable": self.generalizable,
-            "confidence": self.confidence.value if isinstance(self.confidence, MemoryConfidence) else str(self.confidence),
+            "confidence": self.confidence.value
+            if isinstance(self.confidence, MemoryConfidence)
+            else str(self.confidence),
             "created_at": self.created_at,
             "validated_at": self.validated_at,
             "valid_until": self.valid_until,
@@ -187,7 +191,7 @@ class ScientificMemory:
             condition=data.get("condition"),
             generalizable=bool(data.get("generalizable", False)),
             confidence=conf_enum,
-            created_at=data.get("created_at", datetime.now(timezone.utc).isoformat()),
+            created_at=data.get("created_at", datetime.now(UTC).isoformat()),
             validated_at=data.get("validated_at"),
             valid_until=data.get("valid_until"),
             approved_by=data.get("approved_by"),

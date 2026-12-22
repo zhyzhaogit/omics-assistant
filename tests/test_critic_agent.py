@@ -142,7 +142,10 @@ def test_critic_borderline_calls_and_ideal_approved():
 
     # Valid supported non-causal claim
     claims = [
-        {"claim_id": "CLAIM-01", "statement": "Dual-engine consensus identified 13 robust DEGs correlated with treatment."}
+        {
+            "claim_id": "CLAIM-01",
+            "statement": "Dual-engine consensus identified 13 robust DEGs correlated with treatment.",
+        }
     ]
     consensus_good = {
         "jaccard_index": 0.92,

@@ -361,8 +361,7 @@ def test_fusion_api_allows_strict_executor_rejection_recovery_and_keeps_error_au
     assert run.error_summary is None
     detail = client.get(f"/api/v1/sessions/sess-recovered/runs/{run.id}").json()
     assert any(
-        event["type"] == "error"
-        and event["metadata"].get("error_code") == "executor_execution_rejected"
+        event["type"] == "error" and event["metadata"].get("error_code") == "executor_execution_rejected"
         for event in detail["events"]
     )
     assert detail["events"][-1]["type"] == "done"
