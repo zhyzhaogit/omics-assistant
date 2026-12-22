@@ -168,19 +168,23 @@ def test_fusion_web_tailwind_theme_matches_four_theme_hsl_palette():
     css = read("src/index.css")
 
     for selector in [
-        ".theme-classic.light",
-        ".theme-classic.dark",
-        ".theme-modern.light",
-        ".theme-modern.dark",
+        ".theme-paper.light",
+        ".theme-paper.dark",
+        ".theme-slate.light",
+        ".theme-slate.dark",
+        ".oa-box",
+        ".oa-seal-badge",
         ".dark .hljs",
     ]:
         assert selector in css
     for token in [
-        "--background: 48 24% 96%",
-        "--foreground: 30 10% 15%",
+        "--background: 80 16% 97%",
+        "--foreground: 185 24% 13%",
         "--sidebar-background:",
         "--rail-background:",
-        "--primary: 62 74% 67%",
+        "--primary: 170 73% 20%",
+        "--seal:",
+        "--hairline:",
         "--muted-foreground:",
         "--border:",
         "color-scheme: light",
@@ -188,6 +192,7 @@ def test_fusion_web_tailwind_theme_matches_four_theme_hsl_palette():
     ]:
         assert token in css or token in config
     assert "radial-gradient" not in css
+    assert ".biomni-" not in css
 
 
 def test_fusion_web_document_scroll_is_locked_at_html_body_and_root():

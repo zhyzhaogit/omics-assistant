@@ -232,13 +232,20 @@ export function SearchCommandModal() {
                   <div className="min-w-0">
                     <div className="truncate text-[13.5px] font-medium text-foreground">{entry.title}</div>
                     <div className="truncate text-[11.5px] text-muted-foreground">
-                      {entry.match_snippet || entry.subtitle}
+                      {entry.match_snippet ||
+                        (entry.scope === 'file'
+                          ? `${
+                              entry.file_kind === 'project_file'
+                                ? t('searchFileScopeProjectPrefix')
+                                : t('searchFileScopeTaskPrefix')
+                            }${entry.context_title ? ` · ${entry.context_title}` : ''} · ${entry.subtitle}`
+                          : entry.subtitle)}
                     </div>
                   </div>
                 </div>
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <span className="shrink-0 rounded-full border border-border/15 bg-sidebar px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
                   {entry.file_kind === 'project_file'
-                    ? 'project'
+                    ? t('searchFileBadgeProjectDrive')
                     : entry.file_kind === 'artifact'
                       ? t('viewerTabArtifact')
                       : entry.file_kind === 'file'

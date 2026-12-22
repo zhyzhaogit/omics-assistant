@@ -144,9 +144,33 @@ class ImportProjectFileRequest(BaseModel):
 class UserPreferencesUpdateRequest(BaseModel):
     preferred_language: Literal["auto", "python", "r"] | None = None
     plot_format: Literal["png", "svg", "pdf"] | None = None
-    theme_mode: Literal["classic", "modern"] | None = None
+    theme_mode: Literal["paper", "slate"] | None = None
     color_scheme: Literal["light", "dark"] | None = None
     ui_locale: Literal["zh", "en"] | None = None
+
+
+class StudyPreflightRequest(BaseModel):
+    modality: Literal[
+        "bulk_rna_seq",
+        "metabolomics",
+        "proteomics",
+        "single_cell",
+        "spatial",
+        "epigenomics",
+        "genomics",
+        "unspecified",
+    ] = "bulk_rna_seq"
+    organism: str | None = Field(default="Homo sapiens", max_length=120)
+    primary_question: str = Field(default="", max_length=1000)
+    study_type: Literal["observational", "experimental", "clinical"] = "observational"
+    matrix_project_file_id: str = Field(min_length=1, max_length=128)
+    metadata_project_file_id: str = Field(min_length=1, max_length=128)
+    condition_col: str | None = Field(default=None, max_length=120)
+    contrast: tuple[str, str] | None = None
+    subject_col: str | None = Field(default=None, max_length=120)
+    batch_col: str | None = Field(default=None, max_length=120)
+    covariates: list[str] = Field(default_factory=list, max_length=20)
+    min_replicates: int = Field(default=2, ge=1, le=50)
 
 
 class CustomInstructionCreateRequest(BaseModel):

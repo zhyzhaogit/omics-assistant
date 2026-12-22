@@ -22,7 +22,7 @@ export interface DialogRequest {
 
 export type RightWorkspaceTab = 'files' | 'plan';
 
-export type ThemeMode = 'classic' | 'modern';
+export type ThemeMode = 'paper' | 'slate';
 export type ColorScheme = 'light' | 'dark';
 
 export interface LayoutConfig {
@@ -62,8 +62,8 @@ export function applyThemeToHtml(themeMode: ThemeMode, colorScheme: ColorScheme)
   const html = document.documentElement;
   html.classList.toggle('dark', colorScheme === 'dark');
   html.classList.toggle('light', colorScheme !== 'dark');
-  html.classList.toggle('theme-classic', themeMode === 'classic');
-  html.classList.toggle('theme-modern', themeMode === 'modern');
+  html.classList.toggle('theme-paper', themeMode === 'paper');
+  html.classList.toggle('theme-slate', themeMode === 'slate');
 }
 
 function resolveUserId(userId?: string | null): string {
@@ -73,7 +73,7 @@ function resolveUserId(userId?: string | null): string {
 
 function readPersistedUiPrefs(userId?: string | null): PersistedUiPrefs {
   const fallback: PersistedUiPrefs = {
-    themeMode: 'classic',
+    themeMode: 'paper',
     colorScheme: 'light',
     sidebarCollapsed: false,
     layoutConfig: { ...DEFAULT_LAYOUT_CONFIG },
@@ -84,7 +84,7 @@ function readPersistedUiPrefs(userId?: string | null): PersistedUiPrefs {
     const raw = localStorage.getItem(localStorageKeyForUser(UI_PREFS_STORAGE_KEY, resolveUserId(userId)));
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedUiPrefs>;
-    const themeMode: ThemeMode = parsed.themeMode === 'modern' ? 'modern' : 'classic';
+    const themeMode: ThemeMode = parsed.themeMode === 'slate' ? 'slate' : 'paper';
     const colorScheme: ColorScheme = parsed.colorScheme === 'dark' ? 'dark' : 'light';
     const sidebarCollapsed = typeof parsed.sidebarCollapsed === 'boolean' ? parsed.sidebarCollapsed : false;
     const lc = parsed.layoutConfig;
@@ -224,7 +224,7 @@ function persistFromState(state: UiStoreState): void {
 
 export const useUiStore = create<UiStoreState>((set, get) => ({
   uiPrefsUserId: null,
-  themeMode: 'classic',
+  themeMode: 'paper',
   colorScheme: 'light',
   sidebarCollapsed: false,
   layoutConfig: { ...DEFAULT_LAYOUT_CONFIG },

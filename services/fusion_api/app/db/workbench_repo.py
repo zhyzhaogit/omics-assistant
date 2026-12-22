@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 DEFAULT_USER_PREFERENCES: dict[str, Any] = {
     "preferred_language": "auto",
     "plot_format": "png",
-    "theme_mode": "classic",
+    "theme_mode": "paper",
     "color_scheme": "light",
     "ui_locale": "zh",
 }
@@ -369,13 +369,82 @@ class WorkbenchRepoMixin:
             row = conn.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,)).fetchone()
         if row is None:
             return {**DEFAULT_USER_PREFERENCES, "updated_at": None}
+        raw_theme = str(row["theme_mode"] or "paper")
+        theme_mode = "slate" if raw_theme == "slate" else "paper"
         return {
             "preferred_language": row["preferred_language"],
             "plot_format": row["plot_format"],
-            "theme_mode": row["theme_mode"],
+            "theme_mode": theme_mode,
             "color_scheme": row["color_scheme"],
             "ui_locale": row["ui_locale"],
             "updated_at": row["updated_at"],
+        }
+
+    def get_project_overview_for_user(
+        self, project_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        with self._connection_context() as conn:
+            proj = conn.execute(
+                "SELECT id FROM projects WHERE id = ? AND owner_user_id = ? AND archived_at IS NULL",
+                (project_id, owner_user_id),
+            ).fetchone()
+            if proj is None:
+                return None
+            file_rows = conn.execute(
+                "SELECT category, COUNT(*) AS cnt FROM project_files WHERE project_id = ? AND owner_user_id = ? GROUP BY category",
+                (project_id, owner_user_id),
+            ).fetchall()
+            counts_by_cat = {str(r["category"]): int(r["cnt"]) for r in file_rows}
+            upload_files = counts_by_cat.get("uploads", 0)
+            result_files = counts_by_cat.get("results", 0)
+
+            tasks_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM sessions WHERE project_id = ? AND owner_user_id = ?",
+                    (project_id, owner_user_id),
+                ).fetchone()[0]
+            )
+            run_rows = conn.execute(
+                """
+                SELECT r.metadata
+                FROM runs r
+                JOIN sessions s ON s.id = r.session_id
+                WHERE s.project_id = ? AND s.owner_user_id = ? AND r.status = 'completed'
+                """,
+                (project_id, owner_user_id),
+            ).fetchall()
+            governed_runs_count = 0
+            signed_reports_count = 0
+            import json as _json
+
+            for rr in run_rows:
+                try:
+                    meta = _json.loads(rr["metadata"] or "{}")
+                except Exception:
+                    meta = {}
+                if isinstance(meta.get("governance"), dict) and isinstance(meta["governance"].get("report"), dict):
+                    governed_runs_count += 1
+                    if isinstance(meta.get("signoff"), dict):
+                        signed_reports_count += 1
+
+            mem_rows = conn.execute(
+                "SELECT approved_by FROM scientific_memories WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+            total_memories = len(mem_rows)
+            approved_memories = sum(1 for mr in mem_rows if mr["approved_by"])
+
+        return {
+            "project_id": project_id,
+            "shared_files_count": upload_files + result_files,
+            "upload_files_count": upload_files,
+            "result_files_count": result_files,
+            "tasks_count": tasks_count,
+            "governed_runs_count": governed_runs_count,
+            "signed_reports_count": signed_reports_count,
+            "approved_memories_count": approved_memories,
+            "total_memories_count": total_memories,
         }
 
     def save_user_preferences(
@@ -769,7 +838,7 @@ class WorkbenchRepoMixin:
                 if clean_q:
                     file_rows = conn.execute(
                         """
-                        SELECT f.id, f.session_id, s.project_id, f.kind, f.name, f.path, f.created_at
+                        SELECT f.id, f.session_id, s.project_id, COALESCE(s.title, s.id) AS session_title, f.kind, f.name, f.path, f.created_at
                         FROM files f
                         JOIN sessions s ON s.id = f.session_id
                         WHERE f.owner_user_id = ? AND s.owner_user_id = ?
@@ -781,11 +850,12 @@ class WorkbenchRepoMixin:
                     ).fetchall()
                     pf_rows = conn.execute(
                         """
-                        SELECT id, project_id, category, name, path, created_at
-                        FROM project_files
-                        WHERE owner_user_id = ?
-                          AND (name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\')
-                        ORDER BY created_at DESC
+                        SELECT pf.id, pf.project_id, COALESCE(p.title, pf.project_id) AS project_title, pf.category, pf.name, pf.path, pf.created_at
+                        FROM project_files pf
+                        LEFT JOIN projects p ON p.id = pf.project_id
+                        WHERE pf.owner_user_id = ?
+                          AND (pf.name LIKE ? ESCAPE '\\' OR pf.path LIKE ? ESCAPE '\\')
+                        ORDER BY pf.created_at DESC
                         LIMIT ?
                         """,
                         (owner_user_id, pattern, pattern, capped),
@@ -793,7 +863,7 @@ class WorkbenchRepoMixin:
                 else:
                     file_rows = conn.execute(
                         """
-                        SELECT f.id, f.session_id, s.project_id, f.kind, f.name, f.path, f.created_at
+                        SELECT f.id, f.session_id, s.project_id, COALESCE(s.title, s.id) AS session_title, f.kind, f.name, f.path, f.created_at
                         FROM files f
                         JOIN sessions s ON s.id = f.session_id
                         WHERE f.owner_user_id = ? AND s.owner_user_id = ?
@@ -804,15 +874,17 @@ class WorkbenchRepoMixin:
                     ).fetchall()
                     pf_rows = conn.execute(
                         """
-                        SELECT id, project_id, category, name, path, created_at
-                        FROM project_files
-                        WHERE owner_user_id = ?
-                        ORDER BY created_at DESC
+                        SELECT pf.id, pf.project_id, COALESCE(p.title, pf.project_id) AS project_title, pf.category, pf.name, pf.path, pf.created_at
+                        FROM project_files pf
+                        LEFT JOIN projects p ON p.id = pf.project_id
+                        WHERE pf.owner_user_id = ?
+                        ORDER BY pf.created_at DESC
                         LIMIT ?
                         """,
                         (owner_user_id, capped),
                     ).fetchall()
                 for row in file_rows:
+                    sess_title = str(row["session_title"] or row["session_id"])
                     file_results.append(
                         {
                             "key": f"{row['kind']}_{row['id']}",
@@ -820,6 +892,7 @@ class WorkbenchRepoMixin:
                             "id": row["id"],
                             "title": row["name"],
                             "subtitle": row["path"],
+                            "context_title": sess_title,
                             "project_id": row["project_id"],
                             "session_id": row["session_id"],
                             "file_id": row["id"],
@@ -833,14 +906,16 @@ class WorkbenchRepoMixin:
                 for row in pf_rows:
                     rel_path = str(row["path"])
                     cat = str(row["category"])
-                    subtitle = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
+                    proj_title = str(row["project_title"] or row["project_id"])
+                    norm_path = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
                     file_results.append(
                         {
                             "key": f"pfile_{row['id']}",
                             "scope": "file",
                             "id": row["id"],
                             "title": row["name"],
-                            "subtitle": subtitle,
+                            "subtitle": norm_path,
+                            "context_title": proj_title,
                             "project_id": row["project_id"],
                             "session_id": None,
                             "file_id": None,

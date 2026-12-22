@@ -148,6 +148,9 @@ class FusionStorage:
     def delete_project_file_for_user(
         self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> dict[str, Any] | None: ...
+    def get_project_overview_for_user(
+        self, project_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None: ...
     def get_user_preferences(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, Any]: ...
     def save_user_preferences(
         self, user_scope: UserScope | AuthenticatedUser | str, updates: dict[str, Any]

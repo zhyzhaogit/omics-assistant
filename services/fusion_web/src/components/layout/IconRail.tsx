@@ -103,7 +103,7 @@ export function IconRail({ onNavigate }: IconRailProps) {
   return (
     <aside
       aria-label={t('railAria')}
-      className="z-30 flex h-full w-[60px] shrink-0 select-none flex-col items-center justify-between bg-rail py-3 biomni-border-r"
+      className="z-30 flex h-full w-[60px] shrink-0 select-none flex-col items-center justify-between bg-rail py-3 oa-border-r"
     >
       <div className="flex w-full flex-col items-center gap-3">
         <Link
@@ -194,7 +194,7 @@ export function IconRail({ onNavigate }: IconRailProps) {
             <div
               role="menu"
               aria-label={t('railHelpLabel')}
-              className="biomni-box absolute bottom-0 left-[56px] z-50 w-60 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl"
+              className="oa-box absolute bottom-0 left-[56px] z-50 w-60 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl"
             >
               <div className="border-b border-border/15 px-2 pb-2 pt-1">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -272,7 +272,7 @@ export function IconRail({ onNavigate }: IconRailProps) {
             <div
               role="menu"
               aria-label={t('account')}
-              className="biomni-box absolute bottom-0 left-[56px] z-50 w-56 rounded-xl bg-popover py-2 text-[13px] text-popover-foreground shadow-xl"
+              className="oa-box absolute bottom-0 left-[56px] z-50 w-56 rounded-xl bg-popover py-2 text-[13px] text-popover-foreground shadow-xl"
             >
               <div className="flex items-center gap-2.5 border-b border-border/15 px-3.5 pb-2.5">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border/25 bg-sidebar-accent text-[11px] font-medium text-foreground">

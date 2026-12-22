@@ -19,7 +19,7 @@ describe('SettingsPage', () => {
   beforeEach(() => {
     document.documentElement.className = '';
     useUiStore.setState({
-      themeMode: 'classic',
+      themeMode: 'paper',
       colorScheme: 'light',
       layoutConfig: { todo: true, results: true, notes: true, compute: true },
       dialog: null,
@@ -49,9 +49,9 @@ describe('SettingsPage', () => {
       </MemoryRouter>,
     );
 
-    await user.click(screen.getByRole('button', { name: /现代|Modern/i }));
-    expect(useUiStore.getState().themeMode).toBe('modern');
-    expect(document.documentElement.classList.contains('theme-modern')).toBe(true);
+    await user.click(screen.getByRole('button', { name: /临床石板|Clinical Slate/i }));
+    expect(useUiStore.getState().themeMode).toBe('slate');
+    expect(document.documentElement.classList.contains('theme-slate')).toBe(true);
 
     await user.click(screen.getByRole('button', { name: /深色|Dark/i }));
     expect(useUiStore.getState().colorScheme).toBe('dark');
@@ -84,7 +84,7 @@ describe('SettingsPage', () => {
     const updatePrefsSpy = vi.spyOn(fusionClient, 'updatePreferences').mockResolvedValueOnce({
       preferred_language: 'auto',
       plot_format: 'png',
-      theme_mode: 'classic',
+      theme_mode: 'paper',
       color_scheme: 'light',
       ui_locale: 'en',
       updated_at: '2026-12-22T00:00:00Z',

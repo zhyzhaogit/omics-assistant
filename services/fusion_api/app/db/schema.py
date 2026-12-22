@@ -421,7 +421,7 @@ def apply_schema_v5(conn: sqlite3.Connection) -> None:
             user_id TEXT PRIMARY KEY,
             preferred_language TEXT NOT NULL DEFAULT 'auto',
             plot_format TEXT NOT NULL DEFAULT 'png',
-            theme_mode TEXT NOT NULL DEFAULT 'classic',
+            theme_mode TEXT NOT NULL DEFAULT 'paper',
             color_scheme TEXT NOT NULL DEFAULT 'light',
             ui_locale TEXT NOT NULL DEFAULT 'zh',
             updated_at TEXT NOT NULL

@@ -229,19 +229,24 @@ def markdown_to_academic_html(
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{html.escape(title)} - Biomni Research Dossier</title>
+    <title>{html.escape(title)} - Omics Assistant Research Dossier</title>
     <style>
         :root {{
-            --bg-color: #f8fafc;
-            --surface-color: #ffffff;
-            --text-primary: #0f172a;
-            --text-secondary: #475569;
-            --text-muted: #64748b;
-            --border-color: #e2e8f0;
-            --primary-accent: #2563eb;
-            --emerald-accent: #059669;
-            --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            --bg-color: #F7F8F5;
+            --surface-color: #FCFDFB;
+            --surface-subtle: #EFF2EC;
+            --text-primary: #192829;
+            --text-secondary: #34484A;
+            --text-muted: #5A6E70;
+            --border-color: #CBD4D3;
+            --primary-accent: #0E5A4D;
+            --primary-soft: #E0EFEA;
+            --seal-accent: #B26A10;
+            --seal-surface: #FDF4E3;
+            --seal-border: #E5C18A;
+            --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+            --font-serif: "Newsreader", "Noto Serif SC", Georgia, serif;
+            --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }}
         * {{
             box-sizing: border-box;
@@ -261,9 +266,9 @@ def markdown_to_academic_html(
             margin: 0 auto;
             background: var(--surface-color);
             border: 1px solid var(--border-color);
-            border-radius: 12px;
-            box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.05);
-            padding: 56px 64px;
+            border-radius: 14px;
+            box-shadow: 0 4px 24px -4px rgba(14, 90, 77, 0.06);
+            padding: 52px 60px;
         }}
         .top-toolbar {{
             display: flex;
@@ -276,12 +281,12 @@ def markdown_to_academic_html(
         .badge-protocol {{
             display: inline-flex;
             align-items: center;
-            gap: 6px;
-            background: #eff6ff;
-            color: #1d4ed8;
-            border: 1px solid #bfdbfe;
+            gap: 8px;
+            background: var(--primary-soft);
+            color: var(--primary-accent);
+            border: 1px solid #B7D8CE;
             border-radius: 9999px;
-            padding: 4px 12px;
+            padding: 5px 14px;
             font-size: 12px;
             font-weight: 600;
             letter-spacing: 0.02em;
@@ -290,10 +295,10 @@ def markdown_to_academic_html(
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            background: #ffffff;
-            color: #334155;
+            background: var(--surface-color);
+            color: var(--text-primary);
             border: 1px solid var(--border-color);
-            border-radius: 6px;
+            border-radius: 8px;
             padding: 6px 14px;
             font-size: 13px;
             font-weight: 500;
@@ -301,30 +306,32 @@ def markdown_to_academic_html(
             transition: all 0.15s;
         }}
         .print-btn:hover {{
-            background: #f1f5f9;
-            color: #0f172a;
+            background: var(--surface-subtle);
+            color: var(--primary-accent);
         }}
         .report-title {{
-            font-size: 26px;
-            font-weight: 700;
-            line-height: 1.35;
-            color: #0f172a;
+            font-family: var(--font-serif);
+            font-size: 27px;
+            font-weight: 600;
+            line-height: 1.32;
+            color: var(--text-primary);
             margin-bottom: 20px;
-            letter-spacing: -0.01em;
+            letter-spacing: -0.015em;
         }}
         .section-h2 {{
-            font-size: 19px;
-            font-weight: 700;
-            color: #1e293b;
+            font-family: var(--font-serif);
+            font-size: 19.5px;
+            font-weight: 600;
+            color: var(--text-primary);
             margin-top: 36px;
             margin-bottom: 14px;
             padding-bottom: 6px;
-            border-bottom: 2px solid #f1f5f9;
+            border-bottom: 1px solid var(--border-color);
         }}
         .section-h3 {{
             font-size: 16px;
             font-weight: 600;
-            color: #334155;
+            color: var(--primary-accent);
             margin-top: 24px;
             margin-bottom: 10px;
         }}
@@ -334,13 +341,13 @@ def markdown_to_academic_html(
             text-align: justify;
         }}
         .academic-quote {{
-            background: #f8fafc;
-            border-left: 4px solid var(--primary-accent);
+            background: var(--surface-subtle);
+            border-left: 3px solid var(--primary-accent);
             padding: 12px 18px;
             margin: 18px 0;
             border-radius: 0 8px 8px 0;
             font-size: 14px;
-            color: #334155;
+            color: var(--text-secondary);
         }}
         .academic-list {{
             margin-left: 20px;
@@ -359,66 +366,69 @@ def markdown_to_academic_html(
         .inline-code {{
             font-family: var(--font-mono);
             font-size: 0.88em;
-            background: #f1f5f9;
-            color: #0f172a;
+            background: var(--surface-subtle);
+            color: var(--text-primary);
             padding: 2px 6px;
             border-radius: 4px;
-            border: 1px solid #e2e8f0;
+            border: 1px solid var(--border-color);
         }}
         .table-container {{
             overflow-x: auto;
             margin: 20px 0;
-            border-radius: 6px;
+            border-radius: 8px;
         }}
         .academic-table {{
             width: 100%;
             border-collapse: collapse;
             font-size: 13.5px;
-            border-top: 2px solid #0f172a;
-            border-bottom: 2px solid #0f172a;
+            border-top: 2px solid var(--primary-accent);
+            border-bottom: 2px solid var(--primary-accent);
         }}
         .academic-table th {{
-            border-bottom: 1px solid #0f172a;
+            border-bottom: 1px solid var(--border-color);
             padding: 10px 12px;
             font-weight: 600;
             text-align: left;
-            color: #0f172a;
-            background-color: #f8fafc;
+            color: var(--text-primary);
+            background-color: var(--surface-subtle);
         }}
         .academic-table td {{
             padding: 9px 12px;
-            border-bottom: 1px solid #f1f5f9;
+            border-bottom: 1px solid #E5EAE8;
             color: var(--text-secondary);
         }}
         .academic-table tr:hover td {{
-            background-color: #f8fafc;
+            background-color: var(--surface-subtle);
         }}
         .font-mono {{
             font-family: var(--font-mono);
             font-size: 12px;
         }}
         .hash-cell {{
-            color: #64748b;
+            color: var(--text-muted);
             cursor: pointer;
         }}
         .signoff-certificate {{
             margin: 32px 0;
-            background: #f0fdf4;
-            border: 1px solid #bbf7d0;
-            border-radius: 8px;
+            background: var(--seal-surface);
+            border: 1px solid var(--seal-border);
+            border-left: 4px solid var(--seal-accent);
+            border-radius: 10px;
             padding: 20px 24px;
         }}
         .signoff-header {{
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
             margin-bottom: 12px;
         }}
         .stamp-badge {{
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            color: #15803d;
+            color: var(--seal-accent);
             font-weight: 700;
             font-size: 12px;
             letter-spacing: 0.05em;
@@ -429,31 +439,32 @@ def markdown_to_academic_html(
         }}
         .decision-tag {{
             display: inline-block;
-            background: #dcfce7;
-            color: #166534;
-            padding: 2px 8px;
-            border-radius: 4px;
+            background: var(--primary-soft);
+            color: var(--primary-accent);
+            border: 1px solid #B7D8CE;
+            padding: 2px 10px;
+            border-radius: 999px;
             font-size: 12px;
             font-weight: 600;
             margin-bottom: 8px;
         }}
         .signoff-quote {{
             font-style: italic;
-            color: #374151;
+            color: var(--text-secondary);
             margin-bottom: 12px;
             font-size: 14px;
         }}
         .signoff-hash {{
             font-size: 11px;
-            color: #4b5563;
+            color: var(--text-muted);
         }}
         .signoff-hash code {{
             font-family: var(--font-mono);
-            background: #ffffff;
+            background: var(--surface-color);
             padding: 2px 8px;
             border-radius: 4px;
-            border: 1px solid #d1fae5;
-            color: #065f46;
+            border: 1px solid var(--seal-border);
+            color: var(--primary-accent);
         }}
         .footer-note {{
             margin-top: 48px;
@@ -492,8 +503,8 @@ def markdown_to_academic_html(
     <div class="report-page">
         <div class="top-toolbar">
             <div class="badge-protocol">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
-                <span>Biomni Research Dossier</span>
+                <svg width="14" height="14" viewBox="0 0 64 64" fill="none"><rect x="3" y="3" width="58" height="58" rx="15" fill="#0E5A4D"/><path d="M19 18C29 18 37 24.5 37 32C37 39.5 29 46 19 46" stroke="#F7F8F5" stroke-width="5" stroke-linecap="round"/><path d="M45 18C35 18 27 24.5 27 32C27 39.5 35 46 45 46" stroke="#BFE5DC" stroke-width="4.5" stroke-linecap="round"/><circle cx="32" cy="32" r="6" fill="#E09B3D"/></svg>
+                <span>Omics Assistant Research Dossier</span>
             </div>
             <button class="print-btn" onclick="window.print()">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z"/></svg>
@@ -508,8 +519,8 @@ def markdown_to_academic_html(
         {files_inventory_html}
 
         <div class="footer-note">
-            <span>BioMesh Next · Generated Session: <code>{session_id}</code></span>
-            <span>Reproducible Research Dossier</span>
+            <span>Omics Assistant · Generated Session: <code>{session_id}</code></span>
+            <span>组学助手 · Reproducible Research Dossier</span>
         </div>
     </div>
 </body>
@@ -600,15 +611,17 @@ class ResearchDossierExporter:
         table_rows = []
         for t in targets:
             gene = t.get("gene", "")
-            reg_label = "上调 (Up)" if t.get("regulation") == "up" else ("下调 (Down)" if t.get("regulation") == "down" else "内参 (Ref)")
+            reg_label = (
+                "上调 (Up)"
+                if t.get("regulation") == "up"
+                else ("下调 (Down)" if t.get("regulation") == "down" else "内参 (Ref)")
+            )
             f_seq = t.get("forward_primer", {}).get("sequence", "")
             r_seq = t.get("reverse_primer", {}).get("sequence", "")
             amp = f"{t.get('amplicon_size', 100)} bp"
             span = "跨外显子连接 (Junction)" if t.get("exon_junction_spanning") else "单外显子"
             acc = t.get("refseq_accession", "")
-            table_rows.append(
-                f"| **{gene}** | {reg_label} | `{f_seq}`<br>`{r_seq}` | {amp} | {span} | `{acc}` |"
-            )
+            table_rows.append(f"| **{gene}** | {reg_label} | `{f_seq}`<br>`{r_seq}` | {amp} | {span} | `{acc}` |")
 
         joined_rows = "\n".join(table_rows)
         sop_md = f"""# 湿实验 RT-qPCR 分子验证标准操作规程 (SOP) 与体系配制指南
@@ -717,16 +730,22 @@ class ResearchDossierExporter:
                             if len(content) <= 50 * 1024 * 1024:
                                 zip_target_path = f"data/{rel.as_posix()}"
                                 file_bytes_map[zip_target_path] = content
-                                sz_str = f"{len(content) / 1024:.1f} KB" if len(content) < 1024 * 1024 else f"{len(content) / (1024*1024):.2f} MB"
+                                sz_str = (
+                                    f"{len(content) / 1024:.1f} KB"
+                                    if len(content) < 1024 * 1024
+                                    else f"{len(content) / (1024 * 1024):.2f} MB"
+                                )
                                 sha = hashlib.sha256(content).hexdigest()
                                 desc = self.FILE_DESCRIPTIONS.get(rel.name, f"科研数据文件 ({rel.suffix})")
-                                included_files_info.append({
-                                    "path": zip_target_path,
-                                    "size_bytes": len(content),
-                                    "size_str": sz_str,
-                                    "sha256": sha,
-                                    "description": desc,
-                                })
+                                included_files_info.append(
+                                    {
+                                        "path": zip_target_path,
+                                        "size_bytes": len(content),
+                                        "size_str": sz_str,
+                                        "sha256": sha,
+                                        "description": desc,
+                                    }
+                                )
                         except Exception:
                             continue
 
@@ -739,23 +758,31 @@ class ResearchDossierExporter:
                 primers_csv, sop_md = self._render_wetlab_assets(val_data, workspace_dir)
                 p_bytes = primers_csv.encode("utf-8")
                 file_bytes_map["data/WETLAB_QPCR_PRIMERS.csv"] = p_bytes
-                included_files_info.append({
-                    "path": "data/WETLAB_QPCR_PRIMERS.csv",
-                    "size_bytes": len(p_bytes),
-                    "size_str": f"{len(p_bytes) / 1024:.1f} KB",
-                    "sha256": hashlib.sha256(p_bytes).hexdigest(),
-                    "description": self.FILE_DESCRIPTIONS.get("WETLAB_QPCR_PRIMERS.csv", "湿实验 RT-qPCR 引物订购清单"),
-                })
+                included_files_info.append(
+                    {
+                        "path": "data/WETLAB_QPCR_PRIMERS.csv",
+                        "size_bytes": len(p_bytes),
+                        "size_str": f"{len(p_bytes) / 1024:.1f} KB",
+                        "sha256": hashlib.sha256(p_bytes).hexdigest(),
+                        "description": self.FILE_DESCRIPTIONS.get(
+                            "WETLAB_QPCR_PRIMERS.csv", "湿实验 RT-qPCR 引物订购清单"
+                        ),
+                    }
+                )
 
                 s_bytes = sop_md.encode("utf-8")
                 file_bytes_map["data/WETLAB_QPCR_SOP.md"] = s_bytes
-                included_files_info.append({
-                    "path": "data/WETLAB_QPCR_SOP.md",
-                    "size_bytes": len(s_bytes),
-                    "size_str": f"{len(s_bytes) / 1024:.1f} KB",
-                    "sha256": hashlib.sha256(s_bytes).hexdigest(),
-                    "description": self.FILE_DESCRIPTIONS.get("WETLAB_QPCR_SOP.md", "湿实验 RT-qPCR SOP 与配液体系"),
-                })
+                included_files_info.append(
+                    {
+                        "path": "data/WETLAB_QPCR_SOP.md",
+                        "size_bytes": len(s_bytes),
+                        "size_str": f"{len(s_bytes) / 1024:.1f} KB",
+                        "sha256": hashlib.sha256(s_bytes).hexdigest(),
+                        "description": self.FILE_DESCRIPTIONS.get(
+                            "WETLAB_QPCR_SOP.md", "湿实验 RT-qPCR SOP 与配液体系"
+                        ),
+                    }
+                )
             except Exception:
                 pass
 
@@ -792,8 +819,13 @@ class ResearchDossierExporter:
                     "sha256": f["sha256"],
                 }
                 for f in included_files_info
-            ] + [
-                {"path": "REPORT.html", "size_bytes": len(html_bytes), "sha256": hashlib.sha256(html_bytes).hexdigest()},
+            ]
+            + [
+                {
+                    "path": "REPORT.html",
+                    "size_bytes": len(html_bytes),
+                    "sha256": hashlib.sha256(html_bytes).hexdigest(),
+                },
                 {"path": "REPORT.md", "size_bytes": len(md_bytes), "sha256": hashlib.sha256(md_bytes).hexdigest()},
             ],
         }

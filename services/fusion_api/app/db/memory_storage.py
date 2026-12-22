@@ -1070,6 +1070,45 @@ class MemoryFusionStorage(FusionStorage):
         self._user_preferences[user_id] = merged
         return deepcopy(merged)
 
+    def get_project_overview_for_user(
+        self, project_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        proj = self.projects.get(project_id)
+        if proj is None or proj.owner_user_id != owner_user_id or proj.archived_at is not None:
+            return None
+        pfiles = [
+            pf
+            for pf in getattr(self, "_project_files", {}).values()
+            if pf["project_id"] == project_id and pf["owner_user_id"] == owner_user_id
+        ]
+        upload_files = sum(1 for pf in pfiles if pf["category"] == "uploads")
+        result_files = sum(1 for pf in pfiles if pf["category"] == "results")
+        proj_sessions = [
+            s for s in self.sessions.values() if s.project_id == project_id and s.owner_user_id == owner_user_id
+        ]
+        governed_runs = 0
+        signed_reports = 0
+        for s in proj_sessions:
+            for r in self.runs.get(s.id, []):
+                if r.status == "completed" and isinstance(r.metadata.get("governance"), dict):
+                    if isinstance(r.metadata["governance"].get("report"), dict):
+                        governed_runs += 1
+                        if isinstance(r.metadata.get("signoff"), dict):
+                            signed_reports += 1
+        mems = [m for m in getattr(self, "_scientific_memories", {}).values() if m.get("project_id") == project_id]
+        return {
+            "project_id": project_id,
+            "shared_files_count": upload_files + result_files,
+            "upload_files_count": upload_files,
+            "result_files_count": result_files,
+            "tasks_count": len(proj_sessions),
+            "governed_runs_count": governed_runs,
+            "signed_reports_count": signed_reports,
+            "approved_memories_count": sum(1 for m in mems if m.get("approved_by")),
+            "total_memories_count": len(mems),
+        }
+
     def list_custom_instructions(self, user_scope: UserScope | AuthenticatedUser | str) -> list[dict[str, Any]]:
         owner_user_id = _user_id_from_scope(user_scope)
         store = getattr(self, "_custom_instructions", {})
@@ -1312,6 +1351,7 @@ class MemoryFusionStorage(FusionStorage):
             for s in self.sessions.values():
                 if s.owner_user_id != owner_user_id:
                     continue
+                sess_title = s.title or s.id
                 for kind, items in (("file", s.files), ("artifact", s.artifacts)):
                     for item in items:
                         if not q or q in item.name.lower() or q in item.path.lower():
@@ -1322,6 +1362,7 @@ class MemoryFusionStorage(FusionStorage):
                                     "id": item.id,
                                     "title": item.name,
                                     "subtitle": item.path,
+                                    "context_title": sess_title,
                                     "project_id": s.project_id,
                                     "session_id": s.id,
                                     "file_id": item.id,
@@ -1338,14 +1379,17 @@ class MemoryFusionStorage(FusionStorage):
                 if not q or q in pf["name"].lower() or q in pf["path"].lower():
                     rel_path = str(pf["path"])
                     cat = str(pf["category"])
-                    subtitle = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
+                    proj_obj = self.projects.get(str(pf["project_id"]))
+                    proj_title = proj_obj.title if proj_obj is not None else str(pf["project_id"])
+                    norm_path = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
                     file_results.append(
                         {
                             "key": f"pfile_{pf['id']}",
                             "scope": "file",
                             "id": pf["id"],
                             "title": pf["name"],
-                            "subtitle": subtitle,
+                            "subtitle": norm_path,
+                            "context_title": proj_title,
                             "project_id": pf["project_id"],
                             "session_id": None,
                             "file_id": None,

@@ -21,7 +21,7 @@ describe('useUiStore Step 1 preferences, tabs, and layout contracts', () => {
     document.documentElement.className = '';
     useUiStore.setState({
       uiPrefsUserId: null,
-      themeMode: 'classic',
+      themeMode: 'paper',
       colorScheme: 'light',
       sidebarCollapsed: false,
       leftSidebarCollapsed: false,
@@ -51,7 +51,7 @@ describe('useUiStore Step 1 preferences, tabs, and layout contracts', () => {
 
   it('exposes defaults and toggles focus mode / mobile overlays', () => {
     const state = useUiStore.getState();
-    expect(state.themeMode).toBe('classic');
+    expect(state.themeMode).toBe('paper');
     expect(state.colorScheme).toBe('light');
     expect(state.isFocusMode).toBe(false);
     expect(state.rightInspectorWidth).toBe(280);
@@ -81,29 +81,29 @@ describe('useUiStore Step 1 preferences, tabs, and layout contracts', () => {
 
   it('persists and hydrates uiPrefs per user and updates <html> theme classes', () => {
     useUiStore.getState().hydrateUiPrefs('alice');
-    useUiStore.getState().setThemeMode('modern');
+    useUiStore.getState().setThemeMode('slate');
     useUiStore.getState().setColorScheme('dark');
     useUiStore.getState().setSidebarCollapsed(true);
     useUiStore.getState().toggleLayoutPanel('compute');
     useUiStore.getState().setRightInspectorWidth(999);
 
-    expect(document.documentElement.classList.contains('theme-modern')).toBe(true);
+    expect(document.documentElement.classList.contains('theme-slate')).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(useUiStore.getState().rightInspectorWidth).toBe(520);
     expect(clampInspectorWidth(100)).toBe(255);
     expect(clampInspectorWidth(Number.NaN)).toBe(280);
 
     const saved = JSON.parse(localStorage.getItem(localStorageKeyForUser('uiPrefs', 'alice')) ?? '{}');
-    expect(saved.themeMode).toBe('modern');
+    expect(saved.themeMode).toBe('slate');
     expect(saved.colorScheme).toBe('dark');
     expect(saved.layoutConfig.compute).toBe(false);
 
     // Switching to another user isolates preferences cleanly
     useUiStore.getState().hydrateUiPrefs('bob');
-    expect(useUiStore.getState().themeMode).toBe('classic');
+    expect(useUiStore.getState().themeMode).toBe('paper');
     expect(useUiStore.getState().colorScheme).toBe('light');
     expect(useUiStore.getState().sidebarCollapsed).toBe(false);
-    expect(document.documentElement.classList.contains('theme-classic')).toBe(true);
+    expect(document.documentElement.classList.contains('theme-paper')).toBe(true);
     expect(document.documentElement.classList.contains('light')).toBe(true);
   });
 

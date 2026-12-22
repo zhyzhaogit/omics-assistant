@@ -70,6 +70,7 @@ export interface ApiSearchResult {
   id: string;
   title: string;
   subtitle: string;
+  context_title?: string | null;
   project_id: string;
   session_id: string | null;
   file_id?: string | null;
@@ -83,10 +84,64 @@ export interface ApiSearchResult {
 export interface ApiUserPreferences {
   preferred_language: 'auto' | 'python' | 'r';
   plot_format: 'png' | 'svg' | 'pdf';
-  theme_mode: 'classic' | 'modern';
+  theme_mode: 'paper' | 'slate';
   color_scheme: 'light' | 'dark';
   ui_locale: 'zh' | 'en';
   updated_at: string | null;
+}
+
+export interface ApiProjectOverview {
+  project_id: string;
+  shared_files_count: number;
+  upload_files_count: number;
+  result_files_count: number;
+  tasks_count: number;
+  governed_runs_count: number;
+  signed_reports_count: number;
+  approved_memories_count: number;
+  total_memories_count: number;
+  python_packages_count: number;
+  r_packages_count: number;
+  locked_packages_count: number;
+}
+
+export interface ApiStudyPreflightCheck {
+  gate_type: string;
+  check_name: string;
+  passed: boolean;
+  severity: 'HARD_FAIL' | 'WARN' | 'INFO' | string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface ApiStudyPreflightRequest {
+  modality: StudyDesignContext['modality'];
+  organism?: string | null;
+  primary_question?: string;
+  study_type?: 'observational' | 'experimental' | 'clinical';
+  matrix_project_file_id: string;
+  metadata_project_file_id: string;
+  condition_col?: string | null;
+  contrast?: [string, string] | null;
+  subject_col?: string | null;
+  batch_col?: string | null;
+  covariates?: string[];
+  min_replicates?: number;
+}
+
+export interface ApiStudyPreflightResponse {
+  ready_to_launch: boolean;
+  has_hard_fail: boolean;
+  warning_count: number;
+  feature_count: number;
+  sample_count: number;
+  matched_samples: number;
+  metadata_columns: string[];
+  column_levels: Record<string, Record<string, number>>;
+  suggested_condition_col: string | null;
+  groups: Record<string, number>;
+  checks: ApiStudyPreflightCheck[];
+  contract_preview: Record<string, unknown>;
 }
 
 export interface ApiCustomInstruction {
@@ -438,7 +493,7 @@ interface JsonObject {
   [key: string]: unknown;
 }
 
-import { authenticatedFetch } from '../auth/authClient';
+import { authenticatedFetch, authenticatedKeepalivePut } from '../auth/authClient';
 import { streamSseResponse } from '../services/sseClient';
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
@@ -1527,6 +1582,57 @@ export class FusionClient {
     } finally {
       if (controller && activeStreamController === controller) activeStreamController = null;
     }
+  }
+
+  async getProjectOverview(projectId: string): Promise<ApiProjectOverview> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/overview`)),
+      'Project overview load',
+    );
+    return (await readJson(response)) as unknown as ApiProjectOverview;
+  }
+
+  async runStudyPreflight(
+    projectId: string,
+    payload: ApiStudyPreflightRequest,
+  ): Promise<ApiStudyPreflightResponse> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/study-preflight`),
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(payload),
+        },
+      ),
+      'Study preflight',
+    );
+    return (await readJson(response)) as unknown as ApiStudyPreflightResponse;
+  }
+
+  async saveSessionContract(
+    sessionId: string,
+    contract: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/contract`),
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(contract),
+        },
+      ),
+      'Session contract save',
+    );
+    return (await readJson(response)) as Record<string, unknown>;
+  }
+
+  saveSessionNoteKeepalive(sessionId: string, content: string): void {
+    authenticatedKeepalivePut(
+      this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/notes`),
+      { content },
+    );
   }
 
   disconnectActiveStream(): void {

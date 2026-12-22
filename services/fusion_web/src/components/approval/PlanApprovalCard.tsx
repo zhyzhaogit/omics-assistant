@@ -165,7 +165,7 @@ export function PlanApprovalCard() {
     return (
       <section
         data-testid="package-install-approval-card"
-        className="biomni-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
+        className="oa-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
         aria-label={t('pkgInstallApprovalPendingAria')}
       >
         <div className="flex items-start justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
@@ -288,7 +288,7 @@ export function PlanApprovalCard() {
   return (
     <section
       data-testid="plan-approval-card"
-      className="biomni-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
+      className="oa-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
       aria-label={t('planApprovalPendingAria')}
     >
       <div className="flex items-start justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">

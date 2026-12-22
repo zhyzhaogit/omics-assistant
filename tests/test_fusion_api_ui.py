@@ -65,10 +65,10 @@ def test_design_contract_documents_cancer_spatial_multiomics_cockpit_direction()
     assert "Cancer" in design or "cancer" in design
     assert "spatial multi-omics" in design
     assert "professional scientific dashboard" in design
-    assert ".theme-classic.light" in design
-    assert ".theme-classic.dark" in design
-    assert ".theme-modern.light" in design
-    assert ".theme-modern.dark" in design
+    assert ".theme-paper.light" in design
+    assert ".theme-paper.dark" in design
+    assert ".theme-slate.light" in design
+    assert ".theme-slate.dark" in design
     assert "@fontsource" in design
     assert "Build Omics Assistant around the upstream Biomni A1/Python runtime" in design
 

@@ -49,16 +49,21 @@ export function AllTasksPage() {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<TaskFilter>('all');
 
+  const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
+
   useEffect(() => {
-    if (
-      projectId &&
-      projectId !== activeProjectId &&
-      !isLoading &&
-      projects.some((project) => project.id === projectId)
-    ) {
-      void switchProject(projectId);
+    if (!projectId || isLoading || projects.length === 0) return;
+    if (projects.some((project) => project.id === projectId)) {
+      if (projectId !== activeProjectId) {
+        void switchProject(projectId);
+      }
+      return;
     }
-  }, [projectId, activeProjectId, isLoading, projects, switchProject]);
+    const fallbackId = hasLoadedActiveProject ? activeProjectId : projects[0]?.id;
+    if (fallbackId) {
+      navigate(`/app/projects/${encodeURIComponent(fallbackId)}/tasks`, { replace: true });
+    }
+  }, [projectId, activeProjectId, isLoading, projects, hasLoadedActiveProject, switchProject, navigate]);
 
   const currentProject =
     projects.find((p) => p.id === projectId) ??
@@ -239,7 +244,7 @@ export function AllTasksPage() {
           ) : null}
         </div>
 
-        <div className="biomni-box overflow-x-auto rounded-xl bg-card">
+        <div className="oa-box overflow-x-auto rounded-xl bg-card">
           <table className="w-full min-w-[700px] text-[13.5px]">
             <thead className="border-b border-border/25 bg-sidebar">
               <tr>
