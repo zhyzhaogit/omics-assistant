@@ -16,7 +16,7 @@ Upload raw data files and describe your analysis in natural language. The agent 
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant workbench showing TCGA-LUAD driver mutation & survival report, inline artifact links, dynamic analysis overview, and SHA-256 verified deliverables" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.0.0 workbench showing botanical-teal mineral paper theme, TCGA-LUAD survival report, multi-tab docked viewer, SHA-256 checksums, and live executor telemetry" width="960" />
 </p>
 
 > **Scope (v2.0.0 GA)**: An original reproducible multi-omics scientific workbench featuring **Study Hub & Guided Study Launchpad**, deterministic statistical/QC gates across **Bulk RNA-seq, scRNA-seq, Clinical Cox/KM Survival, and Proteomics/Metabolomics**, **Memory-backed Adversarial Critic (`CriticAgent × ScientificMemories`)**, **Cryptographic PI Scientist Sign-off & Artifact Immutability**, **20,000+ row Virtualized Result Table Explorer**, **RDKit 2D Molecule & Druglikeness Studio**, and **Executable Multi-Stage Research Protocols (`/app/protocols`)**.
@@ -49,7 +49,7 @@ flowchart TB
 | **Decoupled Control Plane & UI** | `services/fusion_api/`, `services/fusion_web/` | **Custom**: FastAPI control plane (auth, SQLite schema versioning, SSE streaming, SHA-256 artifact reconciliation, ZIP dossier export) and React 19 / Vite three-pane workbench |
 | **Isolated Sandbox & Lifecycle** | `services/executor/`, `docker/standalone/` | **Custom**: separate Python/Bash and optional Bioconductor R containers with resource quotas (2C / 3G / 128 PID), process-group timeout kills, and durable stop proofs |
 | **Runtime Bridge & MCP Tools** | `services/biomni_runtime/`, `services/mcp_registry.py`, `services/chem_mcp.py` | **Custom**: runtime bridge, whitelisted stdio MCP registry, RDKit drug-likeness screening, and ChEMBL / PubChem MCP server |
-| **Tests, Smoke & Agent Eval** | `tests/`, `scripts/eval_domain.py`, `scripts/smoke_dev_stack.py` | **Custom**: 1,400+ Python offline tests, 377 frontend tests, 12/12 standalone smoke test, and 22-task end-to-end domain eval suite (self-healing & anti-hallucination) |
+| **Tests, Smoke & Agent Eval** | `tests/`, `scripts/eval_domain.py`, `scripts/smoke_dev_stack.py` | **Custom**: 1,603 Python offline tests (including 7 headless Chrome E2E tests), 303 frontend Vitest tests, 12/12 standalone smoke test, and 22-task end-to-end domain eval suite (self-healing & anti-hallucination) |
 
 ---
 
@@ -77,6 +77,8 @@ Edit `.env` and set at least:
 | `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | Per-request LLM HTTP timeout in seconds; paired with bounded transient stream retries (`BIOMNI_LLM_MAX_RETRIES`, default `3`) for upstream 5xx/disconnect recovery |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set to `docker/standalone/Dockerfile.executor-r-omics` for a Bioconductor R image with `DESeq2`, `edgeR`, `limma`, `ggplot2`, and `pheatmap` |
 | `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list (e.g. built-in ChEMBL/PubChem + RDKit server [`services/chem_mcp.py`](services/chem_mcp.py)), validated and exposed via [`services/mcp_registry.py`](services/mcp_registry.py) |
+| `BIOMNI_MODEL_PROFILES_JSON` | empty | Server-allowlisted multi-model profile JSON (e.g. `Fast` / `Standard` / `Deep`) supporting `api_key_env` / `base_url_env` indirection for safe per-run model switching in the composer |
+| `BIOMNI_BIND_HOST` | `127.0.0.1` | Host bind interface; set to `0.0.0.0` to allow access from other devices on a trusted LAN (`http://<LAN-IP>:18002`) |
 
 </details>
 
@@ -116,9 +118,9 @@ See [benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) and [bench
 | --- | --- | --- |
 | Standalone stack E2E smoke test (live LLM) | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** (0 skipped) |
 | 22-task Agent Eval suite (core / traps / self-heal / RDKit) | `python3 scripts/eval_domain.py` | **21/22 (95.5%)** full run (`corrupted_csv` honest refusal re-verified **1/1** after grader alignment), Core **9/9**, Self-Heal **3/3**, RDKit Pharma **3/3**, token & retry telemetry |
-| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, mutable overlays, HITL, U-11–U-14 perf & streaming, contracts, RDKit, and MCP registry (**1,575 passed** locally; full suite with `biopython` in GitHub Actions CI) |
+| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, mutable overlays, HITL, multi-omics governance & PI sign-off, virtualized tables, Protocols, dual-network security, RDKit, and MCP registry (**1,603 passed** locally including 7 headless Chrome E2E tests; 430 files Ruff clean; green in GitHub Actions CI) |
 | Heavy bioinformatics streaming install stress test | `POST /api/v1/projects/{id}/packages/stream` | Bioconductor **`limma 3.66.0`**: **16.84s** (46 live chunks); Python **`lifelines 0.30.3`** (22 pkgs): **11.9s** (44 live chunks, `336 MB / 2 GiB`); both verified with live statistical runs and `environment_lock.json` |
-| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, **41 test files / 400 tests** passed, chunk-split Vite build |
+| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, **36 test files / 303 tests** passed, chunk-split Vite build |
 
 ---
 

@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant 工作台界面：TCGA-LUAD 驱动基因与生存分析报告、产物锚点、动态分析概览与 SHA-256 指纹" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.0.0 工作台界面：青瓷矿物纸主题、TCGA-LUAD 统计分析报告、多标签停靠查看器、SHA-256 指纹与执行器实时算力遥测" width="960" />
 </p>
 
 > **产品定位（v2.0.0 GA）**：面向科研 PI、生信工程师与临床研究者的原创可复现多组学工作台——支持 **课题研究台立项向导（Study Hub）**、**Bulk RNA-seq / 单细胞 scRNA-seq / 临床队列 Cox·KM 生存回归 / 蛋白与代谢组学确定性统计门禁**、**科研记忆驱动的对抗审查（CriticAgent × ScientificMemories）**、**PI 专家 SHA-256 加密签核封板与防删卷宗（Dossier ZIP）**、**20,000+ 行虚拟化结果表探索**、**RDKit 二维化学结构与成药性工作台**以及 **可执行多阶段研究方案中心（Protocols Hub）**。
@@ -49,7 +49,7 @@ flowchart TB
 | **前后端解耦控制面** | `services/fusion_api/`、`services/fusion_web/` | **自研**：FastAPI 控制面（认证、SQLite schema 管理、SSE 流、产物 SHA-256 对账、卷宗 ZIP 导出）与 React 19 / Vite 三栏工作台 |
 | **隔离沙箱与生命周期** | `services/executor/`、`docker/standalone/` | **自研**：Python / Bash 与可选 Bioconductor R 容器分离，配额限制（2C / 3G / 128 PID）、进程组超时强杀与持久停止证明（Durable Stop Proof） |
 | **运行时桥接与 MCP 工具** | `services/biomni_runtime/`、`services/mcp_registry.py`、`services/chem_mcp.py` | **自研**：受控运行时桥接、动态 stdio MCP 白名单注册、RDKit 成药性筛选与 ChEMBL / PubChem 查询服务 |
-| **测试、烟测与领域评测** | `tests/`、`scripts/eval_domain.py`、`scripts/smoke_dev_stack.py` | **自研**：1,400+ Python 离线用例、377 前端用例、独立栈 12/12 烟测及 22 项端到端领域 Eval（含报错自愈与防幻觉） |
+| **测试、烟测与领域评测** | `tests/`、`scripts/eval_domain.py`、`scripts/smoke_dev_stack.py` | **自研**：1,603 项 Python 离线用例（含 7 项 Chrome E2E）、303 项前端 Vitest 用例、独立栈 12/12 烟测及 22 项端到端领域 Eval（含报错自愈与防幻觉） |
 
 ---
 
@@ -77,6 +77,8 @@ cp -n .env.example .env
 | `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | 单次 LLM 请求 HTTP 超时秒数；配合有界瞬态流重试（`BIOMNI_LLM_MAX_RETRIES`，默认 `3`）兜底上游 5xx 与断流 |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | 设为 `docker/standalone/Dockerfile.executor-r-omics` 可启用含 `DESeq2`、`edgeR`、`limma`、`ggplot2`、`pheatmap` 的 Bioconductor R 执行器 |
 | `BIOMNI_MCP_SERVERS` | 空 | 管理员配置的外部 stdio MCP 服务 JSON 列表（如内置 ChEMBL/PubChem + RDKit 药化服务 [`services/chem_mcp.py`](services/chem_mcp.py)），通过 [`services/mcp_registry.py`](services/mcp_registry.py) 白名单校验并自动注入运行时 |
+| `BIOMNI_MODEL_PROFILES_JSON` | 空 | 服务端白名单多模型档位 JSON 配置（例如 `Fast` / `Standard` / `Deep`），支持 `api_key_env` / `base_url_env` 间接引用，供前端输入框按次安全切换模型 |
+| `BIOMNI_BIND_HOST` | `127.0.0.1` | 宿主机监听地址；设为 `0.0.0.0` 可开放给可信局域网内其他设备访问（如 `http://<LAN-IP>:18002`） |
 
 </details>
 
@@ -116,9 +118,9 @@ curl --fail http://127.0.0.1:18002/health
 | --- | --- | --- |
 | 独立构建栈端到端烟测（真实 LLM） | `python3 scripts/smoke_dev_stack.py` | **12/12 通过**（0 跳过） |
 | 22 项自动化 Eval 评测（核心组学 / 防幻觉 / 自愈 / RDKit） | `python3 scripts/eval_domain.py` | 全量运行 **21/22（95.5%）**（`corrupted_csv` 拒绝伪造状态 CSV 修正评分器复跑 **1/1** 通过），核心 **9/9**、自愈 **3/3**、RDKit 药化 **3/3**、Token/自愈全遥测 |
-| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 可变环境 / HITL / U-11~U-14 性能与实时流 / 契约与 RDKit+MCP 回归（**1,575 passed** 本地离线门禁，GitHub Actions CI 含 `biopython` 全绿） |
+| Python 离线单元测试 | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | 覆盖 API / Runtime / Executor / 可变环境 / HITL / 多组学治理与签核 / 虚拟大表 / Protocols / 双网安全与 RDKit+MCP 回归（**1,603 passed** 本地离线门禁，含 7 项 headless Chrome E2E，全仓 430 文件 Ruff 零违规，GitHub Actions CI 全绿） |
 | 重型生信包流式安装实测 | `POST /api/v1/projects/{id}/packages/stream` | Bioconductor **`limma 3.66.0`**：**16.84s**（46 个实时日志块）；Python **`lifelines 0.30.3`**（22 包）：**11.9s**（44 个实时日志块，`336 MB / 2 GiB`）；均通过真实统计计算与 `environment_lock.json` 校验 |
-| 前端类型检查、单测与生产构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | TypeScript 零错误，**41 个测试文件 / 400 项用例**全部通过，Vite 生产分包构建通过 |
+| 前端类型检查、单测与生产构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | TypeScript 零错误，**36 个测试文件 / 303 项用例**全部通过，Vite 生产分包构建通过 |
 
 ---
 
