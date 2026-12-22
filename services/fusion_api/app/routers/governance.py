@@ -185,9 +185,22 @@ def build_governance_router(
         signed_run = analysis_run_or_404(session_id, run.id)
         return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
 
+    def _is_memory_visible_to_user(
+        memory: dict[str, Any], user: AuthenticatedUser, owned_project_ids: set[str]
+    ) -> bool:
+        proj_id = memory.get("project_id")
+        if proj_id:
+            return str(proj_id) in owned_project_ids
+        sess_id = memory.get("session_id")
+        if sess_id:
+            return storage.get_session_for_user(str(sess_id), user) is not None
+        return False
+
     @router.get("/api/v1/sessions/{session_id}/memories")
     def list_session_memories(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
+        user = current_user()
+        owned_project_ids = {p.id for p in storage.list_projects_for_user(user)}
         workspace = workspace_root / (session.workspace_path or session.id)
         contract = current_session_contract(storage, session, workspace) or {}
         memory_svc = GovernedMemoryService(storage)
@@ -200,14 +213,18 @@ def build_governance_router(
                 target_condition=contract.get("comparison"),
             )
         )
-        return {"memories": [m.to_dict() for m in memories]}
+        visible = [m.to_dict() for m in memories if _is_memory_visible_to_user(m.to_dict(), user, owned_project_ids)]
+        return {"memories": visible}
 
     @router.get("/api/v1/projects/{project_id}/memories")
     def list_project_memories(project_id: str, include_global: bool = True) -> dict[str, Any]:
-        if storage.get_project_for_user(project_id, current_user()) is None:
+        user = current_user()
+        if storage.get_project_for_user(project_id, user) is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        owned_project_ids = {p.id for p in storage.list_projects_for_user(user)}
         memories = storage.list_scientific_memories(project_id=project_id, include_global=include_global)
-        return {"memories": memories}
+        visible = [m for m in memories if _is_memory_visible_to_user(m, user, owned_project_ids)]
+        return {"memories": visible}
 
     @router.post("/api/v1/projects/{project_id}/memories")
     def create_project_memory(project_id: str, memory_data: CreateProjectMemoryRequest) -> dict[str, Any]:

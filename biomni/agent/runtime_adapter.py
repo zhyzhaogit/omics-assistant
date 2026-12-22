@@ -427,9 +427,6 @@ class BiomniRuntimeAdapter:
                     "不要套用 RNA 分析流程。\n\n"
                     f"{a1_message}"
                 )
-                prefs_note = self._format_user_preferences_note(task_context)
-                if prefs_note:
-                    a1_message = f"{prefs_note}\n\n{a1_message}"
             if normalized_execution_mode == "plan":
                 a1_message = f"{format_plan_mode_instruction()}\n{a1_message}"
             raw_env_id = (task_context or {}).get("env_id") or (task_context or {}).get("project_id")
@@ -460,7 +457,14 @@ class BiomniRuntimeAdapter:
                 self.a1.run_id = self.run_id
                 self.a1.delegate_execution = True
                 self.a1.timeout_seconds = self.executor_timeout_seconds
-            self._apply_run_skill_filter(task_context)
+            # Apply per-run skill filtering BEFORE formatting the prompt note so
+            # disabled built-in skills stay out of non-retriever system prompts
+            # and selected/custom SKILL.md bodies are reliably injected.
+            selected_skill_docs = self._apply_run_skill_filter(task_context)
+            if task_context:
+                prefs_note = self._format_user_preferences_note(task_context, selected_skill_docs)
+                if prefs_note:
+                    a1_message = f"{prefs_note}\n\n{a1_message}"
             a1_steps = iter(self._stream_a1_steps(a1_message, history=history))
             while True:
                 self._raise_if_cancelled()
@@ -696,7 +700,11 @@ class BiomniRuntimeAdapter:
                     metadata=done_metadata,
                 )
 
-    def _format_user_preferences_note(self, task_context: dict[str, Any]) -> str:
+    def _format_user_preferences_note(
+        self,
+        task_context: dict[str, Any],
+        active_skill_docs: list[dict[str, Any]] | None = None,
+    ) -> str:
         lines: list[str] = []
         prefs = task_context.get("user_preferences")
         if isinstance(prefs, dict):
@@ -720,20 +728,89 @@ class BiomniRuntimeAdapter:
             cleaned = [str(s).strip() for s in selected_skills if str(s).strip()]
             if cleaned:
                 lines.append(f"- User-selected skills for this run: {', '.join(cleaned)}")
-        if not lines:
-            return ""
-        return (
-            "[用户偏好与自定义指令]\n"
-            + "\n".join(lines)
-            + "\n(Note: Scientific validity, input verification, and governance checks take priority over preferences.)"
-        )
+        sections: list[str] = []
+        if lines:
+            sections.append(
+                "[用户偏好与自定义指令]\n"
+                + "\n".join(lines)
+                + "\n(Note: Scientific validity, input verification, and governance checks take priority over preferences.)"
+            )
+        if active_skill_docs:
+            skill_blocks: list[str] = []
+            remaining = 64_000
+            for doc in active_skill_docs:
+                if remaining <= 0:
+                    break
+                name = str(doc.get("name") or doc.get("id") or "skill").strip()
+                body = str(doc.get("content_without_metadata") or doc.get("content") or "").strip()
+                if not body:
+                    continue
+                cap = min(32_000, remaining)
+                if len(body) > cap:
+                    body = body[:cap] + "\n... [truncated]"
+                remaining -= len(body)
+                skill_blocks.append(f"### {name} ({doc.get('id')})\n{body}")
+            if skill_blocks:
+                sections.append("[启用与所选技能 (SKILL.md)]\n" + "\n\n".join(skill_blocks))
+        return "\n\n".join(sections)
 
-    def _apply_run_skill_filter(self, task_context: dict[str, Any] | None) -> None:
+    def _rebuild_system_prompt_know_how(self, filtered_docs: dict[str, dict[str, Any]]) -> None:
+        if getattr(self.a1, "use_tool_retriever", True):
+            return
+        sys_prompt = getattr(self.a1, "system_prompt", None)
+        if not isinstance(sys_prompt, str):
+            return
+        if not hasattr(self, "_base_system_prompt"):
+            self._base_system_prompt: str = sys_prompt
+        base_prompt = self._base_system_prompt
+        header = "\n📚 KNOW-HOW DOCUMENTS (BEST PRACTICES & PROTOCOLS - ALREADY LOADED):\n"
+        footer_marker = "offer troubleshooting guidance.\n\n"
+        start = base_prompt.find(header)
+        end = base_prompt.find(footer_marker, start) if start >= 0 else -1
+        if start >= 0 and end >= 0:
+            end += len(footer_marker)
+            from biomni.agent.prompt_resources import (
+                _escape_format_braces,
+                build_configure_know_how_docs,
+                format_know_how_documents,
+            )
+
+            if filtered_docs:
+                formatted = format_know_how_documents(build_configure_know_how_docs(filtered_docs))
+                know_how_text = "\n\n".join(_escape_format_braces(item) for item in formatted)
+                replacement = (
+                    f"{header}{know_how_text}\n\n"
+                    "IMPORTANT: These documents are ALREADY AVAILABLE in your context. You do NOT need to\n"
+                    "retrieve them or \"review\" them as a separate step. You can DIRECTLY reference and use\n"
+                    "the information from these documents to answer questions, provide protocols, suggest\n"
+                    "parameters, and offer troubleshooting guidance.\n\n"
+                )
+            else:
+                replacement = ""
+            self.a1.system_prompt = base_prompt[:start] + replacement + base_prompt[end:]
+            self._system_prompt_overridden = True
+        else:
+            # Minimal/custom A1 system prompt without the standard know-how section:
+            # strip any disabled document bodies verbatim so disabled skills never leak.
+            updated = base_prompt
+            changed = False
+            for doc_id, doc in getattr(self, "_base_know_how_docs", {}).items():
+                if doc_id in filtered_docs:
+                    continue
+                for key in ("content_without_metadata", "content"):
+                    snippet = str(doc.get(key) or "").strip()
+                    if snippet and snippet in updated:
+                        updated = updated.replace(snippet, "")
+                        changed = True
+            if changed:
+                self.a1.system_prompt = updated
+                self._system_prompt_overridden = True
+
+    def _apply_run_skill_filter(self, task_context: dict[str, Any] | None) -> list[dict[str, Any]]:
         if not task_context:
-            return
+            return []
         loader = getattr(self.a1, "know_how_loader", None)
-        if loader is None or not isinstance(getattr(loader, "documents", None), dict):
-            return
+        has_loader = loader is not None and isinstance(getattr(loader, "documents", None), dict)
         disabled = {
             str(item).strip()
             for item in (task_context.get("disabled_builtin_skill_ids") or [])
@@ -744,26 +821,34 @@ class BiomniRuntimeAdapter:
             for item in (task_context.get("custom_skills") or [])
             if isinstance(item, dict) and str(item.get("id") or "").strip() and str(item.get("content") or "").strip()
         ]
-        selected = {
-            str(item).strip()
-            for item in (task_context.get("selected_skill_ids") or [])
-            if str(item).strip()
-        }
+        selected_order: list[str] = []
+        seen_selected: set[str] = set()
+        for item in task_context.get("selected_skill_ids") or []:
+            sid = str(item).strip()
+            if sid and sid not in seen_selected:
+                seen_selected.add(sid)
+                selected_order.append(sid)
+        selected = set(selected_order)
         if not disabled and not custom_skills and not selected:
-            return
-        if not hasattr(self, "_base_know_how_docs"):
-            self._base_know_how_docs: dict[str, dict[str, Any]] = dict(loader.documents)
+            return []
+        if has_loader:
+            if not hasattr(self, "_base_know_how_docs"):
+                self._base_know_how_docs: dict[str, dict[str, Any]] = dict(loader.documents)
+            base_docs = self._base_know_how_docs
+        else:
+            base_docs = {}
         filtered = {
             doc_id: doc
-            for doc_id, doc in self._base_know_how_docs.items()
+            for doc_id, doc in base_docs.items()
             if doc_id not in disabled
         }
+        custom_docs: dict[str, dict[str, Any]] = {}
         for skill in custom_skills:
             sid = str(skill["id"]).strip()
             name = str(skill.get("name") or sid).strip()
             desc = str(skill.get("description") or "").strip()
             content = str(skill["content"])
-            filtered[sid] = {
+            doc_entry = {
                 "id": sid,
                 "name": name,
                 "description": desc,
@@ -772,16 +857,27 @@ class BiomniRuntimeAdapter:
                 "filepath": None,
                 "metadata": {"source": "custom"},
             }
+            filtered[sid] = doc_entry
+            custom_docs[sid] = doc_entry
         if selected:
             filtered = {doc_id: doc for doc_id, doc in filtered.items() if doc_id in selected}
-        loader.documents = filtered
+        if has_loader:
+            loader.documents = filtered
+        self._rebuild_system_prompt_know_how(filtered)
+        if selected_order:
+            return [filtered[sid] for sid in selected_order if sid in filtered]
+        if not getattr(self.a1, "use_tool_retriever", True) or not has_loader:
+            return list(custom_docs.values())
+        return []
 
     def _restore_know_how_docs(self) -> None:
-        if not hasattr(self, "_base_know_how_docs"):
-            return
-        loader = getattr(self.a1, "know_how_loader", None)
-        if loader is not None and isinstance(getattr(loader, "documents", None), dict):
-            loader.documents = dict(self._base_know_how_docs)
+        if hasattr(self, "_base_know_how_docs"):
+            loader = getattr(self.a1, "know_how_loader", None)
+            if loader is not None and isinstance(getattr(loader, "documents", None), dict):
+                loader.documents = dict(self._base_know_how_docs)
+        if getattr(self, "_system_prompt_overridden", False) and hasattr(self, "_base_system_prompt"):
+            self.a1.system_prompt = self._base_system_prompt
+            self._system_prompt_overridden = False
 
     def _stream_a1_steps(self, message: str, history: list[dict[str, str]] | None = None) -> Iterator[Any]:
         event_stream = getattr(self.a1, "go_stream_events", None)

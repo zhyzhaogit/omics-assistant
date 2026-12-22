@@ -261,14 +261,17 @@ export function TaskDetailPage() {
   const [feedbackComment, setFeedbackComment] = useState('');
   const [followUps, setFollowUps] = useState<ApiFollowUpSuggestion[]>([]);
   const [parentSessionId, setParentSessionId] = useState<string | null>(null);
+  const [forkedFromMessageIndex, setForkedFromMessageIndex] = useState<number | null>(null);
   const [forkingIdx, setForkingIdx] = useState<number | null>(null);
   const [duplicating, setDuplicating] = useState(false);
+  const prevSessionRef = useRef<string | null>(null);
 
   const persistedMessageIndexById = useMemo(() => {
     const map = new Map<string, number>();
     let idx = 0;
     for (const msg of messages) {
       if (msg.isPending && !msg.content.trim()) continue;
+      if (msg.id.startsWith('namespace-reset-')) continue;
       if (msg.role === 'user' || msg.role === 'assistant') {
         map.set(msg.id, idx);
         idx += 1;
@@ -278,12 +281,17 @@ export function TaskDetailPage() {
   }, [messages]);
 
   useEffect(() => {
+    if (prevSessionRef.current !== activeSessionId) {
+      prevSessionRef.current = activeSessionId;
+      setFeedbackMap({});
+      setFeedbackDraftIdx(null);
+      setFeedbackComment('');
+      setFollowUps([]);
+      setParentSessionId(null);
+      setForkedFromMessageIndex(null);
+    }
+
     if (!activeSessionId || isStreaming) {
-      if (!activeSessionId) {
-        setFeedbackMap({});
-        setFollowUps([]);
-        setParentSessionId(null);
-      }
       return;
     }
     let cancelled = false;
@@ -299,6 +307,11 @@ export function TaskDetailPage() {
         }
         setFeedbackMap(nextFb);
         setParentSessionId(proj.session?.parent_session_id ?? null);
+        setForkedFromMessageIndex(
+          typeof proj.session?.forked_from_message_index === 'number'
+            ? proj.session.forked_from_message_index
+            : null,
+        );
       })
       .catch(() => {});
     void fusionClient
@@ -312,7 +325,7 @@ export function TaskDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, isStreaming, messages.length, locale]);
+  }, [activeSessionId, isStreaming, locale]);
 
   const handleForkFromMessage = async (messageIndex: number) => {
     if (!activeSessionId || isStreaming || forkingIdx !== null) return;
@@ -850,8 +863,16 @@ export function TaskDetailPage() {
                 className="inline-flex h-6 items-center gap-1 rounded-full border border-border/25 bg-sidebar px-2 font-mono text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
                 title={parentSessionId}
               >
-                <GitFork className="h-3 w-3" />
-                <span>{t('taskForkedFromBadge')}</span>
+                {forkedFromMessageIndex !== null ? (
+                  <GitFork className="h-3 w-3" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span>
+                  {forkedFromMessageIndex !== null
+                    ? t('taskForkedFromBadge')
+                    : t('taskCopiedFromBadge')}
+                </span>
               </button>
             ) : null}
 

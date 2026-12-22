@@ -21,6 +21,7 @@ import {
   FolderUp,
   GitBranch,
   Globe,
+  HardDrive,
   List,
   Loader2,
   MessageSquarePlus,
@@ -37,6 +38,7 @@ import { clampInspectorWidth, useUiStore } from '../../store/uiStore';
 import { fusionClient, type ApiProjectPackages, type ArtifactTreeNode } from '../../api/fusionClient';
 import { ApiStatusError } from '../../api/fusionClient';
 import { MemoriesPanel } from '../governance/MemoriesPanel';
+import { ProjectDrivePanel } from './ProjectDrivePanel';
 import { authenticatedFetch } from '../../auth/authClient';
 import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { planStepRunId } from '../../store/reducers/planReducer';
@@ -135,6 +137,7 @@ export function TaskInspector({
   const setRightInspectorWidth = useUiStore((state) => state.setRightInspectorWidth);
   const activeDockedTabId = useUiStore((state) => state.activeDockedTabId);
   const openDockedTab = useUiStore((state) => state.openDockedTab);
+  const closeDockedTab = useUiStore((state) => state.closeDockedTab);
   const packagesModalOpen = useUiStore((state) => state.packagesModalOpen);
   const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
   const openDialog = useUiStore((state) => state.openDialog);
@@ -145,6 +148,8 @@ export function TaskInspector({
   const [resultsExpanded, setResultsExpanded] = useState(true);
   const [intermediatesExpanded, setIntermediatesExpanded] = useState(false);
   const [inputsExpanded, setInputsExpanded] = useState(false);
+  const [driveExpanded, setDriveExpanded] = useState(false);
+  const [driveRefreshKey, setDriveRefreshKey] = useState(0);
   const [notesExpanded, setNotesExpanded] = useState(true);
   const [memoriesExpanded, setMemoriesExpanded] = useState(false);
   const [computeExpanded, setComputeExpanded] = useState(true);
@@ -155,16 +160,28 @@ export function TaskInspector({
   const [noteStatus, setNoteStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const noteSaveTimerRef = useRef<number | null>(null);
   const noteLoadedSessionRef = useRef<string | null>(null);
+  const pendingNoteRef = useRef<{ sessionId: string; content: string } | null>(null);
 
   useEffect(() => {
+    const flushPendingNote = () => {
+      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(noteSaveTimerRef.current);
+        noteSaveTimerRef.current = null;
+      }
+      const pending = pendingNoteRef.current;
+      if (pending) {
+        pendingNoteRef.current = null;
+        void fusionClient.saveSessionNote(pending.sessionId, pending.content).catch(() => {});
+      }
+    };
+
+    setNoteContent('');
+    setNoteStatus('idle');
+    noteLoadedSessionRef.current = null;
     if (!activeSessionId) {
-      setNoteContent('');
-      setNoteStatus('idle');
-      noteLoadedSessionRef.current = null;
-      return;
+      return flushPendingNote;
     }
     let cancelled = false;
-    noteLoadedSessionRef.current = null;
     void fusionClient
       .getSessionNote(activeSessionId)
       .then((res) => {
@@ -178,9 +195,7 @@ export function TaskInspector({
       });
     return () => {
       cancelled = true;
-      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(noteSaveTimerRef.current);
-      }
+      flushPendingNote();
     };
   }, [activeSessionId]);
 
@@ -192,7 +207,10 @@ export function TaskInspector({
       window.clearTimeout(noteSaveTimerRef.current);
     }
     const targetSession = activeSessionId;
+    pendingNoteRef.current = { sessionId: targetSession, content: value };
     noteSaveTimerRef.current = window.setTimeout(() => {
+      noteSaveTimerRef.current = null;
+      pendingNoteRef.current = null;
       void fusionClient
         .saveSessionNote(targetSession, value)
         .then(() => {
@@ -200,9 +218,13 @@ export function TaskInspector({
             setNoteStatus('saved');
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (useOmicsStore.getState().activeSessionId === targetSession) {
             setNoteStatus('idle');
+            pushToast(
+              t('inspectorNotesSaveFailed', { message: err instanceof Error ? err.message : String(err) }),
+              'error',
+            );
           }
         });
     }, 450);
@@ -222,6 +244,7 @@ export function TaskInspector({
         category: sourceKind === 'file' ? 'uploads' : 'results',
         overwrite: true,
       });
+      setDriveRefreshKey((k) => k + 1);
       pushToast(t('inspectorSaveToProjectSuccess', { name }), 'success');
     } catch (err) {
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
@@ -241,9 +264,18 @@ export function TaskInspector({
         void (async () => {
           try {
             await fusionClient.deleteArtifact(targetSession, artifact.id);
-            useOmicsStore.setState((state) => ({
-              artifacts: state.artifacts.filter((item) => item.id !== artifact.id),
-            }));
+            closeDockedTab(`artifact:${artifact.id}`);
+            useOmicsStore.setState((state) => {
+              const nextPreview =
+                state.artifactPreview.kind !== 'empty' &&
+                state.artifactPreview.artifactId === artifact.id
+                  ? ({ kind: 'empty' } as const)
+                  : state.artifactPreview;
+              return {
+                artifacts: state.artifacts.filter((item) => item.id !== artifact.id),
+                artifactPreview: nextPreview,
+              };
+            });
             pushToast(t('inspectorArtifactDeleted', { name: artifact.filename }), 'success');
           } catch (err) {
             if (err instanceof ApiStatusError && err.status === 409) {
@@ -1129,7 +1161,29 @@ export function TaskInspector({
                                 >
                                   {artifact.filename}
                                 </button>
-                                <span className="font-mono text-[10px] text-muted-foreground">{artifact.size}</span>
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-mono text-[10px] text-muted-foreground">{artifact.size}</span>
+                                  {activeSessionId && artifact.id.startsWith('artifact-') ? (
+                                    <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                                      <button
+                                        type="button"
+                                        title={t('inspectorSaveToProject')}
+                                        onClick={() => void handleSaveItemToProject(artifact.id, artifact.filename, 'artifact')}
+                                        className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
+                                      >
+                                        <FolderUp className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title={t('inspectorDeleteArtifact')}
+                                        onClick={() => handleDeleteArtifact(artifact)}
+                                        className="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
+                                  ) : null}
+                                </div>
                               </div>
                             );
                           })}
@@ -1210,6 +1264,37 @@ export function TaskInspector({
                         </div>
                       ) : null}
                     </div>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* 2.4 Project Shared Drive (Attach into current task) */}
+            {activeSessionId && activeProjectId ? (
+              <section className="flex shrink-0 flex-col border-b border-border/15">
+                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setDriveExpanded((v) => !v)}
+                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
+                  >
+                    {driveExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{t('inspectorAttachFromProject')}</span>
+                  </button>
+                </div>
+                {driveExpanded ? (
+                  <div className="max-h-[240px] overflow-y-auto p-2.5">
+                    <ProjectDrivePanel
+                      key={driveRefreshKey}
+                      projectId={activeProjectId}
+                      activeSessionId={activeSessionId}
+                      compact
+                    />
                   </div>
                 ) : null}
               </section>

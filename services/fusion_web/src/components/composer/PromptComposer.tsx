@@ -199,6 +199,16 @@ export function PromptComposer({
       setLoadingSkills(false);
     }
   };
+
+  useEffect(() => {
+    if (selectedSkills.length === 0) return;
+    const missingName = selectedSkills.some((id) => !availableSkills.some((item) => item.id === id));
+    if (missingName && !loadingSkills) {
+      void loadEnabledSkills();
+    }
+    // Only fetch when selection introduces an unresolved skill id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSkills]);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [cursorPos, setCursorPos] = useState<number>(draft.length);
@@ -1312,7 +1322,7 @@ export function PromptComposer({
                     onClick={() => {
                       setSkillPickerOpen((prev) => {
                         const next = !prev;
-                        if (next && availableSkills.length === 0) void loadEnabledSkills();
+                        if (next) void loadEnabledSkills();
                         return next;
                       });
                     }}

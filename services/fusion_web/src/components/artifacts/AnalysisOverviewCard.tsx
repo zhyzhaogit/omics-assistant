@@ -30,13 +30,14 @@ export function detectPublicDataSources(texts: string[]): string[] {
   return found;
 }
 
-export function extractRequestedFilenames(userMessages: string[]): string[] {
+export function extractRequestedFilenames(userMessages: string[], excludeNames?: Set<string>): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const text of userMessages) {
     for (const match of text.matchAll(REQUESTED_FILE_RE)) {
       const name = match[1];
       const key = name.toLowerCase();
+      if (excludeNames?.has(key)) continue;
       if (!seen.has(key)) {
         seen.add(key);
         ordered.push(name);
@@ -82,9 +83,7 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
 
   const requestedFiles = useMemo(() => {
     const inputNames = new Set(cloudFiles.map((file) => file.filename.toLowerCase()));
-    return extractRequestedFilenames(userTexts).filter(
-      (name) => !inputNames.has(name.toLowerCase()),
-    );
+    return extractRequestedFilenames(userTexts, inputNames);
   }, [userTexts, cloudFiles]);
 
   const currentRun = useMemo(() => {

@@ -189,13 +189,16 @@ def _clone_session_record(
     for file_item in source.files:
         try:
             src_path = _safe_artifact_file(artifact_workspace_root, source.workspace_path, file_item.path)
-            if src_path.is_file() and not src_path.is_symlink():
-                dst_path = _safe_workspace_write_file(artifact_workspace_root, workspace_path, file_item.path)
-                size = _copy_file_safely(src_path, dst_path)
-                digest = compute_file_sha256(dst_path)
-            else:
-                size = file_item.size_bytes
-                digest = file_item.sha256
+            if not src_path.is_file() or src_path.is_symlink():
+                _logger.warning(
+                    "Skipping missing/unsafe source file %s during clone of session %s",
+                    file_item.path,
+                    source.id,
+                )
+                continue
+            dst_path = _safe_workspace_write_file(artifact_workspace_root, workspace_path, file_item.path)
+            size = _copy_file_safely(src_path, dst_path)
+            digest = compute_file_sha256(dst_path)
             storage.add_file_for_user(
                 new_session_id,
                 StoredFile(
@@ -531,8 +534,13 @@ def build_workbench_router(
             path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, removed["path"])
             if path.is_file():
                 path.unlink()
-        except HTTPException:
-            pass
+        except (HTTPException, OSError):
+            _logger.warning(
+                "Failed to unlink deleted project file %s (%s)",
+                file_id,
+                removed["path"],
+                exc_info=True,
+            )
         return Response(status_code=204)
 
     # --- 5. Server-side Global Search ---

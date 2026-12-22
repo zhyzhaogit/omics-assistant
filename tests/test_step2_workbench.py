@@ -444,3 +444,175 @@ def test_project_memories_list_route(tmp_path: Path):
     approved = client.post(f"/api/v1/memories/{mem_id}/approve", json={"generalizable": True})
     assert approved.status_code == 200
     assert approved.json()["memory"]["generalizable"] is True
+
+
+def test_runtime_adapter_non_retriever_skill_filtering_and_content_injection():
+    """Disabled built-ins must be removed from non-retriever system prompts and custom skills injected."""
+    from biomni.agent.prompt_resources import build_priority_custom_resources_section
+
+    class FakeLoader:
+        def __init__(self):
+            self.documents = {
+                "builtin_off": {
+                    "id": "builtin_off",
+                    "name": "Disabled Builtin",
+                    "description": "off",
+                    "content": "FORBIDDEN_BUILTIN_PROTOCOL",
+                    "content_without_metadata": "FORBIDDEN_BUILTIN_PROTOCOL",
+                    "metadata": {},
+                },
+                "builtin_keep": {
+                    "id": "builtin_keep",
+                    "name": "Kept Builtin",
+                    "description": "keep",
+                    "content": "KEPT_BUILTIN_PROTOCOL",
+                    "content_without_metadata": "KEPT_BUILTIN_PROTOCOL",
+                    "metadata": {},
+                },
+            }
+
+    base_section = build_priority_custom_resources_section(
+        [
+            "📚 Disabled Builtin:\nFORBIDDEN_BUILTIN_PROTOCOL",
+            "📚 Kept Builtin:\nKEPT_BUILTIN_PROTOCOL",
+        ],
+        [],
+        [],
+        [],
+    )
+
+    class NonRetrieverA1:
+        def __init__(self):
+            self.use_tool_retriever = False
+            self.know_how_loader = FakeLoader()
+            self.system_prompt = f"BASE HEADER\n{base_section}\nBASE FOOTER"
+            self.seen_prompt = ""
+            self.seen_system_prompt = ""
+
+        def go_stream(self, prompt):
+            self.seen_prompt = prompt
+            self.seen_system_prompt = self.system_prompt
+            yield "ok"
+
+    a1 = NonRetrieverA1()
+    adapter = BiomniRuntimeAdapter(a1_factory=lambda: a1, session_id="sess-nr")
+    list(
+        adapter.stream_message(
+            "Run QC",
+            task_context={
+                "disabled_builtin_skill_ids": ["builtin_off"],
+                "custom_skills": [
+                    {
+                        "id": "custom:rnaseq-qc",
+                        "name": "RNA-seq QC",
+                        "description": "Check RIN",
+                        "content": "ALWAYS_VERIFY_RIN_SCORE",
+                    }
+                ],
+                "selected_skill_ids": ["custom:rnaseq-qc"],
+            },
+        )
+    )
+    assert "FORBIDDEN_BUILTIN_PROTOCOL" not in a1.seen_system_prompt
+    assert "ALWAYS_VERIFY_RIN_SCORE" in a1.seen_system_prompt
+    assert "ALWAYS_VERIFY_RIN_SCORE" in a1.seen_prompt
+    # Original system prompt and loader docs are restored after the run finishes.
+    assert "FORBIDDEN_BUILTIN_PROTOCOL" in a1.system_prompt
+    assert set(a1.know_how_loader.documents.keys()) == {"builtin_off", "builtin_keep"}
+
+
+def test_signoff_guard_avoids_substring_false_positives_and_global_memory_isolation(tmp_path: Path, monkeypatch):
+    """Unrelated artifacts must not be blocked by substring matches, and global memories must not cross users."""
+    from services.fusion_api.app.routers.files import _is_artifact_protected_by_signoff
+
+    mem_store = MemoryFusionStorage()
+    signed_run = RunRecord(
+        id="run-signed-1",
+        session_id="sess-1",
+        status="completed",
+        metadata={"signoff": {"decision": "APPROVED"}, "governance": {"note": "see my_plot.png"}},
+    )
+    unrelated = StoredFile(
+        id="artifact-unrelated",
+        name="plot.png",
+        path="artifacts/run-other/plot.png",
+        mime_type="image/png",
+        size_bytes=12,
+        sha256="deadbeef",
+    )
+    exact_ref = StoredFile(
+        id="artifact-ref",
+        name="my_plot.png",
+        path="results/my_plot.png",
+        mime_type="image/png",
+        size_bytes=12,
+        sha256="cafebabe",
+    )
+    signed_run.metadata["provenance"] = {"artifact": "results/my_plot.png"}
+    assert _is_artifact_protected_by_signoff(mem_store, "sess-1", [signed_run], unrelated) is False
+    assert _is_artifact_protected_by_signoff(mem_store, "sess-1", [signed_run], exact_ref) is True
+
+    # Cross-user global memory isolation via local auth mode
+    monkeypatch.setenv("BIOMNI_AUTH_MODE", "local")
+    monkeypatch.setenv("BIOMNI_ALLOW_REGISTER", "true")
+    monkeypatch.setenv("BIOMNI_LOCAL_PASSWORD", "AdminPass123!")
+    app, storage = _make_app("sqlite", tmp_path)
+    alice = TestClient(app)
+    bob = TestClient(app)
+    t1, _ = _register_user(alice, "alice_mem", "StrongPass1!", "Alice")
+    t2, _ = _register_user(bob, "bob_mem", "StrongPass2!", "Bob")
+    alice_pid = alice.post("/api/v1/projects", json={"title": "Alice Proj"}, headers={"X-CSRF-Token": t1}).json()["id"]
+    bob_pid = bob.post("/api/v1/projects", json={"title": "Bob Proj"}, headers={"X-CSRF-Token": t2}).json()["id"]
+    storage.save_scientific_memory(
+        {
+            "memory_id": "mem-alice-global",
+            "project_id": alice_pid,
+            "scope": "global",
+            "statement": "ALICE_PRIVATE_FINDING",
+            "memory_type": "semantic",
+            "confidence": "high",
+            "approved_by": "alice",
+        }
+    )
+    bob_mems = bob.get(f"/api/v1/projects/{bob_pid}/memories?include_global=true").json()["memories"]
+    assert all(m["statement"] != "ALICE_PRIVATE_FINDING" for m in bob_mems)
+    alice_mems = alice.get(f"/api/v1/projects/{alice_pid}/memories?include_global=true").json()["memories"]
+    assert any(m["statement"] == "ALICE_PRIVATE_FINDING" for m in alice_mems)
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_search_balances_scopes_and_clone_skips_missing_files(tmp_path: Path, backend: str, monkeypatch):
+    """scope=all must not let 30+ tasks starve files/projects, and clone must skip missing disk files."""
+    monkeypatch.setenv("BIOMNI_AUTH_MODE", "local")
+    monkeypatch.setenv("BIOMNI_ALLOW_REGISTER", "true")
+    monkeypatch.setenv("BIOMNI_LOCAL_PASSWORD", "AdminPass123!")
+    app, storage = _make_app(backend, tmp_path)
+    client = TestClient(app)
+    username = f"search_u_{backend}"
+    token, _ = _register_user(client, username, "StrongPass1!", "Searcher")
+    headers = {"X-CSRF-Token": token}
+    pid = client.post("/api/v1/projects", json={"title": "RNA Cohort Project"}, headers=headers).json()["id"]
+    for i in range(35):
+        client.post(
+            "/api/v1/sessions",
+            json={"session_id": f"sess-rna-{i:02d}", "project_id": pid, "title": f"RNA Task {i}"},
+            headers=headers,
+        )
+    user_id = storage.get_user_by_username(username)["id"]
+    storage.add_file_for_user(
+        "sess-rna-00",
+        StoredFile(id="file-missing-1", name="rna_matrix.csv", path="uploads/rna_matrix.csv", mime_type="text/csv", size_bytes=10, sha256="abc"),
+        kind="file",
+        user_scope=user_id,
+    )
+    results = client.get("/api/v1/search?q=RNA&scope=all&limit=30").json()["results"]
+    scopes = {item["scope"] for item in results}
+    assert scopes == {"task", "file", "project"}
+
+    # Fork/duplicate must not carry dangling DB rows for missing disk files.
+    dup = client.post("/api/v1/sessions/sess-rna-00/duplicate", json={"title": "Clean Copy"}, headers=headers)
+    assert dup.status_code == 201
+    dup_body = dup.json()
+    assert dup_body["parent_session_id"] == "sess-rna-00"
+    assert dup_body["forked_from_message_index"] is None
+    assert client.get(f"/api/v1/sessions/{dup_body['id']}/files").json()["files"] == []

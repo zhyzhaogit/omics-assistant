@@ -196,6 +196,7 @@ interface UiStoreState {
   // Composer prefill actions
   setComposerPrefill: (text: string) => void;
   clearComposerPrefill: () => void;
+  addSelectedSkill: (skillId: string) => void;
   toggleSelectedSkill: (skillId: string) => void;
   clearSelectedSkills: () => void;
 
@@ -433,6 +434,12 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
 
   setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
   clearComposerPrefill: () => set({ composerPrefill: '' }),
+  addSelectedSkill: (skillId) =>
+    set((state) => ({
+      selectedSkills: state.selectedSkills.includes(skillId)
+        ? state.selectedSkills
+        : [...state.selectedSkills, skillId].slice(0, 20),
+    })),
   toggleSelectedSkill: (skillId) =>
     set((state) => ({
       selectedSkills: state.selectedSkills.includes(skillId)
