@@ -37,6 +37,7 @@ services:
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
     volumes:
       - omics-workspace:/app/workspace
+      - omics-data:/app/data:ro
       - omics-envs:/app/envs
       - executor-r-state:/var/lib/biomni-executor
     networks:
@@ -121,6 +122,7 @@ services:
       - path: .env
         required: true
     environment:
+      BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_PATH: /app/data
       BIOMNI_DATA_PATH: /app/data
       BIOMNI_LOAD_DATALAKE: ${BIOMNI_LOAD_DATALAKE:-false}

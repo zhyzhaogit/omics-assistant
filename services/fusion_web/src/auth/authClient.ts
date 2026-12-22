@@ -138,12 +138,15 @@ export async function authenticatedFetch(input: RequestInfo | URL, init: Request
 export function authenticatedKeepalivePut(input: RequestInfo | URL, body: unknown): void {
   const csrf = authMode !== 'disabled' ? (csrfCookieToken() ?? csrfToken) : null;
   const headers = mergeHeaders({ 'Content-Type': 'application/json' }, csrf);
+  const serialized = JSON.stringify(body);
+  const byteLength =
+    typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(serialized).length : serialized.length * 3;
   void fetch(input, {
     method: 'PUT',
     credentials: 'same-origin',
-    keepalive: true,
+    keepalive: byteLength <= 60_000,
     headers,
-    body: JSON.stringify(body),
+    body: serialized,
   }).catch(() => undefined);
 }
 

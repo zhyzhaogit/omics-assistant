@@ -189,11 +189,16 @@ def _registered_input_path(workspace: Path, item: StoredFile) -> Path:
     return path
 
 
+def _tabular_sep(path: Path) -> str:
+    return "\t" if path.suffix.lower() == ".tsv" else ","
+
+
 def _read_metadata(path: Path, condition_col: str | None, subject_col: str | None) -> pd.DataFrame:
     # Identity and categorical role labels are literal; numeric covariates retain inferred types.
-    first_column = pd.read_csv(path, nrows=0).columns[0]
+    sep = _tabular_sep(path)
+    first_column = pd.read_csv(path, sep=sep, nrows=0).columns[0]
     literal_columns = {column: str for column in (first_column, condition_col, subject_col) if column}
-    return pd.read_csv(path, index_col=0, dtype=literal_columns, keep_default_na=False, na_values=[""])
+    return pd.read_csv(path, sep=sep, index_col=0, dtype=literal_columns, keep_default_na=False, na_values=[""])
 
 
 def prepare_confirmed_design(
@@ -209,14 +214,16 @@ def prepare_confirmed_design(
     if any(fid not in by_id for fid in ids):
         raise ValueError("Both selected inputs must belong to this session.")
     paths = [_registered_input_path(workspace, by_id[fid]) for fid in ids]
-    if paths[0] == paths[1] or any(path.suffix.lower() != ".csv" for path in paths):
-        raise ValueError("Select two distinct CSV input files.")
+    if any(path.suffix.lower() not in {".csv", ".tsv"} for path in paths):
+        raise ValueError("Select CSV or TSV input files.")
+    if paths[0] == paths[1] and design.modality != "clinical_survival":
+        raise ValueError("Select two distinct CSV/TSV input files.")
     try:
         # Full statistical/content checks remain the gate's job; inspect matrix readability here.
-        pd.read_csv(paths[0], index_col=0, nrows=5)
+        pd.read_csv(paths[0], sep=_tabular_sep(paths[0]), index_col=0, nrows=5)
         metadata = _read_metadata(paths[1], design.condition_col, design.subject_col)
     except Exception as exc:
-        raise ValueError("Selected CSV inputs could not be read.") from exc
+        raise ValueError("Selected CSV/TSV inputs could not be read.") from exc
     columns = [design.condition_col, *design.covariates]
     if any(column not in metadata.columns for column in columns):
         raise ValueError("A selected condition, subject or covariate column is missing from metadata.")
@@ -329,13 +336,17 @@ def _workspace_csv_inputs(
     candidates = (
         [workspace_dir / item.path for item in registered_inputs]
         if registered_inputs is not None
-        else list(workspace_dir.rglob("*.csv"))
+        else [*workspace_dir.rglob("*.csv"), *workspace_dir.rglob("*.tsv")]
     )
     matrices: list[Path] = []
     metadata_files: list[Path] = []
     for path in sorted(candidates):
         relative = path.relative_to(workspace_dir)
-        if not path.is_file() or path.suffix.lower() != ".csv" or relative.parts[0] in {".artifacts", "results"}:
+        if (
+            not path.is_file()
+            or path.suffix.lower() not in {".csv", ".tsv"}
+            or relative.parts[0] in {".artifacts", "results"}
+        ):
             continue
         filename = path.name.lower()
         is_metadata = bool(
@@ -469,7 +480,7 @@ def _discover_result_artifact(
             continue
         try:
             sep = "\t" if disk_path.suffix.lower() == ".tsv" else ","
-            cols = set(pd.read_csv(disk_path, sep=sep, nrows=2).columns.astype(str))
+            cols = set(pd.read_csv(disk_path, sep=sep, nrows=2, encoding_errors="replace").columns.astype(str))
         except Exception:
             continue
         has_lfc = any(c in cols for c in _LFC_COLS)
@@ -503,7 +514,7 @@ def _parse_de_result(
         return None, None, [], "Registered differential-expression result is missing on disk."
     try:
         sep = "\t" if csv_path.suffix.lower() == ".tsv" else ","
-        result = pd.read_csv(csv_path, sep=sep)
+        result = pd.read_csv(csv_path, sep=sep, encoding_errors="replace")
     except Exception as exc:
         return None, None, [], f"Differential-expression result could not be read: {exc}"
 
@@ -732,9 +743,13 @@ def finalize_session_governance(
     counts_frame: pd.DataFrame | None = None
     metadata_frame: pd.DataFrame | None = None
 
-    if matrix_path is not None and metadata_path is not None:
+    if (
+        matrix_path is not None
+        and metadata_path is not None
+        and not (matrix_path == metadata_path and modality == "clinical_survival")
+    ):
         try:
-            counts_frame = pd.read_csv(matrix_path, index_col=0)
+            counts_frame = pd.read_csv(matrix_path, sep=_tabular_sep(matrix_path), index_col=0)
             metadata_frame = _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
         except Exception as exc:
             input_status = "FAILED"
@@ -789,12 +804,15 @@ def finalize_session_governance(
                 }
                 covariates = list(contract.get("covariates") or [])
                 subject_column = contract.get("subject_col")
+                known_batches = [str(b).strip() for b in (contract.get("known_batches") or []) if str(b).strip()]
+                batch_column = known_batches[0] if known_batches else None
                 if modality == "bulk_rna_seq":
                     input_validations = DeterministicGateRunner.validate_bulk_rna_inputs(
                         counts=counts_frame,
                         metadata=metadata_frame,
                         condition_col=condition_column,
                         covariates=covariates or None,
+                        batch_col=batch_column,
                         subject_col=subject_column,
                         contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
                         min_replicates=int(contract.get("minimum_replicates_per_group", 2)),
@@ -825,6 +843,7 @@ def finalize_session_governance(
                         metadata=metadata_frame,
                         condition_col=condition_column,
                         covariates=covariates or None,
+                        batch_col=batch_column,
                         subject_col=subject_column,
                         contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
                         min_replicates=max(2, int(contract.get("minimum_replicates_per_group", 2))),

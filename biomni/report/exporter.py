@@ -10,6 +10,33 @@ if TYPE_CHECKING:
     from biomni.report.models import ScientistSignoff
 
 
+def _format_file_size(size_bytes: Any) -> str:
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, (int, float)) or size_bytes < 0:
+        return "—"
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{int(size_bytes)} B"
+
+
+def _infer_file_description(rel_path: str) -> str:
+    lower = rel_path.lower()
+    if lower == "environment_lock.json":
+        return "可复现运行环境与依赖锁定清单 (Environment & Package Lock)"
+    if lower == "report.md":
+        return "科学调查报告 Markdown 源稿 (Report Markdown Source)"
+    if lower.endswith((".csv", ".tsv")):
+        return "衍生组学统计结果表 (Tabular Statistical Result)"
+    if lower.endswith((".png", ".svg", ".pdf", ".jpg", ".jpeg")):
+        return "科研可视化图谱产物 (Publication Figure)"
+    if lower.endswith((".py", ".r", ".sh", ".ipynb")):
+        return "可重运行分析代码脚本 (Reproducible Analysis Script)"
+    if lower.endswith(".json"):
+        return "结构化验证与质控指标 (Structured QC Metrics)"
+    return "验证归档研究产物 (Verified Research Artifact)"
+
+
 def _format_markdown_inline(text: str) -> str:
     """Escape HTML and format basic inline markdown (bold, code, links)."""
     escaped = html.escape(text)
@@ -184,10 +211,13 @@ def markdown_to_academic_html(
     if included_files:
         rows = []
         for f in included_files:
-            fn = html.escape(f.get("path", ""))
-            sz = html.escape(f.get("size_str", ""))
-            sh = html.escape(f.get("sha256", ""))
-            desc = html.escape(f.get("description", ""))
+            raw_path = str(f.get("path") or "")
+            fn = html.escape(raw_path)
+            raw_sz = f.get("size_str") or _format_file_size(f.get("size_bytes"))
+            sz = html.escape(str(raw_sz))
+            sh = html.escape(str(f.get("sha256") or ""))
+            raw_desc = f.get("description") or _infer_file_description(raw_path)
+            desc = html.escape(str(raw_desc))
             rows.append(f"""
             <tr>
                 <td class="font-mono"><strong>{fn}</strong></td>

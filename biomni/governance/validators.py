@@ -1342,11 +1342,15 @@ class DeterministicGateRunner:
         # Check group-biased MNAR missingness
         mnar_features = 0
         if condition_col in metadata.columns:
-            aligned_cond = metadata.loc[working.columns.astype(str), condition_col].astype(str)
-            if aligned_cond.nunique() >= 2:
-                miss_by_group = numeric.isna().T.groupby(aligned_cond).mean()
-                diff_miss = miss_by_group.max(axis=0) - miss_by_group.min(axis=0)
-                mnar_features = int((diff_miss >= 0.40).sum())
+            meta_by_str = metadata[~metadata.index.astype(str).duplicated(keep="first")].copy()
+            meta_by_str.index = meta_by_str.index.astype(str)
+            sample_keys = working.columns.astype(str)
+            if sample_keys.isin(meta_by_str.index).all():
+                aligned_cond = meta_by_str.loc[sample_keys, condition_col].astype(str)
+                if aligned_cond.nunique() >= 2:
+                    miss_by_group = numeric.isna().T.groupby(aligned_cond.to_numpy()).mean()
+                    diff_miss = miss_by_group.max(axis=0) - miss_by_group.min(axis=0)
+                    mnar_features = int((diff_miss >= 0.40).sum())
 
         if effective_missing > 0.25 or mnar_features > max(1, int(0.10 * len(numeric))):
             results.append(

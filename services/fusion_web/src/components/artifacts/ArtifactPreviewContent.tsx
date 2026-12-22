@@ -266,6 +266,7 @@ export function TableArtifactPreview({
   const [loadingServerTable, setLoadingServerTable] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const queryGenerationRef = useRef(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
 
@@ -273,7 +274,15 @@ export function TableArtifactPreview({
   const activeColumns = serverColumns ?? columns;
 
   useEffect(() => {
-    if (!canUseServerPagination || !activeSessionId || !artifactId) return;
+    const gen = ++queryGenerationRef.current;
+    if (!canUseServerPagination || !activeSessionId || !artifactId) {
+      setServerColumns(null);
+      setServerRows(null);
+      setServerTotalRows(null);
+      setServerFilteredRows(null);
+      setLoadingServerTable(false);
+      return;
+    }
     let cancelled = false;
     setLoadingServerTable(true);
     const sortBy = sortCol !== null ? activeColumns[sortCol] ?? '' : '';
@@ -287,7 +296,7 @@ export function TableArtifactPreview({
           q: filterQuery.trim() || undefined,
         })
         .then((res) => {
-          if (cancelled) return;
+          if (cancelled || queryGenerationRef.current !== gen) return;
           setServerColumns(res.columns);
           setServerRows(res.rows);
           setServerTotalRows(res.total_rows);
@@ -297,7 +306,7 @@ export function TableArtifactPreview({
         })
         .catch(() => {})
         .finally(() => {
-          if (!cancelled) setLoadingServerTable(false);
+          if (!cancelled && queryGenerationRef.current === gen) setLoadingServerTable(false);
         });
     }, filterQuery.trim() ? 150 : 0);
     return () => {
@@ -319,6 +328,7 @@ export function TableArtifactPreview({
     ) {
       return;
     }
+    const gen = queryGenerationRef.current;
     setLoadingServerTable(true);
     const sortBy = sortCol !== null ? activeColumns[sortCol] ?? '' : '';
     void fusionClient
@@ -330,12 +340,15 @@ export function TableArtifactPreview({
         q: filterQuery.trim() || undefined,
       })
       .then((res) => {
+        if (queryGenerationRef.current !== gen) return;
         setServerRows((prev) => (prev ? [...prev, ...res.rows] : res.rows));
         setServerTotalRows(res.total_rows);
         setServerFilteredRows(res.filtered_rows);
       })
       .catch(() => {})
-      .finally(() => setLoadingServerTable(false));
+      .finally(() => {
+        if (queryGenerationRef.current === gen) setLoadingServerTable(false);
+      });
   };
 
   const baseRows = serverRows ?? rows;

@@ -415,3 +415,93 @@ def test_signoff_protects_artifacts_and_preflight_supports_clinical_survival(tmp
         report_html = zf.read("REPORT.html").decode("utf-8")
         assert sig_hash in report_html
         assert "Prof. Chen" in report_html
+        assert "environment_lock.json" in report_html
+        assert "Tabular Statistical Result" in report_html
+        assert " B</td>" in report_html or " KB</td>" in report_html
+
+
+def test_tsv_inputs_single_table_survival_and_integer_proteomics_index(tmp_path: Path) -> None:
+    from biomni.governance.contract import StudyDesign
+    from services.fusion_api.app.governance_pipeline import prepare_confirmed_design
+    from services.fusion_api.app.main_models import ChatSession
+
+    # 1. Proteomics gate handles integer metadata index without KeyError
+    abund = pd.DataFrame(
+        {"101": [12.0, None], "102": [11.5, 9.2], "103": [24.0, 21.0], "104": [23.5, 20.1]},
+        index=["PROT_A", "PROT_B"],
+    )
+    meta_int = pd.DataFrame({"condition": ["ctrl", "ctrl", "trt", "trt"]}, index=[101, 102, 103, 104])
+    prot_res = DeterministicGateRunner.validate_proteomics_metabolomics_inputs(
+        abundance=abund,
+        metadata=meta_int,
+        condition_col="condition",
+    )
+    assert not DeterministicGateRunner.has_hard_failure(prot_res)
+
+    # 2. TSV matrix + metadata pass prepare_confirmed_design and finalize_session_governance
+    app = create_app(workspace_root=str(tmp_path))
+    storage = app.state.storage
+    ws = tmp_path / "sess-tsv-surv"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "counts.tsv").write_text(
+        "gene\ts1\ts2\ts3\ts4\nEGFR\t10\t12\t90\t95\nTP53\t40\t42\t38\t41\n",
+        encoding="utf-8",
+    )
+    (ws / "meta.tsv").write_text(
+        "sample\tcondition\ns1\tctrl\ns2\tctrl\ns3\ttrt\ns4\ttrt\n",
+        encoding="utf-8",
+    )
+    (ws / "cohort.tsv").write_text(
+        "patient\tos_months\tos_event\tarm\tstage\n"
+        "p1\t14\t1\tCombo\tII\np2\t22\t0\tCombo\tII\np3\t18\t1\tCombo\tIII\n"
+        "p4\t6\t1\tMono\tII\np5\t8\t1\tMono\tIII\np6\t9\t1\tMono\tIII\n",
+        encoding="utf-8",
+    )
+    sess = ChatSession(id="sess-tsv-surv", workspace_path="sess-tsv-surv")
+    storage.save_session(sess)
+    f_counts = _stored_file("f-counts-tsv", ws / "counts.tsv", ws)
+    f_meta = _stored_file("f-meta-tsv", ws / "meta.tsv", ws)
+    f_cohort = _stored_file("f-cohort-tsv", ws / "cohort.tsv", ws)
+    for item in (f_counts, f_meta, f_cohort):
+        storage.add_file("sess-tsv-surv", item, kind="file")
+    sess = storage.get_session("sess-tsv-surv")
+    assert sess is not None
+
+    confirmed_tsv = prepare_confirmed_design(
+        StudyDesign(
+            modality="bulk_rna_seq",
+            matrix_file_id="f-counts-tsv",
+            metadata_file_id="f-meta-tsv",
+            condition_col="condition",
+            contrast=("trt", "ctrl"),
+        ),
+        sess,
+        ws,
+        user_id="u-tsv",
+    )
+    ensure_session_contract(storage, sess, "Bulk RNA TSV check", confirmed_design=confirmed_tsv)
+    ev_tsv = finalize_session_governance(storage, "sess-tsv-surv", workspace_dir=ws)
+    assert ev_tsv is not None
+    assert ev_tsv["manifest"]["validation_status"] == "PASSED"
+
+    # 3. Single-table clinical_survival cohort (matrix_file_id == metadata_file_id) passes end-to-end
+    confirmed_surv = prepare_confirmed_design(
+        StudyDesign(
+            modality="clinical_survival",
+            matrix_file_id="f-cohort-tsv",
+            metadata_file_id="f-cohort-tsv",
+            condition_col="arm",
+            contrast=("Combo", "Mono"),
+            covariates=["stage"],
+        ),
+        sess,
+        ws,
+        user_id="u-tsv",
+    )
+    ensure_session_contract(storage, sess, "Clinical survival TSV check", confirmed_design=confirmed_surv)
+    ev_surv = finalize_session_governance(storage, "sess-tsv-surv", workspace_dir=ws)
+    assert ev_surv is not None
+    assert ev_surv["manifest"]["validation_status"] == "PASSED"
+    assert any(
+        v["check_name"] == "survival_time_event_integrity" and v["passed"] for v in ev_surv["validation_results"]
+    )

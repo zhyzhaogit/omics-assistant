@@ -226,10 +226,11 @@ export function MoleculeStudioModal() {
             >
               <div className="flex flex-col items-center justify-center rounded-xl border border-border/20 bg-white p-3 text-slate-900">
                 {result.svg ? (
-                  <div
+                  <img
                     data-testid="molecule-2d-svg"
-                    className="flex max-h-[220px] w-full items-center justify-center [&>svg]:max-h-[210px] [&>svg]:w-auto"
-                    dangerouslySetInnerHTML={{ __html: result.svg }}
+                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.svg)}`}
+                    alt={result.name || name || '2D Chemical Structure'}
+                    className="max-h-[210px] w-auto object-contain"
                   />
                 ) : (
                   <span className="font-mono text-[11px] text-slate-500">2D Depiction Ready</span>

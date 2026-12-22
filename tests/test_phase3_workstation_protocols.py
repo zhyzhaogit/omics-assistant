@@ -288,3 +288,80 @@ def test_executor_metrics_and_executable_protocol_end_to_end(tmp_path: Path, mon
     rep = client.get(f"/api/v1/sessions/{sess_id}/scientific-report?run_id={run_id}")
     assert rep.status_code == 200
     assert rep.json()["report"]["run_id"] == run_id
+    assert "FKBP5" in rep.json()["report"]["markdown_content"]
+
+
+def test_tabular_explorer_handles_latin1_duplicate_headers_and_blank_csv(tmp_path: Path) -> None:
+    class DummyRuntime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "s1", "workspace_path": workspace_path}
+
+    app = create_app(runtime_client_factory=DummyRuntime, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    storage = app.state.storage
+    client.post("/api/v1/sessions", json={"session_id": "sess-edge-table"})
+    ws = tmp_path / "sess-edge-table"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. Latin-1 encoded CSV with micro symbol (0xb5)
+    latin_bytes = "gene,dose\nEGFR,10 \xb5M\nALK,5 \xb5M\n".encode("latin-1")
+    (ws / "latin.csv").write_bytes(latin_bytes)
+    storage.add_file(
+        "sess-edge-table",
+        StoredFile(
+            id="art-latin", name="latin.csv", path="latin.csv", mime_type="text/csv", size_bytes=len(latin_bytes)
+        ),
+        kind="artifact",
+    )
+    r_latin = client.get("/api/v1/sessions/sess-edge-table/artifacts/art-latin/table")
+    assert r_latin.status_code == 200
+    assert r_latin.json()["total_rows"] == 2
+
+    # 2. Duplicate / unnamed column headers (,feature_id,padj)
+    dup_bytes = b",feature_id,padj\nEGFR,EGFR_SYM,0.002\nTP53,TP53_SYM,0.015\n"
+    (ws / "dup.csv").write_bytes(dup_bytes)
+    storage.add_file(
+        "sess-edge-table",
+        StoredFile(id="art-dup", name="dup.csv", path="dup.csv", mime_type="text/csv", size_bytes=len(dup_bytes)),
+        kind="artifact",
+    )
+    r_dup = client.get("/api/v1/sessions/sess-edge-table/artifacts/art-dup/table?sort_by=feature_id_2&sort_dir=desc")
+    assert r_dup.status_code == 200
+    assert r_dup.json()["columns"] == ["feature_id", "feature_id_2", "padj"]
+    assert r_dup.json()["rows"][0][1] == "TP53_SYM"
+
+    # 3. Whitespace-only non-zero-byte CSV
+    blank_bytes = b"   \n\n"
+    (ws / "blank.csv").write_bytes(blank_bytes)
+    storage.add_file(
+        "sess-edge-table",
+        StoredFile(
+            id="art-blank", name="blank.csv", path="blank.csv", mime_type="text/csv", size_bytes=len(blank_bytes)
+        ),
+        kind="artifact",
+    )
+    r_blank = client.get("/api/v1/sessions/sess-edge-table/artifacts/art-blank/table")
+    assert r_blank.status_code == 200
+    assert r_blank.json()["rows"] == []
+
+
+def test_model_profiles_malformed_json_graceful_fallback_and_env_key_indirection(tmp_path: Path, monkeypatch) -> None:
+    from biomni.model_profiles import resolve_model_profile
+
+    monkeypatch.setenv("BIOMNI_MODEL_PROFILES_JSON", "{broken-json-array")
+    app = create_app(workspace_root=str(tmp_path))
+    client = TestClient(app)
+
+    caps = client.get("/api/v1/capabilities")
+    assert caps.status_code == 200
+    assert caps.json()["runtime"]["model_profiles"][0]["id"] == "default"
+    assert resolve_model_profile(None).id == "default"
+
+    monkeypatch.setenv("CUSTOM_FAST_API_KEY", "sk-resolved-from-env")
+    monkeypatch.setenv(
+        "BIOMNI_MODEL_PROFILES_JSON",
+        json.dumps([{"id": "fast", "label": "Fast", "model": "gpt-4o-mini", "api_key_env": "CUSTOM_FAST_API_KEY"}]),
+    )
+    resolved = resolve_model_profile("fast")
+    assert resolved.api_key == "sk-resolved-from-env"
+    assert "sk-resolved-from-env" not in json.dumps(resolved.public_dict())

@@ -114,14 +114,17 @@ describe('Phase 3 Workstation UI (Protocols Hub, RDKit Studio & Virtualized Tabl
       qed: 0.42,
       lipinski_violations: 0,
       lipinski_pass: true,
-      svg: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" /></svg>',
+      svg: '<svg viewBox="0 0 100 100"><script>window.__xss=1</script><circle cx="50" cy="50" r="20" /></svg>',
     });
 
     useUiStore.setState({ moleculeStudioOpen: true });
-    render(<MoleculeStudioModal />);
+    const { container } = render(<MoleculeStudioModal />);
 
     expect(await screen.findByTestId('molecule-result-card')).toHaveTextContent('C28H33N7O2');
-    expect(screen.getByTestId('molecule-2d-svg').innerHTML).toContain('<svg');
+    const svgImg = screen.getByTestId('molecule-2d-svg');
+    expect(svgImg.tagName).toBe('IMG');
+    expect(svgImg.getAttribute('src')).toContain('data:image/svg+xml;charset=utf-8,');
+    expect(container.querySelector('script')).toBeNull();
 
     fireEvent.click(screen.getByTestId('molecule-attach-btn'));
     expect(useOmicsStore.getState().artifactAnchors).toHaveLength(1);
