@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TaskInspector } from './TaskInspector';
 import { useOmicsStore } from '../../store/useOmicsStore';
@@ -109,5 +109,28 @@ describe('TaskInspector', () => {
     await user.click(selectedZipBtn);
 
     expect(zipSpy).toHaveBeenCalledOnce();
+  });
+
+  it('keeps #right-pane vertically scrollable, enforces a Results height floor, and does not clip header popovers when Results collapses', async () => {
+    const user = userEvent.setup();
+    render(<TaskInspector sessionTitle="DEG Task" traces={[]} />);
+
+    const rightPane = document.getElementById('right-pane');
+    const artifactTree = document.getElementById('artifact-tree');
+    expect(rightPane?.className).toContain('overflow-y-auto');
+    expect(artifactTree?.className).toContain('min-h-[260px]');
+    expect(artifactTree?.className).not.toContain('overflow-hidden');
+
+    // Collapse Results: switches to shrink-0 (no dead void) and Sort/Download menus still open cleanly
+    await user.click(within(artifactTree!).getByRole('button', { name: '文件与结果' }));
+    expect(artifactTree?.className).toContain('shrink-0');
+    expect(artifactTree?.className).not.toContain('min-h-[260px]');
+
+    await user.click(within(artifactTree!).getByRole('button', { name: /排序方式|Sort by/i }));
+    expect(within(artifactTree!).getByRole('button', { name: /大小|Size/i })).toBeInTheDocument();
+
+    // Notes defaults to collapsed when empty so Results keeps vertical room
+    const notesSection = screen.getByTestId('inspector-notes-section');
+    expect(notesSection.querySelector('textarea')).toBeNull();
   });
 });
