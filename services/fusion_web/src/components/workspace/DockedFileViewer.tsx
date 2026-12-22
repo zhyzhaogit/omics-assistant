@@ -358,7 +358,7 @@ export function DockedFileViewer({
     <section
       data-testid="docked-file-viewer"
       className={cn(
-        'flex h-full min-w-[280px] flex-1 flex-col overflow-hidden bg-background biomni-border-l',
+        'flex h-full min-w-[280px] flex-1 flex-col overflow-hidden bg-background oa-border-l',
         className,
       )}
     >

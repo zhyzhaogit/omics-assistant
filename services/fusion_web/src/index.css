@@ -4,142 +4,169 @@
 
 @layer base {
   :root,
-  .theme-classic.light {
+  .theme-paper.light {
     color-scheme: light;
-    --composer-selection: 213 100% 62%/0.38;
-    --background: 48 24% 96%;
-    --foreground: 30 10% 15%;
-    --sidebar-background: 48 20% 92%;
-    --sidebar-foreground: 30 10% 20%;
-    --sidebar-primary: 62 74% 67%;
-    --sidebar-primary-foreground: 30 10% 15%;
-    --sidebar-accent: 48 18% 88%;
-    --sidebar-accent-foreground: 30 10% 20%;
-    --sidebar-border: 48 15% 82%;
-    --sidebar-ring: 62 74% 60%;
-    --rail-background: 44 19% 92%;
-    --primary: 62 74% 67%;
-    --primary-foreground: 0 0% 0%;
-    --primary-text: 55 65% 38%;
-    --link: 55 65% 38%;
-    --link-hover: 55 65% 30%;
-    --accent: 62 50% 88%;
-    --accent-foreground: 30 10% 20%;
-    --ring: 62 74% 55%;
-    --muted: 48 15% 93%;
-    --muted-foreground: 30 10% 35%;
-    --card: 48 24% 96%;
-    --card-foreground: 30 10% 15%;
-    --popover: 48 24% 96%;
-    --popover-foreground: 30 10% 15%;
-    --border: 0 0% 0%;
-    --input: 48 15% 88%;
-    --secondary: 48 12% 94%;
-    --secondary-foreground: 30 10% 20%;
-    --destructive: 0 84% 60%;
+    --composer-selection: 170 73% 26%/0.22;
+    /* Warm Mineral Paper (#F7F8F5) + Clinical Botanical Teal (#0E5A4D) */
+    --background: 80 16% 97%;
+    --foreground: 185 24% 13%;
+    --sidebar-background: 84 14% 94%;
+    --sidebar-foreground: 185 20% 18%;
+    --sidebar-primary: 170 73% 20%;
+    --sidebar-primary-foreground: 80 25% 98%;
+    --sidebar-accent: 164 18% 89%;
+    --sidebar-accent-foreground: 185 24% 14%;
+    --sidebar-border: 180 12% 83%;
+    --sidebar-ring: 170 65% 28%;
+    --rail-background: 160 15% 92%;
+    --primary: 170 73% 20%;
+    --primary-foreground: 80 25% 98%;
+    --primary-text: 170 73% 22%;
+    --link: 170 73% 23%;
+    --link-hover: 170 78% 16%;
+    --accent: 166 28% 90%;
+    --accent-foreground: 170 60% 16%;
+    --seal: 35 84% 38%;
+    --seal-foreground: 42 50% 98%;
+    --seal-surface: 40 78% 94%;
+    --seal-border: 36 62% 74%;
+    --ring: 170 65% 28%;
+    --muted: 84 12% 93%;
+    --muted-foreground: 185 11% 38%;
+    --card: 75 20% 99%;
+    --card-foreground: 185 24% 13%;
+    --popover: 75 24% 99%;
+    --popover-foreground: 185 24% 13%;
+    --border: 188 18% 28%;
+    --hairline: 184 13% 80%;
+    --input: 84 12% 89%;
+    --secondary: 84 13% 94%;
+    --secondary-foreground: 185 20% 18%;
+    --destructive: 0 76% 52%;
     --destructive-foreground: 0 0% 98%;
-    --chart-1: 62 74% 67%;
-    --chart-2: 48 40% 70%;
-    --chart-3: 30 30% 60%;
-    --chart-4: 180 25% 50%;
-    --chart-5: 220 30% 55%;
+    --chart-1: 170 73% 24%;
+    --chart-2: 35 84% 42%;
+    --chart-3: 205 55% 42%;
+    --chart-4: 152 46% 36%;
+    --chart-5: 258 38% 52%;
     --radius: 0.5rem;
 
-    /* Semantic aliases for legacy markdown/chart rules */
+    /* Semantic aliases for markdown/chart rules */
     --bg-app: hsl(var(--background));
     --bg-sidebar: hsl(var(--sidebar-background));
     --bg-panel: hsl(var(--card));
     --bg-trace: hsl(var(--muted));
-    --border-subtle: hsl(var(--border) / 0.16);
+    --border-subtle: hsl(var(--hairline));
     --text-primary: hsl(var(--foreground));
     --text-secondary: hsl(var(--muted-foreground));
     --text-tertiary: hsl(var(--muted-foreground) / 0.78);
     --accent-brand: hsl(var(--primary-text));
-    --accent-emerald: #059669;
-    --state-success: #166534;
+    --accent-emerald: #0d7a66;
+    --state-success: #0e5a4d;
     --state-error: hsl(var(--destructive));
   }
 
   .dark,
-  .theme-classic.dark {
+  .theme-paper.dark {
     color-scheme: dark;
-    --composer-selection: 213 100% 62%/0.35;
-    --background: 30 8% 10%;
-    --foreground: 48 20% 92%;
-    --sidebar-background: 30 8% 13%;
-    --sidebar-foreground: 48 18% 88%;
-    --sidebar-primary: 62 74% 62%;
-    --sidebar-primary-foreground: 0 0% 5%;
-    --sidebar-accent: 30 8% 18%;
-    --sidebar-accent-foreground: 48 18% 92%;
-    --sidebar-border: 30 8% 24%;
-    --rail-background: 30 8% 11%;
-    --primary: 62 74% 62%;
-    --primary-foreground: 0 0% 0%;
-    --primary-text: 62 65% 70%;
-    --link: 62 65% 70%;
-    --link-hover: 62 74% 78%;
-    --accent: 62 30% 22%;
-    --accent-foreground: 48 20% 92%;
-    --muted: 30 8% 17%;
-    --muted-foreground: 48 10% 64%;
-    --card: 30 8% 12%;
-    --card-foreground: 48 20% 92%;
-    --popover: 30 8% 13%;
-    --popover-foreground: 48 20% 92%;
-    --border: 48 12% 35%;
-    --input: 30 8% 20%;
-    --secondary: 30 8% 16%;
-    --secondary-foreground: 48 18% 88%;
-    --destructive: 0 72% 55%;
+    --composer-selection: 168 58% 42%/0.3;
+    --background: 185 14% 9%;
+    --foreground: 80 18% 93%;
+    --sidebar-background: 185 13% 11%;
+    --sidebar-foreground: 80 15% 89%;
+    --sidebar-primary: 168 58% 42%;
+    --sidebar-primary-foreground: 185 30% 8%;
+    --sidebar-accent: 180 12% 17%;
+    --sidebar-accent-foreground: 80 18% 93%;
+    --sidebar-border: 185 12% 21%;
+    --rail-background: 185 15% 8%;
+    --primary: 168 58% 42%;
+    --primary-foreground: 185 30% 8%;
+    --primary-text: 168 62% 58%;
+    --link: 168 62% 60%;
+    --link-hover: 168 70% 70%;
+    --accent: 170 28% 19%;
+    --accent-foreground: 80 18% 94%;
+    --seal: 38 88% 60%;
+    --seal-foreground: 30 40% 10%;
+    --seal-surface: 36 42% 16%;
+    --seal-border: 38 56% 36%;
+    --ring: 168 58% 44%;
+    --muted: 185 11% 16%;
+    --muted-foreground: 180 8% 66%;
+    --card: 185 13% 12%;
+    --card-foreground: 80 18% 93%;
+    --popover: 185 14% 13%;
+    --popover-foreground: 80 18% 93%;
+    --border: 180 12% 68%;
+    --hairline: 185 12% 22%;
+    --input: 185 12% 18%;
+    --secondary: 185 12% 15%;
+    --secondary-foreground: 80 15% 89%;
+    --destructive: 0 70% 56%;
     --destructive-foreground: 0 0% 98%;
     --accent-emerald: #34d399;
     --state-success: #4ade80;
     --state-error: hsl(var(--destructive));
   }
 
-  .theme-modern.light {
+  .theme-slate.light {
     color-scheme: light;
-    --border: 35 10% 76%;
-    --sidebar-border: 38 12% 84%;
-    --card: 48 20% 98%;
-    --popover: 48 20% 99%;
+    --background: 210 20% 97%;
+    --foreground: 215 28% 14%;
+    --sidebar-background: 210 18% 94%;
+    --sidebar-foreground: 215 24% 18%;
+    --sidebar-accent: 204 20% 89%;
+    --sidebar-accent-foreground: 215 28% 14%;
+    --sidebar-border: 212 16% 84%;
+    --rail-background: 210 20% 92%;
+    --muted: 210 16% 93%;
+    --muted-foreground: 215 14% 40%;
+    --card: 0 0% 100%;
+    --card-foreground: 215 28% 14%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 215 28% 14%;
+    --border: 215 18% 30%;
+    --hairline: 212 16% 81%;
+    --input: 210 16% 90%;
+    --secondary: 210 16% 94%;
+    --secondary-foreground: 215 24% 18%;
   }
 
-  .theme-modern.dark {
+  .theme-slate.dark {
     color-scheme: dark;
-    --border: 35 8% 28%;
-    --sidebar-border: 30 8% 22%;
+    --background: 216 22% 10%;
+    --foreground: 210 20% 94%;
+    --sidebar-background: 216 21% 12%;
+    --sidebar-foreground: 210 18% 89%;
+    --sidebar-accent: 215 18% 18%;
+    --sidebar-accent-foreground: 210 20% 94%;
+    --sidebar-border: 215 16% 22%;
+    --rail-background: 216 24% 8.5%;
+    --muted: 215 18% 17%;
+    --muted-foreground: 214 12% 66%;
+    --card: 216 20% 13%;
+    --card-foreground: 210 20% 94%;
+    --popover: 216 20% 14%;
+    --popover-foreground: 210 20% 94%;
+    --border: 214 15% 68%;
+    --hairline: 215 16% 23%;
+    --input: 215 18% 19%;
+    --secondary: 215 18% 16%;
+    --secondary-foreground: 210 18% 89%;
   }
 
-  .theme-modern .biomni-box {
-    border: 1px solid hsl(var(--border));
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  .theme-slate .oa-box {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
   }
 
-  .theme-modern.dark .biomni-box {
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
-  }
-
-  .theme-modern .biomni-border-r {
-    border-right: 1px solid hsl(var(--border));
-  }
-
-  .theme-modern .biomni-border-l {
-    border-left: 1px solid hsl(var(--border));
-  }
-
-  .theme-modern .biomni-border-b {
-    border-bottom: 1px solid hsl(var(--border));
-  }
-
-  .theme-modern .biomni-border-t {
-    border-top: 1px solid hsl(var(--border));
+  .theme-slate.dark .oa-box {
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
   }
 
   * {
     box-sizing: border-box;
-    border-color: hsl(var(--border) / 0.14);
+    border-color: hsl(var(--border) / 0.16);
   }
 
   html,
@@ -164,38 +191,48 @@
   }
 }
 
-/* Signature crisp structural borders */
-.biomni-border-r {
-  border-right: 1px solid hsl(var(--border));
+/* Omics Assistant refined graphite hairlines & provenance surfaces */
+.oa-border-r {
+  border-right: 1px solid hsl(var(--hairline));
 }
 
-.biomni-border-l {
-  border-left: 1px solid hsl(var(--border));
+.oa-border-l {
+  border-left: 1px solid hsl(var(--hairline));
 }
 
-.biomni-border-b {
-  border-bottom: 1px solid hsl(var(--border));
+.oa-border-b {
+  border-bottom: 1px solid hsl(var(--hairline));
 }
 
-.biomni-border-t {
-  border-top: 1px solid hsl(var(--border));
+.oa-border-t {
+  border-top: 1px solid hsl(var(--hairline));
 }
 
-.biomni-box {
-  border: 1px solid hsl(var(--border));
+.oa-box {
+  border: 1px solid hsl(var(--hairline));
   background-color: hsl(var(--card));
 }
 
-.biomni-section-underline {
-  border-bottom: 2px solid hsl(var(--primary));
+.oa-section-underline {
+  border-bottom: 1px solid hsl(var(--hairline));
+  background-image: linear-gradient(to right, hsl(var(--primary) / 0.45) 0, hsl(var(--primary) / 0.45) 36px, transparent 36px);
+  background-size: 100% 2px;
+  background-position: bottom left;
+  background-repeat: no-repeat;
 }
 
-.biomni-dashed-link {
+.oa-dashed-link {
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 4px;
   text-decoration-thickness: 1px;
-  text-decoration-color: hsl(var(--muted-foreground) / 0.65);
+  text-decoration-color: hsl(var(--primary-text) / 0.65);
+}
+
+.oa-seal-badge {
+  border: 1px solid hsl(var(--seal-border));
+  background-color: hsl(var(--seal-surface));
+  color: hsl(var(--seal));
 }
 
 /* Clean scrollbars */
@@ -231,7 +268,7 @@
 }
 
 /* Editorial prose + KaTeX + table styling using semantic HSL tokens */
-.biomni-prose,
+.oa-prose,
 .omics-markdown {
   font-size: 14px;
   line-height: 1.62;
@@ -249,11 +286,11 @@
 
 .prose-omics :where(code, pre),
 .omics-markdown :where(code, pre, table),
-.biomni-prose :where(code, pre) {
+.oa-prose :where(code, pre) {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.biomni-prose h1,
+.oa-prose h1,
 .omics-markdown :where(h1) {
   font-family: "Newsreader", "Noto Serif SC", Georgia, serif;
   font-size: 1.4rem;
@@ -263,10 +300,10 @@
   color: hsl(var(--foreground));
   margin: 1.1rem 0 0.6rem;
   padding-bottom: 0.25rem;
-  border-bottom: 1px solid hsl(var(--border) / 0.14);
+  border-bottom: 1px solid hsl(var(--hairline));
 }
 
-.biomni-prose h2,
+.oa-prose h2,
 .omics-markdown :where(h2) {
   font-family: "Newsreader", "Noto Serif SC", Georgia, serif;
   font-size: 1.18rem;
@@ -275,10 +312,10 @@
   color: hsl(var(--foreground));
   margin: 1.15rem 0 0.5rem;
   padding-bottom: 0.2rem;
-  border-bottom: 1px solid hsl(var(--border) / 0.12);
+  border-bottom: 1px solid hsl(var(--hairline));
 }
 
-.biomni-prose h3,
+.oa-prose h3,
 .omics-markdown :where(h3) {
   font-size: 1rem;
   font-weight: 600;
@@ -286,7 +323,7 @@
   margin: 0.95rem 0 0.35rem;
 }
 
-.biomni-prose h4,
+.oa-prose h4,
 .omics-markdown :where(h4) {
   font-size: 0.94rem;
   font-weight: 600;
@@ -298,7 +335,7 @@
   margin-top: 0;
 }
 
-.biomni-prose p,
+.oa-prose p,
 .omics-markdown :where(p) {
   margin: 0 0 0.5rem;
 }
@@ -307,20 +344,20 @@
   margin-bottom: 0;
 }
 
-.biomni-prose strong,
+.oa-prose strong,
 .omics-markdown :where(strong) {
   color: hsl(var(--foreground));
   font-weight: 600;
 }
 
-.biomni-prose ul,
-.biomni-prose ol,
+.oa-prose ul,
+.oa-prose ol,
 .omics-markdown :where(ul, ol) {
   margin: 0.4rem 0 0.6rem;
   padding-left: 1.35rem;
 }
 
-.biomni-prose li,
+.oa-prose li,
 .omics-markdown :where(li) {
   margin: 0.2rem 0;
 }
@@ -335,11 +372,11 @@
   max-width: 100%;
   overflow-x: auto;
   border-radius: 8px;
-  border: 1px solid hsl(var(--border) / 0.18);
+  border: 1px solid hsl(var(--hairline));
   background-color: hsl(var(--card));
 }
 
-.biomni-prose table,
+.oa-prose table,
 .omics-markdown :where(table) {
   width: auto;
   min-width: min(100%, 280px);
@@ -349,8 +386,8 @@
   color: hsl(var(--foreground));
 }
 
-.biomni-prose th,
-.biomni-prose td,
+.oa-prose th,
+.oa-prose td,
 .omics-markdown :where(th, td) {
   padding: 6px 12px;
   text-align: left;
@@ -358,9 +395,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-.biomni-prose th,
+.oa-prose th,
 .omics-markdown :where(th) {
-  border-bottom: 1px solid hsl(var(--border) / 0.28);
+  border-bottom: 1px solid hsl(var(--hairline));
   background-color: hsl(var(--sidebar-background));
   color: hsl(var(--foreground));
   font-weight: 600;
@@ -369,7 +406,7 @@
   white-space: nowrap;
 }
 
-.biomni-prose td,
+.oa-prose td,
 .omics-markdown :where(td) {
   color: hsl(var(--foreground));
   border-bottom: 1px solid hsl(var(--border) / 0.1);
@@ -383,11 +420,11 @@
   border-bottom: 0;
 }
 
-.biomni-prose pre,
+.oa-prose pre,
 .omics-markdown :where(pre) {
   margin: 0.65rem 0;
   overflow-x: auto;
-  border: 1px solid hsl(var(--border) / 0.16);
+  border: 1px solid hsl(var(--hairline));
   border-radius: 8px;
   background-color: hsl(var(--muted));
   color: hsl(var(--foreground));
@@ -396,7 +433,7 @@
   line-height: 1.5;
 }
 
-.biomni-prose pre code,
+.oa-prose pre code,
 .omics-markdown :where(pre code) {
   background: transparent;
   border: 0;
@@ -405,18 +442,18 @@
   font-size: inherit;
 }
 
-.biomni-prose :not(pre) > code,
+.oa-prose :not(pre) > code,
 .omics-markdown :where(:not(pre) > code) {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.85em;
-  border: 1px solid hsl(var(--border) / 0.14);
+  border: 1px solid hsl(var(--hairline));
   border-radius: 4px;
   background-color: hsl(var(--sidebar-background));
   color: hsl(var(--foreground));
   padding: 0.1em 0.35em;
 }
 
-.biomni-prose blockquote,
+.oa-prose blockquote,
 .omics-markdown :where(blockquote) {
   margin: 0.65rem 0;
   border-left: 3px solid hsl(var(--primary));
@@ -425,14 +462,14 @@
   color: hsl(var(--muted-foreground));
 }
 
-.biomni-prose a,
+.oa-prose a,
 .omics-markdown :where(a) {
   color: hsl(var(--link));
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.biomni-prose a:hover,
+.oa-prose a:hover,
 .omics-markdown :where(a:hover) {
   color: hsl(var(--link-hover));
 }
@@ -440,11 +477,11 @@
 .omics-markdown :where(hr) {
   margin: 0.75rem 0;
   border: 0;
-  border-top: 1px solid hsl(var(--border) / 0.16);
+  border-top: 1px solid hsl(var(--hairline));
 }
 
 /* KaTeX scientific formula styling */
-.biomni-prose .katex-display,
+.oa-prose .katex-display,
 .omics-markdown .katex-display {
   margin: 0.75rem 0;
   overflow-x: auto;
@@ -452,7 +489,7 @@
   padding: 0.25rem 0;
 }
 
-.biomni-prose .katex,
+.oa-prose .katex,
 .omics-markdown .katex {
   font-size: 1.05em;
   text-rendering: auto;
@@ -465,7 +502,7 @@
 }
 .dark .hljs-comment,
 .dark .hljs-quote {
-  color: hsl(48 10% 56%);
+  color: hsl(180 8% 58%);
 }
 .dark .hljs-keyword,
 .dark .hljs-selector-tag,
@@ -475,7 +512,7 @@
 .dark .hljs-string,
 .dark .hljs-attr,
 .dark .hljs-addition {
-  color: #a3e635;
+  color: #6ee7b7;
 }
 .dark .hljs-number,
 .dark .hljs-literal,

@@ -1,20 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Brain,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Cpu,
   Database,
+  FileCheck2,
   FlaskConical,
+  HardDrive,
   Loader2,
+  MessageSquareText,
+  Package,
   Play,
   Search,
   Shuffle,
   Sparkles,
 } from 'lucide-react';
+import { fusionClient, type ApiProjectOverview } from '../api/fusionClient';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { PromptComposer } from '../components/composer/PromptComposer';
+import { GuidedStudyLaunchpad } from '../components/study/GuidedStudyLaunchpad';
 import { ProjectDrivePanel } from '../components/workspace/ProjectDrivePanel';
 import { WORKFLOW_PRESETS } from '../components/modals/AllCapabilitiesModal';
 import { useAuth } from '../components/auth/AuthProvider';
@@ -52,14 +60,21 @@ export function ProjectHomePage() {
 
   const setComposerPrefill = useUiStore((state) => state.setComposerPrefill);
   const setAllCapabilitiesOpen = useUiStore((state) => state.setAllCapabilitiesOpen);
+  const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
+  const packagesModalOpen = useUiStore((state) => state.packagesModalOpen);
 
+  const [hubMode, setHubMode] = useState<'explore' | 'guided'>('explore');
+  const [overview, setOverview] = useState<ApiProjectOverview | null>(null);
+  const [driveReloadKey, setDriveReloadKey] = useState(0);
   const [capsOpen, setCapsOpen] = useState(true);
   const [capQuery, setCapQuery] = useState('');
   const [shuffleOffset, setShuffleOffset] = useState(0);
   const [computePopOpen, setComputePopOpen] = useState(false);
   const computePopRef = useRef<HTMLDivElement | null>(null);
+  const driveSectionRef = useRef<HTMLElement | null>(null);
 
   const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
+  const currentProject = projects.find((project) => project.id === activeProjectId) ?? null;
 
   useEffect(() => {
     if (!projectId || isLoading || projects.length === 0) return;
@@ -73,6 +88,20 @@ export function ProjectHomePage() {
       navigate(`/app/projects/${encodeURIComponent(activeProjectId)}`, { replace: true });
     }
   }, [projectId, activeProjectId, isLoading, projects, hasLoadedActiveProject, switchProject, navigate]);
+
+  const refreshOverview = useCallback(async () => {
+    if (!activeProjectId || !hasLoadedActiveProject) return;
+    try {
+      const next = await fusionClient.getProjectOverview(activeProjectId);
+      setOverview(next);
+    } catch {
+      setOverview(null);
+    }
+  }, [activeProjectId, hasLoadedActiveProject]);
+
+  useEffect(() => {
+    void refreshOverview();
+  }, [refreshOverview, packagesModalOpen]);
 
   useEffect(() => {
     if (templates.length === 0) {
@@ -168,155 +197,300 @@ export function ProjectHomePage() {
   };
 
   const handleSelectCapability = (item: ExploreCardItem) => {
+    setHubMode('explore');
     setComposerPrefill(item.prompt);
     prefillComposer(item.prompt);
   };
 
   return (
     <div className="h-full overflow-y-auto bg-background">
-      <div className="mx-auto max-w-[780px] px-6 pb-16 pt-[8vh]">
-        {/* Editorial Serif Greeting */}
-        <div className="mb-6">
+      <div className="mx-auto max-w-[780px] px-6 pb-16 pt-[5.5vh]">
+        {/* Study Hub Header */}
+        <div className="mb-5">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span className="oa-seal-badge inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-semibold">
+              <span className="h-1.5 w-1.5 rounded-full bg-seal" />
+              <span>{t('studyHubBadge')}</span>
+            </span>
+            {currentProject ? (
+              <span className="rounded-full border border-hairline bg-sidebar px-2.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                {currentProject.title}
+              </span>
+            ) : null}
+          </div>
+
           <div className="flex items-center gap-3">
-            <BrandLogo size={36} className="text-foreground" />
-            <h1 className="font-serif text-[36px] leading-tight tracking-tight text-foreground sm:text-[38px]">
+            <BrandLogo size={38} className="text-foreground" />
+            <h1 className="font-serif text-[34px] leading-tight tracking-tight text-foreground sm:text-[38px]">
               {t('homeGreetingNamed', { name: displayName })}
             </h1>
           </div>
-          <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+          <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">
             {t('homeSubtitle')}
           </p>
         </div>
 
-        {/* Centered PromptComposer */}
-        <PromptComposer
-          variant="home"
-          autoFocus
-          placeholder={t('composerPlaceholderHome')}
-          onSubmitted={({ sessionId, projectId: pid }) => {
-            navigate(`/app/projects/${pid}/tasks/${sessionId}`);
-          }}
-        />
+        {/* Project Asset Overview Bar */}
+        {hasLoadedActiveProject ? (
+          <div
+            data-testid="study-hub-asset-bar"
+            className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+          >
+            <button
+              type="button"
+              onClick={() => driveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+            >
+              <HardDrive className="h-4 w-4 shrink-0 text-primary-text" />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {t('studyHubAssetsSharedFiles')}
+                </div>
+                <div className="font-mono text-[13px] font-semibold text-foreground">
+                  {t('studyHubAssetsUnitItems', { count: overview?.shared_files_count ?? 0 })}
+                </div>
+              </div>
+            </button>
 
-        {/* Real Runtime Capability Summary Button & Popover */}
-        <div ref={computePopRef} className="relative mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setPackagesModalOpen(true)}
+              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+            >
+              <Package className="h-4 w-4 shrink-0 text-primary-text" />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {t('studyHubAssetsLockedPackages')}
+                </div>
+                <div className="font-mono text-[13px] font-semibold text-foreground">
+                  {t('studyHubAssetsUnitItems', { count: overview?.locked_packages_count ?? 0 })}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate(`/app/projects/${encodeURIComponent(activeProjectId)}/tasks`)}
+              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+            >
+              <FileCheck2 className="h-4 w-4 shrink-0 text-seal" />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {t('studyHubAssetsSignedReports')}
+                </div>
+                <div className="font-mono text-[13px] font-semibold text-foreground">
+                  {t('studyHubAssetsUnitItems', { count: overview?.signed_reports_count ?? 0 })}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/app/settings?tab=memories')}
+              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+            >
+              <Brain className="h-4 w-4 shrink-0 text-primary-text" />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {t('studyHubAssetsApprovedMemories')}
+                </div>
+                <div className="font-mono text-[13px] font-semibold text-foreground">
+                  {t('studyHubAssetsUnitItems', { count: overview?.approved_memories_count ?? 0 })}
+                </div>
+              </div>
+            </button>
+          </div>
+        ) : null}
+
+        {/* Dual-Entry Launchpad Mode Switcher */}
+        <div
+          role="tablist"
+          aria-label={t('studyHubBadge')}
+          className="mb-4 inline-flex rounded-xl border border-hairline bg-sidebar p-1"
+        >
           <button
             type="button"
-            aria-expanded={computePopOpen}
-            onClick={() => setComputePopOpen((open) => !open)}
-            className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+            role="tab"
+            data-testid="study-hub-tab-explore"
+            aria-selected={hubMode === 'explore'}
+            onClick={() => setHubMode('explore')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] transition-colors',
+              hubMode === 'explore'
+                ? 'bg-primary font-medium text-primary-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
           >
-            <Cpu className="h-3.5 w-3.5" />
-            <span className="biomni-dashed-link text-foreground/85">{t('homeCapabilitiesHint')}</span>
+            <MessageSquareText className="h-3.5 w-3.5" />
+            <span>{t('studyHubTabExplore')}</span>
           </button>
-          {computePopOpen ? (
-            <div
-              role="dialog"
-              aria-label={t('homeRuntimePopoverTitle')}
-              className="biomni-box absolute right-0 top-full z-30 mt-2 w-80 space-y-3 rounded-xl bg-popover p-4 text-[12.5px] text-popover-foreground shadow-xl"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-medium text-foreground">
-                  <Cpu className="h-4 w-4 text-primary-text" />
-                  <span>{t('homeRuntimePopoverTitle')}</span>
-                </div>
-                <span className="rounded-full border border-border/25 bg-sidebar px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                  {capabilities?.runtime?.model || '—'}
-                </span>
-              </div>
 
-              {executorLanguages.length > 0 ? (
-                <div className="grid grid-cols-3 gap-1.5">
-                  {executorLanguages.map((lang) => (
-                    <div
-                      key={lang.id}
-                      className="rounded-lg border border-border/20 bg-sidebar/70 px-2.5 py-1.5 text-center"
-                    >
-                      <div className="font-mono text-[11px] font-medium uppercase text-foreground">
-                        {lang.id}
-                      </div>
-                      <div
-                        className={cn(
-                          'mt-0.5 text-[10.5px]',
-                          lang.available
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-muted-foreground',
-                        )}
-                      >
-                        {lang.available ? t('homeRuntimeAvailable') : t('homeRuntimeUnavailable')}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[12px] text-muted-foreground">{t('capabilitiesUnreported')}</p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/15 pt-2.5 text-[11.5px] text-muted-foreground">
-                <span>
-                  {t('homeRuntimeStreamingLabel')}:{' '}
-                  <strong className="text-foreground">
-                    {streamingSupported ? t('online') : t('offline')}
-                  </strong>
-                </span>
-                <span>
-                  {t('mcpServersHeading')}: <strong className="text-foreground">{mcpCount}</strong>
-                </span>
-                <span>
-                  {t('skillsHeading')}: <strong className="text-foreground">{skillCount}</strong>
-                </span>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setComputePopOpen(false);
-                    navigate('/app/settings?tab=compute');
-                  }}
-                  className="text-[12px] font-medium text-link underline underline-offset-4 hover:text-link-hover"
-                >
-                  {t('settingsTabCompute')} →
-                </button>
-              </div>
-            </div>
-          ) : null}
+          <button
+            type="button"
+            role="tab"
+            data-testid="study-hub-tab-guided"
+            aria-selected={hubMode === 'guided'}
+            onClick={() => setHubMode('guided')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] transition-colors',
+              hubMode === 'guided'
+                ? 'bg-primary font-medium text-primary-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5" />
+            <span>{t('studyHubTabGuided')}</span>
+          </button>
         </div>
 
-        {/* Featured rna_seq_mini One-Click Example Dataset Card */}
-        <section className="mt-8">
-          <button
-            type="button"
-            data-testid="onboarding-rna-seq-mini-card"
-            disabled={isLoadingExample || isStreaming}
-            onClick={handleLoadExample}
-            className="biomni-box group flex w-full flex-col gap-4 rounded-xl bg-card p-5 text-left transition hover:bg-accent/25 disabled:cursor-wait disabled:opacity-75 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-border/25 bg-accent/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
-                <Database className="h-3 w-3 text-primary-text" aria-hidden="true" />
-                <span className="font-mono">{t('exampleCardBadge')}</span>
-              </div>
-              <h2 className="font-serif text-[20px] leading-snug text-foreground">
-                {t('exampleCardTitle')}
-              </h2>
-              <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
-                {t('exampleCardDesc')}
-              </p>
-              <p className="mt-1.5 text-[11.5px] text-muted-foreground/85">
-                {t('homeExampleOpenHint')}
-              </p>
+        {hubMode === 'explore' ? (
+          <>
+            {/* Natural-Language Exploration PromptComposer */}
+            <PromptComposer
+              variant="home"
+              autoFocus
+              placeholder={t('composerPlaceholderHome')}
+              onSubmitted={({ sessionId, projectId: pid }) => {
+                navigate(`/app/projects/${pid}/tasks/${sessionId}`);
+              }}
+            />
+
+            {/* Real Runtime Capability Summary Button & Popover */}
+            <div ref={computePopRef} className="relative mt-3 flex justify-end">
+              <button
+                type="button"
+                aria-expanded={computePopOpen}
+                onClick={() => setComputePopOpen((open) => !open)}
+                className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                <span className="oa-dashed-link text-foreground/85">
+                  {t('homeCapabilitiesHint')}
+                </span>
+              </button>
+              {computePopOpen ? (
+                <div
+                  role="dialog"
+                  aria-label={t('homeRuntimePopoverTitle')}
+                  className="oa-box absolute right-0 top-full z-30 mt-2 w-80 space-y-3 rounded-xl bg-popover p-4 text-[12.5px] text-popover-foreground shadow-xl"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-medium text-foreground">
+                      <Cpu className="h-4 w-4 text-primary-text" />
+                      <span>{t('homeRuntimePopoverTitle')}</span>
+                    </div>
+                    <span className="rounded-full border border-border/25 bg-sidebar px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                      {capabilities?.runtime?.model || '—'}
+                    </span>
+                  </div>
+
+                  {executorLanguages.length > 0 ? (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {executorLanguages.map((lang) => (
+                        <div
+                          key={lang.id}
+                          className="rounded-lg border border-border/20 bg-sidebar/70 px-2.5 py-1.5 text-center"
+                        >
+                          <div className="font-mono text-[11px] font-medium uppercase text-foreground">
+                            {lang.id}
+                          </div>
+                          <div
+                            className={cn(
+                              'mt-0.5 text-[10.5px]',
+                              lang.available
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-muted-foreground',
+                            )}
+                          >
+                            {lang.available ? t('homeRuntimeAvailable') : t('homeRuntimeUnavailable')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[12px] text-muted-foreground">
+                      {t('capabilitiesUnreported')}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/15 pt-2.5 text-[11.5px] text-muted-foreground">
+                    <span>
+                      {t('homeRuntimeStreamingLabel')}:{' '}
+                      <strong className="text-foreground">
+                        {streamingSupported ? t('online') : t('offline')}
+                      </strong>
+                    </span>
+                    <span>
+                      {t('mcpServersHeading')}: <strong className="text-foreground">{mcpCount}</strong>
+                    </span>
+                    <span>
+                      {t('skillsHeading')}: <strong className="text-foreground">{skillCount}</strong>
+                    </span>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComputePopOpen(false);
+                        navigate('/app/settings?tab=compute');
+                      }}
+                      className="text-[12px] font-medium text-link underline underline-offset-4 hover:text-link-hover"
+                    >
+                      {t('settingsTabCompute')} →
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
-            <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground transition group-hover:brightness-95">
-              {isLoadingExample ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              )}
-              <span>{isLoadingExample ? t('exampleCardLoading') : t('exampleCardCta')}</span>
-            </span>
-          </button>
-        </section>
+
+            {/* Featured rna_seq_mini One-Click Example Dataset Card */}
+            <section className="mt-7">
+              <button
+                type="button"
+                data-testid="onboarding-rna-seq-mini-card"
+                disabled={isLoadingExample || isStreaming}
+                onClick={handleLoadExample}
+                className="oa-box group flex w-full flex-col gap-4 rounded-xl bg-card p-5 text-left transition hover:bg-accent/25 disabled:cursor-wait disabled:opacity-75 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-border/25 bg-accent/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+                    <Database className="h-3 w-3 text-primary-text" aria-hidden="true" />
+                    <span className="font-mono">{t('exampleCardBadge')}</span>
+                  </div>
+                  <h2 className="font-serif text-[20px] leading-snug text-foreground">
+                    {t('exampleCardTitle')}
+                  </h2>
+                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
+                    {t('exampleCardDesc')}
+                  </p>
+                  <p className="mt-1.5 text-[11.5px] text-muted-foreground/85">
+                    {t('homeExampleOpenHint')}
+                  </p>
+                </div>
+                <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground transition group-hover:brightness-95">
+                  {isLoadingExample ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  )}
+                  <span>{isLoadingExample ? t('exampleCardLoading') : t('exampleCardCta')}</span>
+                </span>
+              </button>
+            </section>
+          </>
+        ) : (
+          <GuidedStudyLaunchpad
+            projectId={activeProjectId}
+            onLaunched={({ sessionId, projectId: pid }) => {
+              navigate(`/app/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(sessionId)}`);
+            }}
+            onAssetsChanged={() => {
+              setDriveReloadKey((k) => k + 1);
+              void refreshOverview();
+            }}
+          />
+        )}
 
         {/* Collapsible Explore Capabilities Grid */}
         <section className="mt-9">
@@ -364,7 +538,7 @@ export function ProjectHomePage() {
                     key={item.id}
                     type="button"
                     onClick={() => handleSelectCapability(item)}
-                    className="group flex min-h-[168px] flex-col justify-between rounded-xl border border-border/25 bg-card p-4 text-left transition-all hover:border-border hover:bg-accent/20"
+                    className="oa-box group flex min-h-[168px] flex-col justify-between rounded-xl p-4 text-left transition-all hover:border-border/50 hover:bg-accent/20"
                   >
                     <div>
                       <div className="font-mono text-[10px] uppercase leading-snug tracking-[0.05em] text-muted-foreground">
@@ -378,7 +552,7 @@ export function ProjectHomePage() {
                       </p>
                     </div>
                     <div className="flex items-center justify-between gap-2 pt-3">
-                      <span className="flex items-center gap-0.5 text-[12px] font-medium text-foreground transition-transform group-hover:translate-x-0.5">
+                      <span className="flex items-center gap-0.5 text-[12px] font-medium text-primary-text transition-transform group-hover:translate-x-0.5">
                         {t('homeStartTemplate')}
                         <ArrowUpRight className="h-3.5 w-3.5" />
                       </span>
@@ -410,8 +584,8 @@ export function ProjectHomePage() {
 
         {/* Project-Scoped Shared Drive */}
         {activeProjectId && hasLoadedActiveProject ? (
-          <section className="mx-auto mt-10 w-full max-w-[920px] pb-12">
-            <ProjectDrivePanel projectId={activeProjectId} />
+          <section ref={driveSectionRef} className="mx-auto mt-10 w-full max-w-[920px] pb-12">
+            <ProjectDrivePanel key={driveReloadKey} projectId={activeProjectId} />
           </section>
         ) : null}
       </div>

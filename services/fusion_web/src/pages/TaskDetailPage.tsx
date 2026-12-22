@@ -810,7 +810,7 @@ export function TaskDetailPage() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground">
       {/* 46px Top Bar */}
-      <header className="biomni-border-b flex h-[46px] shrink-0 items-center justify-between gap-2 bg-background px-3 sm:px-4">
+      <header className="oa-border-b flex h-[46px] shrink-0 items-center justify-between gap-2 bg-background px-3 sm:px-4">
         {/* Left: Project Breadcrumb + Editable Title + Share + Layout */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <button
@@ -1128,7 +1128,7 @@ export function TaskDetailPage() {
                             <div className="max-w-[88%] rounded-2xl border border-border/25 bg-sidebar px-4 py-3 text-[14px] leading-relaxed text-foreground whitespace-pre-wrap">
                               {turn.user.content}
                             </div>
-                            <div className="flex items-center gap-1 pr-1 opacity-0 transition-opacity group-hover:opacity-100">
+                            <div className="flex items-center gap-1 pr-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
                               <button
                                 type="button"
                                 disabled={isStreaming}
@@ -1428,7 +1428,7 @@ export function TaskDetailPage() {
             onClick={() => setMobileWorkspaceOpen(false)}
           />
           <div className="relative z-10 flex h-full w-[min(92vw,360px)] flex-col border-l border-border bg-background shadow-2xl">
-            <div className="biomni-border-b flex h-11 shrink-0 items-center justify-between px-3">
+            <div className="oa-border-b flex h-11 shrink-0 items-center justify-between px-3">
               <span className="text-[13px] font-semibold text-foreground">{t('inspectorTitle')}</span>
               <button
                 type="button"

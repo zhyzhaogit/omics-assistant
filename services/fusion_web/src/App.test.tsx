@@ -62,7 +62,7 @@ describe('App Step 1 routing and global orchestration', () => {
     hydrateMock = vi.fn().mockResolvedValue(undefined);
     useUiStore.setState({
       uiPrefsUserId: null,
-      themeMode: 'classic',
+      themeMode: 'paper',
       colorScheme: 'light',
       sidebarCollapsed: false,
       leftSidebarCollapsed: false,
@@ -133,7 +133,7 @@ describe('App Step 1 routing and global orchestration', () => {
     localStorage.setItem(
       localStorageKeyForUser('uiPrefs', 'user-1'),
       JSON.stringify({
-        themeMode: 'modern',
+        themeMode: 'slate',
         colorScheme: 'dark',
         sidebarCollapsed: true,
         layoutConfig: { todo: true, results: false, compute: true },
@@ -145,7 +145,7 @@ describe('App Step 1 routing and global orchestration', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(document.documentElement.classList.contains('theme-modern')).toBe(true);
+      expect(document.documentElement.classList.contains('theme-slate')).toBe(true);
       expect(document.documentElement.classList.contains('dark')).toBe(true);
     });
     expect(useUiStore.getState().rightInspectorWidth).toBe(320);

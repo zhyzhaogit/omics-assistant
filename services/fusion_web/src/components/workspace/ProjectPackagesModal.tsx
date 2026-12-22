@@ -424,7 +424,7 @@ export function ProjectPackagesModal({ open, onClose }: ProjectPackagesModalProp
       onClick={onClose}
     >
       <div
-        className="biomni-box flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-background shadow-2xl"
+        className="oa-box flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-background shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Header */}

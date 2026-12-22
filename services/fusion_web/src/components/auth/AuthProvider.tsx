@@ -233,10 +233,10 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
           : 'flex min-h-screen items-center justify-center bg-background p-6'
       }
     >
-      <div className="biomni-box w-full max-w-sm space-y-5 rounded-2xl p-7 text-foreground shadow-sm">
+      <div className="oa-box w-full max-w-sm space-y-5 rounded-2xl p-7 text-foreground shadow-sm">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <BrandLogo size={36} />
+            <BrandLogo size={38} />
             <div>
               <h1 className="font-serif text-[20px] font-medium leading-tight tracking-tight text-foreground">
                 {t('authLoginTitle')}
@@ -244,6 +244,10 @@ export function LoginScreen({ modal = false }: { modal?: boolean }) {
               <p className="mt-0.5 text-[12px] text-muted-foreground">{t('authLoginSubtitle')}</p>
             </div>
           </div>
+        </div>
+        <div className="oa-seal-badge inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-medium">
+          <span className="h-1.5 w-1.5 rounded-full bg-seal" />
+          <span>{t('authProvenanceBadge')}</span>
         </div>
         {authMode === 'oidc-placeholder' ? (
           <button
@@ -354,7 +358,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (forcedLogout) {
     return (
       <div className="flex h-screen items-center justify-center bg-background p-6 text-foreground">
-        <div className="biomni-box rounded-xl p-6">
+        <div className="oa-box rounded-xl p-6">
           <h1 className="font-serif text-lg font-medium">{t('authForcedLogoutTitle')}</h1>
           <button
             type="button"
@@ -373,7 +377,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       {children}
       {sessionExpired ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/30 p-6 backdrop-blur-xs">
-          <div className="biomni-box w-full max-w-md rounded-xl p-6 text-foreground shadow-xl">
+          <div className="oa-box w-full max-w-md rounded-xl p-6 text-foreground shadow-xl">
             <h2 className="font-serif text-lg font-medium">{t('authSessionExpiredTitle')}</h2>
             <p className="mt-1 text-sm text-muted-foreground">{t('authSessionExpiredDesc')}</p>
             <div className="mt-4 flex flex-col gap-3">

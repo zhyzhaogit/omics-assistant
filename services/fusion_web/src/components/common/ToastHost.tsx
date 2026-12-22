@@ -37,7 +37,7 @@ export function ToastHost() {
           key={toast.id}
           role="status"
           className={cn(
-            'biomni-box pointer-events-auto flex items-center gap-2.5 rounded-lg bg-popover px-3.5 py-2.5 text-[13px] text-popover-foreground shadow-lg transition-all',
+            'oa-box pointer-events-auto flex items-center gap-2.5 rounded-lg bg-popover px-3.5 py-2.5 text-[13px] text-popover-foreground shadow-lg transition-all',
             VARIANT_ACCENT[toast.variant],
           )}
         >

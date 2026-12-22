@@ -351,7 +351,7 @@ export function SettingsPage() {
           </nav>
 
           {/* Right Settings Card */}
-          <div className="biomni-box space-y-6 rounded-2xl bg-card p-6">
+          <div className="oa-box space-y-6 rounded-2xl bg-card p-6">
             {activeTab === 'profile' ? (
               <div className="space-y-5">
                 <h2 className="font-serif text-[22px] text-foreground">
@@ -450,7 +450,7 @@ export function SettingsPage() {
                   {t('settingsTabPersonalization')}
                 </h2>
 
-                {/* Theme Mode: Classic vs Modern */}
+                {/* Theme Mode: Paper vs Clinical Slate */}
                 <div className="space-y-2">
                   <div className="text-[13.5px] font-medium text-foreground">
                     {t('themeModeLabel')}
@@ -459,8 +459,8 @@ export function SettingsPage() {
                   <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                     {(
                       [
-                        ['classic', t('settingsThemeClassicTitle'), t('themeClassicDesc')],
-                        ['modern', t('settingsThemeModernTitle'), t('themeModernDesc')],
+                        ['paper', t('settingsThemePaperTitle'), t('themePaperDesc')],
+                        ['slate', t('settingsThemeSlateTitle'), t('themeSlateDesc')],
                       ] as const
                     ).map(([mode, title, desc]) => (
                       <button

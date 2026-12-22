@@ -33,6 +33,12 @@ const config: Config = {
           DEFAULT: 'hsl(var(--accent))',
           foreground: 'hsl(var(--accent-foreground))',
         },
+        seal: {
+          DEFAULT: 'hsl(var(--seal))',
+          foreground: 'hsl(var(--seal-foreground))',
+          surface: 'hsl(var(--seal-surface))',
+          border: 'hsl(var(--seal-border))',
+        },
         destructive: {
           DEFAULT: 'hsl(var(--destructive))',
           foreground: 'hsl(var(--destructive-foreground))',
@@ -52,6 +58,7 @@ const config: Config = {
           ring: 'hsl(var(--sidebar-ring))',
         },
         rail: 'hsl(var(--rail-background))',
+        hairline: 'hsl(var(--hairline))',
         border: 'hsl(var(--border) / <alpha-value>)',
         input: 'hsl(var(--input))',
         ring: 'hsl(var(--ring))',

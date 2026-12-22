@@ -359,7 +359,7 @@ def test_preferences_instructions_skills_crud_and_runtime_injection(tmp_path: Pa
     assert client.get("/api/v1/preferences").json()["preferences"]["preferred_language"] == "auto"
     updated = client.put(
         "/api/v1/preferences",
-        json={"preferred_language": "r", "plot_format": "svg", "theme_mode": "modern", "color_scheme": "dark"},
+        json={"preferred_language": "r", "plot_format": "svg", "theme_mode": "slate", "color_scheme": "dark"},
     ).json()["preferences"]
     assert updated["preferred_language"] == "r"
     assert updated["plot_format"] == "svg"

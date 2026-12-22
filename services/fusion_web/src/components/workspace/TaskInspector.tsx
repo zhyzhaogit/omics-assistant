@@ -165,6 +165,26 @@ export function TaskInspector({
   const pendingNoteRef = useRef<{ sessionId: string; content: string } | null>(null);
 
   useEffect(() => {
+    const flushPendingNoteKeepalive = () => {
+      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(noteSaveTimerRef.current);
+        noteSaveTimerRef.current = null;
+      }
+      const pending = pendingNoteRef.current;
+      if (pending) {
+        pendingNoteRef.current = null;
+        fusionClient.saveSessionNoteKeepalive(pending.sessionId, pending.content);
+      }
+    };
+    window.addEventListener('beforeunload', flushPendingNoteKeepalive);
+    window.addEventListener('pagehide', flushPendingNoteKeepalive);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingNoteKeepalive);
+      window.removeEventListener('pagehide', flushPendingNoteKeepalive);
+    };
+  }, []);
+
+  useEffect(() => {
     const flushPendingNote = () => {
       if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(noteSaveTimerRef.current);
@@ -617,12 +637,12 @@ export function TaskInspector({
           <span className="truncate font-medium">{artifact.filename}</span>
         </button>
 
-        <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-hover:hidden">
+        <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">
           {artifact.size}
         </span>
 
         <div
-          className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+          className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex [@media(hover:none)]:flex"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -771,7 +791,7 @@ export function TaskInspector({
             {/* 1. Todo Section */}
             {layoutConfig.todo ? (
               <section id="plan-list" className="shrink-0 border-b border-border/30">
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setTodoExpanded((v) => !v)}
@@ -894,7 +914,7 @@ export function TaskInspector({
             {/* 2. Results Section */}
             {layoutConfig.results ? (
               <section id="artifact-tree" className="flex min-h-0 flex-1 flex-col border-b border-border/30">
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setResultsExpanded((v) => !v)}
@@ -1249,13 +1269,13 @@ export function TaskInspector({
                                   >
                                     <FileText className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                                     <span className="min-w-0 flex-1 truncate">{file.filename}</span>
-                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-hover:hidden">{file.size}</span>
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">{file.size}</span>
                                   </button>
                                   <button
                                     type="button"
                                     title={t('inspectorSaveToProject')}
                                     onClick={() => void handleSaveItemToProject(file.id, file.filename, 'file')}
-                                    className="hidden shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground group-hover:inline-flex cursor-pointer"
+                                    className="hidden shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground group-focus-within:inline-flex group-hover:inline-flex [@media(hover:none)]:inline-flex cursor-pointer"
                                   >
                                     <FolderUp className="h-3 w-3" />
                                   </button>
@@ -1274,7 +1294,7 @@ export function TaskInspector({
             {/* 2.4 Project Shared Drive (Attach into current task) */}
             {activeSessionId && activeProjectId && hasLoadedActiveProject ? (
               <section className="flex shrink-0 flex-col border-b border-border/15">
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setDriveExpanded((v) => !v)}
@@ -1308,7 +1328,7 @@ export function TaskInspector({
                 data-testid="inspector-notes-section"
                 className="flex shrink-0 flex-col border-b border-border/15"
               >
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setNotesExpanded((v) => !v)}
@@ -1357,7 +1377,7 @@ export function TaskInspector({
             {/* 2.8 Scientific Memories (Collapsible) */}
             {activeSessionId && activeProjectId ? (
               <section className="flex shrink-0 flex-col border-b border-border/15">
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setMemoriesExpanded((v) => !v)}
@@ -1383,7 +1403,7 @@ export function TaskInspector({
             {/* 3. Compute Section */}
             {layoutConfig.compute ? (
               <section className="flex max-h-[270px] shrink-0 flex-col overflow-hidden">
-                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setComputeExpanded((v) => !v)}

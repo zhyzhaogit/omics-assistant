@@ -3507,6 +3507,104 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/overview": {
+      "get": {
+        "tags": [
+          "workbench"
+        ],
+        "summary": "Get Project Overview",
+        "operationId": "get_project_overview_api_v1_projects__project_id__overview_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Project Overview Api V1 Projects  Project Id  Overview Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/study-preflight": {
+      "post": {
+        "tags": [
+          "workbench"
+        ],
+        "summary": "Run Project Study Preflight",
+        "operationId": "run_project_study_preflight_api_v1_projects__project_id__study_preflight_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyPreflightRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Run Project Study Preflight Api V1 Projects  Project Id  Study Preflight Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/files": {
       "get": {
         "tags": [
@@ -5297,6 +5395,144 @@
         "title": "StudyDesign",
         "description": "Exact roles submitted by a user, never inferred from model prose."
       },
+      "StudyPreflightRequest": {
+        "properties": {
+          "modality": {
+            "type": "string",
+            "enum": [
+              "bulk_rna_seq",
+              "metabolomics",
+              "proteomics",
+              "single_cell",
+              "spatial",
+              "epigenomics",
+              "genomics",
+              "unspecified"
+            ],
+            "title": "Modality",
+            "default": "bulk_rna_seq"
+          },
+          "organism": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organism",
+            "default": "Homo sapiens"
+          },
+          "primary_question": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Primary Question",
+            "default": ""
+          },
+          "study_type": {
+            "type": "string",
+            "enum": [
+              "observational",
+              "experimental",
+              "clinical"
+            ],
+            "title": "Study Type",
+            "default": "observational"
+          },
+          "matrix_project_file_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Matrix Project File Id"
+          },
+          "metadata_project_file_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Metadata Project File Id"
+          },
+          "condition_col": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition Col"
+          },
+          "contrast": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contrast"
+          },
+          "subject_col": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Col"
+          },
+          "batch_col": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Col"
+          },
+          "covariates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Covariates"
+          },
+          "min_replicates": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Min Replicates",
+            "default": 2
+          }
+        },
+        "type": "object",
+        "required": [
+          "matrix_project_file_id",
+          "metadata_project_file_id"
+        ],
+        "title": "StudyPreflightRequest"
+      },
       "UpdateChatSessionRequest": {
         "properties": {
           "title": {
@@ -5380,8 +5616,8 @@
               {
                 "type": "string",
                 "enum": [
-                  "classic",
-                  "modern"
+                  "paper",
+                  "slate"
                 ]
               },
               {

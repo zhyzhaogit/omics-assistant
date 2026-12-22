@@ -467,6 +467,7 @@ def create_app(
             upload_limit_bytes=upload_limit_bytes,
             make_runtime_client=make_runtime_client,
             main_helpers=main_helpers,
+            executor_client_factory=make_executor_client,
         )
     )
 

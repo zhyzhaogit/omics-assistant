@@ -26,7 +26,7 @@ export function WorkbenchLayout({
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-background text-[14px] text-foreground xl:flex-row">
       {/* Tablet / Mobile top header bar (<1280px) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 bg-rail px-3 biomni-border-b xl:hidden">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 bg-rail px-3 oa-border-b xl:hidden">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"

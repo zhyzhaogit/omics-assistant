@@ -135,6 +135,18 @@ export async function authenticatedFetch(input: RequestInfo | URL, init: Request
   return response;
 }
 
+export function authenticatedKeepalivePut(input: RequestInfo | URL, body: unknown): void {
+  const csrf = authMode !== 'disabled' ? (csrfCookieToken() ?? csrfToken) : null;
+  const headers = mergeHeaders({ 'Content-Type': 'application/json' }, csrf);
+  void fetch(input, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    keepalive: true,
+    headers,
+    body: JSON.stringify(body),
+  }).catch(() => undefined);
+}
+
 export async function loginWithPassword(username: string, password: string): Promise<AuthMeResponse> {
   const token = await currentCsrfToken();
   const response = await fetch('/api/v1/auth/login', {

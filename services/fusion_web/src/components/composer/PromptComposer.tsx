@@ -837,7 +837,7 @@ export function PromptComposer({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={cn(
-          'biomni-box relative rounded-xl transition-shadow focus-within:shadow-[0_0_0_1px_hsl(var(--border))]',
+          'oa-box relative rounded-xl transition-shadow focus-within:shadow-[0_0_0_1px_hsl(var(--border))]',
           variant === 'home' && 'shadow-[0_2px_10px_rgba(0,0,0,0.03)]',
           isDraggingOver && 'ring-2 ring-primary',
         )}
@@ -859,7 +859,7 @@ export function PromptComposer({
             role="listbox"
             aria-label={t('mentionPopoverTitle')}
             className={cn(
-              'biomni-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
+              'oa-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
               popoverVert,
             )}
           >
@@ -948,7 +948,7 @@ export function PromptComposer({
             role="listbox"
             aria-label={t('slashPopoverTitle')}
             className={cn(
-              'biomni-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
+              'oa-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
               popoverVert,
             )}
           >
@@ -1269,7 +1269,7 @@ export function PromptComposer({
                 <div
                   role="menu"
                   className={cn(
-                    'biomni-box absolute left-0 z-40 w-60 rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
+                    'oa-box absolute left-0 z-40 w-60 rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
                     popoverVert,
                   )}
                 >
@@ -1399,7 +1399,7 @@ export function PromptComposer({
               {runMenuOpen ? (
                 <div
                   className={cn(
-                    'biomni-box absolute left-0 z-40 w-72 space-y-1.5 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl',
+                    'oa-box absolute left-0 z-40 w-72 space-y-1.5 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl',
                     popoverVert,
                   )}
                 >

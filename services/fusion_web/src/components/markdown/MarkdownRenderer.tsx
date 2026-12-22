@@ -402,7 +402,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     return names;
   }, [artifacts, cloudFiles]);
 
-  const rootClassName = ["biomni-prose", "omics-markdown", densityClass(density), className]
+  const rootClassName = ["oa-prose", "omics-markdown", densityClass(density), className]
     .filter(Boolean)
     .join(" ");
 

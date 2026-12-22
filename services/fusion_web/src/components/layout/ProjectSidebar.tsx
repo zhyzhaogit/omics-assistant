@@ -265,7 +265,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
 
   if (sidebarCollapsed && !inDrawer) {
     return (
-      <div className="flex h-full w-10 shrink-0 flex-col items-center bg-sidebar pt-3 biomni-border-r">
+      <div className="flex h-full w-10 shrink-0 flex-col items-center bg-sidebar pt-3 oa-border-r">
         <button
           type="button"
           aria-label={t('sidebarExpandAria')}
@@ -398,7 +398,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
   };
 
   return (
-    <aside className="flex h-full w-[261px] shrink-0 select-none flex-col bg-sidebar text-[14px] text-sidebar-foreground biomni-border-r">
+    <aside className="flex h-full w-[261px] shrink-0 select-none flex-col bg-sidebar text-[14px] text-sidebar-foreground oa-border-r">
       {/* Project Header */}
       <div className="flex items-center justify-between gap-1 px-3 pb-2.5 pt-3">
         <div ref={projMenuRef} className="relative min-w-0 flex-1">
@@ -427,7 +427,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
           {projMenuOpen ? (
             <div
               data-testid="workspace-switcher-menu"
-              className="biomni-box absolute left-0 top-full z-50 mt-1 w-60 rounded-lg bg-popover py-1.5 text-[13px] text-popover-foreground shadow-lg"
+              className="oa-box absolute left-0 top-full z-50 mt-1 w-60 rounded-lg bg-popover py-1.5 text-[13px] text-popover-foreground shadow-lg"
             >
               {projects.length === 0 ? (
                 <div className="px-3 py-2 text-[12px] text-muted-foreground">
@@ -554,7 +554,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
 
       {/* Tasks Section */}
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between px-3 py-1.5 biomni-section-underline">
+        <div className="flex items-center justify-between px-3 py-1.5 oa-section-underline">
           <button
             type="button"
             onClick={() => setTasksOpen((prev) => !prev)}
@@ -581,7 +581,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               {propsOpen ? (
-                <div className="biomni-box absolute right-0 top-full z-50 mt-1 w-44 rounded-lg bg-popover p-1.5 text-[12px] text-popover-foreground shadow-lg">
+                <div className="oa-box absolute right-0 top-full z-50 mt-1 w-44 rounded-lg bg-popover p-1.5 text-[12px] text-popover-foreground shadow-lg">
                   <div className="px-2 py-1 font-mono text-[10px] uppercase text-muted-foreground">
                     {t('sidebarSortLabel')}
                   </div>
@@ -782,7 +782,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                   )}
 
                   {renamingId !== task.id ? (
-                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground group-hover:hidden">
+                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">
                       {dateLabel}
                     </span>
                   ) : null}
@@ -795,7 +795,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                         event.stopPropagation();
                         setTaskMenuId((prev) => (prev === task.id ? null : task.id));
                       }}
-                      className="hidden shrink-0 rounded p-0.5 text-foreground/75 hover:bg-background/70 group-focus-within:flex group-hover:flex"
+                      className="hidden shrink-0 rounded p-0.5 text-foreground/75 hover:bg-background/70 group-focus-within:flex group-hover:flex [@media(hover:none)]:flex"
                     >
                       <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -805,7 +805,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                     <div
                       ref={taskMenuRef}
                       onClick={(event) => event.stopPropagation()}
-                      className="biomni-box absolute right-1 top-full z-50 mt-0.5 w-40 rounded-lg bg-popover py-1 text-[12px] text-popover-foreground shadow-lg"
+                      className="oa-box absolute right-1 top-full z-50 mt-0.5 w-40 rounded-lg bg-popover py-1 text-[12px] text-popover-foreground shadow-lg"
                     >
                       <button
                         type="button"
@@ -871,7 +871,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
 
       {/* Drive Section */}
       <div className="flex max-h-[38%] min-h-[180px] flex-col border-t border-border/20">
-        <div className="flex items-center justify-between px-3 py-2 biomni-section-underline">
+        <div className="flex items-center justify-between px-3 py-2 oa-section-underline">
           <button
             type="button"
             onClick={() => setDriveOpen((prev) => !prev)}
