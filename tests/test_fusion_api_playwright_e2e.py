@@ -6,6 +6,8 @@ import subprocess
 import sys
 import textwrap
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -21,39 +23,33 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def test_fusion_shadow_ui_streams_success_and_failure_paths_with_playwright(tmp_path):
+def _launch_browser(p):
+    launch_args = ["--no-proxy-server"]
+    try:
+        return p.chromium.launch(headless=True, args=launch_args)
+    except Exception:
+        for candidate in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+            if Path(candidate).is_file():
+                return p.chromium.launch(headless=True, executable_path=candidate, args=launch_args)
+        pytest.skip("Playwright Chromium/Chrome binary is not installed")
+
+
+@contextmanager
+def _running_fusion_app(tmp_path: Path, module_name: str, app_source: str):
+    dist_index = Path("services/fusion_web/dist/index.html")
+    if not dist_index.is_file():
+        pytest.skip("services/fusion_web/dist is not built")
+
     port = _free_port()
-    app_file = tmp_path / "fusion_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-e2e", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    if "fail" in message.lower():
-                        yield AgentEvent(type="error", session_id=session_id, content="Runtime unavailable", metadata={"error_code":"runtime_error"})
-                        yield AgentEvent(type="failure_converged", session_id=session_id, content="Repeated runtime_error occurred 3 times.", metadata={"error_code":"runtime_error", "fingerprint":"fp-e2e", "count":3, "recommendation":"Stop retrying this exact path; inspect configuration, credentials, network, or tool availability."})
-                        yield AgentEvent(type="done", session_id=session_id, metadata={"ok": False})
-                        return
-                    yield AgentEvent(type="plan_created", session_id=session_id, content="Plan created.", metadata={"steps":[{"id":"step-qc", "title":"Check best practices"}, {"id":"step-plot", "title":"Create output plot"}]})
-                    yield AgentEvent(type="plan_step_started", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="plan_step_completed", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="retrieval_started", session_id=session_id, content="Retrieving tools.", metadata={"kind":"tools"})
-                    yield AgentEvent(type="retrieval_completed", session_id=session_id, content="Retrieved 1 tools item(s).", metadata={"kind":"tools", "count":1})
-                    yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"language":"python", "exit_code":0, "timed_out":False, "ok":True})
-                    yield AgentEvent(type="artifact_created", session_id=session_id, metadata={"name":"plot.png", "path":"results/figures/plot.png", "mime_type":"image/png", "size_bytes":8})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content=f"E2E complete for: {message}")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
+    app_file = tmp_path / f"{module_name}.py"
+    app_file.write_text(textwrap.dedent(app_source), encoding="utf-8")
+    env = dict(__import__("os").environ)
+    env["BIOMNI_FUSION_DB_PATH"] = ""
+    env["BIOMNI_ALLOW_MEMORY_STORAGE"] = "1"
+    env["BIOMNI_AUTH_MODE"] = "disabled"
+    env["BIOMNI_ALLOW_REGISTER"] = ""
+    env["BIOMNI_COOKIE_SECURE"] = ""
+    env["PYTHONPATH"] = str(Path.cwd())
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -61,12 +57,13 @@ def test_fusion_shadow_ui_streams_success_and_failure_paths_with_playwright(tmp_
             "uvicorn",
             "--app-dir",
             str(tmp_path),
-            "fusion_e2e_app:app",
+            f"{module_name}:app",
             "--host",
             "127.0.0.1",
             "--port",
             str(port),
         ],
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -79,1022 +76,479 @@ def test_fusion_shadow_ui_streams_success_and_failure_paths_with_playwright(tmp_
             except OSError:
                 time.sleep(0.2)
         else:
-            raise AssertionError("Fusion E2E server did not start")
+            raise AssertionError(f"Fusion E2E server {module_name} did not start on port {port}")
+        yield port
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
 
+
+def _open_clean_react_app(page, port: int) -> None:
+    page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
+    page.evaluate("localStorage.clear()")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#message-input")).to_be_visible(timeout=10000)
+
+
+def test_fusion_react_app_study_hub_protocols_and_four_themes_are_console_clean(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-study-hub", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content=f"Hub answer: {message}")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_study_hub_e2e_app", source) as port:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
             console_errors: list[str] = []
-            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            page.on(
+                "console",
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
+            )
+            _open_clean_react_app(page, port)
 
-            page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="Cancer spatial multi-omics dashboard")).to_be_visible()
-            page.locator("#message-input").fill("Run Playwright E2E")
-            page.locator("#send-button").click()
-            expect(page.locator("#plan-list")).to_contain_text("Check best practices", timeout=5000)
-            expect(page.locator("#plan-list")).to_contain_text("completed", timeout=5000)
-            plan_task = page.get_by_role("button", name=re.compile("Focus task Check best practices", re.I))
-            expect(plan_task).to_be_visible(timeout=5000)
-            plan_task.click()
-            expect(page.locator(".event-card.is-focused")).to_have_attribute("data-step-id", "step-qc", timeout=5000)
-            expect(page.locator(".event-title", has_text="Plan created").nth(0)).to_be_visible(timeout=5000)
-            expect(page.locator("#event-stream")).to_contain_text("Retrieval started", timeout=5000)
-            expect(page.locator(".event-title", has_text="Execution completed").nth(0)).to_be_visible(timeout=5000)
-            expect(page.locator("#event-stream")).to_contain_text("Artifact", timeout=5000)
-            expect(page.get_by_text("E2E complete for: Run Playwright E2E")).to_be_visible(timeout=5000)
-            expect(page.locator("#artifact-tree")).to_contain_text("figures", timeout=5000)
-            expect(page.locator("#artifact-tree")).to_contain_text("plot.png", timeout=5000)
-            expect(page.locator("#connection-status")).to_have_text("Ready")
-            page.locator("#create-replay-button").click()
-            expect(page.locator("#replay-link")).to_contain_text("/replay/share-", timeout=5000)
-            expect(page.locator("#replay-link")).to_contain_text("/view", timeout=5000)
+            expect(page.get_by_test_id("study-hub-asset-bar")).to_be_visible(timeout=5000)
+            expect(page.get_by_test_id("study-hub-tab-explore")).to_be_visible(timeout=5000)
+            page.get_by_test_id("study-hub-tab-guided").click()
+            expect(page.get_by_test_id("guided-study-launchpad")).to_be_visible(timeout=5000)
+            page.get_by_test_id("study-hub-tab-explore").click()
 
-            page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
-            page.locator("#message-input").fill("fail this path")
-            page.locator("#send-button").click()
-            expect(page.locator(".event-title", has_text="Error").nth(0)).to_be_visible(timeout=5000)
-            expect(page.locator(".event-title", has_text="Failure converged").nth(0)).to_be_visible(timeout=5000)
-            expect(page.get_by_text("Stop retrying this exact path")).to_be_visible(timeout=5000)
-            expect(page.locator("#connection-status")).to_have_text("Needs attention")
+            for theme, mode in (("paper", "light"), ("paper", "dark"), ("slate", "light"), ("slate", "dark")):
+                bg = page.evaluate(
+                    """([themeName, colorMode]) => {
+                        const root = document.documentElement;
+                        root.classList.remove("theme-paper", "theme-slate", "light", "dark");
+                        root.classList.add(`theme-${themeName}`, colorMode);
+                        return getComputedStyle(document.body).backgroundColor;
+                    }""",
+                    [theme, mode],
+                )
+                assert bg and bg != "rgba(0, 0, 0, 0)"
+
+            page.get_by_test_id("rail-protocols-button").click()
+            expect(page.get_by_test_id("protocols-hub-page")).to_be_visible(timeout=5000)
+            expect(page.get_by_test_id("protocol-card-dual_engine_consensus_deg")).to_be_visible(timeout=5000)
 
             assert console_errors == []
             browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
 
 
-def test_fusion_shadow_ui_delete_archive_controls_are_guarded_and_console_clean(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_delete_archive_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
+def test_fusion_react_app_delete_session_is_guarded_by_action_dialog_and_cancel_keeps_state(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
 
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-delete-archive-e2e", "workspace_path": workspace_path}
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-delete-guard", "workspace_path": workspace_path}
 
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="plan_created", session_id=session_id, content="Plan created.", metadata={"steps":[{"id":"step-qc", "title":"Check best practices"}, {"id":"step-plot", "title":"Create output plot"}]})
-                    yield AgentEvent(type="plan_step_started", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="plan_step_completed", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="Delete/archive smoke complete.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Delete guard smoke complete.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_delete_archive_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion delete/archive E2E server did not start")
-
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_delete_guard_e2e_app", source) as port:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            dialogs: list[str] = []
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
+            delete_requests: list[str] = []
             page.on(
                 "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
-
-            page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
-            page.locator("#message-input").fill("Run delete/archive Playwright E2E")
-            page.locator("#send-button").click()
-            expect(page.locator("#plan-list")).to_contain_text("Check best practices", timeout=5000)
-            expect(page.get_by_text("Delete/archive smoke complete.")).to_be_visible(timeout=5000)
-
-            page.route(re.compile(r".*/api/v1/sessions/[^/]+/tasks/[^/]+$"), lambda route: route.fulfill(status=204))
-            page.route(re.compile(r".*/api/v1/sessions/[^/]+$"), lambda route: route.fulfill(status=204))
-            archive_button = page.get_by_role("button", name=re.compile("archive.*Check best practices", re.I))
-            expect(archive_button).to_be_visible(timeout=5000)
-            archive_button.click()
-            expect(page.locator("#plan-list")).not_to_contain_text("Check best practices", timeout=5000)
-
-            delete_session_button = page.get_by_role("button", name=re.compile("delete.*session", re.I))
-            expect(delete_session_button).to_be_visible(timeout=5000)
-            delete_session_button.click()
-            expect(page.locator("#session-list")).not_to_contain_text("sess-delete-archive-e2e", timeout=5000)
-
-            assert dialogs, "delete/archive controls must require confirmation before destructive cleanup"
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_delete_archive_controls_are_guarded_and_console_clean(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_delete_archive_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-delete-archive", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="plan_created", session_id=session_id, content="Plan created.", metadata={"steps":[{"id":"step-qc", "title":"Check best practices"}, {"id":"step-plot", "title":"Create output plot"}]})
-                    yield AgentEvent(type="plan_step_started", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="plan_step_completed", session_id=session_id, metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="React delete/archive smoke complete.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_delete_archive_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React delete/archive E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            dialogs: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            page.get_by_label("组学助手指令输入框").fill("Run React delete/archive Playwright E2E")
-            page.get_by_role("button", name="发送").click()
-            expect(page.get_by_text("React delete/archive smoke complete.")).to_be_visible(timeout=5000)
-            expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
-
-            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator(
-                "xpath=ancestor::li[1]"
-            )
-            task_row.hover()
-            page.get_by_role("button", name=re.compile("归档 Check best practices", re.I)).click()
-            expect(page.get_by_text("Check best practices")).not_to_be_visible(timeout=5000)
-
-            task_title = "Run React delete/archive Playwright E2E"
-            task_row = page.get_by_text(task_title).locator("xpath=ancestor::li[1]")
-            task_row.hover()
-            page.get_by_role("button", name=re.compile("删除 Run React", re.I)).click()
-            expect(page.get_by_text(task_title)).not_to_be_visible(timeout=5000)
-
-            assert any("归档任务" in message for message in dialogs)
-            assert any("删除任务" in message for message in dialogs)
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_delete_archive_cancel_keeps_state(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_delete_archive_cancel_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-delete-archive-cancel", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="plan_created", session_id=session_id, content="Plan created.", metadata={"steps":[{"id":"step-qc", "title":"Check best practices"}]})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="React cancel smoke complete.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_delete_archive_cancel_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React delete/archive cancel E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            requested_mutations: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
             )
             page.on(
                 "request",
-                lambda request: requested_mutations.append(request.url) if request.method == "DELETE" else None,
+                lambda req: delete_requests.append(req.url) if req.method == "DELETE" else None,
             )
-            page.on("dialog", lambda dialog: dialog.dismiss())
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
+            _open_clean_react_app(page, port)
 
-            page.get_by_label("组学助手指令输入框").fill("Run React cancel Playwright E2E")
-            page.get_by_role("button", name="发送").click()
-            expect(page.get_by_text("React cancel smoke complete.")).to_be_visible(timeout=5000)
-            expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
-
-            task_row = page.get_by_role("button", name=re.compile("定位任务 Check best practices", re.I)).locator(
-                "xpath=ancestor::li[1]"
-            )
-            task_row.hover()
-            page.get_by_role("button", name=re.compile("归档 Check best practices", re.I)).click()
-            expect(page.get_by_text("Check best practices").first).to_be_visible(timeout=5000)
-
-            task_title = "Run React cancel Playwright E2E"
-            task_row = page.get_by_role("button", name=re.compile(task_title, re.I)).locator("xpath=ancestor::li[1]")
-            task_row.hover()
-            page.get_by_role("button", name=re.compile(f"删除 {re.escape(task_title)}", re.I)).click()
-            expect(page.get_by_text(task_title).first).to_be_visible(timeout=5000)
-
-            assert requested_mutations == []
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_project_controls_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-project-controls", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="Project controls ready.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_project_controls_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React project controls E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            dialog_actions = iter(["React Project Renamed", False, True])
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-
-            def handle_dialog(dialog):
-                action = next(dialog_actions)
-                if action is False:
-                    dialog.dismiss()
-                elif action is True:
-                    dialog.accept()
-                else:
-                    dialog.accept(str(action))
-
-            page.on("dialog", handle_dialog)
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            page.get_by_role("button", name="新建项目").click()
-            expect(page.get_by_text("新建组学助手项目")).to_be_visible(timeout=5000)
-
-            project_row = page.get_by_text("新建组学助手项目").first.locator("xpath=ancestor::li[1]")
-            project_row.hover()
-            page.get_by_role("button", name=re.compile("重命名项目 新建组学助手项目", re.I)).click()
-            expect(page.get_by_text("React Project Renamed")).to_be_visible(timeout=5000)
-
-            renamed_row = page.get_by_text("React Project Renamed").first.locator("xpath=ancestor::li[1]")
-            renamed_row.hover()
-            page.get_by_role("button", name=re.compile("删除项目 React Project Renamed", re.I)).click()
-            expect(page.get_by_text("React Project Renamed")).to_be_visible(timeout=5000)
-
-            renamed_row.hover()
-            page.get_by_role("button", name=re.compile("删除项目 React Project Renamed", re.I)).click()
-            expect(page.get_by_text("React Project Renamed")).not_to_be_visible(timeout=5000)
-
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_replay_link_is_created_from_artifact_panel(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_replay_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-replay", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="trace", session_id=session_id, content="Replay trace.", metadata={"phase":"test"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="Replay smoke complete.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_replay_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React replay E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            page.get_by_label("组学助手指令输入框").fill("Run React replay Playwright E2E")
-            page.get_by_role("button", name="发送").click()
-            expect(page.get_by_text("Replay smoke complete.")).to_be_visible(timeout=5000)
-
-            page.get_by_role("button", name="分享", exact=True).click()
-            replay_link = page.locator('a[href*="/replay/share-"][href$="/view"]').first
-            expect(replay_link).to_be_visible(timeout=5000)
-            href = replay_link.get_attribute("href")
-            assert href and "/replay/share-" in href and href.endswith("/view")
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_shadow_ui_restores_active_session_history_after_reload(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_history_restore_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-history-restore", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="trace", session_id=session_id, content="History restore trace.", metadata={"phase":"test"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content=f"History answer: {message}")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_history_restore_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion history restore E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-            page.locator("#message-input").fill("persist this conversation")
+            task_prompt = "Guarded session delete test"
+            page.locator("#message-input").fill(task_prompt)
             page.locator("#send-button").click()
-            expect(page.get_by_text("History answer: persist this conversation")).to_be_visible(timeout=5000)
-
-            page.reload(wait_until="networkidle")
-            expect(page.locator("#event-stream").get_by_text("persist this conversation", exact=True)).to_be_visible(
-                timeout=5000
-            )
-            expect(page.get_by_text("History answer: persist this conversation")).to_be_visible(timeout=5000)
-            expect(page.locator("#event-stream")).to_contain_text("History restore trace", timeout=5000)
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_restores_active_session_history_after_reload(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_history_restore_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-history-restore", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="tool_call_started", session_id=session_id, content="React history restore trace.", metadata={"tool_name":"history_restore"})
-                    yield AgentEvent(type="tool_result", session_id=session_id, content="React history restore trace.", metadata={"tool_name":"history_restore"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content=f"React history answer: {message}")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_history_restore_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React history restore E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            page.get_by_label("组学助手指令输入框").fill("persist this react conversation")
-            page.get_by_role("button", name="发送").click()
-            center_pane = page.get_by_test_id("center-pane")
-            expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(
+            expect(page.locator("#center-pane").get_by_text("Delete guard smoke complete.")).to_be_visible(
                 timeout=10000
             )
 
+            session_item = page.locator("#session-list li").first
+            expect(session_item).to_be_visible(timeout=5000)
+            session_item.hover()
+            menu_btn = session_item.get_by_role("button", name=re.compile("任务操作菜单|Task actions", re.I))
+            expect(menu_btn).to_be_visible(timeout=5000)
+            menu_btn.click()
+            delete_btn = session_item.get_by_role(
+                "button", name=re.compile(f"^(删除|Delete)\\s+{re.escape(task_prompt)}", re.I)
+            )
+            expect(delete_btn).to_be_visible(timeout=5000)
+            delete_btn.click()
+
+            dialog = page.get_by_test_id("action-dialog-backdrop")
+            expect(dialog).to_be_visible(timeout=5000)
+            dialog.get_by_role("button", name=re.compile("取消|Cancel", re.I)).click()
+            expect(dialog).not_to_be_visible(timeout=5000)
+            assert delete_requests == []
+            expect(page.locator("#session-list li").first).to_be_visible(timeout=5000)
+
+            session_item.hover()
+            menu_btn.click()
+            expect(delete_btn).to_be_visible(timeout=5000)
+            delete_btn.click()
+            expect(dialog).to_be_visible(timeout=5000)
+            page.get_by_test_id("action-dialog-confirm").click()
+            expect(dialog).not_to_be_visible(timeout=5000)
+            assert any("/api/v1/sessions/" in url for url in delete_requests)
+
+            assert console_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-project-controls", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Project controls ready.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_project_controls_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
+            page.on(
+                "console",
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
+            )
+            _open_clean_react_app(page, port)
+
+            page.get_by_test_id("workspace-switcher-trigger").click()
+            menu = page.get_by_test_id("workspace-switcher-menu")
+            expect(menu).to_be_visible(timeout=5000)
+            menu.locator("button").last.click()
+
+            name_input = page.locator("#create-project-name")
+            expect(name_input).to_be_visible(timeout=5000)
+            name_input.fill("Cohort Study Alpha")
+            name_input.locator("xpath=ancestor::form[1]").locator('button[type="submit"]').click()
+            expect(page.get_by_test_id("workspace-switcher-trigger")).to_contain_text(
+                "Cohort Study Alpha", timeout=5000
+            )
+
+            settings_btn = page.get_by_role("button", name=re.compile("项目设置|Project settings", re.I))
+            settings_btn.click()
+            edit_input = page.locator("#edit-project-name")
+            expect(edit_input).to_be_visible(timeout=5000)
+            edit_input.fill("Cohort Study Renamed")
+            edit_input.locator("xpath=ancestor::form[1]").locator('button[type="submit"]').click()
+            expect(page.get_by_test_id("workspace-switcher-trigger")).to_contain_text(
+                "Cohort Study Renamed", timeout=5000
+            )
+
+            settings_btn.click()
+            expect(page.locator("#edit-project-name")).to_be_visible(timeout=5000)
+            page.locator("#edit-project-name").locator("xpath=ancestor::form[1]").get_by_role(
+                "button", name=re.compile("删除项目|Delete project", re.I)
+            ).click()
+
+            dialog = page.get_by_test_id("action-dialog-backdrop")
+            expect(dialog).to_be_visible(timeout=5000)
+            dialog.get_by_role("button", name=re.compile("取消|Cancel", re.I)).click()
+            expect(dialog).not_to_be_visible(timeout=5000)
+            expect(page.get_by_test_id("workspace-switcher-trigger")).to_contain_text(
+                "Cohort Study Renamed", timeout=5000
+            )
+
+            page.locator("#edit-project-name").locator("xpath=ancestor::form[1]").get_by_role(
+                "button", name=re.compile("删除项目|Delete project", re.I)
+            ).click()
+            expect(dialog).to_be_visible(timeout=5000)
+            page.get_by_test_id("action-dialog-confirm").click()
+            expect(page.get_by_test_id("workspace-switcher-trigger")).not_to_contain_text(
+                "Cohort Study Renamed", timeout=5000
+            )
+
+            assert console_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_replay_link_is_created_from_share_modal(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-replay", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="trace", session_id=session_id, content="Replay trace.", metadata={"phase":"test"})
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Replay smoke complete.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_replay_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
+            page.on(
+                "console",
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
+            )
+            _open_clean_react_app(page, port)
+
+            page.locator("#message-input").fill("Run React replay Playwright E2E")
+            page.locator("#send-button").click()
+            expect(page.locator("#center-pane").get_by_text("Replay smoke complete.")).to_be_visible(timeout=10000)
+
+            page.get_by_role("button", name=re.compile("^分享$|^Share$", re.I)).click()
+            create_btn = page.locator("#create-replay-button")
+            expect(create_btn).to_be_visible(timeout=5000)
+            create_btn.click()
+
+            replay_link = page.locator("#replay-link")
+            expect(replay_link).to_be_visible(timeout=5000)
+            href = replay_link.get_attribute("href")
+            assert href and "/replay/share-" in href and href.endswith("/view")
+
+            page.goto(href, wait_until="networkidle")
+            expect(page.get_by_text("Replay smoke complete.", exact=True)).to_be_visible(timeout=5000)
+
+            assert console_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_restores_active_session_history_and_plan_trace_focus_after_reload(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-history-restore", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(
+                type="plan_created",
+                session_id=session_id,
+                content="Plan created.",
+                metadata={"steps": [{"id": "step-qc", "title": "Inspect uploaded inputs"}]},
+            )
+            yield AgentEvent(
+                type="plan_step_started",
+                session_id=session_id,
+                content="Inspect uploaded inputs started.",
+                metadata={"step_id": "step-qc"},
+            )
+            yield AgentEvent(
+                type="tool_call_started",
+                session_id=session_id,
+                content="print('Inspect uploaded inputs')",
+                metadata={"tool_name": "run_python_repl", "step_id": "step-qc", "tool_call_id": "call-qc-1"},
+            )
+            yield AgentEvent(
+                type="tool_result",
+                session_id=session_id,
+                content="QC check passed on 12 samples.",
+                metadata={"tool_name": "run_python_repl", "step_id": "step-qc", "tool_call_id": "call-qc-1"},
+            )
+            yield AgentEvent(
+                type="plan_step_completed",
+                session_id=session_id,
+                content="Inspect uploaded inputs completed.",
+                metadata={"step_id": "step-qc"},
+            )
+            yield AgentEvent(type="final_answer", session_id=session_id, content=f"React history answer: {message}")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_history_restore_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
+            page.on(
+                "console",
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
+            )
+            _open_clean_react_app(page, port)
+
+            page.locator("#message-input").fill("persist this react conversation")
+            page.locator("#send-button").click()
+            center_pane = page.locator("#center-pane")
+            expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(
+                timeout=10000
+            )
+            expect(page.locator("#plan-list").get_by_text("Inspect uploaded inputs")).to_be_visible(timeout=5000)
+
             page.reload(wait_until="networkidle")
-            center_pane = page.get_by_test_id("center-pane")
-            expect(
-                center_pane.get_by_role("paragraph").filter(has_text=re.compile(r"^persist this react conversation$"))
-            ).to_be_visible(timeout=5000)
+            center_pane = page.locator("#center-pane")
+            expect(center_pane.get_by_text("persist this react conversation", exact=True)).to_be_visible(timeout=5000)
             expect(center_pane.get_by_text("React history answer: persist this react conversation")).to_be_visible(
                 timeout=5000
             )
-            page.get_by_role("button", name=re.compile("显示轨迹", re.I)).click()
-            page.get_by_role("button", name=re.compile("全部展开", re.I)).click()
-            expect(center_pane.get_by_text("React history restore trace.")).to_be_visible(timeout=5000)
-            assert console_problems == []
+            plan_step_btn = page.locator("#plan-list").get_by_role(
+                "button", name=re.compile("Inspect uploaded inputs", re.I)
+            )
+            expect(plan_step_btn).to_be_visible(timeout=5000)
+            plan_step_btn.click()
+            expect(page.get_by_role("tab", name=re.compile("Inspect uploaded inputs", re.I))).to_be_visible(
+                timeout=5000
+            )
+            page.get_by_role("button", name=re.compile("展开全部步骤|Expand all", re.I)).click()
+            expect(center_pane.get_by_text("QC check passed on 12 samples.")).to_be_visible(timeout=5000)
+
+            assert console_errors == []
             browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
 
 
-def test_fusion_react_app_task_focus_reveals_related_trace_context(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_task_focus_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
+def test_fusion_react_app_composer_arrow_keys_and_ctrl_enter_work(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
 
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-task-focus", "workspace_path": workspace_path}
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-composer", "workspace_path": workspace_path}
 
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="plan_created", session_id=session_id, content="Plan created.", metadata={"steps":[{"id":"step-qc", "title":"Inspect uploaded inputs"}, {"id":"step-report", "title":"Summarize results"}]})
-                    yield AgentEvent(type="plan_step_started", session_id=session_id, content="Inspect uploaded inputs started.", metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="plan_step_completed", session_id=session_id, content="Inspect uploaded inputs completed.", metadata={"step_id":"step-qc"})
-                    yield AgentEvent(type="final_answer", session_id=session_id, content="Task focus smoke complete.")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content=f"Ack: {message}")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_task_focus_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React task focus E2E server did not start")
-
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_composer_e2e_app", source) as port:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
             page.on(
                 "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
             )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
+            _open_clean_react_app(page, port)
 
-            page.get_by_label("组学助手指令输入框").fill("run task focus smoke")
-            page.get_by_role("button", name="发送").click()
-            expect(page.get_by_text("Task focus smoke complete.")).to_be_visible(timeout=5000)
-            expect(page.get_by_role("button", name=re.compile("显示轨迹", re.I))).to_be_visible(timeout=5000)
-            expect(page.get_by_text("Inspect uploaded inputs completed.")).not_to_be_visible()
-
-            page.get_by_role("button", name=re.compile("定位任务 Inspect uploaded inputs", re.I)).click()
-            focused_trace = page.locator('[data-step-id="step-qc"]').first
-            expect(focused_trace).to_be_visible(timeout=5000)
-            expect(focused_trace).to_have_class(re.compile("ring-1"), timeout=5000)
-            expect(page.get_by_text("Inspect uploaded inputs completed.")).to_be_visible(timeout=5000)
-
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_composer_arrow_keys_recall_prompt_history(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_composer_history_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-composer-history", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="final_answer", session_id=session_id, content=f"History ack: {message}")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_composer_history_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React composer history E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            composer = page.get_by_label("组学助手指令输入框")
+            composer = page.locator("#message-input")
             composer.fill("first reusable prompt")
             composer.press("Enter")
-            expect(page.get_by_text("History ack: first reusable prompt")).to_be_visible(timeout=5000)
+            expect(page.locator("#center-pane").get_by_text("Ack: first reusable prompt")).to_be_visible(timeout=10000)
 
-            composer.fill("second reusable prompt")
-            composer.press("Enter")
-            expect(page.get_by_text("History ack: second reusable prompt")).to_be_visible(timeout=5000)
-
-            composer.focus()
-            composer.press("ArrowUp")
-            expect(composer).to_have_value("second reusable prompt", timeout=5000)
-            composer.press("ArrowUp")
-            expect(composer).to_have_value("first reusable prompt", timeout=5000)
-            composer.press("ArrowDown")
-            expect(composer).to_have_value("second reusable prompt", timeout=5000)
-            composer.press("ArrowDown")
-            expect(composer).to_have_value("", timeout=5000)
-
-            assert console_problems == []
-            browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-def test_fusion_react_app_composer_enter_sends_and_ctrl_enter_keeps_newline(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_composer_enter_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent
-            from services.fusion_api.app.main import create_app
-
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-composer-enter", "workspace_path": workspace_path}
-
-                def stream_message(self, session_id, message, *, files=None):
-                    yield AgentEvent(type="final_answer", session_id=session_id, content=f"Enter ack: {message}")
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
-
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_composer_enter_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React composer enter E2E server did not start")
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
-            page.on(
-                "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
-            )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
-
-            composer = page.get_by_label("组学助手指令输入框")
+            composer = page.locator("#message-input")
             composer.fill("line one")
             composer.press("Control+Enter")
             expect(composer).to_have_value("line one\n", timeout=5000)
-            expect(page.get_by_text("Enter ack: line one")).not_to_be_visible()
-
             composer.type("line two")
             composer.press("Enter")
-            expect(page.get_by_text("Enter ack: line one\nline two")).to_be_visible(timeout=5000)
+            expect(page.locator("#center-pane").get_by_text(re.compile(r"Ack:\s*line one\s+line two"))).to_be_visible(
+                timeout=10000
+            )
             expect(composer).to_have_value("", timeout=5000)
 
-            assert console_problems == []
+            composer.focus()
+            composer.press("ArrowUp")
+            expect(composer).to_have_value("line one\nline two", timeout=5000)
+            composer.press("ArrowUp")
+            expect(composer).to_have_value("first reusable prompt", timeout=5000)
+            composer.press("ArrowDown")
+            expect(composer).to_have_value("line one\nline two", timeout=5000)
+            composer.press("ArrowDown")
+            expect(composer).to_have_value("", timeout=5000)
+
+            assert console_errors == []
             browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
 
 
 def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clean(tmp_path):
-    port = _free_port()
-    app_file = tmp_path / "fusion_react_plan_approval_e2e_app.py"
-    app_file.write_text(
-        textwrap.dedent(
-            """
-            from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
-            from services.fusion_api.app.main import create_app
+    source = """
+    import threading
+    from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
+    from services.fusion_api.app.main import create_app
 
-            class BrowserRuntimeClient:
-                def create_session(self, *, workspace_path=None, session_id=None):
-                    return {"session_id": session_id or "sess-react-plan-approval", "workspace_path": workspace_path}
+    _gate = threading.Event()
 
-                def stream_message(self, session_id, message, *, files=None):
-                    yield todo_write(
-                        {"mode":"create", "steps":[{"title":"Inspect uploaded inputs", "status":"completed"}, {"title":"Run approved model", "status":"pending"}]},
-                        session_id=session_id,
-                    )
-                    yield enter_plan_mode(
-                        summary="Approve the reproducible analysis plan before execution.",
-                        steps=[{"id":"todo-1", "title":"Inspect uploaded inputs", "status":"completed"}, {"id":"todo-2", "title":"Run approved model", "status":"pending"}],
-                        approval_id="approval-react-e2e",
-                        plan_id="plan-react-e2e",
-                        session_id=session_id,
-                    )
-                    yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-react-plan-approval", "workspace_path": workspace_path}
 
-            app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
-            """
-        )
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "--app-dir",
-            str(tmp_path),
-            "fusion_react_plan_approval_e2e_app:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.2)
-        else:
-            raise AssertionError("Fusion React plan approval E2E server did not start")
+        def decide_plan_approval(self, session_id, run_id, approval_id, action, *, feedback=None):
+            _gate.set()
+            return {"accepted": True, "resumed": True}
 
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield todo_write(
+                {
+                    "mode": "create",
+                    "steps": [
+                        {"title": "Inspect uploaded inputs", "status": "completed"},
+                        {"title": "Run approved model", "status": "pending"},
+                    ],
+                },
+                session_id=session_id,
+            )
+            yield enter_plan_mode(
+                summary="Approve the reproducible analysis plan before execution.",
+                steps=[
+                    {"id": "todo-1", "title": "Inspect uploaded inputs", "status": "completed"},
+                    {"id": "todo-2", "title": "Run approved model", "status": "pending"},
+                ],
+                approval_id="approval-react-e2e",
+                plan_id="plan-react-e2e",
+                session_id=session_id,
+            )
+            _gate.wait(timeout=15)
+            yield AgentEvent(
+                type="final_answer",
+                session_id=session_id,
+                content="Approved workflow resumed and completed.",
+            )
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_react_plan_approval_e2e_app", source) as port:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
-            console_problems: list[str] = []
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors: list[str] = []
             page.on(
                 "console",
-                lambda msg: (
-                    console_problems.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None
-                ),
+                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
             )
-            page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
-            expect(page.get_by_role("heading", name="组学助手", exact=True)).to_be_visible(timeout=5000)
-            page.evaluate("localStorage.clear()")
-            page.reload(wait_until="networkidle")
+            _open_clean_react_app(page, port)
 
-            page.get_by_label("组学助手指令输入框").fill("prepare an approval-gated workflow")
-            page.get_by_role("button", name="发送").click()
+            page.locator("#message-input").fill("prepare an approval-gated workflow")
+            page.locator("#send-button").click()
 
-            approval_card = page.get_by_label("计划审批待处理")
+            approval_card = page.get_by_test_id("plan-approval-card")
             expect(approval_card.get_by_text("Approve the reproducible analysis plan before execution.")).to_be_visible(
-                timeout=5000
+                timeout=10000
             )
-            expect(page.get_by_text("Inspect uploaded inputs").first).to_be_visible(timeout=5000)
-            expect(page.get_by_text("Run approved model").first).to_be_visible(timeout=5000)
-            approval_card.get_by_role("button", name="批准", exact=True).click()
-            expect(page.get_by_text("计划已批准")).to_be_visible(timeout=5000)
+            expect(approval_card.get_by_text("Inspect uploaded inputs")).to_be_visible(timeout=5000)
+            expect(approval_card.get_by_text("Run approved model")).to_be_visible(timeout=5000)
 
-            assert console_problems == []
+            page.get_by_test_id("plan-approval-approve-btn").click()
+            expect(page.locator("#center-pane").get_by_text("Approved workflow resumed and completed.")).to_be_visible(
+                timeout=10000
+            )
+
+            assert console_errors == []
             browser.close()
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)

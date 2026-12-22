@@ -155,7 +155,7 @@ def create_app(
     runtime_heartbeat_seconds: float | None = None,
     runtime_max_seconds: float | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Omics Assistant API", version="0.1.0")
+    app = FastAPI(title="Omics Assistant API", version="2.0.0")
     configured_storage_path = storage_path or os.environ.get("BIOMNI_FUSION_DB_PATH")
     if configured_storage_path:
         storage = SQLiteFusionStorage(configured_storage_path)

@@ -647,11 +647,18 @@ class ProjectEnvManager:
                 ]
                 out, err, rc, timed_out = (
                     self._run_subprocess(
-                        venv_cmd, env=sub_env, cwd=py_venv, timeout_seconds=timeout_seconds, on_chunk=on_chunk,
+                        venv_cmd,
+                        env=sub_env,
+                        cwd=py_venv,
+                        timeout_seconds=timeout_seconds,
+                        on_chunk=on_chunk,
                     )
                     if on_chunk is not None
                     else self._run_subprocess(
-                        venv_cmd, env=sub_env, cwd=py_venv, timeout_seconds=timeout_seconds,
+                        venv_cmd,
+                        env=sub_env,
+                        cwd=py_venv,
+                        timeout_seconds=timeout_seconds,
                     )
                 )
                 if out:
@@ -691,11 +698,18 @@ class ProjectEnvManager:
             ]
             out, err, rc, timed_out = (
                 self._run_subprocess(
-                    install_cmd, env=sub_env, cwd=py_venv, timeout_seconds=remaining, on_chunk=on_chunk,
+                    install_cmd,
+                    env=sub_env,
+                    cwd=py_venv,
+                    timeout_seconds=remaining,
+                    on_chunk=on_chunk,
                 )
                 if on_chunk is not None
                 else self._run_subprocess(
-                    install_cmd, env=sub_env, cwd=py_venv, timeout_seconds=remaining,
+                    install_cmd,
+                    env=sub_env,
+                    cwd=py_venv,
+                    timeout_seconds=remaining,
                 )
             )
             if out:
@@ -739,7 +753,13 @@ class ProjectEnvManager:
         r_lib = self.r_lib_dir(env_id)
         tmp_home = self._make_temp_home()
         r_chunk_filter = (
-            (lambda stream_name, chunk: None if (stream_name == "stdout" and chunk.startswith(_R_PKG_MARKER)) else on_chunk(stream_name, chunk))
+            (
+                lambda stream_name, chunk: (
+                    None
+                    if (stream_name == "stdout" and chunk.startswith(_R_PKG_MARKER))
+                    else on_chunk(stream_name, chunk)
+                )
+            )
             if on_chunk is not None
             else None
         )
@@ -819,7 +839,10 @@ class ProjectEnvManager:
             reported_r: list[dict[str, str]] | None = None
             if ecosystem == "python":
                 ok, exit_code, timed_out, error, stdout, stderr = self._install_python(
-                    validated_env_id, validated_packages, timeout_seconds=clamped_timeout, on_chunk=on_chunk,
+                    validated_env_id,
+                    validated_packages,
+                    timeout_seconds=clamped_timeout,
+                    on_chunk=on_chunk,
                 )
             else:
                 ok, exit_code, timed_out, error, stdout, stderr, reported_r = self._install_r(
@@ -836,7 +859,9 @@ class ProjectEnvManager:
                     installed = self.inspect_python_packages(validated_env_id, new_requested)
                 else:
                     installed = self.inspect_r_packages(
-                        validated_env_id, new_requested, reported=reported_r or None,
+                        validated_env_id,
+                        new_requested,
+                        reported=reported_r or None,
                     )
                 manifest = {
                     "packages": installed,
@@ -987,7 +1012,9 @@ class ProjectEnvManager:
                 workers_recycled = int(recycle_fn(validated_env_id))
             now = _utc_now_iso()
             for target in targets:
-                target_dir = self.python_venv_dir(validated_env_id) if target == "python" else self.r_lib_dir(validated_env_id)
+                target_dir = (
+                    self.python_venv_dir(validated_env_id) if target == "python" else self.r_lib_dir(validated_env_id)
+                )
                 _reject_symlink(target_dir)
                 if target_dir.exists():
                     shutil.rmtree(target_dir)

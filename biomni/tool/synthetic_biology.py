@@ -1170,7 +1170,6 @@ def identify_fas_functional_domains(sequence, sequence_type="protein", output_fi
     import json
     import time
 
-    import requests
     from Bio.Seq import Seq
 
     research_log = "# Fatty Acid Synthase (FAS) Domain Analysis\n\n"
@@ -1242,7 +1241,9 @@ def identify_fas_functional_domains(sequence, sequence_type="protein", output_fi
     data = {"hmmdb": "pfam", "seq": protein_seq}
 
     try:
-        response = requests.post(url, data=json.dumps(data), headers=headers)
+        from biomni.tool._http import get_with_retry, post_with_retry
+
+        response = post_with_retry(url, data=json.dumps(data), headers=headers)
         if response.status_code != 200:
             research_log += f"- Error: HMMER API returned status code {response.status_code}\n"
             return research_log
@@ -1256,7 +1257,7 @@ def identify_fas_functional_domains(sequence, sequence_type="protein", output_fi
         time.sleep(2)
 
         # Get results
-        result_response = requests.get(f"{result_url}.json")
+        result_response = get_with_retry(f"{result_url}.json")
         if result_response.status_code != 200:
             research_log += "- Error: Could not retrieve results from HMMER API\n"
             return research_log

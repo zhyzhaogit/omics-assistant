@@ -172,8 +172,7 @@ def test_dossier_rebrands_only_exporter_chrome_and_preserves_frozen_report_langu
     report = run.metadata["governance"]["report"]
     report["title"] = "Biomni Research Dossier"
     report["markdown_content"] = (
-        "# Historical wording\n\n"
-        "The frozen record cites Biomni Research Dossier and BioMesh Next exactly.\n"
+        "# Historical wording\n\nThe frozen record cites Biomni Research Dossier and BioMesh Next exactly.\n"
     )
 
     payload = run_evidence.build_run_dossier(run, tmp_path)

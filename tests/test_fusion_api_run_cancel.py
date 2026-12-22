@@ -33,7 +33,9 @@ def test_fusion_api_cancels_running_run_and_records_ordered_event():
             session_id="sess-cancel",
             sequence=1,
             type="trace",
-            payload=AgentEvent(type="trace", session_id="sess-cancel", run_id="run-cancel", content="started").to_dict(),
+            payload=AgentEvent(
+                type="trace", session_id="sess-cancel", run_id="run-cancel", content="started"
+            ).to_dict(),
         )
     )
 
@@ -282,7 +284,9 @@ def test_final_cancellation_ack_precedes_throwable_result_finalization(tmp_path,
 
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_storage_cancel_run_is_idempotent_for_running_only(tmp_path, storage_kind):
-    storage = MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "cancel.sqlite3"))
+    storage = (
+        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "cancel.sqlite3"))
+    )
     storage.save_session(ChatSession(id="sess-cancel"))
     storage.create_run(RunRecord(id="run-cancel", session_id="sess-cancel"))
 
@@ -336,13 +340,13 @@ async def test_fusion_api_streaming_cancels_when_storage_marked_cancelled():
     storage.save_research_contract("sess-step", {"primary_question": "Test"})
 
     all_routes = [
-        sub
-        for r in app.routes
-        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+        sub for r in app.routes for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
     ]
     route = next(
-        r for r in all_routes
-        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(r, "methods", set())
+        r
+        for r in all_routes
+        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages"
+        and "POST" in getattr(r, "methods", set())
     )
     response = await route.endpoint("sess-step", ChatMessageRequest(message="test step"))
     gen = response.body_iterator
@@ -400,13 +404,13 @@ async def test_fusion_api_client_disconnect_does_not_cancel_background_run():
     storage.save_research_contract("sess-gen-exit", {"primary_question": "Test"})
 
     all_routes = [
-        sub
-        for r in app.routes
-        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+        sub for r in app.routes for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
     ]
     route = next(
-        r for r in all_routes
-        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(r, "methods", set())
+        r
+        for r in all_routes
+        if getattr(r, "path", None) == "/api/v1/sessions/{session_id}/messages"
+        and "POST" in getattr(r, "methods", set())
     )
     response = await route.endpoint("sess-gen-exit", ChatMessageRequest(message="test exit"))
     gen = response.body_iterator
@@ -464,14 +468,13 @@ async def test_fusion_api_client_disconnect_still_registers_workspace_results_on
     storage.save_session(ChatSession(id="sess-results", workspace_path="sess-results"))
     storage.save_research_contract("sess-results", {"primary_question": "Test"})
     all_routes = [
-        sub
-        for r in app.routes
-        for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
+        sub for r in app.routes for sub in (getattr(getattr(r, "original_router", None), "routes", None) or [r])
     ]
     route = next(
         route
         for route in all_routes
-        if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages" and "POST" in getattr(route, "methods", set())
+        if getattr(route, "path", None) == "/api/v1/sessions/{session_id}/messages"
+        and "POST" in getattr(route, "methods", set())
     )
     response = await route.endpoint("sess-results", ChatMessageRequest(message="create a result"))
     stream = response.body_iterator
@@ -491,6 +494,4 @@ async def test_fusion_api_client_disconnect_still_registers_workspace_results_on
     artifacts = storage.get_session("sess-results").artifacts
     assert artifacts[0].path.startswith(f".artifacts/{run_id}/")
     assert artifacts[0].path.endswith("results/partial.csv")
-    assert [(artifact.name, artifact.path) for artifact in artifacts] == [
-        ("partial.csv", artifacts[0].path)
-    ]
+    assert [(artifact.name, artifact.path) for artifact in artifacts] == [("partial.csv", artifacts[0].path)]

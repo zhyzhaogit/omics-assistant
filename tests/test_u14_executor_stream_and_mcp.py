@@ -27,12 +27,7 @@ def test_session_stream_emits_stdout_incrementally_before_completion(tmp_path):
     app = executor_main.create_app(workspace_root=str(tmp_path))
     request = executor_main.ExecuteRequest(
         language="python",
-        code=(
-            "import time\n"
-            "print('tick-1', flush=True)\n"
-            "time.sleep(0.5)\n"
-            "print('tick-2', flush=True)\n"
-        ),
+        code=("import time\nprint('tick-1', flush=True)\ntime.sleep(0.5)\nprint('tick-2', flush=True)\n"),
         workspace_path=str(workspace),
         timeout_seconds=10,
         session_key="live-stream",
@@ -203,7 +198,9 @@ def test_session_registry_env_max_sessions_and_bounded_tombstones(monkeypatch, t
     ws.mkdir()
     with TestClient(app) as client:
         for idx in range(4):
-            resp = client.post("/execute", json={**base, "workspace_path": str(ws), "session_key": f"s-{idx}", "code": f"v = {idx}"})
+            resp = client.post(
+                "/execute", json={**base, "workspace_path": str(ws), "session_key": f"s-{idx}", "code": f"v = {idx}"}
+            )
             assert resp.status_code == 200
             assert resp.json()["exit_code"] == 0
         assert len(app.state.executor_sessions._pool) == 3
@@ -348,11 +345,13 @@ def test_chem_mcp_get_with_retry_handles_429_503_and_request_exception(monkeypat
             resp.raise_for_status.return_value = None
         return resp
 
-    sequence = iter([
-        make_response(429, headers={"Retry-After": "9"}),
-        make_response(503),
-        make_response(200, payload={"ok": "recovered"}),
-    ])
+    sequence = iter(
+        [
+            make_response(429, headers={"Retry-After": "9"}),
+            make_response(503),
+            make_response(200, payload={"ok": "recovered"}),
+        ]
+    )
     monkeypatch.setattr(chem_mcp.requests, "get", lambda *_a, **_k: next(sequence))
     result = chem_mcp._get_with_retry("https://example.test/api", max_retries=2)
     assert result.json() == {"ok": "recovered"}

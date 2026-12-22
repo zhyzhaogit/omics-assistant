@@ -148,13 +148,18 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
         workspace_root=str(workspace_root),
     )
     client = TestClient(app)
-    assert client.post(
-        "/api/v1/sessions", json={"session_id": "old-session", "workspace_path": "shared"},
-    ).status_code == 200
+    assert (
+        client.post(
+            "/api/v1/sessions",
+            json={"session_id": "old-session", "workspace_path": "shared"},
+        ).status_code
+        == 200
+    )
     cleanup_entered = threading.Event()
     release_cleanup = threading.Event()
     create_requested = threading.Event()
     import shutil
+
     original_rmtree = shutil.rmtree
 
     def paused_rmtree(path, *args, **kwargs):
@@ -166,7 +171,8 @@ def test_session_creation_cannot_lose_workspace_to_pending_delete(tmp_path, monk
     def replace_session():
         create_requested.set()
         return client.post(
-            "/api/v1/sessions", json={"session_id": replacement_id, "workspace_path": "shared"},
+            "/api/v1/sessions",
+            json={"session_id": replacement_id, "workspace_path": "shared"},
         )
 
     monkeypatch.setattr(shutil, "rmtree", paused_rmtree)

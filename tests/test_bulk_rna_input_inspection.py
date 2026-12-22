@@ -22,8 +22,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-
-from biomni.governance import DeterministicGateRunner, ValidationResult
+from biomni.governance import DeterministicGateRunner
 
 
 @pytest.fixture
@@ -264,7 +263,9 @@ def test_claim_missing_fdr_hard_fails():
 def test_claim_causal_overclaim_guard_hard_fails():
     """Gate 14: Observational RNA-seq asserting definitive causality or curative efficacy is rejected."""
     # 1. Causal overclaim
-    causal_statement = "Differential expression analysis proves that CXCL8 directly causes tumor metastasis and cures inflammation."
+    causal_statement = (
+        "Differential expression analysis proves that CXCL8 directly causes tumor metastasis and cures inflammation."
+    )
     results = DeterministicGateRunner.validate_claim_scientific_integrity(
         statement=causal_statement,
         inference_level="association",
@@ -289,26 +290,33 @@ def test_claim_causal_overclaim_guard_hard_fails():
 def test_validate_dual_engine_consensus_gate():
     """Gate 15: Dual-engine consensus gate validates high concordance, warns moderate, and rejects discordance."""
     # 1. High concordance passes INFO
-    r1 = DeterministicGateRunner.validate_dual_engine_consensus(jaccard_index=0.85, pearson_r=0.92, direction_conflicts=0)
+    r1 = DeterministicGateRunner.validate_dual_engine_consensus(
+        jaccard_index=0.85, pearson_r=0.92, direction_conflicts=0
+    )
     assert r1.passed is True
     assert r1.severity == "INFO"
     assert "High cross-engine consensus" in r1.message
 
     # 2. Moderate concordance passes with WARN
-    r2 = DeterministicGateRunner.validate_dual_engine_consensus(jaccard_index=0.55, pearson_r=0.78, direction_conflicts=0)
+    r2 = DeterministicGateRunner.validate_dual_engine_consensus(
+        jaccard_index=0.55, pearson_r=0.78, direction_conflicts=0
+    )
     assert r2.passed is True
     assert r2.severity == "WARN"
     assert "Moderate engine concordance" in r2.message
 
     # 3. Low concordance (<0.40) triggers HARD_FAIL
-    r3 = DeterministicGateRunner.validate_dual_engine_consensus(jaccard_index=0.30, pearson_r=0.50, direction_conflicts=0)
+    r3 = DeterministicGateRunner.validate_dual_engine_consensus(
+        jaccard_index=0.30, pearson_r=0.50, direction_conflicts=0
+    )
     assert r3.passed is False
     assert r3.severity == "HARD_FAIL"
     assert "Severe engine discordance" in r3.message
 
     # 4. Direction conflict triggers HARD_FAIL
-    r4 = DeterministicGateRunner.validate_dual_engine_consensus(jaccard_index=0.85, pearson_r=0.92, direction_conflicts=["Gene_01"])
+    r4 = DeterministicGateRunner.validate_dual_engine_consensus(
+        jaccard_index=0.85, pearson_r=0.92, direction_conflicts=["Gene_01"]
+    )
     assert r4.passed is False
     assert r4.severity == "HARD_FAIL"
     assert "Direction conflict" in r4.message
-

@@ -142,7 +142,9 @@ def build_gradio_agent_messages(
     )
 
 
-def build_gradio_agent_run_request(agent_messages: list[Any], *, thread_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
+def build_gradio_agent_run_request(
+    agent_messages: list[Any], *, thread_id: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the legacy LangGraph input/config pair used by Gradio A1 runs."""
     return (
         {"messages": agent_messages, "next_step": None},

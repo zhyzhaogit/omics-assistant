@@ -150,7 +150,7 @@ def test_fusion_artifact_smoke_fails_when_stream_has_no_artifact_event():
             return 200, {"status": "ok"}
         if method == "POST" and path == "/api/v1/sessions":
             return 200, {"id": body["session_id"], "workspace_path": body["workspace_path"]}
-        return 200, "event: done\n" 'data: {"type":"done","metadata":{"ok":true}}\n\n'
+        return 200, 'event: done\ndata: {"type":"done","metadata":{"ok":true}}\n\n'
 
     try:
         run_fusion_artifact_smoke(base_url="http://fusion.test", session_id="artifact-smoke", request=fake_request)

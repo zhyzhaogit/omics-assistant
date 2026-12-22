@@ -3,7 +3,6 @@ from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-
 from services.fusion_api.app.main import _stream_request_body_to_file, create_app
 
 
@@ -24,9 +23,7 @@ class ChunkedRequest:
 def test_stream_writer_writes_chunks_without_buffering_whole_upload(tmp_path):
     destination = tmp_path / "matrix.csv"
 
-    size = asyncio.run(
-        _stream_request_body_to_file(ChunkedRequest(b"gene,", b"count\n", b"A,2\n"), destination, 1024)
-    )
+    size = asyncio.run(_stream_request_body_to_file(ChunkedRequest(b"gene,", b"count\n", b"A,2\n"), destination, 1024))
 
     assert size == len(b"gene,count\nA,2\n")
     assert destination.read_bytes() == b"gene,count\nA,2\n"

@@ -1,34 +1,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from services.fusion_api.app.main_models import (
-    DEFAULT_DISABLED_USER_ID,
-    DEFAULT_PROJECT_DESCRIPTION,
     DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_TITLE,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    PlanApprovalRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
-    StoredTrace,
-    UserScope,
-    UserSessionRecord,
     _now,
-    default_project_id_for_user,
 )
 
 
@@ -306,9 +284,20 @@ class GovernanceRepoMixin:
                     created_at = excluded.created_at
                 """,
                 (
-                    mem_id, proj_id, sess_id, m_type, scope,
-                    organism, assay, condition, gen, conf,
-                    approved_by, stmt, json.dumps(memory, ensure_ascii=False), now,
+                    mem_id,
+                    proj_id,
+                    sess_id,
+                    m_type,
+                    scope,
+                    organism,
+                    assay,
+                    condition,
+                    gen,
+                    conf,
+                    approved_by,
+                    stmt,
+                    json.dumps(memory, ensure_ascii=False),
+                    now,
                 ),
             )
             if sess_id:
@@ -345,8 +334,5 @@ class GovernanceRepoMixin:
                     "SELECT memory_json FROM scientific_memories WHERE scope = 'global' ORDER BY created_at DESC"
                 ).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT memory_json FROM scientific_memories ORDER BY created_at DESC"
-                ).fetchall()
+                rows = conn.execute("SELECT memory_json FROM scientific_memories ORDER BY created_at DESC").fetchall()
             return [json.loads(row["memory_json"]) for row in rows if row["memory_json"]]
-

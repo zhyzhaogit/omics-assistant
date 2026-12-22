@@ -2,14 +2,14 @@
 
 import pytest
 from biomni.governance import (
+    CURATED_BIOLOGICAL_EVIDENCES,
+    CURATED_METHODOLOGICAL_EVIDENCES,
     ArtifactRecord,
     BiologicalEvidence,
     Claim,
     LiteratureEvidenceService,
     MethodologicalEvidence,
     ResultProvenance,
-    CURATED_BIOLOGICAL_EVIDENCES,
-    CURATED_METHODOLOGICAL_EVIDENCES,
 )
 
 

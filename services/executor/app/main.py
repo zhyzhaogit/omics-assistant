@@ -154,10 +154,15 @@ class _LocalExecutions:
                 credentials = {"user": self.identity[0], "group": self.identity[1], "extra_groups": [], "umask": 0o077}
             try:
                 process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
-                    command, cwd=workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, bufsize=1,
+                    command,
+                    cwd=workspace,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
                     env=_execution_environment(workspace, request.run_id, r_lib_dir=r_lib_dir),
-                    start_new_session=True, **credentials,
+                    start_new_session=True,
+                    **credentials,
                 )
             except (OSError, ValueError):
                 # Popen validates arguments/reaps a failed exec before raising.
@@ -274,10 +279,15 @@ def create_app(
     env_manager = ProjectEnvManager(envs_root=envs_root, max_env_bytes=max_env_bytes, identity=identity)
     budget = ExecutionBudget(
         configured_nonnegative_int(
-            "BIOMNI_EXECUTOR_MAX_CONCURRENT", execution_concurrency, DEFAULT_MAX_CONCURRENT, positive=True,
+            "BIOMNI_EXECUTOR_MAX_CONCURRENT",
+            execution_concurrency,
+            DEFAULT_MAX_CONCURRENT,
+            positive=True,
         ),
         configured_nonnegative_int(
-            "BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES", min_free_disk_bytes, DEFAULT_MIN_FREE_DISK_BYTES,
+            "BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES",
+            min_free_disk_bytes,
+            DEFAULT_MIN_FREE_DISK_BYTES,
         ),
         lambda workspace: shutil.disk_usage(workspace),
     )
@@ -300,7 +310,7 @@ def create_app(
                 if proofs:
                     proofs.close()
 
-    app = FastAPI(title="Omics Assistant Executor", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant Executor", version="2.0.0", lifespan=lifespan)
     app.state.executor_local = local
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs
@@ -312,6 +322,7 @@ def create_app(
     def check_admission(run_id: str | None) -> None:
         local.check_admission(run_id)
         sessions.check_admission(run_id)
+
     output_limit = _max_output_bytes(max_output_bytes)
     started_monotonic = time.monotonic()
 
@@ -338,6 +349,7 @@ def create_app(
                 if request.run_id:
                     with remote_lock:
                         remote_targets.setdefault(request.run_id, set()).add(destination)
+
         return admit
 
     @app.get("/health")
@@ -415,8 +427,11 @@ def create_app(
         the model never steers toward packages the environment cannot provide.
         """
         python_packages = sorted(
-            {distribution.metadata["Name"].lower() for distribution in importlib.metadata.distributions()
-             if distribution.metadata.get("Name")}
+            {
+                distribution.metadata["Name"].lower()
+                for distribution in importlib.metadata.distributions()
+                if distribution.metadata.get("Name")
+            }
         )
         r_packages = _r_packages_probe()
         return {"python": python_packages, "r": r_packages, "r_available": r_packages is not None}
@@ -426,9 +441,7 @@ def create_app(
         cached = _r_packages_cache.get("value")
         if cached is not None:
             return cached
-        runner_url = next(
-            (profile.runner_url for profile in _execution_profiles() if profile.runner_url), None
-        )
+        runner_url = next((profile.runner_url for profile in _execution_profiles() if profile.runner_url), None)
         if not runner_url:
             return None
         probe_workspace = root / "environment-probe"
@@ -458,7 +471,11 @@ def create_app(
         if profile.runner_url:
             try:
                 result = _forward_execute(
-                    profile.runner_url, request, profile.id, check_admission, admit_remote(request, profile.runner_url),
+                    profile.runner_url,
+                    request,
+                    profile.id,
+                    check_admission,
+                    admit_remote(request, profile.runner_url),
                 )
             except HTTPException as exc:
                 # Admission/proof rejection happens before the runner request.
@@ -493,12 +510,17 @@ def create_app(
             lease.release()
             return ExecuteResponse(**result)
         r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
-        python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        python_executable = (
+            _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        )
         script_path: Path | None = None
         try:
             script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
             command = _command_for(
-                request.language, request.code, python_executable=python_executable, script_path=script_path,
+                request.language,
+                request.code,
+                python_executable=python_executable,
+                script_path=script_path,
             )
             process = local.spawn(request, command, workspace, r_lib_dir=r_lib_dir)
         except Exception:
@@ -562,8 +584,12 @@ def create_app(
         if profile.runner_url:
             return StreamingResponse(
                 _forward_execute_stream(
-                    profile.runner_url, request, profile.id, check_admission,
-                    admit_remote(request, profile.runner_url), lease,
+                    profile.runner_url,
+                    request,
+                    profile.id,
+                    check_admission,
+                    admit_remote(request, profile.runner_url),
+                    lease,
                 ),
                 media_type="text/event-stream",
             )
@@ -583,12 +609,17 @@ def create_app(
                 media_type="text/event-stream",
             )
         r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
-        python_executable = _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        python_executable = (
+            _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
+        )
         script_path: Path | None = None
         try:
             script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
             command = _command_for(
-                request.language, request.code, python_executable=python_executable, script_path=script_path,
+                request.language,
+                request.code,
+                python_executable=python_executable,
+                script_path=script_path,
             )
         except Exception:
             if script_path is not None:
@@ -723,7 +754,9 @@ def create_app(
                 )
             try:
                 py_result = env_manager.reset_packages(
-                    validated_env_id, ecosystem="python", recycle_fn=sessions.recycle_env,
+                    validated_env_id,
+                    ecosystem="python",
+                    recycle_fn=sessions.recycle_env,
                 )
             except EnvValidationError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -744,7 +777,9 @@ def create_app(
             }
         try:
             return env_manager.reset_packages(
-                validated_env_id, ecosystem=ecosystem, recycle_fn=sessions.recycle_env,
+                validated_env_id,
+                ecosystem=ecosystem,
+                recycle_fn=sessions.recycle_env,
             )
         except EnvValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -957,7 +992,10 @@ def _validate_profile(language: str, profile_id: str | None):
 
 
 def _forward_execute(
-    runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
+    runner_url: str,
+    request: ExecuteRequest,
+    profile_id: str,
+    check_admission: Callable[[str | None], None],
     admit: Callable[[], None] | None = None,
 ) -> ExecuteResponse:
     payload = request.model_dump()
@@ -1066,15 +1104,16 @@ def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
 
 def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
     normalized = [_cancel_ack(ack) for ack in acks]
-    return {
-        field: any(ack[field] for ack in normalized)
-        for field in ("accepted", "terminated", "namespace_reset")
-    }
+    return {field: any(ack[field] for ack in normalized) for field in ("accepted", "terminated", "namespace_reset")}
 
 
 def _forward_execute_stream(
-    runner_url: str, request: ExecuteRequest, profile_id: str, check_admission: Callable[[str | None], None],
-    admit: Callable[[], None] | None = None, lease: ExecutionLease | None = None,
+    runner_url: str,
+    request: ExecuteRequest,
+    profile_id: str,
+    check_admission: Callable[[str | None], None],
+    admit: Callable[[], None] | None = None,
+    lease: ExecutionLease | None = None,
 ) -> Iterator[str]:
     try:
         check_admission(request.run_id)
@@ -1417,18 +1456,27 @@ def _stream_session_execute(
 
 
 def _stream_rejection(
-    request: ExecuteRequest, profile_id: str, error: HTTPException, *, started: bool = False,
+    request: ExecuteRequest,
+    profile_id: str,
+    error: HTTPException,
+    *,
+    started: bool = False,
 ) -> str:
     # Headers may already be committed. Report rejection as an error, never
     # pretend code started or manufacture a terminal execution acknowledgement.
-    return _format_sse("error", {
-        "type": "error", "content": str(error.detail),
-        "metadata": {
-            **_base_execution_metadata(request, profile_id),
-            "error_code": "executor_execution_failed" if started else "executor_execution_rejected",
-            "status_code": error.status_code, "retryable": False,
+    return _format_sse(
+        "error",
+        {
+            "type": "error",
+            "content": str(error.detail),
+            "metadata": {
+                **_base_execution_metadata(request, profile_id),
+                "error_code": "executor_execution_failed" if started else "executor_execution_rejected",
+                "status_code": error.status_code,
+                "retryable": False,
+            },
         },
-    })
+    )
 
 
 def _is_confirmed_completion_event(event: str, request: ExecuteRequest) -> bool:

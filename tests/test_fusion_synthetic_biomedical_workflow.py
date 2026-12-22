@@ -116,7 +116,9 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     monkeypatch.setattr(runtime_main, "ExecutorClient", lambda base_url: InProcessExecutorClient(executor_client))
     runtime_client = TestClient(runtime_main.create_app())
     fusion_client = TestClient(
-        create_fusion_app(runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client), workspace_root=str(tmp_path))
+        create_fusion_app(
+            runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client), workspace_root=str(tmp_path)
+        )
     )
 
     fusion_client.post("/api/v1/sessions", json={"session_id": "sess-bio-workflow"})

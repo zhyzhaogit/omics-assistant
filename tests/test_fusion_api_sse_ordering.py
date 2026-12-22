@@ -8,12 +8,32 @@ class ExecutorStreamRuntimeClient:
         return {"session_id": session_id or "sess-stream-order", "workspace_path": workspace_path}
 
     def stream_message(self, session_id, message, *, files=None):
-        yield AgentEvent(type="tool_call_started", session_id=session_id, content="print('x')", metadata={"tool_name": "executor"})
-        yield AgentEvent(type="execution_started", session_id=session_id, content="print('x')", metadata={"action_id": "action-1"})
-        yield AgentEvent(type="execution_stdout", session_id=session_id, content="out-1\n", metadata={"action_id": "action-1", "stream": "stdout"})
-        yield AgentEvent(type="execution_stderr", session_id=session_id, content="err-1\n", metadata={"action_id": "action-1", "stream": "stderr"})
-        yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"action_id": "action-1", "exit_code": 0, "ok": True})
-        yield AgentEvent(type="tool_result", session_id=session_id, content="out-1\n", metadata={"action_id": "action-1", "ok": True})
+        yield AgentEvent(
+            type="tool_call_started", session_id=session_id, content="print('x')", metadata={"tool_name": "executor"}
+        )
+        yield AgentEvent(
+            type="execution_started", session_id=session_id, content="print('x')", metadata={"action_id": "action-1"}
+        )
+        yield AgentEvent(
+            type="execution_stdout",
+            session_id=session_id,
+            content="out-1\n",
+            metadata={"action_id": "action-1", "stream": "stdout"},
+        )
+        yield AgentEvent(
+            type="execution_stderr",
+            session_id=session_id,
+            content="err-1\n",
+            metadata={"action_id": "action-1", "stream": "stderr"},
+        )
+        yield AgentEvent(
+            type="execution_completed",
+            session_id=session_id,
+            metadata={"action_id": "action-1", "exit_code": 0, "ok": True},
+        )
+        yield AgentEvent(
+            type="tool_result", session_id=session_id, content="out-1\n", metadata={"action_id": "action-1", "ok": True}
+        )
         yield AgentEvent(type="final_answer", session_id=session_id, content=f"done: {message}")
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
@@ -25,7 +45,9 @@ def test_fusion_api_persists_executor_stream_events_in_sse_order():
     response = client.post("/api/v1/sessions/sess-stream-order/messages", json={"message": "stream"})
 
     assert response.status_code == 200
-    sse_types = [line.removeprefix("event: ").strip() for line in response.text.splitlines() if line.startswith("event: ")]
+    sse_types = [
+        line.removeprefix("event: ").strip() for line in response.text.splitlines() if line.startswith("event: ")
+    ]
     run = client.get("/api/v1/sessions/sess-stream-order/runs").json()["runs"][0]
     events = client.get(f"/api/v1/sessions/sess-stream-order/runs/{run['id']}").json()["events"]
 

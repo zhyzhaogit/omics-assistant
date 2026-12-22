@@ -55,8 +55,7 @@ def test_fusion_api_emits_runtime_heartbeat_during_slow_runtime_gap():
     detail = client.get(f"/api/v1/sessions/sess-heartbeat/runs/{run['id']}").json()
     persisted = [event["payload"] for event in detail["events"]]
     assert any(
-        event["type"] == "trace" and event["metadata"].get("phase") == "runtime_heartbeat"
-        for event in persisted
+        event["type"] == "trace" and event["metadata"].get("phase") == "runtime_heartbeat" for event in persisted
     )
 
 

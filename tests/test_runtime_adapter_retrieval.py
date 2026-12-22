@@ -1,6 +1,6 @@
 from biomni.agent.events import AgentEvent
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from biomni.agent.retrieval_policy import RetrievalPolicy
+from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 
 
 class FakeA1WithRetrievers:
@@ -47,7 +47,9 @@ def test_runtime_adapter_skips_missing_retriever_hooks():
         def go_stream(self, prompt):
             yield {"output": "<solution>done</solution>"}
 
-    adapter = BiomniRuntimeAdapter(a1_factory=FakeA1NoRetrievers, session_id="sess-1", retrieval_policy=RetrievalPolicy())
+    adapter = BiomniRuntimeAdapter(
+        a1_factory=FakeA1NoRetrievers, session_id="sess-1", retrieval_policy=RetrievalPolicy()
+    )
 
     events = list(adapter.stream_message("hello"))
 

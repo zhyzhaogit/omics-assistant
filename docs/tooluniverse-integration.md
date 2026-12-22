@@ -28,6 +28,7 @@ Executor 中仅有以下窄接口：
 
 ```python
 from services.executor.app.tooluniverse import query_uniprot_function
+
 result = query_uniprot_function("P05067")
 ```
 

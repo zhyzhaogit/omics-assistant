@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from biomni.agent.a1 import A1_EXECUTION_NEVER_HAPPENED_MESSAGE
 from biomni.agent.events import (
     AgentEvent,
     artifact_created,
@@ -25,7 +24,10 @@ from biomni.agent.events import (
 from biomni.agent.failure_tracker import FailureTracker, sanitize_failure_message
 from biomni.agent.plan_approval import PlanApprovalGate, format_plan_mode_instruction
 from biomni.agent.plan_tools import extract_plan_tool_calls, remove_plan_tool_calls
-from biomni.agent.response_parser import A1_REPEATED_PARSING_ERROR_MESSAGE
+from biomni.agent.response_parser import (
+    A1_EXECUTION_NEVER_HAPPENED_MESSAGE,
+    A1_REPEATED_PARSING_ERROR_MESSAGE,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence

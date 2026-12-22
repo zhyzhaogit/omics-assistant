@@ -96,6 +96,8 @@ services:
       - *execution-knowhow
       - omics-envs:/app/envs
       - executor-r-state:/var/lib/biomni-executor
+    networks:
+      - executor-net
     command:
       - /opt/conda/envs/biomni/bin/python
       - -m
@@ -143,6 +145,7 @@ services:
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
       BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
       BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS: ${BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS:-60}
+      BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
     volumes:
       - *execution-biomni
       - *execution-services
@@ -151,6 +154,8 @@ services:
       - *execution-knowhow
       - omics-envs:/app/envs
       - executor-state:/var/lib/biomni-executor
+    networks:
+      - executor-net
     command:
       - /opt/conda/envs/biomni/bin/python
       - -m
@@ -178,6 +183,9 @@ services:
 
   biomni-runtime:
     <<: *python-service
+    cpus: "${BIOMNI_RUNTIME_CPUS:-2}"
+    mem_limit: ${BIOMNI_RUNTIME_MEMORY_LIMIT:-3g}
+    pids_limit: ${BIOMNI_RUNTIME_PIDS_LIMIT:-128}
     image: local/biomni-runtime:stdlib-py31113-v1
     build:
       context: ..
@@ -196,8 +204,13 @@ services:
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
       BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
+      BIOMNI_MODEL_PROFILES_JSON: ${BIOMNI_MODEL_PROFILES_JSON:-}
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
     volumes: *execution-volumes
+    networks:
+      - app-net
+      - executor-net
     command:
       - /opt/conda/envs/biomni/bin/python
       - -m
@@ -222,6 +235,9 @@ services:
 
   fusion-api:
     <<: *python-service
+    cpus: "${BIOMNI_API_CPUS:-2}"
+    mem_limit: ${BIOMNI_API_MEMORY_LIMIT:-2g}
+    pids_limit: ${BIOMNI_API_PIDS_LIMIT:-128}
     image: local/biomni-fusion-api:latest
     env_file:
       - path: ../.env
@@ -231,8 +247,10 @@ services:
       BIOMNI_RUNTIME_URL: http://biomni-runtime:8001
       BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: ${BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS:-1200}
       BIOMNI_FUSION_RUNTIME_MAX_SECONDS: ${BIOMNI_FUSION_RUNTIME_MAX_SECONDS:-1200}
-      BIOMNI_EXECUTOR_URL: http://executor:8010
+      BIOMNI_EXECUTOR_URL: http://biomni-runtime:8001/executor-proxy
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
+      BIOMNI_MODEL_PROFILES_JSON: ${BIOMNI_MODEL_PROFILES_JSON:-}
+      BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_FUSION_DB_PATH: /app/db/fusion-dev.sqlite3
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
@@ -259,6 +277,8 @@ services:
       - type: bind
         source: ../.runtime/db
         target: /app/db
+    networks:
+      - app-net
     command:
       - /opt/conda/envs/biomni/bin/python
       - -m
@@ -282,6 +302,12 @@ services:
       timeout: 5s
       retries: 6
       start_period: 15s
+
+networks:
+  app-net:
+    driver: bridge
+  executor-net:
+    driver: bridge
 
 volumes:
   omics-envs:

@@ -31,13 +31,21 @@ def test_repeated_output_filename_preserves_previous_download_and_run_lineage(tm
             path = tmp_path / session_id / "results" / "summary.csv"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"feature,value\nM1,{message}\n")
-            yield AgentEvent(type="artifact_created", session_id=session_id, metadata={
-                "name": "summary.csv", "path": "results/summary.csv", "mime_type": "text/csv",
-            })
+            yield AgentEvent(
+                type="artifact_created",
+                session_id=session_id,
+                metadata={
+                    "name": "summary.csv",
+                    "path": "results/summary.csv",
+                    "mime_type": "text/csv",
+                },
+            )
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
+    app = create_app(
+        runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0
+    )
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-lineage"})
     client.post("/api/v1/sessions/sess-lineage/messages", json={"message": "1"})
@@ -65,7 +73,9 @@ def test_result_found_without_runtime_artifact_event_is_run_scoped(tmp_path):
             path.write_text("feature,value\nM1,3\n")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
 
-    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
+    app = create_app(
+        runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0
+    )
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-reconcile"})
     client.post("/api/v1/sessions/sess-reconcile/messages", json={"message": "inspect"})
@@ -89,14 +99,18 @@ def test_tooluniverse_provenance_file_is_frozen_into_run_archive(tmp_path):
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
-    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
+    app = create_app(
+        runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0
+    )
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-tooluniverse"})
     response = client.post("/api/v1/sessions/sess-tooluniverse/messages", json={"message": "query"})
 
     assert response.status_code == 200
     run = app.state.storage.list_runs("sess-tooluniverse")[0]
-    artifact = next(item for item in app.state.storage.get_session("sess-tooluniverse").artifacts if item.name == "P05067.json")
+    artifact = next(
+        item for item in app.state.storage.get_session("sess-tooluniverse").artifacts if item.name == "P05067.json"
+    )
     assert artifact.path.startswith(f".artifacts/{run.id}/")
     assert artifact.sha256
     archived = tmp_path / "sess-tooluniverse" / artifact.path
@@ -114,15 +128,23 @@ def test_early_artifact_event_is_not_registered_until_file_exists(tmp_path):
             return {"session_id": session_id, "workspace_path": workspace_path}
 
         def stream_message(self, session_id, message, **kwargs):
-            yield AgentEvent(type="artifact_created", session_id=session_id, metadata={
-                "name": "late.csv", "path": "results/late.csv", "mime_type": "text/csv",
-            })
+            yield AgentEvent(
+                type="artifact_created",
+                session_id=session_id,
+                metadata={
+                    "name": "late.csv",
+                    "path": "results/late.csv",
+                    "mime_type": "text/csv",
+                },
+            )
             path = tmp_path / session_id / "results" / "late.csv"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("feature,value\nM1,5\n")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
 
-    app = create_app(runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0)
+    app = create_app(
+        runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0
+    )
     client = TestClient(app)
     client.post("/api/v1/sessions", json={"session_id": "sess-late"})
     response = client.post("/api/v1/sessions/sess-late/messages", json={"message": "inspect"})
@@ -139,7 +161,9 @@ def test_missing_artifact_never_becomes_downloadable(tmp_path):
 
     session = ChatSession(id="sess-missing")
     (tmp_path / session.id).mkdir()
-    artifact = StoredFile(id="artifact-missing", name="missing.csv", path="missing.csv", mime_type="text/csv", size_bytes=1)
+    artifact = StoredFile(
+        id="artifact-missing", name="missing.csv", path="missing.csv", mime_type="text/csv", size_bytes=1
+    )
     assert _snapshot_run_artifact(tmp_path, session, artifact, "run-missing") is None
 
 
@@ -152,13 +176,31 @@ def test_repeated_filename_within_run_has_immutable_versions(tmp_path):
     workspace.mkdir()
     source = workspace / "summary.csv"
     source.write_text("feature,value\nM1,1\n")
-    first = _snapshot_run_artifact(tmp_path, session, StoredFile(
-        id="first", name=source.name, path=source.name, mime_type="text/csv", size_bytes=0,
-    ), "run-versions")
+    first = _snapshot_run_artifact(
+        tmp_path,
+        session,
+        StoredFile(
+            id="first",
+            name=source.name,
+            path=source.name,
+            mime_type="text/csv",
+            size_bytes=0,
+        ),
+        "run-versions",
+    )
     source.write_text("feature,value\nM1,2\n")
-    second = _snapshot_run_artifact(tmp_path, session, StoredFile(
-        id="second", name=source.name, path=source.name, mime_type="text/csv", size_bytes=0,
-    ), "run-versions")
+    second = _snapshot_run_artifact(
+        tmp_path,
+        session,
+        StoredFile(
+            id="second",
+            name=source.name,
+            path=source.name,
+            mime_type="text/csv",
+            size_bytes=0,
+        ),
+        "run-versions",
+    )
     assert first.path != second.path
     assert "M1,1" in (workspace / first.path).read_text()
     assert "M1,2" in (workspace / second.path).read_text()

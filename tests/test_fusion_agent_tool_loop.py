@@ -68,7 +68,9 @@ def test_model_owned_tool_loop_executes_json_actions_and_emits_ordered_events(tm
         )
 
     events = list(
-        ModelOwnedToolLoop(action_provider=provider, tools={"execute_python": execute_python}, workspace=tmp_path).stream_task(
+        ModelOwnedToolLoop(
+            action_provider=provider, tools={"execute_python": execute_python}, workspace=tmp_path
+        ).stream_task(
             "使用 Python 计算 pi",
             session_id="sess-tool",
             run_id="run-tool",

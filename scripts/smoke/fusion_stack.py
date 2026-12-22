@@ -9,9 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.smoke.executor_smoke import DEFAULT_BASE_URL as DEFAULT_EXECUTOR_URL
-from scripts.smoke.executor_smoke import run_executor_smoke
-from scripts.smoke.executor_smoke import run_executor_stream_smoke
-from scripts.smoke.executor_smoke import run_r_base_executor_smoke
+from scripts.smoke.executor_smoke import run_executor_smoke, run_executor_stream_smoke, run_r_base_executor_smoke
 from scripts.smoke.fusion_artifact import run_fusion_artifact_smoke
 from scripts.smoke.fusion_sse import run_fusion_sse_smoke
 from scripts.smoke.fusion_ui import run_fusion_ui_smoke

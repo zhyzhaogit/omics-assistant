@@ -211,9 +211,7 @@ def test_fusion_api_previews_html_pdf_notebook_and_code_artifacts_with_inline_pd
     )
     client.post("/api/v1/sessions", json={"session_id": "sess-p15", "workspace_path": "sess-p15"})
     assert client.post("/api/v1/sessions/sess-p15/messages", json={"message": "emit"}).status_code == 200
-    artifacts = {
-        item["name"]: item for item in client.get("/api/v1/sessions/sess-p15/artifacts").json()["artifacts"]
-    }
+    artifacts = {item["name"]: item for item in client.get("/api/v1/sessions/sess-p15/artifacts").json()["artifacts"]}
 
     # 1. HTML intercepted BEFORE plain text; includes content_url + html_content + content
     html_art = artifacts["multiqc_report.html"]

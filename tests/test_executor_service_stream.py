@@ -59,9 +59,12 @@ def test_executor_service_streams_ordered_stdout_stderr_before_completion(tmp_pa
     assert events[3]["content"] == "out-2\n"
     assert events[-1]["metadata"]["exit_code"] == 0
     assert events[-1]["metadata"]["ok"] is True
-    assert events[0]["metadata"]["code_sha256"] == hashlib.sha256(
-        b"import sys, time\nprint('out-1', flush=True)\ntime.sleep(0.05)\nprint('err-1', file=sys.stderr, flush=True)\ntime.sleep(0.05)\nprint('out-2', flush=True)"
-    ).hexdigest()
+    assert (
+        events[0]["metadata"]["code_sha256"]
+        == hashlib.sha256(
+            b"import sys, time\nprint('out-1', flush=True)\ntime.sleep(0.05)\nprint('err-1', file=sys.stderr, flush=True)\ntime.sleep(0.05)\nprint('out-2', flush=True)"
+        ).hexdigest()
+    )
     assert events[0]["metadata"]["environment"].startswith("Python ")
 
 

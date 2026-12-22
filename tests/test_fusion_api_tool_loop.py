@@ -83,7 +83,9 @@ class FakeModelOwnedToolLoop:
         )
         yield AgentEvent(type="assistant_delta", session_id=session_id, run_id=run_id, content="pi is ")
         yield AgentEvent(type="assistant_delta", session_id=session_id, run_id=run_id, content="3.141592653589793")
-        yield AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": True, "source": "tool_loop"})
+        yield AgentEvent(
+            type="done", session_id=session_id, run_id=run_id, metadata={"ok": True, "source": "tool_loop"}
+        )
 
 
 class FakeStreamingExecutor:

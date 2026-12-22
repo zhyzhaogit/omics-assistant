@@ -303,7 +303,9 @@ class BiomniRuntimeClient:
                     pass
         return ack
 
-    def _default_transport(self, method: str, url: str, *, json: dict[str, Any] | None = None, stream: bool = False) -> Any:
+    def _default_transport(
+        self, method: str, url: str, *, json: dict[str, Any] | None = None, stream: bool = False
+    ) -> Any:
         body = None
         headers = {"Content-Type": "application/json"}
         if json is not None:

@@ -1,12 +1,10 @@
 """Unit tests for Scientific Report Generator and Human Sign-off."""
 
-import pytest
 import pandas as pd
-from biomni.report.models import ScientistSignoff, ScientificReport
-from biomni.report.generator import ScientificReportGenerator
+from biomni.critic.models import CriticReview, CriticVerdict
 from biomni.governance.contract import ResearchContract
-from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
-from biomni.evidence.models import ResearchBrief, Citation
+from biomni.report.generator import ScientificReportGenerator
+from biomni.report.models import ScientistSignoff
 
 
 def test_scientist_signoff_hash_and_dict():

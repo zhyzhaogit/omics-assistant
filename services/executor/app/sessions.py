@@ -180,11 +180,7 @@ class _Session:
             if self.cancel_event.is_set():
                 raise _WorkerStartCancelled from None
             raise RuntimeError("Session worker stopped before readiness") from None
-        if (
-            ready.get("type") != "ready"
-            or ready.get("pid") != process.pid
-            or ready.get("pgid") != process.pid
-        ):
+        if ready.get("type") != "ready" or ready.get("pid") != process.pid or ready.get("pgid") != process.pid:
             self.terminate("worker_terminated")
             raise RuntimeError("Session worker reported invalid process-group readiness")
         with self.state_lock:
@@ -399,10 +395,7 @@ class SessionRegistry:
                 self.proofs.check_admission(run_id)
             if run_id and (
                 run_id in self._cancel_outcomes
-                or (
-                    (session := self.run_sessions.get(run_id)) is not None
-                    and session.cancel_event.is_set()
-                )
+                or ((session := self.run_sessions.get(run_id)) is not None and session.cancel_event.is_set())
             ):
                 raise HTTPException(status_code=409, detail=f"Run {run_id!r} was cancelled")
 
@@ -515,10 +508,7 @@ class SessionRegistry:
                     self.proofs.check_admission(run_id)
                 if run_id and (
                     run_id in self._cancel_outcomes
-                    or (
-                        (active := self.run_sessions.get(run_id)) is not None
-                        and active.cancel_event.is_set()
-                    )
+                    or ((active := self.run_sessions.get(run_id)) is not None and active.cancel_event.is_set())
                 ):
                     raise HTTPException(status_code=409, detail=f"Run {run_id!r} was cancelled")
                 if session.run_id and self.run_sessions.get(session.run_id) is session:
@@ -544,13 +534,15 @@ class SessionRegistry:
                     result = self._cancelled_result(session, output_limit, truncate)
                     retain_run = not result["cancelled"]
                     return result
-                connection.send({
-                    "type": "execute",
-                    "code": code,
-                    "workspace": str(workspace),
-                    "run_id": run_id,
-                    "max_output_bytes": output_limit,
-                })
+                connection.send(
+                    {
+                        "type": "execute",
+                        "code": code,
+                        "workspace": str(workspace),
+                        "run_id": run_id,
+                        "max_output_bytes": output_limit,
+                    }
+                )
                 deadline = time.monotonic() + timeout_seconds
                 stdout_parts: list[str] = []
                 stderr_parts: list[str] = []
@@ -574,7 +566,9 @@ class SessionRegistry:
                             return result
                         retain_run = not proof
                         if not proof:
-                            raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
+                            raise HTTPException(
+                                status_code=503, detail="Execution termination is unconfirmed"
+                            ) from None
                         return _result(
                             "",
                             f"Execution timed out after {timeout_seconds} second(s). Python namespace was reset.",
@@ -596,7 +590,9 @@ class SessionRegistry:
                         proof = session.terminate("worker_terminated")
                         retain_run = not proof
                         if not proof:
-                            raise HTTPException(status_code=503, detail="Execution termination is unconfirmed") from None
+                            raise HTTPException(
+                                status_code=503, detail="Execution termination is unconfirmed"
+                            ) from None
                         return _result(
                             "",
                             "Execution worker terminated. Python namespace was reset.",

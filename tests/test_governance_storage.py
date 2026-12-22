@@ -1,10 +1,9 @@
 """Unit tests for governance storage persistence in FusionStorage."""
 
-import tempfile
 import pytest
-from biomni.governance import ResearchContract, DatasetManifest, ValidationResult, Claim
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from biomni.governance import Claim, DatasetManifest, ResearchContract, ValidationResult
 from services.fusion_api.app.main_models import ChatSession
+from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -101,7 +100,8 @@ def test_claims_persistence(storage):
 
 
 def test_evidences_persistence(storage):
-    from biomni.governance import MethodologicalEvidence, BiologicalEvidence
+    from biomni.governance import BiologicalEvidence, MethodologicalEvidence
+
     meth_ev = MethodologicalEvidence(
         id="METH-TEST-1",
         hierarchy="PEER_REVIEWED_METHOD",
@@ -132,7 +132,8 @@ def test_evidences_persistence(storage):
 
 
 def test_research_brief_persistence(storage):
-    from biomni.evidence.models import ResearchBrief, Citation
+    from biomni.evidence.models import Citation, ResearchBrief
+
     brief = ResearchBrief(
         session_id="sess-gov-test",
         title="Test Brief",
@@ -150,7 +151,8 @@ def test_research_brief_persistence(storage):
 
 
 def test_critic_review_persistence(storage):
-    from biomni.critic.models import CriticReview, CriticFinding, CriticVerdict
+    from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
+
     review = CriticReview(
         session_id="sess-gov-test",
         verdict=CriticVerdict.REVISE_REQUIRED,
@@ -177,6 +179,7 @@ def test_critic_review_persistence(storage):
 
 def test_signoff_persistence(storage):
     from biomni.report.models import ScientistSignoff
+
     signoff = ScientistSignoff(
         session_id="sess-gov-test",
         signer_name="Dr. Jane Smith",

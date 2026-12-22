@@ -56,10 +56,12 @@ def test_format_default_library_resources_preserves_comma_formatted_string_list(
 
 
 def test_format_custom_resources_and_know_how_match_a1_prompt_semantics():
-    assert format_custom_tool_resources([
-        {"name": "align", "description": "align reads", "module": "omics"},
-        "plain_tool",
-    ]) == ["🔧 align (from omics): align reads", "🔧 plain_tool"]
+    assert format_custom_tool_resources(
+        [
+            {"name": "align", "description": "align reads", "module": "omics"},
+            "plain_tool",
+        ]
+    ) == ["🔧 align (from omics): align reads", "🔧 plain_tool"]
     assert format_custom_data_resources([{"name": "cohort", "description": "patient table"}, "raw.csv"], {}) == [
         "📊 cohort: patient table",
         "📊 raw.csv: Custom data: raw.csv",
@@ -129,8 +131,8 @@ def test_build_configure_prompt_inputs_merges_default_and_custom_resources():
         build_configure_custom_software,
         build_configure_custom_tools,
         build_configure_data_lake_items,
-        build_configure_library_items,
         build_configure_know_how_docs,
+        build_configure_library_items,
     )
 
     assert build_configure_data_lake_items(

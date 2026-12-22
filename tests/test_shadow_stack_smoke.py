@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from scripts.smoke.fusion_stack import ShadowStackSmokeResult, run_shadow_stack_smoke
 
 
@@ -166,43 +167,43 @@ def test_shadow_stack_smoke_full_product_preset_runs_all_product_smokes(tmp_path
     calls: list[str] = []
 
     def fake_upload_smoke(**kwargs):
-        calls.append('upload')
+        calls.append("upload")
         return object()
 
     def fake_executor_smoke(**kwargs):
-        calls.append('executor')
+        calls.append("executor")
         return object()
 
     def fake_executor_stream_smoke(**kwargs):
-        calls.append('executor-stream')
+        calls.append("executor-stream")
         return object()
 
     def fake_r_base_smoke(**kwargs):
-        calls.append('r-base')
+        calls.append("r-base")
         return object()
 
     def fake_sse_smoke(**kwargs):
-        assert kwargs['allow_error'] is False
-        assert kwargs['orchestrator'] is True
-        calls.append('sse')
+        assert kwargs["allow_error"] is False
+        assert kwargs["orchestrator"] is True
+        calls.append("sse")
         return object()
 
     def fake_artifact_smoke(**kwargs):
-        assert kwargs['seed_artifact'] is True
-        assert kwargs['orchestrator'] is True
-        calls.append('artifact')
+        assert kwargs["seed_artifact"] is True
+        assert kwargs["orchestrator"] is True
+        calls.append("artifact")
         return object()
 
     def fake_ui_smoke(**kwargs):
-        assert kwargs['include_artifact'] is True
-        assert kwargs['route_path'] == '/app'
-        calls.append('ui')
+        assert kwargs["include_artifact"] is True
+        assert kwargs["route_path"] == "/app"
+        calls.append("ui")
         return object()
 
     result = run_shadow_stack_smoke(
-        fusion_url='http://fusion.test',
-        executor_url='http://executor.test',
-        r_base_url='http://r-base.test',
+        fusion_url="http://fusion.test",
+        executor_url="http://executor.test",
+        r_base_url="http://r-base.test",
         workspace_root=tmp_path,
         full_product=True,
         upload_smoke=fake_upload_smoke,
@@ -223,67 +224,67 @@ def test_shadow_stack_smoke_full_product_preset_runs_all_product_smokes(tmp_path
         fusion_artifact_ok=True,
         fusion_ui_ok=True,
     )
-    assert calls == ['upload', 'executor', 'executor-stream', 'r-base', 'sse', 'artifact', 'ui']
+    assert calls == ["upload", "executor", "executor-stream", "r-base", "sse", "artifact", "ui"]
 
 
 def test_shadow_stack_smoke_cli_exposes_full_product_preset():
-    source = Path('scripts/smoke/fusion_stack.py').read_text(encoding='utf-8')
+    source = Path("scripts/smoke/fusion_stack.py").read_text(encoding="utf-8")
 
-    assert '--full-product' in source
-    assert '--include-executor-stream' in source
-    assert 'full_product=args.full_product' in source
-    assert 'include_executor_stream=args.include_executor_stream' in source
+    assert "--full-product" in source
+    assert "--include-executor-stream" in source
+    assert "full_product=args.full_product" in source
+    assert "include_executor_stream=args.include_executor_stream" in source
 
 
 def test_shadow_runbook_documents_full_product_smoke_and_safe_docker_cleanup():
-    runbook = Path('docs/fusion-shadow-runbook.md').read_text(encoding='utf-8')
+    runbook = Path("docs/fusion-shadow-runbook.md").read_text(encoding="utf-8")
 
-    assert '--full-product' in runbook
-    assert 'executor streaming path' in runbook
+    assert "--full-product" in runbook
+    assert "executor streaming path" in runbook
     assert '"executor_stream_ok": true' in runbook
-    assert 'smoke_stack' in runbook
-    assert 'docker builder prune -af' in runbook
-    assert 'Do not prune volumes' in runbook
-    assert 'Do not remove running biomni' in runbook
+    assert "smoke_stack" in runbook
+    assert "docker builder prune -af" in runbook
+    assert "Do not prune volumes" in runbook
+    assert "Do not remove running biomni" in runbook
 
 
 def test_shadow_stack_full_product_retries_sse_once_before_failing(tmp_path):
     calls: list[str] = []
 
     def fake_upload_smoke(**kwargs):
-        calls.append('upload')
+        calls.append("upload")
         return object()
 
     def fake_executor_smoke(**kwargs):
-        calls.append('executor')
+        calls.append("executor")
         return object()
 
     def fake_executor_stream_smoke(**kwargs):
-        calls.append('executor-stream')
+        calls.append("executor-stream")
         return object()
 
     def fake_r_base_smoke(**kwargs):
-        calls.append('r-base')
+        calls.append("r-base")
         return object()
 
     def fake_sse_smoke(**kwargs):
-        calls.append('sse')
-        if calls.count('sse') == 1:
-            raise RuntimeError('transient runtime error')
+        calls.append("sse")
+        if calls.count("sse") == 1:
+            raise RuntimeError("transient runtime error")
         return object()
 
     def fake_artifact_smoke(**kwargs):
-        calls.append('artifact')
+        calls.append("artifact")
         return object()
 
     def fake_ui_smoke(**kwargs):
-        calls.append('ui')
+        calls.append("ui")
         return object()
 
     result = run_shadow_stack_smoke(
-        fusion_url='http://fusion.test',
-        executor_url='http://executor.test',
-        r_base_url='http://r-base.test',
+        fusion_url="http://fusion.test",
+        executor_url="http://executor.test",
+        r_base_url="http://r-base.test",
         workspace_root=tmp_path,
         full_product=True,
         upload_smoke=fake_upload_smoke,
@@ -296,46 +297,46 @@ def test_shadow_stack_full_product_retries_sse_once_before_failing(tmp_path):
     )
 
     assert result.fusion_sse_ok is True
-    assert calls == ['upload', 'executor', 'executor-stream', 'r-base', 'sse', 'sse', 'artifact', 'ui']
+    assert calls == ["upload", "executor", "executor-stream", "r-base", "sse", "sse", "artifact", "ui"]
 
 
 def test_shadow_stack_full_product_retries_artifact_once_before_failing(tmp_path):
     calls: list[str] = []
 
     def fake_upload_smoke(**kwargs):
-        calls.append('upload')
+        calls.append("upload")
         return object()
 
     def fake_executor_smoke(**kwargs):
-        calls.append('executor')
+        calls.append("executor")
         return object()
 
     def fake_executor_stream_smoke(**kwargs):
-        calls.append('executor-stream')
+        calls.append("executor-stream")
         return object()
 
     def fake_r_base_smoke(**kwargs):
-        calls.append('r-base')
+        calls.append("r-base")
         return object()
 
     def fake_sse_smoke(**kwargs):
-        calls.append('sse')
+        calls.append("sse")
         return object()
 
     def fake_artifact_smoke(**kwargs):
-        calls.append('artifact')
-        if calls.count('artifact') == 1:
-            raise RuntimeError('transient artifact stream miss')
+        calls.append("artifact")
+        if calls.count("artifact") == 1:
+            raise RuntimeError("transient artifact stream miss")
         return object()
 
     def fake_ui_smoke(**kwargs):
-        calls.append('ui')
+        calls.append("ui")
         return object()
 
     result = run_shadow_stack_smoke(
-        fusion_url='http://fusion.test',
-        executor_url='http://executor.test',
-        r_base_url='http://r-base.test',
+        fusion_url="http://fusion.test",
+        executor_url="http://executor.test",
+        r_base_url="http://r-base.test",
         workspace_root=tmp_path,
         full_product=True,
         upload_smoke=fake_upload_smoke,
@@ -348,4 +349,4 @@ def test_shadow_stack_full_product_retries_artifact_once_before_failing(tmp_path
     )
 
     assert result.fusion_artifact_ok is True
-    assert calls == ['upload', 'executor', 'executor-stream', 'r-base', 'sse', 'artifact', 'artifact', 'ui']
+    assert calls == ["upload", "executor", "executor-stream", "r-base", "sse", "artifact", "artifact", "ui"]

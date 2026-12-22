@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-
 ResourceItem = str | Mapping[str, Any]
 
 
@@ -246,8 +245,7 @@ def build_configure_data_lake_items(
 ) -> list[dict[str, Any]]:
     """Build data lake prompt items for initial A1 configuration."""
     items = [
-        {"name": item, "description": descriptions.get(item, f"Data lake item: {item}")}
-        for item in data_lake_items
+        {"name": item, "description": descriptions.get(item, f"Data lake item: {item}")} for item in data_lake_items
     ]
     for name, info in (custom_data or {}).items():
         items.append({"name": name, "description": info["description"]})

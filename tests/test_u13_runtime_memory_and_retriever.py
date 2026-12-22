@@ -57,12 +57,7 @@ def test_tool_retriever_parses_multiline_indices_and_records_last_response():
     retriever = ToolRetriever()
     assert retriever.last_response is None
 
-    multiline = (
-        "TOOLS: [\n  0,\n  1\n]\n"
-        "DATA_LAKE: [\n  0\n]\n"
-        "LIBRARIES: [\n  0,\n  2\n]\n"
-        "KNOW-HOW: [\n  0\n]"
-    )
+    multiline = "TOOLS: [\n  0,\n  1\n]\nDATA_LAKE: [\n  0\n]\nLIBRARIES: [\n  0,\n  2\n]\nKNOW-HOW: [\n  0\n]"
     fake_response = AIMessage(
         content=multiline,
         usage_metadata={"input_tokens": 1200, "output_tokens": 40, "total_tokens": 1240},
@@ -163,7 +158,9 @@ def _build_checkpointer_app():
         next_step: str | None
 
     graph = StateGraph(_State)
-    graph.add_node("reply", lambda state: {"messages": state["messages"] + [AIMessage(content="ok")], "next_step": "end"})
+    graph.add_node(
+        "reply", lambda state: {"messages": state["messages"] + [AIMessage(content="ok")], "next_step": "end"}
+    )
     graph.add_edge(START, "reply")
     graph.add_edge("reply", END)
     saver = MemorySaver()

@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-
 ExecutionLanguage = Literal["python", "r", "bash"]
 
 _EXECUTE_RE = re.compile(r"<execute>(.*?)</execute>", re.DOTALL | re.IGNORECASE)
@@ -55,4 +54,3 @@ def extract_a1_execution_block(message: str) -> A1ExecutionBlock | None:
             raw_code=raw_code,
         )
     return A1ExecutionBlock(language="python", code=code, raw_code=raw_code)
-

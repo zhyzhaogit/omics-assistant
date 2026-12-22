@@ -20,8 +20,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r docker/standalone/requirements-runtime.txt -r docker/standalone/requirements-executor.txt
           pip install pytest ruff
-      - name: Lint (syntax & undefined names)
-        run: ruff check --select E9,F821 services/ tests/
+      - name: Lint & Format Check
+        run: |
+          ruff check .
+          ruff format --check .
       - name: Run offline tests
         env:
           BIOMNI_FUSION_DB_PATH: ""

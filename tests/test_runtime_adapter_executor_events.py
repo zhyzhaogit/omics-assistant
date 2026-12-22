@@ -91,7 +91,9 @@ def test_runtime_adapter_correlates_executor_action_events_with_action_id(tmp_pa
     )
 
     events = list(adapter.stream_message("calculate"))
-    action_events = [event for event in events if event.type in {"execution_started", "execution_completed", "tool_result"}]
+    action_events = [
+        event for event in events if event.type in {"execution_started", "execution_completed", "tool_result"}
+    ]
     action_ids = {event.metadata.get("action_id") for event in action_events}
 
     assert len(action_ids) == 1
@@ -181,8 +183,13 @@ def test_runtime_adapter_includes_executor_profile_id_in_execution_events(tmp_pa
 
     events = list(adapter.stream_message("calculate"))
 
-    assert next(event for event in events if event.type == "execution_started").metadata["profile_id"] == "python-general"
-    assert next(event for event in events if event.type == "execution_completed").metadata["profile_id"] == "python-general"
+    assert (
+        next(event for event in events if event.type == "execution_started").metadata["profile_id"] == "python-general"
+    )
+    assert (
+        next(event for event in events if event.type == "execution_completed").metadata["profile_id"]
+        == "python-general"
+    )
     assert next(event for event in events if event.type == "tool_result").metadata["profile_id"] == "python-general"
 
 

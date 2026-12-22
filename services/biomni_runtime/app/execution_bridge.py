@@ -252,9 +252,7 @@ def _valid_completion(metadata: dict[str, Any], run_id: str) -> bool:
 
 def _completion_succeeded(metadata: dict[str, Any]) -> bool:
     return bool(
-        metadata.get("exit_code") == 0
-        and metadata.get("timed_out") is False
-        and metadata.get("cancelled") is False
+        metadata.get("exit_code") == 0 and metadata.get("timed_out") is False and metadata.get("cancelled") is False
     )
 
 

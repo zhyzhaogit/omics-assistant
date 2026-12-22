@@ -6,8 +6,8 @@ import os
 import re
 import signal
 import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from biomni.utils import (
     clean_message_content,
@@ -19,6 +19,9 @@ from biomni.utils import (
     has_execution_results,
     should_skip_message,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +68,7 @@ def save_conversation_report_pdf(
         temp_markdown_path = temp_file.name
 
     try:
+
         def timeout_handler(signum, frame):
             raise TimeoutError("PDF generation timed out")
 

@@ -19,7 +19,7 @@ def test_parse_sse_events_parses_runtime_event_stream():
 
 
 def test_parse_sse_events_ignores_comments_and_blank_blocks():
-    raw = ": keepalive\n\n\nevent: done\ndata: {\"type\":\"done\",\"metadata\":{}}\n\n"
+    raw = ': keepalive\n\n\nevent: done\ndata: {"type":"done","metadata":{}}\n\n'
 
     events = parse_sse_events(raw)
 

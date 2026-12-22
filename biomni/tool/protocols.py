@@ -74,8 +74,10 @@ def search_protocols(
     }
 
     try:
+        from biomni.tool._http import get_with_retry
+
         # Make API request
-        response = requests.get(url, headers=headers, params=params)
+        response = get_with_retry(url, headers=headers, params=params)
         response.raise_for_status()
 
         data = response.json()

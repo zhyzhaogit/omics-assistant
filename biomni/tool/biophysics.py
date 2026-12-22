@@ -33,7 +33,9 @@ def predict_protein_disorder_regions(protein_sequence, threshold=0.5, output_fil
     }
 
     try:
-        response = requests.post(url, data=payload)
+        from biomni.tool._http import post_with_retry
+
+        response = post_with_retry(url, data=payload)
         response.raise_for_status()
     except requests.exceptions.RequestException as e:
         return f"Error accessing IUPred2A server: {str(e)}"

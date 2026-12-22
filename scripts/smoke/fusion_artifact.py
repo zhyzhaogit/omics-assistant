@@ -15,6 +15,7 @@ from scripts.smoke.fusion_upload import DEFAULT_BASE_URL, DEFAULT_WORKSPACE_ROOT
 
 DEFAULT_ARTIFACT_MESSAGE = "A marker table already exists at results/markers.csv. Return only that artifact path."
 
+
 class FusionArtifactSmokeFailure(RuntimeError):
     """Raised when Fusion does not complete an artifact-producing smoke flow."""
 

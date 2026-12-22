@@ -95,6 +95,7 @@ from biomni.agent.prompt_resources import (
     partition_default_prompt_resources,
 )
 from biomni.agent.response_parser import (
+    A1_EXECUTION_NEVER_HAPPENED_MESSAGE,
     choose_a1_missing_action_tag_recovery,
     consume_a1_solution_stream_delta,
     determine_a1_next_step,
@@ -309,7 +310,9 @@ def _invoke_llm_with_retry(
 ) -> Any:
     request_timeout = getattr(llm, "request_timeout", None)
     if max_wall_seconds is None:
-        timeout_val = float(request_timeout) if isinstance(request_timeout, (int, float)) and request_timeout > 0 else 180.0
+        timeout_val = (
+            float(request_timeout) if isinstance(request_timeout, (int, float)) and request_timeout > 0 else 180.0
+        )
         max_wall_seconds = max(360.0, 2.0 * timeout_val)
 
     return _call_with_transient_llm_retry(
@@ -332,11 +335,6 @@ A1_MANDATORY_EXECUTION_FEEDBACK = (
     "required computation or data analysis; emit <solution> only after real execution output is available in <observe>."
 )
 
-A1_EXECUTION_NEVER_HAPPENED_MESSAGE = (
-    "Execution terminated without any code execution. The attached files were never read, so no "
-    "analysis results can be reported. Please retry the request."
-)
-
 
 def filter_library_catalog(catalog: dict[str, str], available_libraries: set[str] | None) -> dict[str, str]:
     """Drop catalog entries the execution environment cannot provide.
@@ -347,11 +345,7 @@ def filter_library_catalog(catalog: dict[str, str], available_libraries: set[str
     """
     if available_libraries is None:
         return catalog
-    return {
-        name: description
-        for name, description in catalog.items()
-        if name.lower() in available_libraries
-    }
+    return {name: description for name, description in catalog.items() if name.lower() in available_libraries}
 
 
 class A1:
@@ -1458,7 +1452,11 @@ Each library is listed with its description to help you understand its functiona
                 run_id=getattr(self, "run_id", None),
                 env_id=getattr(self, "env_id", None),
             ):
-                payload = raw if isinstance(raw, dict) else {"type": raw.type, "content": raw.content, "metadata": raw.metadata}
+                payload = (
+                    raw
+                    if isinstance(raw, dict)
+                    else {"type": raw.type, "content": raw.content, "metadata": raw.metadata}
+                )
                 events.append(payload)
                 event_type = payload.get("type")
                 content = payload.get("content") or ""
@@ -1495,9 +1493,7 @@ Each library is listed with its description to help you understand its functiona
             executor_client = getattr(self, "executor_client", None)
             workspace_path = getattr(self, "session_workspace_path", None)
             delegating = (
-                getattr(self, "delegate_execution", False)
-                and executor_client is not None
-                and bool(workspace_path)
+                getattr(self, "delegate_execution", False) and executor_client is not None and bool(workspace_path)
             )
             step_index = max(1, int(getattr(self, "_execution_rounds", 0) or 1))
             run_id = getattr(self, "run_id", None)
@@ -1513,9 +1509,7 @@ Each library is listed with its description to help you understand its functiona
             result = run_a1_execution_block(
                 execution_block,
                 timeout_seconds=self.timeout_seconds,
-                run_with_timeout_fn=(
-                    (lambda fn, args, *, timeout: fn(*args)) if delegating else run_with_timeout
-                ),
+                run_with_timeout_fn=((lambda fn, args, *, timeout: fn(*args)) if delegating else run_with_timeout),
                 python_runner=self._delegating_runner("python", "python-general") if delegating else run_python_repl,
                 r_runner=self._delegating_runner("r", "r-base") if delegating else run_r_code,
                 bash_runner=self._delegating_runner("bash", "bash-general") if delegating else run_bash_script,
@@ -1682,10 +1676,7 @@ Each library is listed with its description to help you understand its functiona
             if self._generate_call_count > max_generate_calls:
                 # A run that never executed code on attached files must not end
                 # with a fabricated "results" answer; surface an explicit error.
-                if (
-                    getattr(self, "require_execution", False)
-                    and getattr(self, "_execution_rounds", 0) == 0
-                ):
+                if getattr(self, "require_execution", False) and getattr(self, "_execution_rounds", 0) == 0:
                     state["messages"].append(AIMessage(content=A1_EXECUTION_NEVER_HAPPENED_MESSAGE))
                     state["next_step"] = "end"
                     return state
@@ -1761,9 +1752,7 @@ Each library is listed with its description to help you understand its functiona
                 state["messages"],
                 include_continuation_hint=not wrapping_up,
             )
-            plan_state_reminder = format_todo_plan_state_reminder(
-                getattr(self, "_todo_plan_state", [])
-            )
+            plan_state_reminder = format_todo_plan_state_reminder(getattr(self, "_todo_plan_state", []))
             if plan_state_reminder:
                 if (
                     prepared_messages
@@ -1886,9 +1875,7 @@ Each library is listed with its description to help you understand its functiona
                     or f"approval-{uuid4().hex[:12]}"
                 )
                 summary = str(
-                    args.get("summary")
-                    or args.get("content")
-                    or "Review the proposed plan before continuing."
+                    args.get("summary") or args.get("content") or "Review the proposed plan before continuing."
                 ).strip()
                 steps = (
                     args.get("steps")
@@ -1897,9 +1884,7 @@ Each library is listed with its description to help you understand its functiona
                 )
                 plan_id = args.get("plan_id") or args.get("planId")
                 inspected_context = (
-                    dict(args["inspected_context"])
-                    if isinstance(args.get("inspected_context"), dict)
-                    else None
+                    dict(args["inspected_context"]) if isinstance(args.get("inspected_context"), dict) else None
                 )
                 if inspected_context is None and getattr(self, "_inspected_observations", None):
                     inspected_context = {"observations": list(self._inspected_observations[-3:])}
@@ -2075,7 +2060,9 @@ Each library is listed with its description to help you understand its functiona
             )
             self._pending_approval = None
             pending_kind = str(pending.get("approval_kind") or "plan")
-            pending_pkg_req = pending.get("package_request") if isinstance(pending.get("package_request"), dict) else None
+            pending_pkg_req = (
+                pending.get("package_request") if isinstance(pending.get("package_request"), dict) else None
+            )
             self._last_approval_meta = {
                 "approval_kind": pending_kind,
                 "package_request": dict(pending_pkg_req) if pending_pkg_req else None,
@@ -2236,9 +2223,7 @@ Each library is listed with its description to help you understand its functiona
             eco_label = "Python" if ecosystem == "python" else "R"
             if ok:
                 installed_summary = ", ".join(
-                    f"{item.get('name')}=={item.get('version')}"
-                    if item.get("version")
-                    else str(item.get("name"))
+                    f"{item.get('name')}=={item.get('version')}" if item.get("version") else str(item.get("name"))
                     for item in installed
                 ) or ", ".join(packages)
                 message = (
@@ -2541,11 +2526,7 @@ Each library is listed with its description to help you understand its functiona
 
     def _consume_approval_stream_events(self, state_data: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
         pending = getattr(self, "_pending_approval", None)
-        if (
-            state_data.get("next_step") == "await_approval"
-            and isinstance(pending, dict)
-            and not pending.get("emitted")
-        ):
+        if state_data.get("next_step") == "await_approval" and isinstance(pending, dict) and not pending.get("emitted"):
             pending["emitted"] = True
             emitted: list[dict[str, Any]] = []
             message = state_data["messages"][-1]
@@ -2587,11 +2568,7 @@ Each library is listed with its description to help you understand its functiona
         if outcome is not None:
             self._last_approval_outcome = None
             last_meta = getattr(self, "_last_approval_meta", None)
-            approval_kind = (
-                str(last_meta.get("approval_kind") or "plan")
-                if isinstance(last_meta, dict)
-                else "plan"
-            )
+            approval_kind = str(last_meta.get("approval_kind") or "plan") if isinstance(last_meta, dict) else "plan"
             if outcome.action in {"approve", "edit_and_resume"}:
                 pending_install = getattr(self, "_pending_package_install", None)
                 entering_package_install = (
@@ -3557,7 +3534,6 @@ Each library is listed with its description to help you understand its functiona
                     # Check for observation
                     observation = extract_first_gradio_xml_tag(message.content, "observation")
                     if observation:
-
                         # Update the status of the most recent code execution message
                         mark_latest_gradio_code_execution_done(code_execution_messages, duration=t_step)
 

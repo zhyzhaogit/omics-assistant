@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -16,11 +16,15 @@ class ScientistSignoff:
     signoff_id: str = field(default_factory=lambda: f"sign-{uuid.uuid4().hex[:8]}")
     session_id: str = ""
     signer_name: str = ""
-    signer_role: str = "Principal Investigator"  # e.g. "Principal Investigator", "Senior Bioinformatician", "Domain Specialist"
-    decision: str = "APPROVED_FOR_PUBLICATION"  # "APPROVED_FOR_PUBLICATION", "QUALIFIED_WITH_CAVEATS", "REVISE_REQUIRED"
+    signer_role: str = (
+        "Principal Investigator"  # e.g. "Principal Investigator", "Senior Bioinformatician", "Domain Specialist"
+    )
+    decision: str = (
+        "APPROVED_FOR_PUBLICATION"  # "APPROVED_FOR_PUBLICATION", "QUALIFIED_WITH_CAVEATS", "REVISE_REQUIRED"
+    )
     review_notes: str = ""
     signature_hash: str = ""
-    signed_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    signed_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def compute_signature_hash(self, content: str) -> str:
         """Compute cryptographic SHA-256 hash over report content and signer metadata."""
@@ -50,7 +54,7 @@ class ScientificReport:
     abstract: str = ""
     markdown_content: str = ""
     signoff: ScientistSignoff | None = None
-    generated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    generated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -55,7 +55,9 @@ def test_lifespan_stops_all_local_processes_and_descendants(tmp_path, monkeypatc
     monkeypatch.setattr(executor.subprocess, "Popen", track)
     app = executor.create_app(workspace_root=str(tmp_path))
     request = executor.ExecuteRequest(
-        language="python", workspace_path=str(workspace), run_id=run_id,
+        language="python",
+        workspace_path=str(workspace),
+        run_id=run_id,
         timeout_seconds=10,
         code="import subprocess,time\nfrom pathlib import Path\nsubprocess.Popen(['bash','-c','sleep 1; touch late'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nPath('started').touch()\ntime.sleep(5)",
     )
@@ -100,11 +102,17 @@ def test_lifespan_closes_idle_session_worker_and_background_descendant(tmp_path)
     app = executor.create_app(workspace_root=str(tmp_path))
     try:
         with TestClient(app) as client:
-            response = client.post("/execute", json={
-                "language": "python", "workspace_path": str(workspace), "session_key": session_key,
-                "run_id": "idle-run", "timeout_seconds": 5,
-                "code": "import subprocess\nsubprocess.Popen(['bash','-c','sleep 1; touch late'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nx=42",
-            })
+            response = client.post(
+                "/execute",
+                json={
+                    "language": "python",
+                    "workspace_path": str(workspace),
+                    "session_key": session_key,
+                    "run_id": "idle-run",
+                    "timeout_seconds": 5,
+                    "code": "import subprocess\nsubprocess.Popen(['bash','-c','sleep 1; touch late'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nx=42",
+                },
+            )
             assert response.json()["exit_code"] == 0
             process = app.state.executor_sessions.sessions[session_key].process
             assert process.is_alive()
@@ -125,10 +133,16 @@ def test_closed_application_rejects_execution_before_any_code_starts(tmp_path, s
     app = executor.create_app(workspace_root=str(tmp_path))
     with TestClient(app):
         pass
-    response = TestClient(app).post("/execute", json={
-        "language": "python", "workspace_path": str(workspace), "session_key": session_key,
-        "run_id": "after-close", "code": "from pathlib import Path; Path('must-not-start').touch()",
-    })
+    response = TestClient(app).post(
+        "/execute",
+        json={
+            "language": "python",
+            "workspace_path": str(workspace),
+            "session_key": session_key,
+            "run_id": "after-close",
+            "code": "from pathlib import Path; Path('must-not-start').touch()",
+        },
+    )
     assert response.status_code == 503
     assert not (workspace / "must-not-start").exists()
 
@@ -142,8 +156,11 @@ def test_exact_cancel_is_idempotent_after_registry_removal(tmp_path, session_key
     app = executor.create_app(workspace_root=str(tmp_path))
     with TestClient(app) as client:
         request = {
-            "language": "python", "workspace_path": str(workspace), "session_key": session_key,
-            "run_id": run_id, "timeout_seconds": 10,
+            "language": "python",
+            "workspace_path": str(workspace),
+            "session_key": session_key,
+            "run_id": run_id,
+            "timeout_seconds": 10,
             "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(5); Path('late').touch()",
         }
         thread, result = _start_thread(lambda: client.post("/execute", json=request))
@@ -160,7 +177,9 @@ def test_exact_cancel_is_idempotent_after_registry_removal(tmp_path, session_key
             assert unknown["terminated"] is False
             assert unknown["accepted"] is False
             # A cancelled run cannot execute another tool step, even in a different profile.
-            retry = client.post("/execute", json={**request, "code": "from pathlib import Path; Path('replayed').touch()"})
+            retry = client.post(
+                "/execute", json={**request, "code": "from pathlib import Path; Path('replayed').touch()"}
+            )
             assert retry.status_code == 409
             assert not (workspace / "replayed").exists()
         finally:
@@ -173,10 +192,15 @@ def test_successful_local_completion_cleans_detached_stdio_descendants(tmp_path,
     workspace = tmp_path / "complete"
     workspace.mkdir()
     with TestClient(executor.create_app(workspace_root=str(tmp_path))) as client:
-        response = client.post("/execute/stream" if streaming else "/execute", json={
-            "language": "python", "workspace_path": str(workspace), "run_id": "complete",
-            "code": "import subprocess; subprocess.Popen(['bash','-c','sleep 1; touch late'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print('done')",
-        })
+        response = client.post(
+            "/execute/stream" if streaming else "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "run_id": "complete",
+                "code": "import subprocess; subprocess.Popen(['bash','-c','sleep 1; touch late'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print('done')",
+            },
+        )
         assert response.status_code == 200
         if streaming:
             assert '"exit_code": 0' in response.text
@@ -207,10 +231,16 @@ def test_spawn_and_shutdown_are_one_admission_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(executor.subprocess, "Popen", delayed_popen)
     app = executor.create_app(workspace_root=str(tmp_path))
     client = TestClient(app)
-    request_thread, request_result = _start_thread(lambda: client.post("/execute", json={
-        "language": "python", "workspace_path": str(workspace),
-        "code": "import time; from pathlib import Path; time.sleep(1); Path('late').touch()",
-    }))
+    request_thread, request_result = _start_thread(
+        lambda: client.post(
+            "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "code": "import time; from pathlib import Path; time.sleep(1); Path('late').touch()",
+            },
+        )
+    )
 
     async def shutdown():
         async with app.router.lifespan_context(app):
@@ -243,10 +273,17 @@ def test_unconfirmed_local_cancel_retains_exact_retry_target(tmp_path, monkeypat
     app = executor.create_app(workspace_root=str(tmp_path))
     original_terminate = executor._terminate_process
     with TestClient(app) as client:
-        thread, result = _start_thread(lambda: client.post("/execute", json={
-            "language": "python", "workspace_path": str(workspace), "run_id": "retry-target",
-            "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(5)",
-        }))
+        thread, result = _start_thread(
+            lambda: client.post(
+                "/execute",
+                json={
+                    "language": "python",
+                    "workspace_path": str(workspace),
+                    "run_id": "retry-target",
+                    "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(5)",
+                },
+            )
+        )
         try:
             _wait_marker(workspace / "started")
             monkeypatch.setattr(executor, "_terminate_process", lambda process: False)
@@ -270,10 +307,18 @@ def test_shutdown_of_one_application_does_not_stop_another(tmp_path, session_key
     first = executor.create_app(workspace_root=str(tmp_path))
     second = executor.create_app(workspace_root=str(tmp_path))
     with TestClient(second) as client:
-        thread, result = _start_thread(lambda: client.post("/execute", json={
-            "language": "python", "workspace_path": str(workspace), "session_key": session_key,
-            "run_id": "isolated-run", "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(0.5); print('survived')",
-        }))
+        thread, result = _start_thread(
+            lambda: client.post(
+                "/execute",
+                json={
+                    "language": "python",
+                    "workspace_path": str(workspace),
+                    "session_key": session_key,
+                    "run_id": "isolated-run",
+                    "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(0.5); print('survived')",
+                },
+            )
+        )
         try:
             _wait_marker(workspace / "started")
             with TestClient(first):
@@ -295,10 +340,15 @@ def test_lifespan_cleanup_runs_when_context_exits_with_an_error(tmp_path):
 
     async def fail_in_lifespan():
         async with app.router.lifespan_context(app):
-            response = TestClient(app).post("/execute", json={
-                "language": "python", "workspace_path": str(workspace), "session_key": "exception-session",
-                "code": "x = 1",
-            })
+            response = TestClient(app).post(
+                "/execute",
+                json={
+                    "language": "python",
+                    "workspace_path": str(workspace),
+                    "session_key": "exception-session",
+                    "code": "x = 1",
+                },
+            )
             assert response.json()["exit_code"] == 0
             workers.append(app.state.executor_sessions.sessions["exception-session"].process)
             raise ValueError("context failed")
@@ -330,10 +380,15 @@ def test_unconfirmed_completion_never_emits_a_terminal_success(tmp_path, monkeyp
     client = TestClient(app, raise_server_exceptions=False)
     monkeypatch.setattr(executor, "_terminate_process", lambda _process: False)
     try:
-        response = client.post("/execute/stream" if streaming else "/execute", json={
-            "language": "python", "workspace_path": str(workspace), "run_id": "not-cleaned",
-            "code": "print('leader finished')",
-        })
+        response = client.post(
+            "/execute/stream" if streaming else "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "run_id": "not-cleaned",
+                "code": "print('leader finished')",
+            },
+        )
         if streaming:
             assert "execution_completed" not in response.text
         else:
@@ -351,10 +406,14 @@ def test_lazy_stream_rejects_closed_admission_without_claiming_execution_started
     workspace.mkdir()
     app = executor.create_app(workspace_root=str(tmp_path))
     route = next(route for route in app.routes if getattr(route, "path", None) == "/execute/stream")
-    response = route.endpoint(executor.ExecuteRequest(
-        language="python", workspace_path=str(workspace), session_key=session_key,
-        code="from pathlib import Path; Path('must-not-run').touch()",
-    ))
+    response = route.endpoint(
+        executor.ExecuteRequest(
+            language="python",
+            workspace_path=str(workspace),
+            session_key=session_key,
+            code="from pathlib import Path; Path('must-not-run').touch()",
+        )
+    )
 
     async def consume():
         async with app.router.lifespan_context(app):
@@ -373,19 +432,27 @@ def test_forwarded_cancel_proof_survives_runner_unavailability(tmp_path, monkeyp
 
     profile = SimpleNamespace(id="r-base", language="r", runner_url="http://runner", available=True)
     monkeypatch.setattr(executor, "_execution_profiles", lambda: [profile])
-    acknowledgements = iter([
-        {"accepted": True, "terminated": True, "namespace_reset": True},
-        {"accepted": False, "terminated": False, "namespace_reset": False},
-    ])
+    acknowledgements = iter(
+        [
+            {"accepted": True, "terminated": True, "namespace_reset": True},
+            {"accepted": False, "terminated": False, "namespace_reset": False},
+        ]
+    )
     monkeypatch.setattr(executor, "_forward_cancel", lambda _url, _id: next(acknowledgements))
     with TestClient(executor.create_app(workspace_root=str(tmp_path))) as client:
         first = client.post("/runs/remote-cancel/cancel").json()
         assert first["terminated"] is True
         assert first["namespace_reset"] is True
         assert client.post("/runs/remote-cancel/cancel").json() == first
-        retry = client.post("/execute", json={
-            "language": "r", "workspace_path": "remote", "run_id": "remote-cancel", "code": "cat('no replay')",
-        })
+        retry = client.post(
+            "/execute",
+            json={
+                "language": "r",
+                "workspace_path": "remote",
+                "run_id": "remote-cancel",
+                "code": "cat('no replay')",
+            },
+        )
         assert retry.status_code == 409
 
 
@@ -425,8 +492,11 @@ def test_unconfirmed_session_run_cannot_transfer_its_retry_handle_to_new_work(tm
     original_wait = sessions._wait_process_group_gone
     with TestClient(app) as client:
         payload = {
-            "language": "python", "workspace_path": str(workspace), "session_key": "pending-session",
-            "run_id": "pending-old", "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(5)",
+            "language": "python",
+            "workspace_path": str(workspace),
+            "session_key": "pending-session",
+            "run_id": "pending-old",
+            "code": "from pathlib import Path; import time; Path('started').touch(); time.sleep(5)",
         }
         thread, result = _start_thread(lambda: client.post("/execute", json=payload))
         try:
@@ -439,9 +509,17 @@ def test_unconfirmed_session_run_cannot_transfer_its_retry_handle_to_new_work(tm
             new = client.post("/execute", json={**payload, "run_id": "new-run", "code": "x = 42"})
             assert new.status_code in (409, 503)
             assert client.post("/runs/pending-old/cancel").json()["terminated"] is True
-            assert client.post("/execute", json={**payload, "run_id": "new-run", "code": "x = 42"}).json()["exit_code"] == 0
+            assert (
+                client.post("/execute", json={**payload, "run_id": "new-run", "code": "x = 42"}).json()["exit_code"]
+                == 0
+            )
             assert client.post("/runs/pending-old/cancel").json()["terminated"] is True
-            assert client.post("/execute", json={**payload, "run_id": "new-read", "code": "print(x)"}).json()["stdout"].strip() == "42"
+            assert (
+                client.post("/execute", json={**payload, "run_id": "new-read", "code": "print(x)"})
+                .json()["stdout"]
+                .strip()
+                == "42"
+            )
         finally:
             monkeypatch.setattr(sessions, "_wait_process_group_gone", original_wait)
             client.post("/runs/pending-old/cancel")
@@ -454,10 +532,15 @@ def test_session_cancel_after_first_stream_chunk_prevents_code_from_starting(tmp
     app = executor.create_app(workspace_root=str(tmp_path))
     stream_route = next(route for route in app.routes if getattr(route, "path", None) == "/execute/stream")
     cancel_route = next(route for route in app.routes if getattr(route, "path", None) == "/runs/{run_id}/cancel")
-    response = stream_route.endpoint(executor.ExecuteRequest(
-        language="python", workspace_path=str(workspace), session_key="first-chunk-session", run_id="first-chunk-run",
-        code="from pathlib import Path; Path('must-not-run').touch()",
-    ))
+    response = stream_route.endpoint(
+        executor.ExecuteRequest(
+            language="python",
+            workspace_path=str(workspace),
+            session_key="first-chunk-session",
+            run_id="first-chunk-run",
+            code="from pathlib import Path; Path('must-not-run').touch()",
+        )
+    )
 
     async def exercise():
         async with app.router.lifespan_context(app):
@@ -481,14 +564,28 @@ def test_closing_stream_after_first_chunk_releases_its_exact_execution(tmp_path,
         generator = executor._stream_session_execute(
             sessions=app.state.executor_sessions,
             check_admission=app.state.executor_sessions.check_admission,
-            request=executor.ExecuteRequest(language="python", workspace_path=str(workspace), session_key=session_key, run_id="abandoned", code="import time; time.sleep(5)"),
-            profile_id="python-general", workspace=workspace, output_limit=1000,
+            request=executor.ExecuteRequest(
+                language="python",
+                workspace_path=str(workspace),
+                session_key=session_key,
+                run_id="abandoned",
+                code="import time; time.sleep(5)",
+            ),
+            profile_id="python-general",
+            workspace=workspace,
+            output_limit=1000,
         )
     else:
-        request = executor.ExecuteRequest(language="python", workspace_path=str(workspace), run_id="abandoned", code="import time; time.sleep(5)")
+        request = executor.ExecuteRequest(
+            language="python", workspace_path=str(workspace), run_id="abandoned", code="import time; time.sleep(5)"
+        )
         generator = executor._stream_local_execute(
-            local=app.state.executor_local, request=request, command=executor._command_for("python", request.code),
-            profile_id="python-general", workspace=workspace, output_limit=1000,
+            local=app.state.executor_local,
+            request=request,
+            command=executor._command_for("python", request.code),
+            profile_id="python-general",
+            workspace=workspace,
+            output_limit=1000,
         )
     try:
         assert "event: execution_started" in next(generator)
@@ -513,15 +610,22 @@ def test_unconfirmed_session_timeout_never_emits_terminal_completion(tmp_path, m
     original_wait = sessions._wait_process_group_gone
     monkeypatch.setattr(sessions, "_wait_process_group_gone", lambda _pgid: False)
     try:
-        response = client.post("/execute/stream" if streaming else "/execute", json={
-            "language": "python", "workspace_path": str(workspace), "session_key": "unconfirmed-timeout-session",
-            "run_id": "unconfirmed-timeout", "timeout_seconds": 1, "code": "import time; time.sleep(5)",
-        })
+        response = client.post(
+            "/execute/stream" if streaming else "/execute",
+            json={
+                "language": "python",
+                "workspace_path": str(workspace),
+                "session_key": "unconfirmed-timeout-session",
+                "run_id": "unconfirmed-timeout",
+                "timeout_seconds": 1,
+                "code": "import time; time.sleep(5)",
+            },
+        )
         if streaming:
             assert "execution_completed" not in response.text
             assert '"status_code": 503' in response.text
             assert '"error_code": "executor_execution_failed"' in response.text
-            assert 'executor_execution_rejected' not in response.text
+            assert "executor_execution_rejected" not in response.text
         else:
             assert response.status_code == 503
         assert "unconfirmed-timeout" in app.state.executor_sessions.run_sessions

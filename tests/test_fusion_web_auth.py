@@ -110,8 +110,7 @@ def test_logout_broadcast_and_user_scoped_localstorage_contract_is_represented()
 
 def test_phase_three_endpoint_authorization_retrofit_is_active_in_fusion_api_main():
     api_sources = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in [API_MAIN, *sorted((API_MAIN.parent / "routers").glob("*.py"))]
+        p.read_text(encoding="utf-8") for p in [API_MAIN, *sorted((API_MAIN.parent / "routers").glob("*.py"))]
     )
 
     required_phase_three_markers = [

@@ -2,34 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
-from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
-from services.fusion_api.app.main_models import (
-    DEFAULT_DISABLED_USER_ID,
-    DEFAULT_PROJECT_DESCRIPTION,
-    DEFAULT_PROJECT_ID,
-    DEFAULT_PROJECT_TITLE,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    PlanApprovalRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
-    StoredTrace,
-    UserScope,
-    UserSessionRecord,
-    _now,
-    default_project_id_for_user,
-)
 from services.fusion_api.app.db.base import (
     _canonical_run_snapshot,
     _event_record_from_row,
@@ -37,6 +11,15 @@ from services.fusion_api.app.db.base import (
     _run_record_from_row,
     _user_id_from_scope,
     _validate_run_snapshot_write,
+)
+from services.fusion_api.app.main_models import (
+    AuthenticatedUser,
+    EventRecord,
+    PlanApprovalRecord,
+    RunRecord,
+    StoredPlanStep,
+    UserScope,
+    _now,
 )
 
 
@@ -111,7 +94,9 @@ class RunRepoMixin:
                 (status, ended_at, error_summary, run_id, session_id),
             )
             if result.rowcount != 1:
-                existing = conn.execute("SELECT 1 FROM runs WHERE id = ? AND session_id = ?", (run_id, session_id)).fetchone()
+                existing = conn.execute(
+                    "SELECT 1 FROM runs WHERE id = ? AND session_id = ?", (run_id, session_id)
+                ).fetchone()
                 if existing is None:
                     raise ValueError("run does not belong to session")
                 return
@@ -559,4 +544,3 @@ class RunRepoMixin:
         if self.get_session_meta_for_user(session_id, user_scope) is None:
             return False
         return self.archive_task(session_id, task_id)
-

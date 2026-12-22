@@ -73,7 +73,9 @@ def test_runtime_service_passes_workspace_path_to_adapter_factory(tmp_path):
     assert seen == [{"session_id": "sess-1", "workspace_path": workspace}]
 
 
-def test_runtime_service_resolves_relative_workspace_against_configured_root_for_executor_and_artifacts(monkeypatch, tmp_path):
+def test_runtime_service_resolves_relative_workspace_against_configured_root_for_executor_and_artifacts(
+    monkeypatch, tmp_path
+):
     workspace = tmp_path / "sess-real"
     workspace.mkdir()
     seen = []
@@ -94,7 +96,9 @@ def test_runtime_service_resolves_relative_workspace_against_configured_root_for
             from pathlib import Path
 
             Path(workspace_path, "pi.txt").write_text("3.141592653589793", encoding="utf-8")
-            return ExecutionResult(language=language, stdout="3.141592653589793\n", stderr="", exit_code=0, timed_out=False)
+            return ExecutionResult(
+                language=language, stdout="3.141592653589793\n", stderr="", exit_code=0, timed_out=False
+            )
 
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
@@ -265,10 +269,13 @@ def test_default_adapter_cancels_and_reserves_unknown_executor_transport_failure
     assert "run_cancelled" in response.text
     assert "must not be accepted" not in response.text
     assert '"ok": false' in response.text
-    assert client.post(
-        "/sessions/sess-unknown/messages/stream",
-        json={"message": "blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-unknown/messages/stream",
+            json={"message": "blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )
 
     proved = client.post("/sessions/sess-unknown/runs/run-unknown/cancel").json()
     assert proved["terminated"] is True
@@ -391,7 +398,9 @@ def test_default_adapter_derives_failure_from_terminal_without_ok(monkeypatch, t
     assert '"ok": false' in response.text
 
 
-@pytest.mark.parametrize("terminal_metadata", [{}, {"run_id": "different-run", "exit_code": 0, "timed_out": False, "cancelled": False}])
+@pytest.mark.parametrize(
+    "terminal_metadata", [{}, {"run_id": "different-run", "exit_code": 0, "timed_out": False, "cancelled": False}]
+)
 def test_default_adapter_rejects_invalid_executor_terminal(monkeypatch, tmp_path, terminal_metadata):
     class DelegatingA1:
         _delegating_runner = A1._delegating_runner
@@ -433,7 +442,10 @@ def test_default_adapter_rejects_invalid_executor_terminal(monkeypatch, tmp_path
     assert "event: execution_completed" not in response.text
     assert "executor_stream_incomplete" in response.text
     assert '"ok": false' in response.text
-    assert client.post(
-        "/sessions/sess-invalid/messages/stream",
-        json={"message": "blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-invalid/messages/stream",
+            json={"message": "blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )

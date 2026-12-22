@@ -84,7 +84,9 @@ def test_execution_runner_truncates_long_output_for_context_budget():
 
 
 def test_execution_runner_preserves_traceback_tail_in_long_output():
-    long_error = "\n".join(f"log line {i}" for i in range(1000)) + "\nTraceback (most recent call last):\nKeyError: 'tp53'"
+    long_error = (
+        "\n".join(f"log line {i}" for i in range(1000)) + "\nTraceback (most recent call last):\nKeyError: 'tp53'"
+    )
 
     def run_with_timeout(fn, args, *, timeout):
         return long_error

@@ -202,8 +202,12 @@ def test_adapter_converts_exception_to_sanitized_error_event_and_stops():
 
 class FakeA1LangchainConsoleNoise:
     def go_stream(self, prompt):
-        yield {"output": "================================ Human Message =================================\n\nCalculate pi"}
-        yield {"output": "================================== Ai Message ==================================\n\n<observation>pi = 3.141592653589793</observation>"}
+        yield {
+            "output": "================================ Human Message =================================\n\nCalculate pi"
+        }
+        yield {
+            "output": "================================== Ai Message ==================================\n\n<observation>pi = 3.141592653589793</observation>"
+        }
         yield {"output": "<solution>π ≈ 3.141592653589793</solution>"}
 
 
@@ -247,7 +251,7 @@ class FakeA1PlanToolAndExecution:
                 '{"title":"解析任务","status":"in_progress"},'
                 '{"title":"用 Python 打印hello","status":"pending"},'
                 '{"title":"给出答案","status":"pending"}'
-                ']}}</tool_call>'
+                "]}}</tool_call>"
                 '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":1,"status":"completed"}}</tool_call>'
                 '<execute>print("hello")</execute>'
             )
@@ -256,7 +260,7 @@ class FakeA1PlanToolAndExecution:
             "output": (
                 '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":2,"status":"completed"}}</tool_call>'
                 '<tool_call>{"name":"TodoWrite","arguments":{"mode":"update_step","step_num":3,"status":"completed"}}</tool_call>'
-                '<solution>hello</solution>'
+                "<solution>hello</solution>"
             )
         }
 
@@ -276,6 +280,7 @@ def test_adapter_preserves_model_owned_todowrite_updates_while_mapping_execute_a
     assert todo_payloads[0]["mode"] == "create"
     assert [payload.get("step_num") for payload in todo_payloads[1:]] == [1, 2, 3]
     assert events[-2].content == "hello"
+
 
 def test_adapter_does_not_rewrite_plain_non_execution_requests():
     FakeA1CapturesPrompt.prompts = []

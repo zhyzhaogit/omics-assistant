@@ -68,7 +68,9 @@ def test_owner_scoped_session_methods_filter_and_delete_without_removing_workspa
     workspace_file.write_text("keep me")
 
     storage.save_session(ChatSession(id="sess-a", workspace_path=str(workspace_file.parent), owner_user_id="user-a"))
-    storage.save_session(ChatSession(id="sess-b", workspace_path="workspace/user-b/sessions/sess-b", owner_user_id="user-b"))
+    storage.save_session(
+        ChatSession(id="sess-b", workspace_path="workspace/user-b/sessions/sess-b", owner_user_id="user-b")
+    )
     storage.add_message("sess-a", StoredMessage(role="user", content="hello"))
     storage.add_file(
         "sess-a",
@@ -87,7 +89,11 @@ def test_owner_scoped_session_methods_filter_and_delete_without_removing_workspa
             owner_user_id="user-a",
         )
     )
-    storage.save_replay(StoredReplay(id="replay-a", share_id="share-a", session_id="sess-a", snapshot={"ok": True}, owner_user_id="user-a"))
+    storage.save_replay(
+        StoredReplay(
+            id="replay-a", share_id="share-a", session_id="sess-a", snapshot={"ok": True}, owner_user_id="user-a"
+        )
+    )
 
     assert [session.id for session in storage.list_sessions_for_user(UserScope(user_id="user-a"))] == ["sess-a"]
     assert storage.get_session_for_user("sess-a", UserScope(user_id="user-b")) is None
@@ -99,6 +105,15 @@ def test_owner_scoped_session_methods_filter_and_delete_without_removing_workspa
     assert workspace_file.read_text() == "keep me"
     assert storage.get_session("sess-a") is None
     with storage._connection_context() as conn:
-        for table in ("messages", "traces", "files", "plan_steps", "plan_approvals", "replay_snapshots", "events", "runs"):
+        for table in (
+            "messages",
+            "traces",
+            "files",
+            "plan_steps",
+            "plan_approvals",
+            "replay_snapshots",
+            "events",
+            "runs",
+        ):
             count = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", ("sess-a",)).fetchone()[0]
             assert count == 0, table

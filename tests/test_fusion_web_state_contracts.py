@@ -76,7 +76,9 @@ def test_artifact_projection_deduplicates_live_and_reloaded_results_by_path():
 def test_react_stream_preserves_live_orchestrator_plan_and_artifacts_when_projection_lags():
     store = read_store_sources()
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
-    reconcile_body = store.split("async function reconcileRunState(", 1)[1].split("async function attachToActiveRun(", 1)[0]
+    reconcile_body = store.split("async function reconcileRunState(", 1)[1].split(
+        "async function attachToActiveRun(", 1
+    )[0]
 
     assert "reconcileRunState(" in submit_body
     assert "const livePlanSteps = get().planSteps" in reconcile_body

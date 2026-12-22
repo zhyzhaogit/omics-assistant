@@ -29,7 +29,9 @@ if TYPE_CHECKING:
     from services.executor.app.sessions import SessionRegistry
 
 
-def _write_fake_dist(site_packages: Path, name: str, version: str, *, module_name: str | None = None, code: str | None = None) -> None:
+def _write_fake_dist(
+    site_packages: Path, name: str, version: str, *, module_name: str | None = None, code: str | None = None
+) -> None:
     site_packages.mkdir(parents=True, exist_ok=True)
     dist_info = site_packages / f"{name.replace('-', '_')}-{version}.dist-info"
     dist_info.mkdir(parents=True, exist_ok=True)
@@ -121,7 +123,17 @@ def test_validate_r_packages_accepts_valid_names(spec):
 
 @pytest.mark.parametrize(
     "spec",
-    ["", "-e", "--vanilla", "owner/repo", "https://example.com/pkg.tar.gz", "pkg;system('id')", "pkg\n", "1abc", "a..b"],
+    [
+        "",
+        "-e",
+        "--vanilla",
+        "owner/repo",
+        "https://example.com/pkg.tar.gz",
+        "pkg;system('id')",
+        "pkg\n",
+        "1abc",
+        "a..b",
+    ],
 )
 def test_validate_r_packages_rejects_unsafe_names(spec):
     with pytest.raises(EnvValidationError):
@@ -197,7 +209,7 @@ def test_python_overlay_install_manifest_atomicity_and_inspection(tmp_path, monk
         packages=["scikit_learn>=1.5"],
         source="pypi",
         timeout_seconds=15,
-        recycle_fn=lambda env_id: (recycled.append(env_id) or 2),
+        recycle_fn=lambda env_id: recycled.append(env_id) or 2,
     )
 
     assert result["ok"] is True

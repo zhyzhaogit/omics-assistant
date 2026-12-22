@@ -202,7 +202,9 @@ def test_list_sessions_avoids_cartesian_product_counts(tmp_path: Any) -> None:
     for idx in range(4):
         storage.add_file(
             "sess-multi",
-            StoredFile(id=f"f-{idx}", name=f"in{idx}.csv", path=f"uploads/in{idx}.csv", mime_type="text/csv", size_bytes=1),
+            StoredFile(
+                id=f"f-{idx}", name=f"in{idx}.csv", path=f"uploads/in{idx}.csv", mime_type="text/csv", size_bytes=1
+            ),
             kind="file",
         )
     for idx in range(3):
@@ -231,7 +233,16 @@ def test_list_sessions_avoids_cartesian_product_counts(tmp_path: Any) -> None:
 def test_latest_run_statuses_parity(tmp_path: Any) -> None:
     mem = _make_storage(tmp_path, "memory")
     sql = _make_storage(tmp_path, "sqlite")
-    ids = ["s-none", "s-running", "s-approval", "s-approved", "s-stale-approval", "s-failed", "s-completed", "s-cancelled"]
+    ids = [
+        "s-none",
+        "s-running",
+        "s-approval",
+        "s-approved",
+        "s-stale-approval",
+        "s-failed",
+        "s-completed",
+        "s-cancelled",
+    ]
 
     for storage in (mem, sql):
         for sid in ids:
@@ -239,11 +250,15 @@ def test_latest_run_statuses_parity(tmp_path: Any) -> None:
         storage.create_run(RunRecord(id="r-run", session_id="s-running", status="running"))
         storage.create_run(RunRecord(id="r-apr", session_id="s-approval", status="running"))
         storage.save_plan_approval(
-            PlanApprovalRecord(approval_id="a-1", session_id="s-approval", run_id="r-apr", status="pending", summary="s", steps=[])
+            PlanApprovalRecord(
+                approval_id="a-1", session_id="s-approval", run_id="r-apr", status="pending", summary="s", steps=[]
+            )
         )
         storage.create_run(RunRecord(id="r-aprd", session_id="s-approved", status="running"))
         storage.save_plan_approval(
-            PlanApprovalRecord(approval_id="a-2", session_id="s-approved", run_id="r-aprd", status="pending", summary="s", steps=[])
+            PlanApprovalRecord(
+                approval_id="a-2", session_id="s-approved", run_id="r-aprd", status="pending", summary="s", steps=[]
+            )
         )
         storage.decide_plan_approval("s-approved", "a-2", status="approved")
 
@@ -251,7 +266,14 @@ def test_latest_run_statuses_parity(tmp_path: Any) -> None:
         storage.complete_run("s-stale-approval", "r-old", status="completed")
         storage.create_run(RunRecord(id="r-new", session_id="s-stale-approval", status="running"))
         storage.save_plan_approval(
-            PlanApprovalRecord(approval_id="a-3", session_id="s-stale-approval", run_id="r-old", status="pending", summary="s", steps=[])
+            PlanApprovalRecord(
+                approval_id="a-3",
+                session_id="s-stale-approval",
+                run_id="r-old",
+                status="pending",
+                summary="s",
+                steps=[],
+            )
         )
 
         storage.create_run(RunRecord(id="r-fail", session_id="s-failed", status="running"))

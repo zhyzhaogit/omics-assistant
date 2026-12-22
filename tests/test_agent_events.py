@@ -1,7 +1,6 @@
 import json
 
 import pytest
-
 from biomni.agent.events import (
     AgentEvent,
     artifact_created,

@@ -9,25 +9,25 @@ Decouples:
 from __future__ import annotations
 
 from typing import Any, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
-
 MethodologyHierarchy = Literal[
-    "STATISTICAL_THEOREM",      # Formal mathematical/statistical theorem (e.g. Benjamini-Hochberg 1995)
-    "CONSORTIUM_STANDARD",      # International consortium standard (e.g. SEQC / MAQC-III)
-    "PEER_REVIEWED_METHOD",     # Peer-reviewed algorithmic method (e.g. DESeq2, edgeR)
+    "STATISTICAL_THEOREM",  # Formal mathematical/statistical theorem (e.g. Benjamini-Hochberg 1995)
+    "CONSORTIUM_STANDARD",  # International consortium standard (e.g. SEQC / MAQC-III)
+    "PEER_REVIEWED_METHOD",  # Peer-reviewed algorithmic method (e.g. DESeq2, edgeR)
     "SOFTWARE_IMPLEMENTATION",  # Verified algorithmic implementation (e.g. PyDESeq2)
     "COMMUNITY_BEST_PRACTICE",  # Established empirical rule (e.g. padj < 0.05, |log2FC| > 1)
 ]
 
 BiologicalHierarchy = Literal[
-    "IN_VIVO_VALIDATION",       # In vivo animal model knockout / rescue
-    "IN_VITRO_ASSAY",           # In vitro cellular functional assay (qPCR, Western, luciferase)
-    "HIGH_THROUGHPUT_SCREEN",   # CRISPR screen, ChIP-seq, Perturb-seq
-    "CLINICAL_COHORT",          # Patient cohort / ClinVar / TCGA correlation
-    "PATHWAY_ANNOTATION",       # Curated pathway database (KEGG, Reactome, GO)
-    "LITERATURE_ASSOCIATION",   # Prior published PubMed peer-reviewed finding
-    "BIOINFORMATIC_PREDICTION", # In silico motif, sequence homology, PPI prediction
+    "IN_VIVO_VALIDATION",  # In vivo animal model knockout / rescue
+    "IN_VITRO_ASSAY",  # In vitro cellular functional assay (qPCR, Western, luciferase)
+    "HIGH_THROUGHPUT_SCREEN",  # CRISPR screen, ChIP-seq, Perturb-seq
+    "CLINICAL_COHORT",  # Patient cohort / ClinVar / TCGA correlation
+    "PATHWAY_ANNOTATION",  # Curated pathway database (KEGG, Reactome, GO)
+    "LITERATURE_ASSOCIATION",  # Prior published PubMed peer-reviewed finding
+    "BIOINFORMATIC_PREDICTION",  # In silico motif, sequence homology, PPI prediction
 ]
 
 

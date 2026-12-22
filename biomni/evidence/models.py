@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -51,7 +51,7 @@ class ResearchBrief:
     key_citations: list[Citation] = field(default_factory=list)
     governed_memories: list[dict[str, Any]] = field(default_factory=list)
     risk_assessment: str = "UNASSESSED"  # "UNASSESSED", "LOW", "MODERATE", "HIGH"
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
         return {

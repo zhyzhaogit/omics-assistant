@@ -5,7 +5,6 @@ from collections import namedtuple
 from typing import Any
 
 import pandas as pd
-import requests
 from Bio import Entrez, Restriction, SeqIO
 from Bio.Seq import Seq
 from Bio.SeqUtils import MeltingTemp as mt
@@ -347,8 +346,10 @@ def get_plasmid_sequence(identifier: str, is_addgene: bool = None) -> dict[str, 
         ADDGENE_BASE_URL = "https://www.addgene.org"
         ADDGENE_PLASMID_SEQUENCES_PATH = "/{plasmid_id}/sequences/"
 
+        from biomni.tool._http import get_with_retry
+
         url = f"{ADDGENE_BASE_URL}{ADDGENE_PLASMID_SEQUENCES_PATH.format(plasmid_id=plasmid_id)}"
-        response = requests.get(url)
+        response = get_with_retry(url)
 
         if response.status_code != 200:
             print(f"Failed to retrieve Addgene plasmid {plasmid_id}")

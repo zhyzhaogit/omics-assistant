@@ -83,7 +83,7 @@ def test_delegation_timeout_propagates_and_skips_local_run_with_timeout(monkeypa
         timeout_seconds=17,
         run_id="run-timeout",
         _execution_rounds=1,
-        _delegating_runner=lambda lang, profile: (lambda code: "delegated output"),
+        _delegating_runner=lambda lang, profile: lambda code: "delegated output",
         _clear_execution_plots=lambda: (_ for _ in ()).throw(AssertionError("should not clear local plots")),
         _inject_custom_functions_to_repl=lambda: (_ for _ in ()).throw(AssertionError("should not inject local repl")),
     )
@@ -119,7 +119,7 @@ def test_delegated_execute_node_does_not_call_os_chdir(monkeypatch, tmp_path):
     agent._generate_system_prompt = lambda **kwargs: "system"
 
     called = {"executed": False}
-    agent._execute_graph_step = lambda state: (called.__setitem__("executed", True) or state)
+    agent._execute_graph_step = lambda state: called.__setitem__("executed", True) or state
 
     monkeypatch.setattr(os, "chdir", lambda _path: (_ for _ in ()).throw(AssertionError("os.chdir called")))
 

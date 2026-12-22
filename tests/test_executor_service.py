@@ -339,7 +339,9 @@ def test_executor_service_routes_r_base_profile_to_configured_runner(monkeypatch
             return False
 
         def read(self):
-            return b'{"language":"r","profile_id":"r-base","stdout":"3.14\\n","stderr":"","exit_code":0,"timed_out":false}'
+            return (
+                b'{"language":"r","profile_id":"r-base","stdout":"3.14\\n","stderr":"","exit_code":0,"timed_out":false}'
+            )
 
     calls = []
 
@@ -381,8 +383,13 @@ def test_session_execution_persists_state_per_session(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
 
-    payload = {"language": "python", "code": "x = 21 * 2", "workspace_path": str(workspace),
-               "timeout_seconds": 10, "session_key": "sess-1"}
+    payload = {
+        "language": "python",
+        "code": "x = 21 * 2",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 10,
+        "session_key": "sess-1",
+    }
     first = client.post("/execute", json=payload)
     assert first.status_code == 200
     assert first.json()["exit_code"] == 0
@@ -431,8 +438,13 @@ def test_session_execution_stream_reports_persisted_output(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
 
-    payload = {"language": "python", "code": "total = 3 + 4", "workspace_path": str(workspace),
-               "timeout_seconds": 10, "session_key": "stream-1"}
+    payload = {
+        "language": "python",
+        "code": "total = 3 + 4",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 10,
+        "session_key": "stream-1",
+    }
     assert client.post("/execute", json=payload).status_code == 200
 
     stream = client.post("/execute/stream", json={**payload, "code": "print(total)"})
@@ -446,14 +458,24 @@ def test_session_timeout_kills_process_tree_and_resets_namespace(tmp_path):
     workspace = tmp_path / "ws-timeout"
     workspace.mkdir()
     payload = {
-        "language": "python", "workspace_path": str(workspace), "timeout_seconds": 1,
-        "session_key": "timeout-session", "run_id": "run-timeout",
+        "language": "python",
+        "workspace_path": str(workspace),
+        "timeout_seconds": 1,
+        "session_key": "timeout-session",
+        "run_id": "run-timeout",
     }
-    response = client.post("/execute", json={**payload, "code": "x = 42\nimport subprocess\nsubprocess.Popen(['bash', '-lc', 'sleep 1.5; touch late-marker'])\nimport time\ntime.sleep(5)"})
+    response = client.post(
+        "/execute",
+        json={
+            **payload,
+            "code": "x = 42\nimport subprocess\nsubprocess.Popen(['bash', '-lc', 'sleep 1.5; touch late-marker'])\nimport time\ntime.sleep(5)",
+        },
+    )
     assert response.status_code == 200
     assert response.json()["timed_out"] is True
     assert response.json()["namespace_reset"] is True
     import time
+
     time.sleep(1)
     assert not (workspace / "late-marker").exists()
 
@@ -468,10 +490,16 @@ def test_session_python_runs_outside_executor_api_process(tmp_path):
     client = TestClient(create_app(workspace_root=str(tmp_path)))
     workspace = tmp_path / "ws-child"
     workspace.mkdir()
-    response = client.post("/execute", json={
-        "language": "python", "code": "import os; print(os.getpid())",
-        "workspace_path": str(workspace), "timeout_seconds": 5, "session_key": "child-session",
-    })
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "code": "import os; print(os.getpid())",
+            "workspace_path": str(workspace),
+            "timeout_seconds": 5,
+            "session_key": "child-session",
+        },
+    )
     assert int(response.json()["stdout"].strip()) != os.getpid()
 
 
@@ -485,14 +513,17 @@ def test_cancelled_session_run_kills_descendants_and_reports_namespace_reset(tmp
     result = {}
 
     def execute():
-        result["response"] = client.post("/execute", json={
-            "language": "python",
-            "code": "import subprocess, time\nfrom pathlib import Path\nsubprocess.Popen(['bash', '-lc', 'sleep 1; touch cancelled-marker'])\nPath('execution-started').touch()\ntime.sleep(10)",
-            "workspace_path": str(workspace),
-            "timeout_seconds": 20,
-            "session_key": "cancel-session",
-            "run_id": "run-cancel",
-        })
+        result["response"] = client.post(
+            "/execute",
+            json={
+                "language": "python",
+                "code": "import subprocess, time\nfrom pathlib import Path\nsubprocess.Popen(['bash', '-lc', 'sleep 1; touch cancelled-marker'])\nPath('execution-started').touch()\ntime.sleep(10)",
+                "workspace_path": str(workspace),
+                "timeout_seconds": 20,
+                "session_key": "cancel-session",
+                "run_id": "run-cancel",
+            },
+        )
 
     worker = threading.Thread(target=execute)
     worker.start()
@@ -555,18 +586,20 @@ def test_session_cancel_is_latched_before_setsid_readiness(tmp_path, monkeypatch
     def truncate(text, _limit):
         return text, False
 
-    thread = threading.Thread(target=lambda: result.setdefault(
-        "execution",
-        registry.execute(
-            "ready-barrier-session",
-            "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 0.5; touch escaped-marker'])\ntime.sleep(5)",
-            workspace,
-            10,
-            100_000,
-            truncate,
-            run_id="ready-barrier-run",
-        ),
-    ))
+    thread = threading.Thread(
+        target=lambda: result.setdefault(
+            "execution",
+            registry.execute(
+                "ready-barrier-session",
+                "import subprocess, time\nsubprocess.Popen(['bash', '-lc', 'sleep 0.5; touch escaped-marker'])\ntime.sleep(5)",
+                workspace,
+                10,
+                100_000,
+                truncate,
+                run_id="ready-barrier-run",
+            ),
+        )
+    )
     thread.start()
     assert entered.wait(timeout=1)
     assert registry.cancel_run("ready-barrier-run") == {

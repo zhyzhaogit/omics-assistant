@@ -240,9 +240,7 @@ async def _session_runner(entry: _PooledSessionEntry) -> None:
                             break
                         else:
                             if not req.future.done():
-                                req.future.set_result(
-                                    {"protocol_version": protocol_version, "result": dumped}
-                                )
+                                req.future.set_result({"protocol_version": protocol_version, "result": dumped})
     except BaseException as exc:
         entry.broken = True
         failure = exc

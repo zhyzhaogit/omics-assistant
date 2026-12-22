@@ -222,9 +222,11 @@ def test_runtime_session_remains_occupied_until_stream_generator_finishes():
     client = TestClient(create_app(adapter_factory=lambda **_kwargs: BlockingAdapter()))
     client.post("/sessions", json={"session_id": "sess-1"})
     first = {}
-    worker = threading.Thread(target=lambda: first.setdefault("response", client.post(
-        "/sessions/sess-1/messages/stream", json={"message": "first", "run_id": "run-1"}
-    )))
+    worker = threading.Thread(
+        target=lambda: first.setdefault(
+            "response", client.post("/sessions/sess-1/messages/stream", json={"message": "first", "run_id": "run-1"})
+        )
+    )
     worker.start()
     assert entered.wait(timeout=1)
     assert client.post("/sessions/sess-1/runs/run-1/cancel").json() == {
@@ -234,16 +236,12 @@ def test_runtime_session_remains_occupied_until_stream_generator_finishes():
         "terminated": False,
         "namespace_reset": False,
     }
-    conflict = client.post(
-        "/sessions/sess-1/messages/stream", json={"message": "second", "run_id": "run-2"}
-    )
+    conflict = client.post("/sessions/sess-1/messages/stream", json={"message": "second", "run_id": "run-2"})
     assert conflict.status_code == 409
     release.set()
     worker.join(timeout=1)
     assert not worker.is_alive()
-    follow_up = client.post(
-        "/sessions/sess-1/messages/stream", json={"message": "second", "run_id": "run-2"}
-    )
+    follow_up = client.post("/sessions/sess-1/messages/stream", json={"message": "second", "run_id": "run-2"})
     assert follow_up.status_code == 200
 
 
@@ -272,10 +270,12 @@ def test_cancel_during_adapter_factory_is_latched_and_prevents_stream_execution(
     client = TestClient(create_app(adapter_factory=factory))
     client.post("/sessions", json={"session_id": "sess-1"})
     result = {}
-    worker = threading.Thread(target=lambda: result.setdefault(
-        "response",
-        client.post("/sessions/sess-1/messages/stream", json={"message": "hello", "run_id": "run-1"}),
-    ))
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post("/sessions/sess-1/messages/stream", json={"message": "hello", "run_id": "run-1"}),
+        )
+    )
     worker.start()
     assert factory_entered.wait(timeout=1)
     first_ack = client.post("/sessions/sess-1/runs/run-1/cancel").json()
@@ -336,13 +336,15 @@ def test_unconfirmed_executor_cancel_survives_runtime_loop_and_retries_exact_tar
     client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
     client.post("/sessions", json={"session_id": "sess-unconfirmed"})
     result = {}
-    worker = threading.Thread(target=lambda: result.setdefault(
-        "response",
-        client.post(
-            "/sessions/sess-unconfirmed/messages/stream",
-            json={"message": "run", "run_id": "run-unconfirmed"},
-        ),
-    ))
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post(
+                "/sessions/sess-unconfirmed/messages/stream",
+                json={"message": "run", "run_id": "run-unconfirmed"},
+            ),
+        )
+    )
     worker.start()
     assert entered.wait(timeout=1)
 
@@ -411,13 +413,15 @@ def test_cancelled_adapter_exception_before_first_event_keeps_exact_target_reser
     client = TestClient(create_app(adapter_factory=lambda **_kwargs: adapter))
     client.post("/sessions", json={"session_id": "sess-hidden"})
     result = {}
-    worker = threading.Thread(target=lambda: result.setdefault(
-        "response",
-        client.post(
-            "/sessions/sess-hidden/messages/stream",
-            json={"message": "run", "run_id": "run-hidden"},
-        ),
-    ))
+    worker = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            client.post(
+                "/sessions/sess-hidden/messages/stream",
+                json={"message": "run", "run_id": "run-hidden"},
+            ),
+        )
+    )
     worker.start()
     assert entered.wait(timeout=1)
     assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is False
@@ -426,10 +430,13 @@ def test_cancelled_adapter_exception_before_first_event_keeps_exact_target_reser
     assert not worker.is_alive()
 
     assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is False
-    assert client.post(
-        "/sessions/sess-hidden/messages/stream",
-        json={"message": "blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-hidden/messages/stream",
+            json={"message": "blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )
     assert client.post("/sessions/sess-hidden/runs/run-hidden/cancel").json()["terminated"] is True
 
 
@@ -469,10 +476,13 @@ def test_adapter_stream_interruption_blocks_new_run_until_executor_cancel_is_pro
     )
     assert response.status_code == 200
     assert "executor_stream_incomplete" in response.text
-    assert client.post(
-        "/sessions/sess-interrupted/messages/stream",
-        json={"message": "blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-interrupted/messages/stream",
+            json={"message": "blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )
 
     proved = client.post("/sessions/sess-interrupted/runs/run-interrupted/cancel").json()
     assert proved["terminated"] is True
@@ -529,10 +539,13 @@ def test_executor_transport_exception_keeps_runtime_run_reserved_until_cancel_pr
     assert "executor_stream_incomplete" in response.text
     assert "run_cancelled" in response.text
     assert "must not be accepted" not in response.text
-    assert client.post(
-        "/sessions/sess-transport/messages/stream",
-        json={"message": "blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-transport/messages/stream",
+            json={"message": "blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )
 
     proved = client.post("/sessions/sess-transport/runs/run-transport/cancel").json()
     assert proved["terminated"] is True
@@ -559,15 +572,20 @@ def test_recreating_session_does_not_replace_active_run_reservation():
             yield AgentEvent(type="done", metadata={"ok": True})
 
     client = TestClient(create_app(adapter_factory=lambda **_kwargs: BlockingAdapter()))
-    assert client.post(
-        "/sessions",
-        json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"},
-    ).status_code == 200
+    assert (
+        client.post(
+            "/sessions",
+            json={"session_id": "sess-1", "workspace_path": "workspace/sess-1"},
+        ).status_code
+        == 200
+    )
     first = {}
-    worker = threading.Thread(target=lambda: first.setdefault(
-        "response",
-        client.post("/sessions/sess-1/messages/stream", json={"message": "first", "run_id": "run-1"}),
-    ))
+    worker = threading.Thread(
+        target=lambda: first.setdefault(
+            "response",
+            client.post("/sessions/sess-1/messages/stream", json={"message": "first", "run_id": "run-1"}),
+        )
+    )
     worker.start()
     assert entered.wait(timeout=1)
 
@@ -614,6 +632,7 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
         original_worker(connection, identity)
 
     monkeypatch.setattr(executor_sessions, "_worker", delayed_worker)
+
     def pending_readiness_cancel(session):
         # Inject an unconfirmed initial acknowledgement. The executor now owns
         # the pre-ready handle and may otherwise terminate it immediately.
@@ -672,13 +691,15 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
         json={"session_id": "sess-readiness", "workspace_path": str(workspace)},
     )
     result = {}
-    thread = threading.Thread(target=lambda: result.setdefault(
-        "response",
-        runtime_http.post(
-            "/sessions/sess-readiness/messages/stream",
-            json={"message": "execute", "run_id": "run-readiness"},
-        ),
-    ))
+    thread = threading.Thread(
+        target=lambda: result.setdefault(
+            "response",
+            runtime_http.post(
+                "/sessions/sess-readiness/messages/stream",
+                json={"message": "execute", "run_id": "run-readiness"},
+            ),
+        )
+    )
     thread.start()
     assert worker_entered.wait(timeout=2)
 
@@ -727,7 +748,13 @@ def test_missing_runtime_session_cancellation_still_reaches_exact_executor_run(m
     client = TestClient(create_app(adapter_factory=lambda **kwargs: (_ for _ in ()).throw(AssertionError("No replay"))))
     response = client.post("/sessions/lost-session/runs/persisted-run/cancel")
     assert response.status_code == 200
-    assert response.json() == {"session_id": "lost-session", "run_id": "persisted-run", "accepted": True, "terminated": True, "namespace_reset": True}
+    assert response.json() == {
+        "session_id": "lost-session",
+        "run_id": "persisted-run",
+        "accepted": True,
+        "terminated": True,
+        "namespace_reset": True,
+    }
     assert calls == ["persisted-run"]
     assert client.post("/sessions/lost-session/messages/stream", json={"message": "not recreated"}).status_code == 404
 
@@ -860,9 +887,7 @@ def test_stream_disconnect_cancels_exact_run_and_retains_unconfirmed_identity():
     app = create_app(adapter_factory=lambda **_kwargs: adapter)
     create_session = next(route for route in app.routes if getattr(route, "path", None) == "/sessions")
     stream = next(
-        route
-        for route in app.routes
-        if getattr(route, "path", None) == "/sessions/{session_id}/messages/stream"
+        route for route in app.routes if getattr(route, "path", None) == "/sessions/{session_id}/messages/stream"
     )
     create_session.endpoint(CreateSessionRequest(session_id="sess-disconnect"))
     response = stream.endpoint(
@@ -939,14 +964,15 @@ def test_unresolved_execution_at_adapter_end_is_cancelled_and_retained(end_mode)
     assert "executor_stream_incomplete" in response.text
     assert response.text.count("event: done") == 1
     assert '"ok": false' in response.text
-    assert client.post(
-        "/sessions/sess-unresolved-end/messages/stream",
-        json={"message": "must remain blocked", "run_id": "run-next"},
-    ).status_code == 409
+    assert (
+        client.post(
+            "/sessions/sess-unresolved-end/messages/stream",
+            json={"message": "must remain blocked", "run_id": "run-next"},
+        ).status_code
+        == 409
+    )
 
-    proved = client.post(
-        "/sessions/sess-unresolved-end/runs/run-unresolved-end/cancel"
-    ).json()
+    proved = client.post("/sessions/sess-unresolved-end/runs/run-unresolved-end/cancel").json()
     assert proved["terminated"] is True
     assert proved["namespace_reset"] is True
 
@@ -1082,24 +1108,43 @@ def test_done_event_carries_execution_self_heal_and_usage_telemetry():
             yield AgentEvent(type="execution_started", metadata={"action_id": "a1"})
             yield AgentEvent(
                 type="execution_completed",
-                metadata={"action_id": "a1", "run_id": "run", "exit_code": 1, "timed_out": False, "cancelled": False, "ok": False},
+                metadata={
+                    "action_id": "a1",
+                    "run_id": "run",
+                    "exit_code": 1,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": False,
+                },
             )
             yield AgentEvent(type="execution_started", metadata={"action_id": "a2"})
             yield AgentEvent(
                 type="execution_completed",
-                metadata={"action_id": "a2", "run_id": "run", "exit_code": 0, "timed_out": False, "cancelled": False, "ok": True},
+                metadata={
+                    "action_id": "a2",
+                    "run_id": "run",
+                    "exit_code": 0,
+                    "timed_out": False,
+                    "cancelled": False,
+                    "ok": True,
+                },
             )
             yield AgentEvent(type="final_answer", content="Recovered and completed.")
             yield AgentEvent(
                 type="done",
-                metadata={"ok": True, "usage": {"generate_calls": 2, "input_tokens": 120, "output_tokens": 45, "total_tokens": 165}},
+                metadata={
+                    "ok": True,
+                    "usage": {"generate_calls": 2, "input_tokens": 120, "output_tokens": 45, "total_tokens": 165},
+                },
             )
 
     client = TestClient(create_app(adapter_factory=lambda **_kwargs: Adapter()))
     client.post("/sessions", json={"session_id": "telemetry"})
     response = client.post("/sessions/telemetry/messages/stream", json={"message": "analyze", "run_id": "run"})
-    done_line = [line for line in response.text.splitlines() if line.startswith("data: ") and '"type": "done"' in line][-1]
-    done_payload = json.loads(done_line[len("data: "):])
+    done_line = [line for line in response.text.splitlines() if line.startswith("data: ") and '"type": "done"' in line][
+        -1
+    ]
+    done_payload = json.loads(done_line[len("data: ") :])
     assert done_payload["metadata"]["ok"] is True
     assert done_payload["metadata"]["execution_count"] == 2
     assert done_payload["metadata"]["execution_failures"] == 1
@@ -1109,7 +1154,7 @@ def test_done_event_carries_execution_self_heal_and_usage_telemetry():
 
 def test_runtime_title_endpoint_sanitizes_llm_output():
     client = TestClient(
-        create_app(title_generator=lambda msg: '标题：「TCGA-LUAD 驱动基因与 TP53 生存分析」。\nextra line')
+        create_app(title_generator=lambda msg: "标题：「TCGA-LUAD 驱动基因与 TP53 生存分析」。\nextra line")
     )
     response = client.post("/title", json={"message": "获取 TCGA-LUAD 突变和生存数据"})
     assert response.status_code == 200

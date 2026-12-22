@@ -4,6 +4,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -128,6 +129,7 @@ export function PromptComposer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const runMenuRef = useRef<HTMLDivElement | null>(null);
+  const pendingSelectionRef = useRef<number | null>(null);
   const lastStopProofKeyRef = useRef<string | null>(null);
   const hasInitializedStopProofRef = useRef(false);
 
@@ -414,6 +416,19 @@ export function PromptComposer({
   useEffect(() => {
     setActiveIndex(0);
   }, [mentionTrigger?.query, slashQuery, Boolean(mentionTrigger), isSlashOpen]);
+
+  useLayoutEffect(() => {
+    const pos = pendingSelectionRef.current;
+    if (pos === null) return;
+    pendingSelectionRef.current = null;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    try {
+      textarea.setSelectionRange(pos, pos);
+    } catch {
+      // Ignore selection errors in non-interactive environments.
+    }
+  }, [draft]);
 
   // Consume uiStore.composerPrefill
   useEffect(() => {
@@ -735,9 +750,9 @@ export function PromptComposer({
       const nextDraft = `${target.value.slice(0, selectionStart)}\n${target.value.slice(selectionEnd)}`;
       const nextCursor = selectionStart + 1;
       historyBrowsingRef.current = false;
+      pendingSelectionRef.current = nextCursor;
       setDraft(nextDraft);
       setCursorPos(nextCursor);
-      window.requestAnimationFrame(() => target.setSelectionRange(nextCursor, nextCursor));
       return;
     }
     if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
