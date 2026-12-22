@@ -31,6 +31,17 @@ _WORKER_ENV_ALLOWLIST = {
     *WORKER_THREAD_DEFAULTS,
 }
 
+_DEFAULT_NO_PROXY = "localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api"
+
+
+def _allow_science_egress() -> bool:
+    return os.environ.get("BIOMNI_EXECUTOR_ALLOW_SCIENCE_EGRESS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
 
 def find_overlay_site_packages(overlay_venv: str | Path) -> Path | None:
     """Locate the site-packages directory inside an overlay virtual environment."""
@@ -158,11 +169,27 @@ def _worker(
     if identity:
         # Spawned, with no control-plane descriptors or journal objects. Drop
         # all privileges before readiness and before receiving submitted code.
+        # umask 0o007 combined with SGID 0o2770 (tenant_uid:1000) keeps files
+        # readable by fusion-api (gid=1000) while blocking all other tenants.
+        allow_science_egress = _allow_science_egress()
+        egress_proxy_url = os.environ.get("BIOMNI_EGRESS_PROXY_URL", "").strip()
+        raw_http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or egress_proxy_url
+        raw_https_proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or egress_proxy_url
+        raw_no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or _DEFAULT_NO_PROXY
         os.setgroups([])
         os.setgid(identity[1])
         os.setuid(identity[0])
-        os.umask(0o077)
+        os.umask(0o007)
         environment = {key: value for key, value in os.environ.items() if key in _WORKER_ENV_ALLOWLIST}
+        if allow_science_egress and (raw_http_proxy or raw_https_proxy):
+            if raw_http_proxy:
+                environment["HTTP_PROXY"] = raw_http_proxy
+                environment["http_proxy"] = raw_http_proxy
+            if raw_https_proxy:
+                environment["HTTPS_PROXY"] = raw_https_proxy
+                environment["https_proxy"] = raw_https_proxy
+            environment["NO_PROXY"] = raw_no_proxy
+            environment["no_proxy"] = raw_no_proxy
         os.environ.clear()
         os.environ.update(environment)
     os.environ.setdefault("PYTHONPATH", str(Path(__file__).resolve().parents[3]))

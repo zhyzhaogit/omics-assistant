@@ -6,7 +6,7 @@ from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, PlanApprovalRecord, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 class PlanApprovalRuntimeClient:
@@ -143,7 +143,7 @@ def test_fusion_api_plan_approval_rejects_missing_or_stale_requests():
 
 
 def test_memory_storage_cancel_run_marks_pending_plan_approval_cancelled():
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="sess-plan"))
     storage.create_run(RunRecord(id="run-plan", session_id="sess-plan"))
     storage.save_plan_approval(

@@ -6,7 +6,7 @@ from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 class RunEventRuntimeClient:
@@ -143,7 +143,9 @@ def test_fusion_api_run_events_store_sanitized_failures_without_secret_leaks(tmp
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_event_store_rejects_duplicate_sequence_and_sequence_gaps(tmp_path, storage_kind):
     storage = (
-        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
+        SQLiteFusionStorage(":memory:")
+        if storage_kind == "memory"
+        else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
     )
     storage.save_session(ChatSession(id="sess-1"))
     storage.create_run(RunRecord(id="run-1", session_id="sess-1"))
@@ -188,7 +190,9 @@ def test_event_store_rejects_duplicate_sequence_and_sequence_gaps(tmp_path, stor
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_event_store_atomically_assigns_concurrent_run_sequences(tmp_path, storage_kind):
     storage = (
-        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
+        SQLiteFusionStorage(":memory:")
+        if storage_kind == "memory"
+        else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
     )
     storage.save_session(ChatSession(id="sess-concurrent"))
     storage.create_run(RunRecord(id="run-concurrent", session_id="sess-concurrent"))
@@ -225,7 +229,9 @@ def test_event_store_atomically_assigns_concurrent_run_sequences(tmp_path, stora
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_session_event_listing_preserves_run_sequence_even_when_timestamps_invert(tmp_path, storage_kind):
     storage = (
-        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
+        SQLiteFusionStorage(":memory:")
+        if storage_kind == "memory"
+        else SQLiteFusionStorage(str(tmp_path / "events.sqlite3"))
     )
     storage.save_session(ChatSession(id="sess-ordered"))
     storage.create_run(RunRecord(id="run-ordered", session_id="sess-ordered", started_at="2026-01-01T00:00:00+00:00"))

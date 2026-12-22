@@ -58,6 +58,13 @@ class PlanApprovalRequest(BaseModel):
     feedback: str | None = None
 
 
+class ResumeRunRequest(BaseModel):
+    approval_id: str = Field(min_length=1)
+    action: Literal["approve", "edit_and_resume", "reject"]
+    feedback: str | None = None
+    checkpoint: dict[str, Any] = Field(default_factory=dict)
+
+
 class GenerateTitleRequest(BaseModel):
     message: str = Field(min_length=1)
 
@@ -378,8 +385,12 @@ def create_app(
                 sessions.pop(session_id, None)
         return Response(status_code=204)
 
-    @app.post("/sessions/{session_id}/messages/stream")
-    def stream_message(session_id: str, request: StreamMessageRequest) -> StreamingResponse:
+    def _stream_session_run(
+        session_id: str,
+        request: StreamMessageRequest,
+        *,
+        initial_events: tuple[AgentEvent, ...] = (),
+    ) -> StreamingResponse:
         run_id = request.run_id or f"run-{uuid4().hex}"
         now = time.monotonic()
         with sessions_lock:
@@ -401,6 +412,10 @@ def create_app(
                 run_cancel_event = runtime_session.cancel_event
 
         def generate() -> Iterator[str]:
+            for init_evt in initial_events:
+                init_evt.session_id = session_id
+                init_evt.run_id = run_id
+                yield _format_sse(init_evt)
             ok = True
             done_seen = False
             pending_final: AgentEvent | None = None
@@ -722,6 +737,99 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/sessions/{session_id}/messages/stream")
+    def stream_message(session_id: str, request: StreamMessageRequest) -> StreamingResponse:
+        return _stream_session_run(session_id, request)
+
+    @app.post("/sessions/{session_id}/runs/{run_id}/resume")
+    def resume_run(session_id: str, run_id: str, request: ResumeRunRequest) -> StreamingResponse:
+        checkpoint = request.checkpoint if isinstance(request.checkpoint, dict) else {}
+        now = time.monotonic()
+        with sessions_lock:
+            _evict_sessions_locked(now=now, max_keep=None)
+            runtime_session = sessions.get(session_id)
+            if runtime_session is None:
+                _evict_sessions_locked(now=now, max_keep=max(0, _max_sessions() - 1))
+                ws_path = checkpoint.get("workspace_path")
+                runtime_session = RuntimeSession(
+                    session_id=session_id,
+                    workspace_path=str(ws_path) if isinstance(ws_path, str) and ws_path else session_id,
+                    last_accessed_monotonic=now,
+                )
+                sessions[session_id] = runtime_session
+            else:
+                runtime_session.last_accessed_monotonic = now
+
+        original_message = str(checkpoint.get("message") or "").strip()
+        summary = str(checkpoint.get("summary") or "").strip()
+        raw_steps = checkpoint.get("steps")
+        steps_lines: list[str] = []
+        if isinstance(raw_steps, list):
+            for idx, item in enumerate(raw_steps, start=1):
+                if isinstance(item, dict) and item.get("title"):
+                    steps_lines.append(f"{idx}. {item['title']}")
+                elif isinstance(item, str) and item.strip():
+                    steps_lines.append(f"{idx}. {item.strip()}")
+        parts: list[str] = []
+        if original_message:
+            parts.append(original_message)
+        if summary:
+            parts.append(f"Approved plan summary:\n{summary}")
+        if steps_lines:
+            parts.append("Approved steps:\n" + "\n".join(steps_lines))
+        approval_kind = str(checkpoint.get("approval_kind") or "plan").strip()
+        package_request = checkpoint.get("package_request")
+        if approval_kind == "package_install" and isinstance(package_request, dict):
+            eco = package_request.get("ecosystem") or "python"
+            pkgs = package_request.get("packages") or []
+            pkgs_str = ", ".join(str(p) for p in pkgs) if isinstance(pkgs, list) else str(pkgs)
+            parts.append(f"Approved package installation ({eco}): {pkgs_str}")
+        if request.feedback and request.feedback.strip():
+            parts.append(f"User approval feedback:\n{request.feedback.strip()}")
+        if approval_kind == "package_install":
+            parts.append("The package installation has been approved. Proceed with installing and executing.")
+        else:
+            parts.append(
+                "The plan has been approved. Proceed directly with execution without re-asking for plan approval."
+            )
+        resumed_message = "\n\n".join(parts)
+
+        raw_files = checkpoint.get("files")
+        files = [str(f) for f in raw_files if isinstance(f, str)] if isinstance(raw_files, list) else []
+        raw_history = checkpoint.get("history")
+        history = (
+            [dict(item) for item in raw_history if isinstance(item, dict)] if isinstance(raw_history, list) else []
+        )
+        raw_tc = checkpoint.get("task_context")
+        task_context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
+        task_context["execution_mode"] = "run"
+        task_context["resumed_from_checkpoint"] = True
+        task_context["approval_id"] = request.approval_id
+        if approval_kind == "package_install" and isinstance(package_request, dict):
+            task_context["approved_package_request"] = package_request
+
+        delegated = StreamMessageRequest(
+            message=resumed_message,
+            files=files,
+            history=history,
+            run_id=run_id,
+            task_context=task_context,
+            execution_mode="run",
+        )
+        resumed_trace = AgentEvent(
+            type="trace",
+            session_id=session_id,
+            run_id=run_id,
+            content="Plan execution resumed from durable checkpoint.",
+            metadata={
+                "phase": "plan_resumed",
+                "approval_id": request.approval_id,
+                "action": request.action,
+                "resumed_from_checkpoint": True,
+            },
+        )
+        return _stream_session_run(session_id, delegated, initial_events=(resumed_trace,))
 
     @app.post("/sessions/{session_id}/runs/{run_id}/plan-approval")
     async def decide_plan_approval(

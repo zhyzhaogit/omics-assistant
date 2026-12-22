@@ -7,7 +7,7 @@ from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 class Runtime:
@@ -61,7 +61,9 @@ def test_message_rejected_while_session_has_active_run(tmp_path):
 
 @pytest.mark.parametrize("kind", ["memory", "sqlite"])
 def test_storage_rejects_second_active_run_but_accepts_followup(tmp_path, kind):
-    storage = MemoryFusionStorage() if kind == "memory" else SQLiteFusionStorage(str(tmp_path / "test.sqlite3"))
+    storage = (
+        SQLiteFusionStorage(":memory:") if kind == "memory" else SQLiteFusionStorage(str(tmp_path / "test.sqlite3"))
+    )
     storage.save_session(ChatSession(id="sess-active"))
     storage.create_run(RunRecord(id="run-first", session_id="sess-active"))
     with pytest.raises(ValueError, match="active run"):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """Project and prompt-template routes for Fusion API."""
 
+import inspect
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
+from biomni.agent.executor_client import tenant_uid_for_user
 from biomni.agent.failure_tracker import sanitize_failure_message
 from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
@@ -100,6 +102,16 @@ def _translate_executor_error(exc: Exception, *, base_url: str | None = None) ->
         return HTTPException(status_code=503, detail="Package executor service is unavailable.")
     _logger.exception("Unexpected executor package operation failure")
     return HTTPException(status_code=502, detail="Package executor request failed.")
+
+
+def _optional_tenant_uid_kwargs(fn: Any, user_id: str | None) -> dict[str, int]:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "tenant_uid" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {"tenant_uid": tenant_uid_for_user(user_id)}
+    return {}
 
 
 def build_projects_router(
@@ -206,6 +218,7 @@ def build_projects_router(
                 packages=request.packages,
                 source=request.source,
                 timeout_seconds=request.timeout_seconds,
+                **_optional_tenant_uid_kwargs(client.install_project_packages, current_user().id),
             )
         except HTTPException:
             raise
@@ -235,6 +248,7 @@ def build_projects_router(
                     packages=request.packages,
                     source=request.source,
                     timeout_seconds=request.timeout_seconds,
+                    **_optional_tenant_uid_kwargs(stream_fn, current_user().id),
                 )
             )
             first_event = next(event_iter, None)

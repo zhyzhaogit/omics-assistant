@@ -28,7 +28,7 @@ MAX_RESET_TOMBSTONES = 256
 WORKER_READY_TIMEOUT_SECONDS = 5
 _TRUNCATION_MARKER = "\n[truncated]\n"
 
-SessionPoolKey = tuple[str, str, str | None, int]
+SessionPoolKey = tuple[str, str, str | None, int, int | None]
 
 
 def _configured_max_sessions(max_sessions: int | None) -> int:
@@ -59,8 +59,27 @@ def _pool_key(
     workspace: Path | None = None,
     env_id: str | None = None,
     env_generation: int = 0,
+    tenant_uid: int | None = None,
 ) -> SessionPoolKey:
-    return (session_key, str(workspace) if workspace is not None else "", env_id, int(env_generation))
+    return (
+        session_key,
+        str(workspace) if workspace is not None else "",
+        env_id,
+        int(env_generation),
+        int(tenant_uid) if tenant_uid is not None else None,
+    )
+
+
+def _effective_worker_identity(
+    base_identity: tuple[int, int] | None,
+    tenant_uid: int | None,
+) -> tuple[int, int] | None:
+    if base_identity is None:
+        return None
+    if tenant_uid is not None:
+        uid = int(tenant_uid)
+        return (uid, uid)
+    return base_identity
 
 
 class _Session:
@@ -306,8 +325,9 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
+        tenant_uid: int | None = None,
     ) -> _Session:
-        key = _pool_key(session_key, workspace, env_id, env_generation)
+        key = _pool_key(session_key, workspace, env_id, env_generation, tenant_uid)
         session = self._pool.get(key)
         if session is not None:
             self._pool.move_to_end(key)
@@ -325,7 +345,7 @@ class SessionRegistry:
         session = _Session(
             pending_reset_reason=pending_reset_reason,
             proofs=self.proofs,
-            identity=self.identity,
+            identity=_effective_worker_identity(self.identity, tenant_uid),
             overlay_venv=overlay_venv,
             overlay_site_packages=overlay_site_packages,
         )
@@ -341,6 +361,7 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
+        tenant_uid: int | None = None,
     ) -> _Session:
         with self._lock:
             self._ensure_accepting()
@@ -351,6 +372,7 @@ class SessionRegistry:
                 env_generation=env_generation,
                 overlay_venv=overlay_venv,
                 overlay_site_packages=overlay_site_packages,
+                tenant_uid=tenant_uid,
             )
 
     def _remember_cancel_locked(self, run_id: str, ack: dict[str, bool]) -> None:
@@ -413,6 +435,7 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
+        tenant_uid: int | None = None,
     ) -> dict[str, Any]:
         steps = self.execute_steps(
             session_key,
@@ -426,6 +449,7 @@ class SessionRegistry:
             env_generation=env_generation,
             overlay_venv=overlay_venv,
             overlay_site_packages=overlay_site_packages,
+            tenant_uid=tenant_uid,
         )
         try:
             while True:
@@ -449,6 +473,7 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
+        tenant_uid: int | None = None,
     ) -> Generator[tuple[str, Any], None, None]:
         """Yield live ('stdout'|'stderr', chunk) tuples followed by ('completed', result_dict)."""
         steps = self.execute_steps(
@@ -463,6 +488,7 @@ class SessionRegistry:
             env_generation=env_generation,
             overlay_venv=overlay_venv,
             overlay_site_packages=overlay_site_packages,
+            tenant_uid=tenant_uid,
         )
         try:
             while True:
@@ -488,6 +514,7 @@ class SessionRegistry:
         env_generation: int = 0,
         overlay_venv: str | None = None,
         overlay_site_packages: str | None = None,
+        tenant_uid: int | None = None,
     ) -> Generator[tuple[str, str] | None, None, dict[str, Any]]:
         # The first phase owns/publishes the worker and run before a stream
         # announces admission. Code starts only when the caller resumes it.
@@ -498,6 +525,7 @@ class SessionRegistry:
             env_generation=env_generation,
             overlay_venv=overlay_venv,
             overlay_site_packages=overlay_site_packages,
+            tenant_uid=tenant_uid,
         )
         with session.execution_lock:
             retain_run = False

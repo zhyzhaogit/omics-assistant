@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json as json_module
 from collections.abc import Callable
@@ -10,6 +11,33 @@ from urllib.parse import quote, urlencode
 
 Transport = Callable[..., Any]
 StreamTransport = Callable[..., Any]
+
+DEFAULT_SINGLE_USER_UID = 1000
+WORKSPACE_SHARED_GID = 1000
+TENANT_UID_MIN = 20000
+TENANT_UID_MAX = 59999
+_TENANT_UID_RANGE = TENANT_UID_MAX - TENANT_UID_MIN + 1
+_DEFAULT_DISABLED_USER_ID = "user-local-dev"
+
+
+def tenant_uid_for_user(owner_user_id: str | None) -> int:
+    """Deterministically map an owner_user_id into UID range 20000..59999 (single-user fallback 1000)."""
+    normalized = (owner_user_id or "").strip()
+    if not normalized or normalized == _DEFAULT_DISABLED_USER_ID:
+        return DEFAULT_SINGLE_USER_UID
+    digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+    return TENANT_UID_MIN + (int.from_bytes(digest[:4], "big") % _TENANT_UID_RANGE)
+
+
+def validate_tenant_uid(value: int | None) -> int | None:
+    """Validate an optional tenant_uid (must be 1000 or in 20000..59999)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("tenant_uid must be an integer")
+    if value == DEFAULT_SINGLE_USER_UID or (TENANT_UID_MIN <= value <= TENANT_UID_MAX):
+        return value
+    raise ValueError(f"tenant_uid must be {DEFAULT_SINGLE_USER_UID} or in {TENANT_UID_MIN}..{TENANT_UID_MAX}")
 
 
 def _optional_bool(data: dict[str, Any], field: str) -> bool:
@@ -87,8 +115,9 @@ class ExecutorClient:
         session_key: str | None = None,
         run_id: str | None = None,
         env_id: str | None = None,
+        tenant_uid: int | None = None,
     ) -> ExecutionResult:
-        payload = {
+        payload: dict[str, Any] = {
             "language": language,
             "code": code,
             "workspace_path": workspace_path,
@@ -102,6 +131,8 @@ class ExecutorClient:
             payload["run_id"] = run_id
         if env_id:
             payload["env_id"] = env_id
+        if tenant_uid is not None:
+            payload["tenant_uid"] = validate_tenant_uid(tenant_uid)
         data = self._transport("POST", f"{self.base_url}/execute", json=payload)
         response_profile_id = data.get("profile_id") or profile_id
         return ExecutionResult(
@@ -129,8 +160,9 @@ class ExecutorClient:
         session_key: str | None = None,
         run_id: str | None = None,
         env_id: str | None = None,
+        tenant_uid: int | None = None,
     ):
-        payload = {
+        payload: dict[str, Any] = {
             "language": language,
             "code": code,
             "workspace_path": workspace_path,
@@ -144,6 +176,8 @@ class ExecutorClient:
             payload["run_id"] = run_id
         if env_id:
             payload["env_id"] = env_id
+        if tenant_uid is not None:
+            payload["tenant_uid"] = validate_tenant_uid(tenant_uid)
         for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
             if isinstance(event, ExecutionStreamEvent):
                 yield event
@@ -180,6 +214,7 @@ class ExecutorClient:
         packages: list[str],
         source: str | None = None,
         timeout_seconds: int = 300,
+        tenant_uid: int | None = None,
     ) -> dict[str, Any]:
         encoded_env_id = quote(env_id, safe="")
         payload: dict[str, Any] = {
@@ -189,6 +224,8 @@ class ExecutorClient:
         }
         if source is not None:
             payload["source"] = source
+        if tenant_uid is not None:
+            payload["tenant_uid"] = validate_tenant_uid(tenant_uid)
         return self._call_transport(
             "POST",
             f"{self.base_url}/envs/{encoded_env_id}/packages",
@@ -251,6 +288,7 @@ class ExecutorClient:
         packages: list[str],
         source: str | None = None,
         timeout_seconds: int = 300,
+        tenant_uid: int | None = None,
     ):
         encoded_env_id = quote(env_id, safe="")
         payload: dict[str, Any] = {
@@ -260,6 +298,8 @@ class ExecutorClient:
         }
         if source is not None:
             payload["source"] = source
+        if tenant_uid is not None:
+            payload["tenant_uid"] = validate_tenant_uid(tenant_uid)
         for event in self._call_stream_transport(
             "POST",
             f"{self.base_url}/envs/{encoded_env_id}/packages/stream",

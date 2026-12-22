@@ -236,9 +236,10 @@ def test_confirmed_modality_change_clears_rna_defaults(tmp_path):
 
 def test_same_path_or_external_path_cannot_be_bound(tmp_path):
     client, storage, _, design, workspace = _client(tmp_path)
+    (workspace / "alias.csv").symlink_to(workspace / "a.csv")
     storage.add_file(
         "study",
-        StoredFile(id="metadata", name="alias.csv", path="a.csv", mime_type="text/csv", size_bytes=10),
+        StoredFile(id="metadata", name="alias.csv", path="alias.csv", mime_type="text/csv", size_bytes=10),
         kind="file",
     )
     assert _send(client, design).status_code == 422

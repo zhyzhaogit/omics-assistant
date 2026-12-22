@@ -11,7 +11,7 @@ from biomni.memory.models import (
     ScientificMemory,
 )
 from biomni.memory.service import GovernedMemoryService
-from services.fusion_api.app.storage import MemoryFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 def test_memory_models_and_serialization():
@@ -138,7 +138,7 @@ def test_biological_boundary_enforcement():
 
 
 def test_cross_session_recall_with_storage():
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     service = GovernedMemoryService(storage)
 
     # Distill from Session A in Proj-1

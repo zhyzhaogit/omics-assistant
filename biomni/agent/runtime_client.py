@@ -279,6 +279,64 @@ class BiomniRuntimeClient:
             return {"accepted": False, "resumed": False, "approval_id": approval_id, "action": action}
         return data
 
+    def resume_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        approval_id: str,
+        action: str,
+        feedback: str | None = None,
+        checkpoint: dict[str, Any] | None = None,
+    ) -> Iterator[AgentEvent]:
+        try:
+            payload: dict[str, Any] = {
+                "approval_id": approval_id,
+                "action": action,
+                "checkpoint": dict(checkpoint or {}),
+            }
+            if feedback is not None:
+                payload["feedback"] = feedback
+            raw = self._transport(
+                "POST",
+                f"{self.base_url}/sessions/{session_id}/runs/{run_id}/resume",
+                json=payload,
+                stream=True,
+            )
+            if isinstance(raw, str):
+                yield from parse_sse_events(raw)
+                return
+            with self._active_streams_lock:
+                self._active_streams[run_id or session_id] = raw
+            try:
+                yield from iter_sse_events(raw)
+            finally:
+                with self._active_streams_lock:
+                    stream_key = run_id or session_id
+                    if self._active_streams.get(stream_key) is raw:
+                        self._active_streams.pop(stream_key, None)
+                if hasattr(raw, "close"):
+                    try:
+                        raw.close()
+                    except (RuntimeError, ValueError):
+                        pass
+        except ValueError as exc:
+            yield error_event(
+                "protocol_error",
+                sanitize_error_message(str(exc)) or "Invalid runtime protocol response.",
+                session_id=session_id,
+                run_id=run_id,
+                details={"retryable": False},
+            )
+        except Exception as exc:  # pragma: no cover - exercised by behavior tests
+            yield error_event(
+                "runtime_unavailable",
+                sanitize_error_message(str(exc)) or "Biomni runtime is unavailable.",
+                session_id=session_id,
+                run_id=run_id,
+                details={"retryable": True},
+            )
+
     def cancel_run(self, session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
         suffix = "?fence=true" if fence else ""
         data = self._transport(

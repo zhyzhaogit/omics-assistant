@@ -1442,16 +1442,25 @@ Each library is listed with its description to help you understand its functiona
             stderr_parts: list[str] = []
             exit_code = 0
             events: list[dict[str, Any]] = []
-            for raw in self.executor_client.stream_execute(
-                language=language,
-                profile_id=profile_id,
-                code=code,
-                workspace_path=getattr(self, "session_workspace_path", "") or "",
-                timeout_seconds=self.timeout_seconds,
-                session_key=getattr(self, "session_key", None),
-                run_id=getattr(self, "run_id", None),
-                env_id=getattr(self, "env_id", None),
-            ):
+            stream_kwargs: dict[str, Any] = {
+                "language": language,
+                "profile_id": profile_id,
+                "code": code,
+                "workspace_path": getattr(self, "session_workspace_path", "") or "",
+                "timeout_seconds": self.timeout_seconds,
+                "session_key": getattr(self, "session_key", None),
+                "run_id": getattr(self, "run_id", None),
+                "env_id": getattr(self, "env_id", None),
+            }
+            tenant_uid = getattr(self, "tenant_uid", None)
+            if isinstance(tenant_uid, int) and not isinstance(tenant_uid, bool):
+                try:
+                    params = inspect.signature(self.executor_client.stream_execute).parameters
+                    if "tenant_uid" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                        stream_kwargs["tenant_uid"] = tenant_uid
+                except (TypeError, ValueError):
+                    pass
+            for raw in self.executor_client.stream_execute(**stream_kwargs):
                 payload = (
                     raw
                     if isinstance(raw, dict)
@@ -2154,12 +2163,22 @@ Each library is listed with its description to help you understand its functiona
                 error_text = "Executor client does not support project package installation."
             else:
                 try:
-                    result = install_fn(
-                        env_id,
-                        ecosystem=ecosystem,
-                        packages=packages,
-                        source=source,
-                    )
+                    install_kwargs: dict[str, Any] = {
+                        "ecosystem": ecosystem,
+                        "packages": packages,
+                        "source": source,
+                    }
+                    tenant_uid = getattr(self, "tenant_uid", None)
+                    if isinstance(tenant_uid, int) and not isinstance(tenant_uid, bool):
+                        try:
+                            params = inspect.signature(install_fn).parameters
+                            if "tenant_uid" in params or any(
+                                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                            ):
+                                install_kwargs["tenant_uid"] = tenant_uid
+                        except (TypeError, ValueError):
+                            pass
+                    result = install_fn(env_id, **install_kwargs)
                     if isinstance(result, dict):
                         ok = result.get("ok") is True
                         raw_installed = result.get("installed")

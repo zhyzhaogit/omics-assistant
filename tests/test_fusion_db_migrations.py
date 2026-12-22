@@ -19,6 +19,7 @@ def test_migrate_database_file_creates_audit_trail_and_backup(tmp_path: Path) ->
         "v3_replay_revocation_and_indexes",
         "v4_plan_approval_metadata",
         "v5_step2_workbench_features",
+        "v6_run_durability_heartbeat_and_checkpoints",
     ]
 
     first = migrate_database_file(db_path, backup_first=True)
@@ -28,6 +29,7 @@ def test_migrate_database_file_creates_audit_trail_and_backup(tmp_path: Path) ->
         "v3_replay_revocation_and_indexes",
         "v4_plan_approval_metadata",
         "v5_step2_workbench_features",
+        "v6_run_durability_heartbeat_and_checkpoints",
     ]
     assert first["backup_path"] is None  # did not exist yet
 
@@ -40,6 +42,7 @@ def test_migrate_database_file_creates_audit_trail_and_backup(tmp_path: Path) ->
         "v3_replay_revocation_and_indexes",
         "v4_plan_approval_metadata",
         "v5_step2_workbench_features",
+        "v6_run_durability_heartbeat_and_checkpoints",
     ]
 
     # Re-running is idempotent and creates backup when requested
@@ -63,11 +66,12 @@ def test_migrate_v2_wal_database_to_v4_with_online_backup(tmp_path: Path) -> Non
     conn.close()
 
     res = migrate_database_file(db_path, backup_first=True)
-    assert res["version"] == 5
+    assert res["version"] == 6
     assert res["applied"] == [
         "v3_replay_revocation_and_indexes",
         "v4_plan_approval_metadata",
         "v5_step2_workbench_features",
+        "v6_run_durability_heartbeat_and_checkpoints",
     ]
     assert res["backup_path"] is not None
 

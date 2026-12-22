@@ -293,31 +293,75 @@ class ProjectEnvManager:
             raise EnvValidationError(f"Unsupported ecosystem: {ecosystem!r}")
         return self.envs_root / ".locks" / f"{validated}.{ecosystem}.lock"
 
-    def uv_cache_dir(self) -> Path:
+    def uv_cache_dir(self, tenant_uid: int | None = None) -> Path:
+        if tenant_uid is not None:
+            return self.envs_root / ".cache" / f"uv-{int(tenant_uid)}"
+        if self.identity is not None:
+            return self.envs_root / ".cache" / f"uv-{self.identity[0]}"
         return self.envs_root / ".cache" / "uv"
 
-    def _ensure_dir(self, path: Path, *, chown_to_identity: bool = False, mode: int | None = None) -> None:
+    def _effective_identity(self, tenant_uid: int | None = None) -> tuple[int, int] | None:
+        if self.identity is None:
+            return None
+        if tenant_uid is not None:
+            uid = int(tenant_uid)
+            return (uid, uid)
+        return self.identity
+
+    def _ensure_dir(
+        self,
+        path: Path,
+        *,
+        chown_to_identity: bool = False,
+        identity: tuple[int, int] | None = None,
+        mode: int | None = None,
+    ) -> None:
         _reject_symlink(path)
         path.mkdir(parents=True, exist_ok=True)
         _reject_symlink(path)
+        target_identity = identity if identity is not None else self.identity
+        if chown_to_identity and target_identity and os.geteuid() == 0:
+            os.chown(path, *target_identity, follow_symlinks=False)
         if mode is not None:
             os.chmod(path, mode)
-        if chown_to_identity and self.identity and os.geteuid() == 0:
-            os.chown(path, *self.identity, follow_symlinks=False)
 
-    def _ensure_env_layout(self, env_id: str, ecosystem: str | None = None) -> None:
-        self._ensure_dir(self.envs_root, chown_to_identity=True)
+    def _ensure_env_layout(
+        self,
+        env_id: str,
+        ecosystem: str | None = None,
+        *,
+        tenant_uid: int | None = None,
+    ) -> None:
+        target_identity = self._effective_identity(tenant_uid)
+        envs_root_mode = 0o755 if (target_identity and os.geteuid() == 0) else None
+        self._ensure_dir(self.envs_root, chown_to_identity=True, mode=envs_root_mode)
         self._ensure_dir(self.envs_root / ".locks", mode=0o700)
         if ecosystem in {None, "python"}:
-            self._ensure_dir(self.envs_root / ".cache", chown_to_identity=True)
-            self._ensure_dir(self.uv_cache_dir(), chown_to_identity=True)
+            cache_parent_mode = 0o711 if (target_identity and os.geteuid() == 0) else None
+            self._ensure_dir(self.envs_root / ".cache", mode=cache_parent_mode)
+            self._ensure_dir(
+                self.uv_cache_dir(tenant_uid),
+                chown_to_identity=True,
+                identity=target_identity,
+                mode=0o700,
+            )
         env_path = self.env_dir(env_id)
         # Keep env_dir root-owned when running as root so submitted code cannot tamper with manifests.
         self._ensure_dir(env_path, mode=0o755)
         if ecosystem in {None, "python"}:
-            self._ensure_dir(self.python_venv_dir(env_id), chown_to_identity=True)
+            self._ensure_dir(
+                self.python_venv_dir(env_id),
+                chown_to_identity=True,
+                identity=target_identity,
+                mode=0o750,
+            )
         if ecosystem in {None, "r"}:
-            self._ensure_dir(self.r_lib_dir(env_id), chown_to_identity=True)
+            self._ensure_dir(
+                self.r_lib_dir(env_id),
+                chown_to_identity=True,
+                identity=target_identity,
+                mode=0o750,
+            )
 
     @contextmanager
     def _ecosystem_lock(self, env_id: str, ecosystem: str) -> Iterator[None]:
@@ -513,6 +557,23 @@ class ProjectEnvManager:
             "LANG": os.environ.get("LANG", "C.UTF-8"),
             "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
         }
+        egress_proxy_url = os.environ.get("BIOMNI_EGRESS_PROXY_URL", "").strip()
+        http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or egress_proxy_url
+        https_proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or egress_proxy_url
+        no_proxy = (
+            os.environ.get("NO_PROXY")
+            or os.environ.get("no_proxy")
+            or "localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api"
+        )
+        if http_proxy:
+            env["HTTP_PROXY"] = http_proxy
+            env["http_proxy"] = http_proxy
+        if https_proxy:
+            env["HTTPS_PROXY"] = https_proxy
+            env["https_proxy"] = https_proxy
+        if http_proxy or https_proxy:
+            env["NO_PROXY"] = no_proxy
+            env["no_proxy"] = no_proxy
         env.update(extra)
         return env
 
@@ -524,14 +585,16 @@ class ProjectEnvManager:
         cwd: Path,
         timeout_seconds: int,
         on_chunk: Callable[[str, str], None] | None = None,
+        tenant_uid: int | None = None,
     ) -> tuple[str, str, int, bool]:
         credentials: dict[str, Any] = {}
-        if self.identity and os.geteuid() == 0:
+        target_identity = self._effective_identity(tenant_uid)
+        if target_identity and os.geteuid() == 0:
             credentials = {
-                "user": self.identity[0],
-                "group": self.identity[1],
+                "user": target_identity[0],
+                "group": target_identity[1],
                 "extra_groups": [],
-                "umask": 0o077,
+                "umask": 0o027,
             }
         process = subprocess.Popen(  # nosec: validated package install subprocess without shell
             command,
@@ -608,10 +671,11 @@ class ProjectEnvManager:
             timed_out,
         )
 
-    def _make_temp_home(self) -> Path:
+    def _make_temp_home(self, tenant_uid: int | None = None) -> Path:
         tmp_dir = Path(tempfile.mkdtemp(prefix="biomni-env-install-"))
-        if self.identity and os.geteuid() == 0:
-            os.chown(tmp_dir, *self.identity, follow_symlinks=False)
+        target_identity = self._effective_identity(tenant_uid)
+        if target_identity and os.geteuid() == 0:
+            os.chown(tmp_dir, *target_identity, follow_symlinks=False)
         return tmp_dir
 
     def _install_python(
@@ -621,13 +685,14 @@ class ProjectEnvManager:
         *,
         timeout_seconds: int,
         on_chunk: Callable[[str, str], None] | None = None,
+        tenant_uid: int | None = None,
     ) -> tuple[bool, int, bool, str | None, str, str]:
         uv_bin = shutil.which("uv")
         if uv_bin is None:
             return False, 127, False, "uv executable not found", "", "uv executable not found\n"
         py_venv = self.python_venv_dir(env_id)
-        cache_dir = self.uv_cache_dir()
-        tmp_home = self._make_temp_home()
+        cache_dir = self.uv_cache_dir(tenant_uid)
+        tmp_home = self._make_temp_home(tenant_uid)
         started = time.monotonic()
         stdout_parts: list[str] = []
         stderr_parts: list[str] = []
@@ -636,6 +701,7 @@ class ProjectEnvManager:
                 home_dir=str(tmp_home),
                 extra={"UV_CACHE_DIR": str(cache_dir)},
             )
+            run_extra = {"tenant_uid": tenant_uid} if tenant_uid is not None else {}
             if not (py_venv / "pyvenv.cfg").is_file():
                 venv_cmd = [
                     uv_bin,
@@ -652,6 +718,7 @@ class ProjectEnvManager:
                         cwd=py_venv,
                         timeout_seconds=timeout_seconds,
                         on_chunk=on_chunk,
+                        **run_extra,
                     )
                     if on_chunk is not None
                     else self._run_subprocess(
@@ -659,6 +726,7 @@ class ProjectEnvManager:
                         env=sub_env,
                         cwd=py_venv,
                         timeout_seconds=timeout_seconds,
+                        **run_extra,
                     )
                 )
                 if out:
@@ -703,6 +771,7 @@ class ProjectEnvManager:
                     cwd=py_venv,
                     timeout_seconds=remaining,
                     on_chunk=on_chunk,
+                    **run_extra,
                 )
                 if on_chunk is not None
                 else self._run_subprocess(
@@ -710,6 +779,7 @@ class ProjectEnvManager:
                     env=sub_env,
                     cwd=py_venv,
                     timeout_seconds=remaining,
+                    **run_extra,
                 )
             )
             if out:
@@ -746,12 +816,13 @@ class ProjectEnvManager:
         source: str | None,
         timeout_seconds: int,
         on_chunk: Callable[[str, str], None] | None = None,
+        tenant_uid: int | None = None,
     ) -> tuple[bool, int, bool, str | None, str, str, list[dict[str, str]]]:
         rscript_bin = shutil.which("Rscript")
         if rscript_bin is None:
             return False, 127, False, "Rscript executable not found", "", "Rscript executable not found\n", []
         r_lib = self.r_lib_dir(env_id)
-        tmp_home = self._make_temp_home()
+        tmp_home = self._make_temp_home(tenant_uid)
         r_chunk_filter = (
             (
                 lambda stream_name, chunk: (
@@ -773,6 +844,7 @@ class ProjectEnvManager:
                     "R_LIBS_USER": str(r_lib),
                 },
             )
+            run_extra = {"tenant_uid": tenant_uid} if tenant_uid is not None else {}
             out, err, rc, timed_out = (
                 self._run_subprocess(
                     [rscript_bin, "--vanilla", "-e", _R_INSTALL_SCRIPT],
@@ -780,6 +852,7 @@ class ProjectEnvManager:
                     cwd=r_lib,
                     timeout_seconds=timeout_seconds,
                     on_chunk=r_chunk_filter,
+                    **run_extra,
                 )
                 if r_chunk_filter is not None
                 else self._run_subprocess(
@@ -787,6 +860,7 @@ class ProjectEnvManager:
                     env=sub_env,
                     cwd=r_lib,
                     timeout_seconds=timeout_seconds,
+                    **run_extra,
                 )
             )
             cleaned_out, reported = _strip_r_pkg_markers(out)
@@ -824,6 +898,7 @@ class ProjectEnvManager:
         timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS,
         recycle_fn: Callable[[str], int] | None = None,
         on_chunk: Callable[[str, str], None] | None = None,
+        tenant_uid: int | None = None,
     ) -> dict[str, Any]:
         validated_env_id = validate_env_id(env_id)
         validated_packages = validate_packages(ecosystem, packages, source=source)
@@ -834,7 +909,7 @@ class ProjectEnvManager:
                 raise EnvQuotaExceededError(
                     f"Environment {validated_env_id!r} reached disk quota of {self.max_env_bytes} bytes"
                 )
-            self._ensure_env_layout(validated_env_id, ecosystem)
+            self._ensure_env_layout(validated_env_id, ecosystem, tenant_uid=tenant_uid)
             previous = self._read_manifest(validated_env_id, ecosystem)
             reported_r: list[dict[str, str]] | None = None
             if ecosystem == "python":
@@ -843,6 +918,7 @@ class ProjectEnvManager:
                     validated_packages,
                     timeout_seconds=clamped_timeout,
                     on_chunk=on_chunk,
+                    tenant_uid=tenant_uid,
                 )
             else:
                 ok, exit_code, timed_out, error, stdout, stderr, reported_r = self._install_r(
@@ -851,6 +927,7 @@ class ProjectEnvManager:
                     source=source,
                     timeout_seconds=clamped_timeout,
                     on_chunk=on_chunk,
+                    tenant_uid=tenant_uid,
                 )
             workers_recycled = 0
             if ok:
@@ -903,6 +980,7 @@ class ProjectEnvManager:
         source: str | None = None,
         timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS,
         recycle_fn: Callable[[str], int] | None = None,
+        tenant_uid: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Preflight validation/quota synchronously, then return an SSE event iterator."""
         validated_env_id = validate_env_id(env_id)
@@ -945,6 +1023,7 @@ class ProjectEnvManager:
                         timeout_seconds=clamped_timeout,
                         recycle_fn=recycle_fn,
                         on_chunk=_on_chunk,
+                        tenant_uid=tenant_uid,
                     )
                     event_queue.put({"type": "install_completed", "metadata": result})
                 except EnvLockBusyError as exc:

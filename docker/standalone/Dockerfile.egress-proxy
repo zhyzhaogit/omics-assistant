@@ -1,0 +1,19 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/opt/omics-assistant
+
+RUN groupadd -g 1000 omics && useradd -u 1000 -g 1000 -m -s /sbin/nologin omics
+
+WORKDIR /opt/omics-assistant
+
+COPY services/egress_proxy ./services/egress_proxy
+COPY deploy/egress-allowlist.conf /etc/omics-egress/allowlist.conf
+
+RUN chown -R 1000:1000 /opt/omics-assistant /etc/omics-egress
+
+USER 1000:1000
+
+EXPOSE 3128
+CMD ["python", "-m", "services.egress_proxy.app"]

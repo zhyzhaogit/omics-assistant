@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from services.fusion_api.app.db.auth_repo import AuthRepoMixin
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION, FusionStorage, _closing_connection
@@ -14,6 +14,40 @@ from services.fusion_api.app.db.schema import create_schema_v2
 from services.fusion_api.app.db.workbench_repo import WorkbenchRepoMixin
 from services.fusion_api.app.db.workspace_repo import WorkspaceRepoMixin
 
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+
+class _locked_memory_connection:
+    """Thread-safe context manager serializing access to a shared `:memory:` SQLite connection."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        lock: threading.RLock,
+        depth_state: threading.local,
+    ) -> None:
+        self._conn = conn
+        self._lock = lock
+        self._depth_state = depth_state
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._lock.acquire()
+        self._depth_state.depth = getattr(self._depth_state, "depth", 0) + 1
+        return self._conn
+
+    def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: Any) -> None:
+        depth = max(0, getattr(self._depth_state, "depth", 1) - 1)
+        self._depth_state.depth = depth
+        try:
+            if depth == 0 and self._conn.in_transaction:
+                if exc_type is None:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+        finally:
+            self._lock.release()
+
 
 class SQLiteFusionStorage(
     WorkspaceRepoMixin,
@@ -23,14 +57,17 @@ class SQLiteFusionStorage(
     GovernanceRepoMixin,
     FusionStorage,
 ):
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._event_lock = threading.RLock()
+        self._memory_lock = threading.RLock()
+        self._memory_depth = threading.local()
         self._memory_conn: sqlite3.Connection | None = None
         if str(path) == ":memory:":
-            self._memory_conn = sqlite3.connect(":memory:")
+            self._memory_conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory_conn.row_factory = sqlite3.Row
             self._memory_conn.execute("PRAGMA foreign_keys = ON")
+            self._memory_conn.execute("PRAGMA temp_store = MEMORY")
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -42,7 +79,7 @@ class SQLiteFusionStorage(
 
     def _connection_context(self) -> AbstractContextManager[sqlite3.Connection]:
         if self._memory_conn is not None:
-            return nullcontext(self._memory_conn)
+            return _locked_memory_connection(self._memory_conn, self._memory_lock, self._memory_depth)
         return _closing_connection(self.path)
 
     def _init_db(self) -> None:

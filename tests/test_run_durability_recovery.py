@@ -1,0 +1,587 @@
+"""Tests for Track 3: Schema v6, lifespan single-query reconciliation, checkpoint resume, watchdog, and thread-safe SQLite :memory:."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+from biomni.agent.events import AgentEvent, enter_plan_mode
+from fastapi.testclient import TestClient
+from services.biomni_runtime.app.main import create_app as create_runtime_app
+from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
+from services.fusion_api.app.db.migrations import migrate_database_file
+from services.fusion_api.app.db.schema import (
+    apply_schema_v3,
+    apply_schema_v4,
+    apply_schema_v5,
+    apply_schema_v6,
+    create_schema_v2,
+)
+from services.fusion_api.app.main import create_app as create_fusion_app
+from services.fusion_api.app.main_models import ChatSession, EventRecord, PlanApprovalRecord, RunRecord
+from services.fusion_api.app.storage import SQLiteFusionStorage
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_schema_v5_to_v6_migration_and_active_runs_partial_index(tmp_path: Path) -> None:
+    db_path = tmp_path / "v5.sqlite3"
+    conn = sqlite3.connect(str(db_path))
+    create_schema_v2(conn)
+    apply_schema_v3(conn)
+    apply_schema_v4(conn)
+    apply_schema_v5(conn)
+    conn.execute(
+        "INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, created_at, updated_at) "
+        "VALUES ('s-v5', 'biomni-general-biology', 'user-local-dev', 's-v5', 'Legacy v5', '2026-01-01', '2026-01-01')"
+    )
+    conn.execute(
+        "INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata) "
+        "VALUES ('r-v5', 's-v5', 'user-local-dev', 'completed', '2026-01-01', '2026-01-01', NULL, '{}')"
+    )
+    conn.execute("PRAGMA user_version = 5")
+    conn.commit()
+    conn.close()
+
+    result = migrate_database_file(db_path)
+    assert result["version"] == FUSION_SCHEMA_VERSION == 6
+    assert result["applied"] == ["v6_run_durability_heartbeat_and_checkpoints"]
+
+    with sqlite3.connect(str(db_path)) as check:
+        apply_schema_v6(check)  # idempotent
+        cols = {row[1] for row in check.execute("PRAGMA table_info(runs)").fetchall()}
+        assert {"worker_instance_id", "heartbeat_at", "checkpoint_json"} <= cols
+        indexes = {row[1] for row in check.execute("SELECT * FROM sqlite_master WHERE type='index'").fetchall()}
+        assert "idx_runs_active_status" in indexes
+        # Verify query planner can use the partial index for active runs
+        plan_rows = check.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM runs WHERE status IN ('running', 'awaiting_approval', 'queued')"
+        ).fetchall()
+        assert any("idx_runs_active_status" in str(row) for row in plan_rows), plan_rows
+
+    storage = SQLiteFusionStorage(str(db_path))
+    assert storage.get_run("s-v5", "r-v5") is not None
+    assert storage.list_active_runs() == []
+
+
+def test_sqlite_memory_storage_is_thread_safe_under_concurrent_load() -> None:
+    storage = SQLiteFusionStorage(":memory:")
+    storage.save_session(ChatSession(id="sess-conc"))
+    storage.create_run(RunRecord(id="run-conc", session_id="sess-conc", worker_instance_id="w-1"))
+
+    def worker(idx: int) -> None:
+        storage.touch_run_heartbeat("sess-conc", "run-conc", worker_instance_id=f"w-{idx}")
+        storage.save_run_checkpoint("sess-conc", "run-conc", {"step": idx})
+        storage.append_next_event(
+            EventRecord(
+                event_id=f"evt-{idx}",
+                run_id="run-conc",
+                session_id="sess-conc",
+                sequence=0,
+                type="trace",
+                payload={"type": "trace", "content": f"msg-{idx}"},
+            )
+        )
+        assert storage.get_run("sess-conc", "run-conc") is not None
+        assert storage.get_run_checkpoint("sess-conc", "run-conc") is not None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(40)))
+
+    events = storage.list_events("sess-conc", "run-conc")
+    assert [e.sequence for e in events] == list(range(1, 41))
+
+
+def test_startup_reconciliation_runs_in_lifespan_not_create_app_and_preserves_checkpointed_approval(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "lifespan.sqlite3"
+    storage = SQLiteFusionStorage(str(db_path))
+    storage.save_session(ChatSession(id="s-running", workspace_path="s-running"))
+    storage.create_run(RunRecord(id="r-running", session_id="s-running", status="running"))
+
+    storage.save_session(ChatSession(id="s-ckpt", workspace_path="s-ckpt"))
+    storage.create_run(RunRecord(id="r-ckpt", session_id="s-ckpt", status="awaiting_approval"))
+    storage.save_run_checkpoint(
+        "s-ckpt",
+        "r-ckpt",
+        {"version": 1, "approval_id": "appr-ckpt", "message": "Analyze GSE12345", "summary": "Plan"},
+    )
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="appr-ckpt",
+            session_id="s-ckpt",
+            run_id="r-ckpt",
+            status="pending",
+            summary="Plan",
+            steps=[{"id": "step-1", "title": "QC"}],
+        )
+    )
+
+    cancel_calls: list[tuple[str, str, bool]] = []
+
+    class TrackingRuntime:
+        def cancel_run(self, session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
+            cancel_calls.append((session_id, run_id, fence))
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+    # create_app() must NOT perform startup reconciliation or HTTP calls at module import time.
+    app = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(tmp_path / "ws"),
+        runtime_client_factory=lambda: TrackingRuntime(),
+        run_watchdog_interval_seconds=0,
+    )
+    assert cancel_calls == []
+    assert app.state.storage.get_run("s-running", "r-running").status == "running"
+
+    # Entering lifespan executes single-query reconciliation immediately before any request.
+    with TestClient(app):
+        assert cancel_calls == [("s-running", "r-running", True)]
+        assert app.state.storage.get_run("s-running", "r-running").status == "cancelled"
+        # Checkpointed awaiting_approval run is preserved across restart!
+        ckpt_run = app.state.storage.get_run("s-ckpt", "r-ckpt")
+        assert ckpt_run is not None
+        assert ckpt_run.status == "awaiting_approval"
+        assert app.state.storage.get_plan_approval("s-ckpt").status == "pending"
+
+
+def test_checkpointed_awaiting_approval_resumes_across_api_and_runtime_restart(tmp_path: Path) -> None:
+    db_path = tmp_path / "resume.sqlite3"
+    ws_root = tmp_path / "ws"
+    resumed_calls: list[dict] = []
+
+    class PreRestartRuntime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "s-res", "workspace_path": workspace_path}
+
+        def stream_message(
+            self, session_id, message, *, files=None, history=None, run_id=None, task_context=None, execution_mode="run"
+        ):
+            yield enter_plan_mode(
+                summary="Run differential expression on counts.csv",
+                steps=[{"id": "s1", "title": "Normalize"}, {"id": "s2", "title": "DESeq2"}],
+                approval_id="appr-survive",
+                session_id=session_id,
+                run_id=run_id,
+            )
+            # Simulate API/runtime crash while awaiting approval by holding briefly until test inspects
+            time.sleep(0.05)
+
+        def decide_plan_approval(self, session_id, run_id, approval_id, action, *, feedback=None):
+            return {"accepted": False, "resumed": False}
+
+    class PostRestartRuntime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "s-res", "workspace_path": workspace_path}
+
+        def cancel_run(self, session_id, run_id, *, fence=False):
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+        def decide_plan_approval(self, session_id, run_id, approval_id, action, *, feedback=None):
+            # Runtime restarted, so in-memory approval gate is gone.
+            return {"accepted": False, "resumed": False}
+
+        def resume_run(self, session_id, run_id, *, approval_id, action, feedback=None, checkpoint=None):
+            resumed_calls.append(
+                {
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "approval_id": approval_id,
+                    "action": action,
+                    "feedback": feedback,
+                    "checkpoint": checkpoint,
+                }
+            )
+            yield AgentEvent(
+                type="trace",
+                session_id=session_id,
+                run_id=run_id,
+                content="Resumed from checkpoint",
+                metadata={"phase": "plan_resumed", "resumed_from_checkpoint": True},
+            )
+            yield AgentEvent(
+                type="final_answer",
+                session_id=session_id,
+                run_id=run_id,
+                content="DE analysis completed after restart: TP53 log2FC=2.4",
+            )
+            yield AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": True})
+
+    # Seed durable awaiting_approval run with checkpoint (as saved on enter_plan_mode before crash)
+    app1 = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(ws_root),
+        runtime_client_factory=lambda: PreRestartRuntime(),
+        run_watchdog_interval_seconds=0,
+    )
+    with TestClient(app1) as client1:
+        assert client1.post("/api/v1/sessions", json={"session_id": "s-res"}).status_code == 200
+        storage1 = app1.state.storage
+        storage1.create_run(RunRecord(id="run-res-1", session_id="s-res", status="awaiting_approval"))
+        storage1.append_next_event(
+            EventRecord(
+                event_id="evt-enter-plan",
+                run_id="run-res-1",
+                session_id="s-res",
+                sequence=0,
+                type="enter_plan_mode",
+                payload=enter_plan_mode(
+                    summary="Run differential expression",
+                    steps=[{"id": "s1", "title": "Normalize"}],
+                    approval_id="appr-survive",
+                    session_id="s-res",
+                    run_id="run-res-1",
+                ).to_dict(),
+            )
+        )
+        storage1.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="appr-survive",
+                session_id="s-res",
+                run_id="run-res-1",
+                status="pending",
+                summary="Run differential expression",
+                steps=[{"id": "s1", "title": "Normalize"}],
+            )
+        )
+        storage1.save_run_checkpoint(
+            "s-res",
+            "run-res-1",
+            {
+                "version": 1,
+                "run_id": "run-res-1",
+                "session_id": "s-res",
+                "workspace_path": "s-res",
+                "approval_id": "appr-survive",
+                "summary": "Run differential expression",
+                "steps": [{"id": "s1", "title": "Normalize"}],
+                "message": "Run DE on counts.csv",
+                "files": [],
+                "history": [],
+                "task_context": {"project_id": "biomni-general-biology"},
+                "execution_mode": "plan",
+            },
+        )
+
+    # Restart API against the same SQLite database
+    app2 = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(ws_root),
+        runtime_client_factory=lambda: PostRestartRuntime(),
+        run_watchdog_interval_seconds=0,
+    )
+    with TestClient(app2) as client2:
+        # Run survives restart in awaiting_approval
+        before = client2.get("/api/v1/sessions/s-res/runs/run-res-1").json()
+        assert before["run"]["status"] == "awaiting_approval"
+
+        # User approves after restart -> triggers checkpoint resume on the SAME run_id
+        approve_resp = client2.post(
+            "/api/v1/sessions/s-res/runs/run-res-1/plan-approval",
+            json={"approval_id": "appr-survive", "action": "edit_and_resume", "feedback": "Use FDR < 0.01"},
+        )
+        assert approve_resp.status_code == 200
+        assert approve_resp.json()["resumed"] is True
+
+        # Wait briefly for background resume worker to finish
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            detail = client2.get("/api/v1/sessions/s-res/runs/run-res-1").json()
+            if detail["run"]["status"] == "completed":
+                break
+            time.sleep(0.02)
+
+        detail = client2.get("/api/v1/sessions/s-res/runs/run-res-1").json()
+        assert detail["run"]["status"] == "completed"
+        events = detail["events"]
+        # Strictly monotonic sequence numbers across restart boundary on the SAME run_id
+        assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))
+        types = [e["type"] for e in events]
+        assert "enter_plan_mode" in types
+        assert "plan_approved" in types
+        assert "final_answer" in types
+        assert types[-1] == "done"
+        assert len(resumed_calls) == 1
+        assert resumed_calls[0]["run_id"] == "run-res-1"
+        assert resumed_calls[0]["feedback"] == "Use FDR < 0.01"
+
+        # Assistant message persisted to session
+        sess = client2.get("/api/v1/sessions/s-res").json()
+        assert any("TP53 log2FC=2.4" in m["content"] for m in sess["messages"])
+
+        # Resumable SSE tail after sequence 1 returns all resumed events cleanly
+        stream_resp = client2.get("/api/v1/sessions/s-res/runs/run-res-1/stream?after_sequence=1")
+        assert stream_resp.status_code == 200
+        assert "event: plan_approved" in stream_resp.text
+        assert "event: final_answer" in stream_resp.text
+        assert "event: done" in stream_resp.text
+
+
+def test_heartbeat_watchdog_fences_stale_running_run(tmp_path: Path) -> None:
+    db_path = tmp_path / "watchdog.sqlite3"
+    ws_root = tmp_path / "ws"
+    fenced_calls: list[tuple[str, str, bool]] = []
+    fenced_event = threading.Event()
+
+    class WatchdogRuntime:
+        def cancel_run(self, session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
+            fenced_calls.append((session_id, run_id, fence))
+            fenced_event.set()
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+    app = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(ws_root),
+        runtime_client_factory=lambda: WatchdogRuntime(),
+        run_watchdog_interval_seconds=0.05,
+        run_heartbeat_stale_seconds=1.0,
+    )
+    with TestClient(app):
+        # Insert a running run AFTER startup with an expired heartbeat (simulating runtime OOM / hung worker)
+        stale_ts = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
+        app.state.storage.save_session(ChatSession(id="s-stale", workspace_path="s-stale"))
+        app.state.storage.create_run(
+            RunRecord(
+                id="r-stale",
+                session_id="s-stale",
+                status="running",
+                started_at=stale_ts,
+                heartbeat_at=stale_ts,
+                worker_instance_id="dead-worker-999",
+            )
+        )
+        assert fenced_event.wait(timeout=3.0), "Watchdog did not fence stale run"
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            run = app.state.storage.get_run("s-stale", "r-stale")
+            if run and run.status == "cancelled":
+                break
+            time.sleep(0.02)
+        run = app.state.storage.get_run("s-stale", "r-stale")
+        assert run is not None
+        assert run.status == "cancelled"
+        assert ("s-stale", "r-stale", True) in fenced_calls
+
+
+def test_runtime_resume_endpoint_recreates_session_and_streams_on_same_run_id() -> None:
+    captured: list[dict] = []
+
+    class FakeAdapter:
+        def bind_run(self, _run_id: str) -> None:
+            pass
+
+        def stream_message(self, message: str, *, files=None, history=None, task_context=None, execution_mode="run"):
+            captured.append({"message": message, "execution_mode": execution_mode, "task_context": task_context})
+            yield AgentEvent(type="final_answer", content="Resumed execution result")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+    app = create_runtime_app(adapter_factory=lambda **_kw: FakeAdapter())
+    with TestClient(app) as client:
+        resp = client.post(
+            "/sessions/sess-cold/runs/run-same-42/resume",
+            json={
+                "approval_id": "appr-42",
+                "action": "edit_and_resume",
+                "feedback": "Add volcano plot",
+                "checkpoint": {
+                    "message": "Analyze counts",
+                    "summary": "DESeq2 workflow",
+                    "steps": [{"title": "QC"}, {"title": "DE"}],
+                    "task_context": {"project_id": "proj-x", "tenant_uid": 21234},
+                },
+            },
+        )
+        assert resp.status_code == 200
+        assert "event: trace" in resp.text
+        assert "resumed_from_checkpoint" in resp.text
+        assert "event: final_answer" in resp.text
+        assert "run-same-42" in resp.text
+        assert len(captured) == 1
+        assert captured[0]["execution_mode"] == "run"
+        assert "Add volcano plot" in captured[0]["message"]
+        assert captured[0]["task_context"]["tenant_uid"] == 21234
+
+
+def test_concurrent_post_restart_plan_approvals_do_not_cancel_winner(tmp_path: Path) -> None:
+    """Two simultaneous approve requests after restart must let exactly one win and never cancel it."""
+    db_path = tmp_path / "race.sqlite3"
+    ws_root = tmp_path / "ws"
+    resume_started = threading.Event()
+    allow_resume_finish = threading.Event()
+    decide_barrier = threading.Barrier(2)
+    resume_count = 0
+    resume_lock = threading.Lock()
+
+    class RaceRuntime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "s-race", "workspace_path": workspace_path}
+
+        def cancel_run(self, session_id, run_id, *, fence=False):
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+        def decide_plan_approval(self, session_id, run_id, approval_id, action, *, feedback=None):
+            # Force both requests past initial pending check before either decides.
+            decide_barrier.wait(timeout=3.0)
+            return {"accepted": False, "resumed": False}
+
+        def resume_run(self, session_id, run_id, *, approval_id, action, feedback=None, checkpoint=None):
+            nonlocal resume_count
+            with resume_lock:
+                resume_count += 1
+            resume_started.set()
+            assert allow_resume_finish.wait(timeout=3.0)
+            yield AgentEvent(type="final_answer", session_id=session_id, run_id=run_id, content="Winner completed")
+            yield AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": True})
+
+    storage = SQLiteFusionStorage(str(db_path))
+    storage.save_session(ChatSession(id="s-race", workspace_path="s-race"))
+    storage.create_run(RunRecord(id="run-race", session_id="s-race", status="awaiting_approval"))
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="appr-race",
+            session_id="s-race",
+            run_id="run-race",
+            status="pending",
+            summary="Plan",
+            steps=[{"id": "s1", "title": "Step 1"}],
+        )
+    )
+    storage.save_run_checkpoint(
+        "s-race",
+        "run-race",
+        {"version": 1, "run_id": "run-race", "session_id": "s-race", "message": "Run", "summary": "Plan"},
+    )
+
+    app = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(ws_root),
+        runtime_client_factory=lambda: RaceRuntime(),
+        run_watchdog_interval_seconds=0,
+    )
+    with TestClient(app) as client:
+
+        def _post():
+            return client.post(
+                "/api/v1/sessions/s-race/runs/run-race/plan-approval",
+                json={"approval_id": "appr-race", "action": "approve"},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_post)
+            f2 = pool.submit(_post)
+            r1 = f1.result(timeout=5.0)
+            r2 = f2.result(timeout=5.0)
+
+        statuses = sorted([r1.status_code, r2.status_code])
+        assert statuses == [200, 409]
+        assert resume_started.wait(timeout=3.0)
+        allow_resume_finish.set()
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            detail = client.get("/api/v1/sessions/s-race/runs/run-race").json()
+            if detail["run"]["status"] in {"completed", "cancelled", "failed"}:
+                break
+            time.sleep(0.02)
+
+        detail = client.get("/api/v1/sessions/s-race/runs/run-race").json()
+        assert detail["run"]["status"] == "completed"
+        assert resume_count == 1
+
+
+def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenced(tmp_path: Path) -> None:
+    db_path = tmp_path / "reject_and_orphan.sqlite3"
+    ws_root = tmp_path / "ws"
+
+    class RejectRuntime:
+        def cancel_run(self, session_id, run_id, *, fence=False):
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+        def decide_plan_approval(self, session_id, run_id, approval_id, action, *, feedback=None):
+            return {"accepted": False, "resumed": False}
+
+    storage = SQLiteFusionStorage(str(db_path))
+    # 1. Valid checkpointed awaiting_approval run with matching pending approval
+    storage.save_session(ChatSession(id="s-rej", workspace_path="s-rej"))
+    storage.create_run(RunRecord(id="run-rej", session_id="s-rej", status="awaiting_approval"))
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="appr-rej",
+            session_id="s-rej",
+            run_id="run-rej",
+            status="pending",
+            summary="Plan",
+            steps=[],
+        )
+    )
+    storage.save_run_checkpoint("s-rej", "run-rej", {"version": 1, "message": "Analyze"})
+
+    # 2. Orphaned checkpointed awaiting_approval run with NO matching pending approval -> must be fenced
+    storage.save_session(ChatSession(id="s-orphan", workspace_path="s-orphan"))
+    storage.create_run(RunRecord(id="run-orphan", session_id="s-orphan", status="awaiting_approval"))
+    storage.save_run_checkpoint("s-orphan", "run-orphan", {"version": 1, "message": "Orphan"})
+
+    app = create_fusion_app(
+        storage_path=str(db_path),
+        workspace_root=str(ws_root),
+        runtime_client_factory=lambda: RejectRuntime(),
+        run_watchdog_interval_seconds=0,
+    )
+    with TestClient(app) as client:
+        # Orphaned checkpoint run was fenced on startup instead of wedging the session
+        assert app.state.storage.get_run("s-orphan", "run-orphan").status == "cancelled"
+
+        # Valid checkpoint run survived; rejecting after restart appends plan_rejected + terminal done
+        resp = client.post(
+            "/api/v1/sessions/s-rej/runs/run-rej/plan-approval",
+            json={"approval_id": "appr-rej", "action": "reject", "feedback": "Stop here"},
+        )
+        assert resp.status_code == 200
+        detail = client.get("/api/v1/sessions/s-rej/runs/run-rej").json()
+        assert detail["run"]["status"] == "cancelled"
+        event_types = [e["type"] for e in detail["events"]]
+        assert event_types == ["plan_rejected", "done"]
+        assert detail["events"][-1]["metadata"]["rejected"] is True
+        assert detail["events"][-1]["metadata"]["ok"] is False
+
+
+def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details() -> None:
+    captured: list[dict] = []
+
+    class FakeAdapter:
+        def bind_run(self, _run_id: str) -> None:
+            pass
+
+        def stream_message(self, message: str, *, files=None, history=None, task_context=None, execution_mode="run"):
+            captured.append({"message": message, "task_context": task_context})
+            yield AgentEvent(type="final_answer", content="Installed and finished")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+    app = create_runtime_app(adapter_factory=lambda **_kw: FakeAdapter())
+    with TestClient(app) as client:
+        resp = client.post(
+            "/sessions/sess-pkg/runs/run-pkg-1/resume",
+            json={
+                "approval_id": "appr-pkg",
+                "action": "approve",
+                "checkpoint": {
+                    "approval_kind": "package_install",
+                    "package_request": {"ecosystem": "python", "packages": ["scanpy", "anndata"]},
+                    "message": "Run single-cell clustering",
+                    "task_context": {"project_id": "proj-sc"},
+                },
+            },
+        )
+        assert resp.status_code == 200
+        assert len(captured) == 1
+        assert "scanpy, anndata" in captured[0]["message"]
+        assert captured[0]["task_context"]["approved_package_request"] == {
+            "ecosystem": "python",
+            "packages": ["scanpy", "anndata"],
+        }

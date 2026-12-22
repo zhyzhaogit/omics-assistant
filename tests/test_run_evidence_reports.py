@@ -334,8 +334,12 @@ def test_secondary_memory_failure_does_not_reject_persisted_signoff(tmp_path, mo
 def test_corrupt_signoff_is_never_presented_as_valid_in_projection(tmp_path):
     client, storage, _, design = _setup(tmp_path)
     run_id = _analyze(client, storage, design)
-    # Simulate malformed persisted metadata, bypassing the write guard only in this synthetic store.
-    storage.runs[run_id].metadata["signoff"] = {"run_id": "foreign", "session_id": "study"}
+    # Simulate malformed persisted metadata, bypassing the write guard directly in SQLite.
+    with storage._connection_context() as conn:
+        row = conn.execute("SELECT metadata FROM runs WHERE id = ?", (run_id,)).fetchone()
+        corrupt = json.loads(row["metadata"])
+        corrupt["signoff"] = {"run_id": "foreign", "session_id": "study"}
+        conn.execute("UPDATE runs SET metadata = ? WHERE id = ?", (json.dumps(corrupt), run_id))
     assert client.get("/api/v1/sessions/study/scientific-report").status_code == 409
     assert client.get("/api/v1/sessions/study/export-dossier").status_code == 409
     projection = client.get("/api/v1/sessions/study/projection")

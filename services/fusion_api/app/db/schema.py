@@ -467,3 +467,21 @@ def apply_schema_v5(conn: sqlite3.Connection) -> None:
         """,
     ):
         conn.execute(statement)
+
+
+def apply_schema_v6(conn: sqlite3.Connection) -> None:
+    """Add run durability columns (worker_instance_id, heartbeat_at, checkpoint_json) and active index."""
+    run_cols = {row[1] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
+    if "worker_instance_id" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN worker_instance_id TEXT")
+    if "heartbeat_at" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN heartbeat_at TEXT")
+    if "checkpoint_json" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN checkpoint_json TEXT")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_runs_active_status
+        ON runs(status, heartbeat_at)
+        WHERE status IN ('running', 'awaiting_approval', 'queued')
+        """
+    )

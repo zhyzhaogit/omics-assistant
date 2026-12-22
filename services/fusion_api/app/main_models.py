@@ -193,6 +193,9 @@ class RunRecord:
     error_summary: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     owner_user_id: str = DEFAULT_DISABLED_USER_ID
+    worker_instance_id: str | None = None
+    heartbeat_at: str | None = None
+    checkpoint_json: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
