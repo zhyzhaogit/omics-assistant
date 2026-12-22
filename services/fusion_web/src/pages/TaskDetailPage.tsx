@@ -346,7 +346,7 @@ export function TaskDetailPage() {
           ...state.sessions.filter((item) => item.id !== forked.id),
         ],
       }));
-      navigate(`/app/projects/${targetProj}/tasks/${forked.id}`);
+      navigate(`/app/projects/${encodeURIComponent(targetProj)}/tasks/${encodeURIComponent(forked.id)}`);
     } catch (err) {
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     } finally {
@@ -373,7 +373,7 @@ export function TaskDetailPage() {
           ...state.sessions.filter((item) => item.id !== copy.id),
         ],
       }));
-      navigate(`/app/projects/${targetProj}/tasks/${copy.id}`);
+      navigate(`/app/projects/${encodeURIComponent(targetProj)}/tasks/${encodeURIComponent(copy.id)}`);
     } catch (err) {
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     } finally {
@@ -395,9 +395,12 @@ export function TaskDetailPage() {
         pushToast(t('feedbackCleared'), 'info');
         return;
       }
-      if (rating === 'down' && !(existing && existing.rating === 'down' && feedbackDraftIdx === null)) {
+      if (rating === 'down') {
         setFeedbackDraftIdx(messageIndex);
         setFeedbackComment(existing?.comment ?? '');
+        if (existing?.rating === 'down') {
+          return;
+        }
       }
       const saved = await fusionClient.submitMessageFeedback(activeSessionId, messageIndex, rating);
       setFeedbackMap((prev) => ({ ...prev, [messageIndex]: saved }));
@@ -453,7 +456,14 @@ export function TaskDetailPage() {
   useEffect(() => {
     if (!taskId) return;
     if (prevTaskIdRef.current !== undefined && prevTaskIdRef.current !== taskId) {
-      clearDockedTabs();
+      const uiState = useUiStore.getState();
+      if (uiState.dockedTabs.some((tab) => tab.sessionId === taskId)) {
+        for (const tab of uiState.dockedTabs) {
+          if (tab.sessionId !== taskId) uiState.closeDockedTab(tab.id);
+        }
+      } else {
+        clearDockedTabs();
+      }
       setEditingTitle(false);
       setShowScrollToBottom(false);
       isNearBottomRef.current = true;

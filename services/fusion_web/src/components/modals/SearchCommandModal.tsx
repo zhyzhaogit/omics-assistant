@@ -88,25 +88,26 @@ export function SearchCommandModal() {
 
   const openResult = (entry: ApiSearchResult) => {
     setSearchOpen(false);
+    const encodedProject = encodeURIComponent(entry.project_id);
     if (entry.scope === 'project') {
-      navigate(`/app/projects/${entry.project_id}`);
+      navigate(`/app/projects/${encodedProject}`);
       return;
     }
     if (entry.scope === 'task' && entry.session_id) {
-      navigate(`/app/projects/${entry.project_id}/tasks/${entry.session_id}`);
+      navigate(`/app/projects/${encodedProject}/tasks/${encodeURIComponent(entry.session_id)}`);
       return;
     }
     if (entry.scope === 'file') {
       if (entry.file_kind === 'project_file' || !entry.session_id) {
-        navigate(`/app/projects/${entry.project_id}`);
+        navigate(`/app/projects/${encodedProject}`);
         return;
       }
-      navigate(`/app/projects/${entry.project_id}/tasks/${entry.session_id}`);
       if (entry.file_kind === 'artifact' && entry.file_id) {
         openDockedTab({
           id: `artifact:${entry.file_id}`,
           kind: 'artifact',
           artifactId: entry.file_id,
+          sessionId: entry.session_id,
           title: entry.title,
           path: entry.path || entry.title,
         });
@@ -115,10 +116,12 @@ export function SearchCommandModal() {
           id: `file:${entry.file_id}`,
           kind: 'file',
           fileId: entry.file_id,
+          sessionId: entry.session_id,
           title: entry.title,
           path: entry.path || entry.title,
         });
       }
+      navigate(`/app/projects/${encodedProject}/tasks/${encodeURIComponent(entry.session_id)}`);
     }
   };
 

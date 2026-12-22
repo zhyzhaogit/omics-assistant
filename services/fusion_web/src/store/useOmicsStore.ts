@@ -118,9 +118,18 @@ const uploadSessionCreations = new Map<string, Promise<SessionDetail>>();
 let activeHydrationGeneration = 0;
 let activeWorkspaceHydrationGeneration = 0;
 let activeSessionLoadGeneration = 0;
-let inFlightSwitchSessionId: string | null = null;
+let inFlightSwitchSession: { sessionId: string; generation: number } | null = null;
+let lastLoadedSessionId: string | null = null;
 let activeStreamGeneration = 0;
 let activeStreamTarget: { sessionId: string; runId: string | null; generation: number } | null = null;
+
+function isSwitchingSession(sessionId: string): boolean {
+  return (
+    inFlightSwitchSession !== null &&
+    inFlightSwitchSession.sessionId === sessionId &&
+    inFlightSwitchSession.generation === activeSessionLoadGeneration
+  );
+}
 
 function readUrlRouteScope(): { projectId: string | null; sessionId: string | null } {
   if (typeof window === 'undefined') return { projectId: null, sessionId: null };
@@ -807,6 +816,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       clearActiveSessionId();
       persistActiveProjectId(projectId);
+      lastLoadedSessionId = null;
       set({
         activeProjectId: projectId,
         sessions,
@@ -854,6 +864,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       const sessions = await fusionClient.listProjectTasks(project.id);
       clearActiveSessionId();
       persistActiveProjectId(project.id);
+      lastLoadedSessionId = null;
       set((state) => ({
         projects: [...state.projects, project],
         activeProjectId: project.id,
@@ -1250,10 +1261,18 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
           ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions())
           : await fusionClient.listSessions();
         if (workspaceGeneration !== activeWorkspaceHydrationGeneration) return;
-        if (hydrationGeneration !== activeHydrationGeneration) {
+        const mergeWorkspaceMetadata = (options?: { clearLoading?: boolean }) => {
+          const currentState = get();
+          const stateHasValidProject = projects.some((p) => p.id === currentState.activeProjectId);
+          const nextActiveProjectId = stateHasValidProject ? currentState.activeProjectId : activeProjectId;
+          if (!stateHasValidProject) {
+            persistActiveProjectId(nextActiveProjectId);
+          }
+          const shouldMergeSessions = !stateHasValidProject || currentState.activeProjectId === activeProjectId;
+          if (sessions.length > 0 && shouldMergeSessions) {
+            persistHasSeenOnboarding(true);
+          }
           set((state) => {
-            const stateHasValidProject = projects.some((p) => p.id === state.activeProjectId);
-            const shouldMergeSessions = !stateHasValidProject || state.activeProjectId === activeProjectId;
             const fetchedIds = new Set(sessions.map((item) => item.id));
             const nextSessions = shouldMergeSessions
               ? [
@@ -1263,33 +1282,32 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
               : state.sessions;
             return {
               projects,
+              activeProjectId: nextActiveProjectId,
               capabilities,
               sessions: nextSessions,
               ...(sessions.length > 0 && shouldMergeSessions ? { hasSeenOnboarding: true } : {}),
+              ...(options?.clearLoading ? { isLoading: false } : {}),
             };
           });
+        };
+
+        if (hydrationGeneration !== activeHydrationGeneration) {
+          mergeWorkspaceMetadata();
           return;
         }
+        if (
+          urlSessionId &&
+          (isSwitchingSession(urlSessionId) ||
+            (lastLoadedSessionId === urlSessionId && get().activeSessionId === urlSessionId))
+        ) {
+          mergeWorkspaceMetadata({ clearLoading: !isSwitchingSession(urlSessionId) });
+          return;
+        }
+
         persistActiveProjectId(activeProjectId);
 
         if (sessions.length > 0) {
           persistHasSeenOnboarding(true);
-        }
-
-        if (urlSessionId && (inFlightSwitchSessionId === urlSessionId || get().activeSessionId === urlSessionId)) {
-          set((state) => {
-            const fetchedIds = new Set(sessions.map((item) => item.id));
-            return {
-              projects,
-              activeProjectId,
-              sessions: [
-                ...state.sessions.filter((item) => !fetchedIds.has(item.id)),
-                ...sessions,
-              ],
-              capabilities,
-            };
-          });
-          return;
         }
 
         const activeId = urlSessionId ?? storedActiveId ?? get().activeSessionId;
@@ -1299,7 +1317,11 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
         if (target) {
           if (target === prefetchId && prefetchSessionPromise) {
             const prefetched = await prefetchSessionPromise;
-            if (hydrationGeneration !== activeHydrationGeneration) return;
+            if (workspaceGeneration !== activeWorkspaceHydrationGeneration) return;
+            if (hydrationGeneration !== activeHydrationGeneration) {
+              mergeWorkspaceMetadata();
+              return;
+            }
             if (prefetched) {
               const {
                 session,
@@ -1321,6 +1343,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
               fusionClient.disconnectActiveStream();
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
+              lastLoadedSessionId = session.id;
               set({
                 projects,
                 activeProjectId: activeProjectId,
@@ -1370,6 +1393,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
           await get().switchSession(target);
         } else {
           clearActiveSessionId();
+          lastLoadedSessionId = null;
           set({
             projects,
             activeProjectId: activeProjectId,
@@ -1415,6 +1439,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     activeSessionLoadGeneration += 1;
     get().disconnectActiveStream();
     clearActiveSessionId();
+    lastLoadedSessionId = null;
     set({
       activeSessionId: '',
       messages: [],
@@ -1447,7 +1472,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
   switchSession: async (sessionId) => {
     activeHydrationGeneration += 1;
     const sessionLoadGeneration = ++activeSessionLoadGeneration;
-    inFlightSwitchSessionId = sessionId;
+    inFlightSwitchSession = { sessionId, generation: sessionLoadGeneration };
     const current = get();
     const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
     get().disconnectActiveStream();
@@ -1472,6 +1497,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       if (sessionLoadGeneration !== activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
+      lastLoadedSessionId = session.id;
       set({
         activeSessionId: session.id,
         activeProjectId,
@@ -1521,8 +1547,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
         errorMessage: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      if (sessionLoadGeneration === activeSessionLoadGeneration && inFlightSwitchSessionId === sessionId) {
-        inFlightSwitchSessionId = null;
+      if (inFlightSwitchSession?.generation === sessionLoadGeneration) {
+        inFlightSwitchSession = null;
       }
     }
   },

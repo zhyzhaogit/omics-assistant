@@ -32,20 +32,26 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadFiles = useCallback(async () => {
     if (!projectId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const list = await fusionClient.listProjectFiles(
         projectId,
         category === 'all' ? undefined : category,
       );
+      if (loadSeqRef.current !== seq) return;
       setFiles(list);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [projectId, category, pushToast, t]);
 

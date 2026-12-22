@@ -33,10 +33,10 @@ export interface LayoutConfig {
 }
 
 export type DockedTab =
-  | { id: string; kind: 'artifact'; artifactId: string; title: string; path: string }
-  | { id: string; kind: 'file'; fileId: string; title: string; path: string }
-  | { id: string; kind: 'trace'; traceId: string; title: string }
-  | { id: string; kind: 'report'; runId?: string; title: string };
+  | { id: string; kind: 'artifact'; artifactId: string; sessionId?: string; title: string; path: string }
+  | { id: string; kind: 'file'; fileId: string; sessionId?: string; title: string; path: string }
+  | { id: string; kind: 'trace'; traceId: string; sessionId?: string; title: string }
+  | { id: string; kind: 'report'; runId?: string; sessionId?: string; title: string };
 
 interface PersistedUiPrefs {
   themeMode: ThemeMode;
