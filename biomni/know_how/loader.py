@@ -5,6 +5,24 @@ import os
 from pathlib import Path
 
 
+def _format_category_label(raw: str) -> str:
+    return " ".join(part.capitalize() for part in raw.replace("_", "-").split("-") if part)
+
+
+def _list_bundle_subfiles(bundle_dir: Path, subdir: str) -> list[str]:
+    target = bundle_dir / subdir
+    if not target.is_dir() or target.is_symlink():
+        return []
+    files: list[str] = []
+    for item in sorted(target.rglob("*")):
+        if item.is_symlink() or not item.is_file():
+            continue
+        if any(part.startswith(".") or part == "__pycache__" for part in item.relative_to(bundle_dir).parts):
+            continue
+        files.append(item.relative_to(bundle_dir).as_posix())
+    return files
+
+
 class KnowHowLoader:
     """Load and manage know-how documents for the agent."""
 
@@ -27,11 +45,14 @@ class KnowHowLoader:
         self._load_documents()
 
     def _load_documents(self):
-        """Load all markdown documents from the know-how directory."""
-        pattern = os.path.join(self.know_how_dir, "*.md")
-        md_files = glob.glob(pattern)
+        """Load markdown documents and directory-bundle skills (**/SKILL.md) from know_how_dir."""
+        root = Path(self.know_how_dir)
+        if not root.is_dir():
+            return
 
-        for filepath in md_files:
+        # 1. Top-level standalone *.md documents
+        pattern = os.path.join(self.know_how_dir, "*.md")
+        for filepath in sorted(glob.glob(pattern)):
             filename = os.path.basename(filepath)
             filename_without_ext = os.path.splitext(filename)[0]
 
@@ -39,19 +60,14 @@ class KnowHowLoader:
             if filename.upper() in ["README.MD", "QUICK_START.MD"] or filename_without_ext.isupper():
                 continue
 
-            # Read the document
-            with open(filepath) as f:
+            with open(filepath, encoding="utf-8", errors="replace") as f:
                 content = f.read()
 
-            # Extract title, description, and metadata from the document
             title, description, metadata = self._extract_metadata(content, filename)
-
-            # Use short_description from metadata if available, otherwise fall back to extracted description
             if "short_description" in metadata and metadata["short_description"]:
                 description = metadata["short_description"]
 
-            # Store document info
-            doc_id = os.path.splitext(filename)[0]
+            doc_id = filename_without_ext
             self.documents[doc_id] = {
                 "id": doc_id,
                 "name": title,
@@ -59,6 +75,61 @@ class KnowHowLoader:
                 "content": content,
                 "content_without_metadata": self._strip_metadata(content),
                 "filepath": filepath,
+                "metadata": metadata,
+            }
+
+        # 2. Nested directory-bundle skills (e.g. library/<category>/<skill_id>/SKILL.md)
+        for skill_md in sorted(root.rglob("SKILL.md")):
+            if skill_md.is_symlink() or not skill_md.is_file():
+                continue
+            rel_parts = skill_md.relative_to(root).parts
+            if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
+                continue
+            bundle_dir = skill_md.parent
+            doc_id = bundle_dir.name
+            if not doc_id or doc_id in self.documents:
+                continue
+
+            content = skill_md.read_text(encoding="utf-8", errors="replace")
+            title, description, metadata = self._extract_metadata(content, f"{doc_id}.md")
+            if "short_description" in metadata and metadata["short_description"]:
+                description = metadata["short_description"]
+
+            scripts = _list_bundle_subfiles(bundle_dir, "scripts")
+            references = _list_bundle_subfiles(bundle_dir, "references")
+            assets = _list_bundle_subfiles(bundle_dir, "assets")
+            resolved_dir = str(bundle_dir.resolve())
+            rel_bundle_parts = bundle_dir.relative_to(root).parts
+            category = _format_category_label(rel_bundle_parts[-2]) if len(rel_bundle_parts) >= 2 else None
+
+            stripped = self._strip_metadata(content)
+            if scripts or references or assets:
+                counts: list[str] = []
+                if scripts:
+                    counts.append(f"{len(scripts)} script(s)")
+                if references:
+                    counts.append(f"{len(references)} reference(s)")
+                if assets:
+                    counts.append(f"{len(assets)} asset(s)")
+                bundle_header = (
+                    f"> Skill bundle root (read-only): `{resolved_dir}`\n"
+                    f"> Bundled files: {', '.join(counts)}. "
+                    f"Resolve relative `scripts/`, `references/`, and `assets/` paths against `{resolved_dir}`."
+                )
+                stripped = f"{bundle_header}\n\n{stripped}"
+
+            self.documents[doc_id] = {
+                "id": doc_id,
+                "name": title,
+                "description": description,
+                "content": content,
+                "content_without_metadata": stripped,
+                "filepath": str(skill_md),
+                "skill_dir": resolved_dir,
+                "category": category,
+                "scripts": scripts,
+                "references": references,
+                "assets": assets,
                 "metadata": metadata,
             }
 

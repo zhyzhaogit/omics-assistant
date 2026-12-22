@@ -147,7 +147,10 @@ def format_know_how_documents(know_how_docs: Sequence[ResourceItem] | None) -> l
     for doc in know_how_docs or []:
         if isinstance(doc, Mapping):
             name = doc.get("name", "Unknown")
-            content = doc.get("content", "")
+            content = str(doc.get("content", ""))
+            skill_dir = doc.get("skill_dir")
+            if isinstance(skill_dir, str) and skill_dir and skill_dir not in content:
+                content = f"> Skill bundle root (read-only): `{skill_dir}`\n\n{content}"
             formatted.append(f"📚 {name}:\n{content}")
     return formatted
 
@@ -286,13 +289,16 @@ def build_configure_custom_software(
 
 def build_configure_know_how_docs(documents: Mapping[str, Mapping[str, Any]] | None) -> list[dict[str, Any]]:
     """Build know-how descriptors for initial A1 configuration."""
-    return [
-        {
+    items: list[dict[str, Any]] = []
+    for doc in (documents or {}).values():
+        entry: dict[str, Any] = {
             "id": doc["id"],
             "name": doc["name"],
             "description": doc["description"],
             "content": doc["content_without_metadata"],
             "metadata": doc["metadata"],
         }
-        for doc in (documents or {}).values()
-    ]
+        if doc.get("skill_dir"):
+            entry["skill_dir"] = doc["skill_dir"]
+        items.append(entry)
+    return items

@@ -34,6 +34,14 @@ interface HubItem {
   enabled: boolean;
   readOnly: boolean;
   isBuiltinTemplate?: boolean;
+  bundleDir?: string;
+  skillDir?: string;
+  scriptsCount?: number;
+  referencesCount?: number;
+  assetsCount?: number;
+  scripts?: string[];
+  references?: string[];
+  assets?: string[];
 }
 
 export function SkillsPage() {
@@ -108,6 +116,14 @@ export function SkillsPage() {
       content: skill.content,
       enabled: skill.enabled,
       readOnly: true,
+      bundleDir: skill.bundle_dir,
+      skillDir: skill.skill_dir,
+      scriptsCount: skill.scripts_count ?? 0,
+      referencesCount: skill.references_count ?? 0,
+      assetsCount: skill.assets_count ?? 0,
+      scripts: skill.scripts,
+      references: skill.references,
+      assets: skill.assets,
     }));
 
     const customs: HubItem[] = userSkills.map((skill) => ({
@@ -180,7 +196,20 @@ export function SkillsPage() {
       try {
         const full = await fusionClient.getBuiltinSkill(item.rawId);
         setSelectedItem((prev) =>
-          prev && prev.id === item.id ? { ...prev, content: full.content } : prev,
+          prev && prev.id === item.id
+            ? {
+                ...prev,
+                content: full.content,
+                skillDir: full.skill_dir ?? prev.skillDir,
+                bundleDir: full.bundle_dir ?? prev.bundleDir,
+                scripts: full.scripts ?? prev.scripts,
+                references: full.references ?? prev.references,
+                assets: full.assets ?? prev.assets,
+                scriptsCount: full.scripts_count ?? prev.scriptsCount,
+                referencesCount: full.references_count ?? prev.referencesCount,
+                assetsCount: full.assets_count ?? prev.assetsCount,
+              }
+            : prev,
         );
       } catch (err) {
         pushToast(
@@ -485,6 +514,25 @@ export function SkillsPage() {
                 <p className="mt-3 line-clamp-3 text-[13px] leading-relaxed text-foreground/80">
                   {item.description}
                 </p>
+                {((item.scriptsCount ?? 0) > 0 || (item.referencesCount ?? 0) > 0 || (item.assetsCount ?? 0) > 0) ? (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+                    {(item.scriptsCount ?? 0) > 0 ? (
+                      <span className="rounded bg-sidebar px-1.5 py-0.5">
+                        {t('skillsBundleScripts', { count: item.scriptsCount ?? 0 })}
+                      </span>
+                    ) : null}
+                    {(item.referencesCount ?? 0) > 0 ? (
+                      <span className="rounded bg-sidebar px-1.5 py-0.5">
+                        {t('skillsBundleReferences', { count: item.referencesCount ?? 0 })}
+                      </span>
+                    ) : null}
+                    {(item.assetsCount ?? 0) > 0 ? (
+                      <span className="rounded bg-sidebar px-1.5 py-0.5">
+                        {t('skillsBundleAssets', { count: item.assetsCount ?? 0 })}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -564,6 +612,55 @@ export function SkillsPage() {
             <p className="text-[13.5px] leading-relaxed text-foreground/85">
               {selectedItem.description}
             </p>
+
+            {selectedItem.source === 'builtin_skill' &&
+            ((selectedItem.scripts?.length ?? 0) > 0 ||
+              (selectedItem.references?.length ?? 0) > 0 ||
+              (selectedItem.assets?.length ?? 0) > 0) ? (
+              <div className="space-y-2 rounded-xl border border-border/20 bg-sidebar/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-foreground">
+                    {t('skillsBundleHeading')}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+                    {(selectedItem.scripts?.length ?? 0) > 0 ? (
+                      <span className="rounded bg-background px-1.5 py-0.5">
+                        {t('skillsBundleScripts', { count: selectedItem.scripts?.length ?? 0 })}
+                      </span>
+                    ) : null}
+                    {(selectedItem.references?.length ?? 0) > 0 ? (
+                      <span className="rounded bg-background px-1.5 py-0.5">
+                        {t('skillsBundleReferences', { count: selectedItem.references?.length ?? 0 })}
+                      </span>
+                    ) : null}
+                    {(selectedItem.assets?.length ?? 0) > 0 ? (
+                      <span className="rounded bg-background px-1.5 py-0.5">
+                        {t('skillsBundleAssets', { count: selectedItem.assets?.length ?? 0 })}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                {selectedItem.skillDir ? (
+                  <p className="truncate font-mono text-[11px] text-muted-foreground" title={selectedItem.skillDir}>
+                    {selectedItem.skillDir}
+                  </p>
+                ) : null}
+                <div className="flex max-h-[110px] flex-wrap gap-1.5 overflow-y-auto pt-0.5">
+                  {[
+                    ...(selectedItem.scripts ?? []),
+                    ...(selectedItem.references ?? []),
+                    ...(selectedItem.assets ?? []),
+                  ].map((relPath) => (
+                    <span
+                      key={relPath}
+                      className="rounded border border-border/20 bg-background px-2 py-0.5 font-mono text-[11px] text-foreground/85"
+                    >
+                      {relPath}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {loadingDetail ? (
               <div className="flex items-center gap-2 py-6 text-[13px] text-muted-foreground">

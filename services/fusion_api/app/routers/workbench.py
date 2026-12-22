@@ -95,19 +95,33 @@ def _load_builtin_skills(overrides: dict[str, bool], *, include_content: bool = 
         except (ValueError, OSError):
             continue
         summary = _extract_skill_summary(skill_id, content)
+        scripts = list(record.get("scripts") or [])
+        references_files = list(record.get("references_files") or [])
+        assets = list(record.get("assets") or [])
+        bundle_dir = record.get("bundle_dir")
         entry: dict[str, Any] = {
             "id": skill_id,
             "slug": skill_id,
             "name": summary["name"],
             "description": summary["description"],
-            "category": "Built-in Know-How",
+            "category": str(record.get("category") or "Built-in Know-How"),
             "enabled": overrides.get(skill_id, True),
             "source": "builtin",
             "sha256": record.get("sha256", ""),
             "license": record.get("license"),
+            "scripts_count": len(scripts),
+            "references_count": len(references_files),
+            "assets_count": len(assets),
         }
+        if isinstance(bundle_dir, str) and bundle_dir:
+            entry["bundle_dir"] = bundle_dir
         if include_content:
             entry["content"] = content
+            if isinstance(bundle_dir, str) and bundle_dir:
+                entry["skill_dir"] = str((skill_dir / bundle_dir).resolve())
+            entry["scripts"] = scripts
+            entry["references"] = references_files
+            entry["assets"] = assets
         items.append(entry)
     return items
 

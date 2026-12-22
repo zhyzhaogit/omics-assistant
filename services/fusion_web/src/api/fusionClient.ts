@@ -164,6 +164,14 @@ export interface ApiSkillItem {
   source: 'builtin' | 'custom';
   content?: string;
   sha256?: string;
+  bundle_dir?: string;
+  skill_dir?: string;
+  scripts_count?: number;
+  references_count?: number;
+  assets_count?: number;
+  scripts?: string[];
+  references?: string[];
+  assets?: string[];
   created_at?: string;
   updated_at?: string;
 }

@@ -787,6 +787,10 @@ const translations = {
     skillsTryInNewTask: '在新任务中试用',
     skillsReadOnlyNote: '内置分析技能来自后端只读知识库，不可修改或删除。',
     skillsPromptHeading: '提示词内容',
+    skillsBundleHeading: '随包附带的脚本与参考资产（容器只读）',
+    skillsBundleScripts: '{count} 个脚本',
+    skillsBundleReferences: '{count} 份参考',
+    skillsBundleAssets: '{count} 项资源',
     skillsCountSummary: '{count} 项',
 
     // SettingsPage (additions)
@@ -1911,6 +1915,10 @@ const translations = {
     skillsTryInNewTask: 'Try in new task',
     skillsReadOnlyNote: 'Built-in skills are loaded read-only from the backend knowledge base.',
     skillsPromptHeading: 'Prompt',
+    skillsBundleHeading: 'Bundled Scripts & References (Read-Only)',
+    skillsBundleScripts: '{count} scripts',
+    skillsBundleReferences: '{count} refs',
+    skillsBundleAssets: '{count} assets',
     skillsCountSummary: '{count} items',
 
     // SettingsPage (additions)
