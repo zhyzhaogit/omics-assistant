@@ -128,7 +128,6 @@ def test_workspace_permissions_root_0711_fusion_0750_and_prepare_workspace_2770(
 
     monkeypatch.setattr(executor_main, "_durable_execution_identity", lambda _s, _w: (1000, 1000))
     monkeypatch.setattr(executor_main.os, "chown", fake_chown)
-    monkeypatch.setattr(executor_main.os, "geteuid", lambda: 1000)
 
     app = executor_main.create_app(
         workspace_root=str(root),
@@ -200,7 +199,6 @@ def test_prepare_workspace_rejects_cross_tenant_ownership_takeover(tmp_path, mon
     chown_calls: list[tuple[Path, int, int]] = []
     monkeypatch.setattr(executor_main, "_durable_execution_identity", lambda _s, _w: (1000, 1000))
     monkeypatch.setattr(executor_main.os, "chown", lambda p, u, g, **kw: chown_calls.append((Path(p), int(u), int(g))))
-    monkeypatch.setattr(executor_main.os, "geteuid", lambda: 1000)
 
     real_stat = Path.stat
 
@@ -654,7 +652,6 @@ def test_normalize_workspace_invoked_on_execute_and_before_stream_completion(tmp
 
     monkeypatch.setattr(executor_main, "_durable_execution_identity", lambda _s, _w: (1000, 1000))
     monkeypatch.setattr(executor_main.os, "chown", lambda *_a, **_kw: None)
-    monkeypatch.setattr(executor_main.os, "geteuid", lambda: 1000)
 
     norm_calls: list[tuple[Path, int]] = []
     monkeypatch.setattr(
