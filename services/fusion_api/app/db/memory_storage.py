@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
-from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from services.fusion_api.app.db.base import (
+    FusionStorage,
+    _canonical_run_snapshot,
+    _is_internal_runtime_trace,
+    _user_id_from_scope,
+    _validate_run_snapshot_write,
+)
 from services.fusion_api.app.main_models import (
-    DEFAULT_DISABLED_USER_ID,
     DEFAULT_PROJECT_DESCRIPTION,
     DEFAULT_PROJECT_ID,
     DEFAULT_PROJECT_TITLE,
@@ -30,13 +33,7 @@ from services.fusion_api.app.main_models import (
     _now,
     default_project_id_for_user,
 )
-from services.fusion_api.app.db.base import (
-    FusionStorage,
-    _canonical_run_snapshot,
-    _is_internal_runtime_trace,
-    _user_id_from_scope,
-    _validate_run_snapshot_write,
-)
+
 
 class MemoryFusionStorage(FusionStorage):
     def __init__(self) -> None:
@@ -91,7 +88,9 @@ class MemoryFusionStorage(FusionStorage):
             key=lambda project: (project.created_at, project.id),
         )
 
-    def get_project_for_user(self, project_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ProjectRecord | None:
+    def get_project_for_user(
+        self, project_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ProjectRecord | None:
         project = self.get_project(project_id)
         if project is None or project.owner_user_id != _user_id_from_scope(user_scope):
             return None
@@ -101,7 +100,9 @@ class MemoryFusionStorage(FusionStorage):
         owner_user_id = _user_id_from_scope(user_scope)
         return [project for project in self.list_projects() if project.owner_user_id == owner_user_id]
 
-    def update_project(self, project_id: str, *, title: str | None = None, description: str | None = None) -> ProjectRecord | None:
+    def update_project(
+        self, project_id: str, *, title: str | None = None, description: str | None = None
+    ) -> ProjectRecord | None:
         project = self.get_project(project_id)
         if project is None:
             return None
@@ -134,7 +135,9 @@ class MemoryFusionStorage(FusionStorage):
         if session is None:
             return None
         event_traces = [
-            trace for trace in (event.to_trace() for event in self.list_events(session_id)) if not _is_internal_runtime_trace(trace)
+            trace
+            for trace in (event.to_trace() for event in self.list_events(session_id))
+            if not _is_internal_runtime_trace(trace)
         ]
         if event_traces:
             session.traces = event_traces
@@ -156,7 +159,9 @@ class MemoryFusionStorage(FusionStorage):
             owner_user_id=session.owner_user_id,
         )
 
-    def get_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> ChatSession | None:
+    def get_session_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> ChatSession | None:
         session = self.get_session(session_id)
         if session is None or session.owner_user_id != _user_id_from_scope(user_scope):
             return None
@@ -172,7 +177,9 @@ class MemoryFusionStorage(FusionStorage):
         self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
     ) -> list[ChatSession]:
         owner_user_id = _user_id_from_scope(user_scope)
-        return [session for session in self.list_sessions(project_id=project_id) if session.owner_user_id == owner_user_id]
+        return [
+            session for session in self.list_sessions(project_id=project_id) if session.owner_user_id == owner_user_id
+        ]
 
     def add_message(self, session_id: str, message: StoredMessage) -> None:
         session = self.sessions[session_id]
@@ -195,9 +202,7 @@ class MemoryFusionStorage(FusionStorage):
             session.messages = [deepcopy(message) for message in messages]
             feedback_store = getattr(self, "_message_feedback", None)
             if isinstance(feedback_store, dict):
-                self._message_feedback = {
-                    key: value for key, value in feedback_store.items() if key[0] != session_id
-                }
+                self._message_feedback = {key: value for key, value in feedback_store.items() if key[0] != session_id}
             session.updated_at = _now()
 
     def add_trace(self, session_id: str, trace: StoredTrace) -> None:
@@ -583,9 +588,7 @@ class MemoryFusionStorage(FusionStorage):
                     store.pop(session_id, None)
             feedback_store = getattr(self, "_message_feedback", None)
             if isinstance(feedback_store, dict):
-                self._message_feedback = {
-                    key: value for key, value in feedback_store.items() if key[0] != session_id
-                }
+                self._message_feedback = {key: value for key, value in feedback_store.items() if key[0] != session_id}
             memories = getattr(self, "_scientific_memories", None)
             if isinstance(memories, dict):
                 self._scientific_memories = {
@@ -601,19 +604,19 @@ class MemoryFusionStorage(FusionStorage):
         session.title = title
         session.updated_at = _now()
 
-
-    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool:
+    def create_user(
+        self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str
+    ) -> bool:
         if username in self._users or any(
-            user["id"] == user_id or (email is not None and user["email"] == email)
-            for user in self._users.values()
+            user["id"] == user_id or (email is not None and user["email"] == email) for user in self._users.values()
         ):
             return False
         self._users[username] = {
-            'id': user_id,
-            'username': username,
-            'email': email,
-            'display_name': display_name,
-            'password_hash': password_hash,
+            "id": user_id,
+            "username": username,
+            "email": email,
+            "display_name": display_name,
+            "password_hash": password_hash,
         }
         return True
 
@@ -682,95 +685,118 @@ class MemoryFusionStorage(FusionStorage):
             session.revoked_at = revoked_at
         return len(sessions)
 
-    def record_audit(self, user_id: str, action: str, resource_type: str | None = None, resource_id: str | None = None, ip_address: str | None = None) -> None:
-        if not hasattr(self, '_audit_log'):
+    def record_audit(
+        self,
+        user_id: str,
+        action: str,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        ip_address: str | None = None,
+    ) -> None:
+        if not hasattr(self, "_audit_log"):
             self._audit_log: list[dict[str, str]] = []
-        self._audit_log.append({
-            'user_id': user_id,
-            'action': action,
-            'resource_type': resource_type or '',
-            'resource_id': resource_id or '',
-            'ip_address': ip_address or '',
-            'created_at': _now(),
-        })
+        self._audit_log.append(
+            {
+                "user_id": user_id,
+                "action": action,
+                "resource_type": resource_type or "",
+                "resource_id": resource_id or "",
+                "ip_address": ip_address or "",
+                "created_at": _now(),
+            }
+        )
 
     def list_audit_log(self, user_id: str | None = None, limit: int = 100) -> list[dict[str, str]]:
-        if not hasattr(self, '_audit_log'):
+        if not hasattr(self, "_audit_log"):
             self._audit_log: list[dict[str, str]] = []
         entries = self._audit_log
         if user_id:
-            entries = [e for e in entries if e['user_id'] == user_id]
+            entries = [e for e in entries if e["user_id"] == user_id]
         return entries[-limit:]
 
-
-    def save_template(self, template_id: str, owner_user_id: str, title: str, description: str, prompt: str, category: str | None = None, is_builtin: bool = False) -> None:
-        if not hasattr(self, '_templates'):
+    def save_template(
+        self,
+        template_id: str,
+        owner_user_id: str,
+        title: str,
+        description: str,
+        prompt: str,
+        category: str | None = None,
+        is_builtin: bool = False,
+    ) -> None:
+        if not hasattr(self, "_templates"):
             self._templates: dict[str, dict[str, str]] = {}
         self._templates[template_id] = {
-            'id': template_id, 'owner_user_id': owner_user_id, 'title': title,
-            'description': description, 'prompt': prompt, 'category': category or '',
-            'is_builtin': 'true' if is_builtin else 'false', 'created_at': _now(), 'updated_at': _now(),
+            "id": template_id,
+            "owner_user_id": owner_user_id,
+            "title": title,
+            "description": description,
+            "prompt": prompt,
+            "category": category or "",
+            "is_builtin": "true" if is_builtin else "false",
+            "created_at": _now(),
+            "updated_at": _now(),
         }
 
     def list_templates(self, owner_user_id: str | None = None) -> list[dict[str, str]]:
-        if not hasattr(self, '_templates'):
+        if not hasattr(self, "_templates"):
             self._templates: dict[str, dict[str, str]] = {}
         templates = list(self._templates.values())
         if owner_user_id:
-            templates = [t for t in templates if t['owner_user_id'] == owner_user_id or t.get('is_builtin') == 'true']
+            templates = [t for t in templates if t["owner_user_id"] == owner_user_id or t.get("is_builtin") == "true"]
         return templates
 
     def get_template(self, template_id: str, owner_user_id: str | None = None) -> dict[str, str] | None:
-        if not hasattr(self, '_templates'):
+        if not hasattr(self, "_templates"):
             self._templates: dict[str, dict[str, str]] = {}
         t = self._templates.get(template_id)
         if t is None:
             return None
-        if owner_user_id and t['owner_user_id'] != owner_user_id and t.get('is_builtin') != 'true':
+        if owner_user_id and t["owner_user_id"] != owner_user_id and t.get("is_builtin") != "true":
             return None
         return t
 
     def delete_template(self, template_id: str, owner_user_id: str) -> bool:
-        if not hasattr(self, '_templates'):
+        if not hasattr(self, "_templates"):
             self._templates: dict[str, dict[str, str]] = {}
         t = self._templates.get(template_id)
-        if t is None or t['owner_user_id'] != owner_user_id or t.get('is_builtin') == 'true':
+        if t is None or t["owner_user_id"] != owner_user_id or t.get("is_builtin") == "true":
             return False
         del self._templates[template_id]
         return True
 
     def save_research_contract(self, session_id: str, contract: dict[str, Any]) -> None:
-        if not hasattr(self, '_research_contracts'):
+        if not hasattr(self, "_research_contracts"):
             self._research_contracts: dict[str, dict[str, Any]] = {}
         self._research_contracts[session_id] = contract
 
     def get_research_contract(self, session_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_research_contracts'):
+        if not hasattr(self, "_research_contracts"):
             self._research_contracts = {}
         return self._research_contracts.get(session_id)
 
     def save_dataset_manifest(self, session_id: str, manifest: dict[str, Any]) -> None:
-        if not hasattr(self, '_dataset_manifests'):
+        if not hasattr(self, "_dataset_manifests"):
             self._dataset_manifests: dict[str, dict[str, Any]] = {}
         self._dataset_manifests[session_id] = manifest
 
     def get_dataset_manifest(self, session_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_dataset_manifests'):
+        if not hasattr(self, "_dataset_manifests"):
             self._dataset_manifests = {}
         return self._dataset_manifests.get(session_id)
 
     def save_validation_results(self, session_id: str, results: list[dict[str, Any]]) -> None:
-        if not hasattr(self, '_validation_results'):
+        if not hasattr(self, "_validation_results"):
             self._validation_results: dict[str, list[dict[str, Any]]] = {}
         self._validation_results[session_id] = results
 
     def get_validation_results(self, session_id: str) -> list[dict[str, Any]]:
-        if not hasattr(self, '_validation_results'):
+        if not hasattr(self, "_validation_results"):
             self._validation_results = {}
         return self._validation_results.get(session_id, [])
 
     def save_claim(self, session_id: str, claim: dict[str, Any]) -> None:
-        if not hasattr(self, '_claims'):
+        if not hasattr(self, "_claims"):
             self._claims: dict[str, list[dict[str, Any]]] = {}
         if session_id not in self._claims:
             self._claims[session_id] = []
@@ -778,57 +804,57 @@ class MemoryFusionStorage(FusionStorage):
         self._claims[session_id].append(claim)
 
     def get_claims(self, session_id: str) -> list[dict[str, Any]]:
-        if not hasattr(self, '_claims'):
+        if not hasattr(self, "_claims"):
             self._claims = {}
         return self._claims.get(session_id, [])
 
     def save_evidences(self, session_id: str, evidences: list[dict[str, Any]]) -> None:
-        if not hasattr(self, '_evidences'):
+        if not hasattr(self, "_evidences"):
             self._evidences: dict[str, list[dict[str, Any]]] = {}
         self._evidences[session_id] = evidences
 
     def get_evidences(self, session_id: str) -> list[dict[str, Any]]:
-        if not hasattr(self, '_evidences'):
+        if not hasattr(self, "_evidences"):
             self._evidences = {}
         return self._evidences.get(session_id, [])
 
     def save_research_brief(self, session_id: str, brief: dict[str, Any]) -> None:
-        if not hasattr(self, '_research_briefs'):
+        if not hasattr(self, "_research_briefs"):
             self._research_briefs: dict[str, dict[str, Any]] = {}
         self._research_briefs[session_id] = brief
 
     def get_research_brief(self, session_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_research_briefs'):
+        if not hasattr(self, "_research_briefs"):
             self._research_briefs = {}
         return self._research_briefs.get(session_id)
 
     def save_critic_review(self, session_id: str, review: dict[str, Any]) -> None:
-        if not hasattr(self, '_critic_reviews'):
+        if not hasattr(self, "_critic_reviews"):
             self._critic_reviews: dict[str, dict[str, Any]] = {}
         self._critic_reviews[session_id] = review
 
     def get_critic_review(self, session_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_critic_reviews'):
+        if not hasattr(self, "_critic_reviews"):
             self._critic_reviews = {}
         return self._critic_reviews.get(session_id)
 
     def save_signoff(self, session_id: str, signoff: dict[str, Any]) -> None:
-        if not hasattr(self, '_signoffs'):
+        if not hasattr(self, "_signoffs"):
             self._signoffs: dict[str, dict[str, Any]] = {}
         self._signoffs[session_id] = signoff
 
     def get_signoff(self, session_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_signoffs'):
+        if not hasattr(self, "_signoffs"):
             self._signoffs = {}
         return self._signoffs.get(session_id)
 
     def save_scientific_memory(self, memory: dict[str, Any]) -> None:
-        if not hasattr(self, '_scientific_memories'):
+        if not hasattr(self, "_scientific_memories"):
             self._scientific_memories: dict[str, dict[str, Any]] = {}
         self._scientific_memories[memory["memory_id"]] = memory
 
     def get_scientific_memory(self, memory_id: str) -> dict[str, Any] | None:
-        if not hasattr(self, '_scientific_memories'):
+        if not hasattr(self, "_scientific_memories"):
             self._scientific_memories = {}
         return self._scientific_memories.get(memory_id)
 
@@ -837,7 +863,7 @@ class MemoryFusionStorage(FusionStorage):
         project_id: str | None = None,
         include_global: bool = True,
     ) -> list[dict[str, Any]]:
-        if not hasattr(self, '_scientific_memories'):
+        if not hasattr(self, "_scientific_memories"):
             self._scientific_memories = {}
         results: list[dict[str, Any]] = []
         for m in self._scientific_memories.values():
@@ -1101,9 +1127,7 @@ class MemoryFusionStorage(FusionStorage):
         item["updated_at"] = _now()
         return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
 
-    def delete_custom_instruction(
-        self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> bool:
+    def delete_custom_instruction(self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
         owner_user_id = _user_id_from_scope(user_scope)
         store = getattr(self, "_custom_instructions", {})
         item = store.get(instruction_id)
@@ -1122,9 +1146,7 @@ class MemoryFusionStorage(FusionStorage):
         ]
         return sorted(items, key=lambda item: (item["updated_at"], item["name"]), reverse=True)
 
-    def get_user_skill(
-        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> dict[str, Any] | None:
+    def get_user_skill(self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, Any] | None:
         owner_user_id = _user_id_from_scope(user_scope)
         item = getattr(self, "_user_skills", {}).get(skill_id)
         if item is None or item["owner_user_id"] != owner_user_id:
@@ -1145,10 +1167,7 @@ class MemoryFusionStorage(FusionStorage):
         owner_user_id = _user_id_from_scope(user_scope)
         if not hasattr(self, "_user_skills"):
             self._user_skills: dict[str, dict[str, Any]] = {}
-        if any(
-            item["owner_user_id"] == owner_user_id and item["slug"] == slug
-            for item in self._user_skills.values()
-        ):
+        if any(item["owner_user_id"] == owner_user_id and item["slug"] == slug for item in self._user_skills.values()):
             raise sqlite3.IntegrityError("UNIQUE constraint failed: user_skills.owner_user_id, user_skills.slug")
         skill_id = f"skill-{uuid4().hex[:12]}"
         now = _now()
@@ -1317,19 +1336,22 @@ class MemoryFusionStorage(FusionStorage):
                 if pf["owner_user_id"] != owner_user_id:
                     continue
                 if not q or q in pf["name"].lower() or q in pf["path"].lower():
+                    rel_path = str(pf["path"])
+                    cat = str(pf["category"])
+                    subtitle = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
                     file_results.append(
                         {
                             "key": f"pfile_{pf['id']}",
                             "scope": "file",
                             "id": pf["id"],
                             "title": pf["name"],
-                            "subtitle": f"{pf['category']}/{pf['path']}",
+                            "subtitle": subtitle,
                             "project_id": pf["project_id"],
                             "session_id": None,
                             "file_id": None,
                             "file_kind": "project_file",
                             "project_file_id": pf["id"],
-                            "path": pf["path"],
+                            "path": rel_path,
                             "updated_at": pf["created_at"],
                             "match_snippet": None,
                         }
@@ -1359,6 +1381,3 @@ class MemoryFusionStorage(FusionStorage):
                     )
 
         return _balance_search_results(task_results, file_results, project_results, scope=scope, limit=capped)
-
-
-

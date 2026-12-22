@@ -100,7 +100,9 @@ class _FakeExecutorClient:
         }
 
 
-def _http_error(status: int, body: dict[str, Any] | None = None, *, url: str = "http://executor:8010/envs/p/packages") -> HTTPError:
+def _http_error(
+    status: int, body: dict[str, Any] | None = None, *, url: str = "http://executor:8010/envs/p/packages"
+) -> HTTPError:
     payload = json.dumps(body).encode("utf-8") if body is not None else b""
     return HTTPError(url=url, code=status, msg="error", hdrs=None, fp=io.BytesIO(payload))
 
@@ -495,9 +497,7 @@ def test_runtime_provenance_preserves_sanitized_project_env_and_dossier_environm
     assert "must-not-appear" not in json.dumps(normalized)
     assert normalized["project_env"]["env_id"] == "proj-lock"
     assert normalized["project_env"]["python"]["generation"] == 2
-    assert normalized["project_env"]["r"]["packages"] == [
-        {"name": "pheatmap", "version": "1.0.12", "requested": True}
-    ]
+    assert normalized["project_env"]["r"]["packages"] == [{"name": "pheatmap", "version": "1.0.12", "requested": True}]
 
     without_env = dict(raw)
     without_env.pop("project_env")

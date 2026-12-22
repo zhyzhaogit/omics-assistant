@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import inspect_migration_status, migrate_database_file
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse  # noqa: TC002
 
 from services.fusion_api.app.artifact_helpers import (
     _ensure_workspace_dir,
@@ -31,18 +31,18 @@ from services.fusion_api.app.main_models import (
 )
 from services.fusion_api.app.routers.files import _content_file_response, _sanitize_mime_type
 from services.fusion_api.app.schemas import (
-    BuiltinSkillToggleRequest,
-    CustomInstructionCreateRequest,
-    CustomInstructionUpdateRequest,
-    DuplicateSessionRequest,
-    ForkSessionRequest,
-    ImportProjectFileRequest,
-    MessageFeedbackRequest,
-    SaveProjectFileFromSessionRequest,
-    SessionNoteUpdateRequest,
-    UserPreferencesUpdateRequest,
-    UserSkillCreateRequest,
-    UserSkillUpdateRequest,
+    BuiltinSkillToggleRequest,  # noqa: TC001
+    CustomInstructionCreateRequest,  # noqa: TC001
+    CustomInstructionUpdateRequest,  # noqa: TC001
+    DuplicateSessionRequest,  # noqa: TC001
+    ForkSessionRequest,  # noqa: TC001
+    ImportProjectFileRequest,  # noqa: TC001
+    MessageFeedbackRequest,  # noqa: TC001
+    SaveProjectFileFromSessionRequest,  # noqa: TC001
+    SessionNoteUpdateRequest,  # noqa: TC001
+    UserPreferencesUpdateRequest,  # noqa: TC001
+    UserSkillCreateRequest,  # noqa: TC001
+    UserSkillUpdateRequest,  # noqa: TC001
 )
 from services.skill_catalog import _extract_skill_summary, audit_catalog, safe_file
 
@@ -69,13 +69,7 @@ def _normalize_skill_slug(raw_slug: str | None, fallback_name: str) -> str:
 
 def _validate_clean_filename(filename: str) -> str:
     clean = filename.strip()
-    if (
-        not clean
-        or clean in {".", ".."}
-        or "/" in clean
-        or "\\" in clean
-        or "\x00" in clean
-    ):
+    if not clean or clean in {".", ".."} or "/" in clean or "\\" in clean or "\x00" in clean:
         raise HTTPException(status_code=400, detail="Unsafe filename")
     return clean
 
@@ -339,9 +333,7 @@ def build_workbench_router(
     # --- 3. Message Feedback & Follow-ups ---
 
     @router.put("/api/v1/sessions/{session_id}/messages/{message_index}/feedback")
-    def put_message_feedback(
-        session_id: str, message_index: int, payload: MessageFeedbackRequest
-    ) -> dict[str, Any]:
+    def put_message_feedback(session_id: str, message_index: int, payload: MessageFeedbackRequest) -> dict[str, Any]:
         user = _current_user()
         session = _get_session_or_404(storage, session_id)
         if message_index < 0 or message_index >= len(session.messages):
@@ -421,9 +413,7 @@ def build_workbench_router(
         return storage.save_project_file_for_user(record, user)
 
     @router.post("/api/v1/projects/{project_id}/files/save-from-session", status_code=201)
-    def save_project_file_from_session(
-        project_id: str, payload: SaveProjectFileFromSessionRequest
-    ) -> dict[str, Any]:
+    def save_project_file_from_session(project_id: str, payload: SaveProjectFileFromSessionRequest) -> dict[str, Any]:
         user = _require_owned_project(project_id)
         session = storage.get_session_for_user(payload.session_id, user)
         if session is None:

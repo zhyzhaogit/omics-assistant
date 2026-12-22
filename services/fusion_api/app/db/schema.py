@@ -1,46 +1,26 @@
 from __future__ import annotations
 
-import json
-import sqlite3
-import threading
-from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from typing import TYPE_CHECKING
 
 from services.fusion_api.app.main_models import (
     DEFAULT_DISABLED_USER_ID,
     DEFAULT_PROJECT_DESCRIPTION,
     DEFAULT_PROJECT_ID,
     DEFAULT_PROJECT_TITLE,
-    AuthenticatedUser,
-    ChatSession,
-    EventRecord,
-    PlanApprovalRecord,
-    ProjectRecord,
-    RunRecord,
-    StoredFile,
-    StoredMessage,
-    StoredPlanStep,
-    StoredReplay,
-    StoredTrace,
-    UserScope,
-    UserSessionRecord,
     _now,
-    default_project_id_for_user,
 )
-from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
+
+if TYPE_CHECKING:
+    import sqlite3
 
 
 def validate_schema_identity(conn: sqlite3.Connection, version: int) -> None:
-    if version == 0 and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1"
-    ).fetchone() is None:
+    if (
+        version == 0
+        and conn.execute("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").fetchone() is None
+    ):
         return
-    sessions = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
-    ).fetchone()
+    sessions = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").fetchone()
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
     if sessions is None or not {"id", "workspace_path", "created_at", "updated_at"}.issubset(columns):
         raise RuntimeError("Not a recognized Fusion database: sessions signature is missing or incompatible")

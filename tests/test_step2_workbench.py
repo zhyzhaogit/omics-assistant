@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from biomni.agent.events import AgentEvent
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from fastapi.testclient import TestClient
-
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.memory_storage import MemoryFusionStorage
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import apply_schema_v3, apply_schema_v4, apply_schema_v5, create_schema_v2
-from services.fusion_api.app.db.sqlite_storage import SQLiteFusionStorage
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import RunRecord, StoredFile, StoredMessage
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class CaptureRuntimeClient:
@@ -176,7 +177,9 @@ def test_notes_fork_duplicate_feedback_and_follow_ups(tmp_path: Path, storage_ki
     art_path.write_text("gene,padj\nTP53,0.001\n", encoding="utf-8")
     storage.add_file(
         "sess-main",
-        StoredFile(id="art-1", name="de_results.csv", path="results/de_results.csv", mime_type="text/csv", size_bytes=20),
+        StoredFile(
+            id="art-1", name="de_results.csv", path="results/de_results.csv", mime_type="text/csv", size_bytes=20
+        ),
         kind="artifact",
     )
     storage.save_signoff("sess-main", {"signoff_id": "sig-1", "signer_name": "PI", "decision": "APPROVED"})
@@ -268,7 +271,14 @@ def test_project_shared_drive_and_artifact_delete_signoff_protection(tmp_path: P
     art_file2.write_text("gene,log2fc\nTP53,2.5\n", encoding="utf-8")
     storage.add_file(
         "sess-drive",
-        StoredFile(id="art-s", name="deg_signed.csv", path="results/deg_signed.csv", mime_type="text/csv", size_bytes=22, sha256="abc123"),
+        StoredFile(
+            id="art-s",
+            name="deg_signed.csv",
+            path="results/deg_signed.csv",
+            mime_type="text/csv",
+            size_bytes=22,
+            sha256="abc123",
+        ),
         kind="artifact",
     )
     storage.create_run(
@@ -313,8 +323,12 @@ def test_cross_user_isolation_and_global_search_escaping(tmp_path: Path, monkeyp
     p1 = c1.post("/api/v1/projects", json={"title": "Alice Onco 100%"}, headers=h1).json()["id"]
     s1 = c1.post("/api/v1/sessions", json={"session_id": "sess-alice", "project_id": p1}, headers=h1).json()["id"]
     c1.put(f"/api/v1/sessions/{s1}/notes", json={"content": "BRCA1_secret_marker"}, headers=h1)
-    inst1 = c1.post("/api/v1/instructions", json={"title": "Style", "content": "Use DESeq2"}, headers=h1).json()["instruction"]["id"]
-    skill1 = c1.post("/api/v1/skills", json={"name": "Alice Skill", "content": "# Alice\nSecret"}, headers=h1).json()["skill"]["id"]
+    inst1 = c1.post("/api/v1/instructions", json={"title": "Style", "content": "Use DESeq2"}, headers=h1).json()[
+        "instruction"
+    ]["id"]
+    skill1 = c1.post("/api/v1/skills", json={"name": "Alice Skill", "content": "# Alice\nSecret"}, headers=h1).json()[
+        "skill"
+    ]["id"]
 
     # Bob cannot access Alice's note, fork, instruction, skill, project files, or memories
     assert c2.get(f"/api/v1/sessions/{s1}/notes").status_code == 404
@@ -351,9 +365,16 @@ def test_preferences_instructions_skills_crud_and_runtime_injection(tmp_path: Pa
     assert updated["plot_format"] == "svg"
 
     # Instructions CRUD
-    inst = client.post("/api/v1/instructions", json={"title": "Citation", "content": "Always cite FDR method"}).json()["instruction"]
-    assert client.patch(f"/api/v1/instructions/{inst['id']}", json={"enabled": True, "title": "FDR Rule"}).status_code == 200
-    inst_disabled = client.post("/api/v1/instructions", json={"title": "Ignored", "content": "Do not inject", "enabled": False}).json()["instruction"]
+    inst = client.post("/api/v1/instructions", json={"title": "Citation", "content": "Always cite FDR method"}).json()[
+        "instruction"
+    ]
+    assert (
+        client.patch(f"/api/v1/instructions/{inst['id']}", json={"enabled": True, "title": "FDR Rule"}).status_code
+        == 200
+    )
+    inst_disabled = client.post(
+        "/api/v1/instructions", json={"title": "Ignored", "content": "Do not inject", "enabled": False}
+    ).json()["instruction"]
 
     # Skills CRUD & built-in toggle
     catalog = client.get("/api/v1/skills").json()
@@ -368,7 +389,10 @@ def test_preferences_instructions_skills_crud_and_runtime_injection(tmp_path: Pa
     ).json()["skill"]
     assert skill["slug"] == "custom-qc-skill"
     assert client.post("/api/v1/skills", json={"name": "Custom QC Skill", "content": "# Dup"}).status_code == 409
-    assert client.patch(f"/api/v1/skills/{skill['id']}", json={"description": "Updated QC"}).json()["skill"]["description"] == "Updated QC"
+    assert (
+        client.patch(f"/api/v1/skills/{skill['id']}", json={"description": "Updated QC"}).json()["skill"]["description"]
+        == "Updated QC"
+    )
 
     # Send message with selected_skills -> verify task_context carries prefs, enabled instructions, and skills
     client.post("/api/v1/sessions", json={"session_id": "sess-ctx"})
@@ -601,13 +625,28 @@ def test_search_balances_scopes_and_clone_skips_missing_files(tmp_path: Path, ba
     user_id = storage.get_user_by_username(username)["id"]
     storage.add_file_for_user(
         "sess-rna-00",
-        StoredFile(id="file-missing-1", name="rna_matrix.csv", path="uploads/rna_matrix.csv", mime_type="text/csv", size_bytes=10, sha256="abc"),
+        StoredFile(
+            id="file-missing-1",
+            name="rna_matrix.csv",
+            path="uploads/rna_matrix.csv",
+            mime_type="text/csv",
+            size_bytes=10,
+            sha256="abc",
+        ),
         kind="file",
         user_scope=user_id,
     )
+    up = client.post(
+        f"/api/v1/projects/{pid}/files/upload?filename=rna_shared.csv&category=uploads",
+        content=b"gene,val\nBRCA1,1\n",
+        headers={**headers, "Content-Type": "text/csv"},
+    )
+    assert up.status_code == 201
     results = client.get("/api/v1/search?q=RNA&scope=all&limit=30").json()["results"]
     scopes = {item["scope"] for item in results}
     assert scopes == {"task", "file", "project"}
+    shared_hit = next(item for item in results if item.get("file_kind") == "project_file")
+    assert shared_hit["subtitle"] == "uploads/rna_shared.csv"
 
     # Fork/duplicate must not carry dangling DB rows for missing disk files.
     dup = client.post("/api/v1/sessions/sess-rna-00/duplicate", json={"title": "Clean Copy"}, headers=headers)

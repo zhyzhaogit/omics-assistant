@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from services.fusion_api.app.db.base import _stored_file_from_row, _user_id_from_scope
 from services.fusion_api.app.main_models import AuthenticatedUser, StoredFile, UserScope, _now
+
+if TYPE_CHECKING:
+    import sqlite3
 
 DEFAULT_USER_PREFERENCES: dict[str, Any] = {
     "preferred_language": "auto",
@@ -501,9 +503,7 @@ class WorkbenchRepoMixin:
             updated = conn.execute("SELECT * FROM custom_instructions WHERE id = ?", (instruction_id,)).fetchone()
         return self._instruction_from_row(updated)
 
-    def delete_custom_instruction(
-        self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> bool:
+    def delete_custom_instruction(self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn, conn:
             result = conn.execute(
@@ -538,9 +538,7 @@ class WorkbenchRepoMixin:
             ).fetchall()
         return [self._user_skill_from_row(row) for row in rows]
 
-    def get_user_skill(
-        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> dict[str, Any] | None:
+    def get_user_skill(self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, Any] | None:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn:
             row = conn.execute(
@@ -833,19 +831,22 @@ class WorkbenchRepoMixin:
                         }
                     )
                 for row in pf_rows:
+                    rel_path = str(row["path"])
+                    cat = str(row["category"])
+                    subtitle = rel_path if rel_path.startswith(f"{cat}/") else f"{cat}/{rel_path}"
                     file_results.append(
                         {
                             "key": f"pfile_{row['id']}",
                             "scope": "file",
                             "id": row["id"],
                             "title": row["name"],
-                            "subtitle": f"{row['category']}/{row['path']}",
+                            "subtitle": subtitle,
                             "project_id": row["project_id"],
                             "session_id": None,
                             "file_id": None,
                             "file_kind": "project_file",
                             "project_file_id": row["id"],
-                            "path": row["path"],
+                            "path": rel_path,
                             "updated_at": row["created_at"],
                             "match_snippet": None,
                         }

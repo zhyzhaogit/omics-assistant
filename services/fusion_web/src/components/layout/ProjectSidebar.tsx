@@ -436,7 +436,9 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
               ) : (
                 <div className="max-h-56 overflow-y-auto">
                   {projects.map((project) => {
-                    const isDefault = project.id === 'biomni-general-biology';
+                    const isDefault =
+                      project.id === 'biomni-general-biology' ||
+                      /^biomni-general-biology-[0-9a-f]{12}$/.test(project.id);
                     const isCurrent = project.id === effectiveProjectId;
                     return (
                       <button

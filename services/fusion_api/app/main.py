@@ -3,89 +3,81 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-import mimetypes
 import os
 import queue
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
+from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
-from biomni.agent.orchestrator import FusionAgentOrchestrator
+from biomni.agent.orchestrator import FusionAgentOrchestrator  # noqa: F401
 from biomni.agent.runtime_client import BiomniRuntimeClient
-from biomni.governance.contract import StudyDesign
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 
 from services.fusion_api.app.artifact_helpers import (
-    _artifact_preview,
+    _artifact_preview,  # noqa: F401
     _artifact_tree,
-    _cleanup_session_workspace,
-    _ensure_workspace_dir,
-    _file_content_url,
-    _has_analysis_evidence,
+    _cleanup_session_workspace,  # noqa: F401
+    _ensure_workspace_dir,  # noqa: F401
+    _has_analysis_evidence,  # noqa: F401
     _is_safe_identifier,
     _is_safe_relative_path,
     _reconcile_workspace_artifacts,
-    _safe_artifact_file,
-    _safe_workspace_write_file,
-    _snapshot_run_artifact,
-    _stored_file_preview,
-    _workspace_file_snapshot,
+    _safe_artifact_file,  # noqa: F401
+    _safe_workspace_write_file,  # noqa: F401
+    _snapshot_run_artifact,  # noqa: F401
+    _stored_file_preview,  # noqa: F401
+    _workspace_file_snapshot,  # noqa: F401
 )
-from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
-from services.fusion_api.app.capabilities import build_capabilities
-from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.errors import format_error_payload, install_error_handlers
 from services.fusion_api.app.governance_pipeline import (
-    compute_file_sha256,
-    ensure_session_contract,
-    finalize_session_governance,
-    persist_session_evidence,
-    prepare_confirmed_design,
+    compute_file_sha256,  # noqa: F401
+    ensure_session_contract,  # noqa: F401
+    finalize_session_governance,  # noqa: F401
 )
 from services.fusion_api.app.main_models import (
-    DEFAULT_PROJECT_ID,
     AuthenticatedUser,
     ChatSession,
     EventRecord,
     ProjectRecord,
-    RunRecord,
     StoredFile,
-    StoredMessage,
     StoredTrace,
     default_project_id_for_user,
 )
 from services.fusion_api.app.plan_sync import (
-    _active_plan_steps,
-    _apply_plan_event,
+    _active_plan_steps,  # noqa: F401
     _plan_to_dict,
 )
-from services.fusion_api.app.projections import build_session_projection
 from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
-from services.fusion_api.app.errors import format_error_payload, install_error_handlers
 from services.fusion_api.app.routers.files import build_files_router
 from services.fusion_api.app.routers.governance import build_governance_router
 from services.fusion_api.app.routers.projects import build_projects_router
 from services.fusion_api.app.routers.runs import build_runs_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
 from services.fusion_api.app.routers.workbench import build_workbench_router
-from services.fusion_api.app.run_evidence import (
-    latest_analysis_run,
-)
 from services.fusion_api.app.run_manager import RunManager
-from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.fusion_api.app.ui import FUSION_FAVICON_SVG
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from services.fusion_api.app.schemas import (
+        ChatMessageRequest,
+        ExecutorClientFactory,
+        ExecutorEnvironmentsFactory,
+        OrchestratorToolsFactory,
+        RuntimeClientFactory,
+    )
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
@@ -121,30 +113,16 @@ async def _stream_request_body_to_file(request: Request, path: Path, max_bytes: 
     return size_bytes
 
 
-from services.fusion_api.app.schemas import (
-    ChatMessageRequest,
-    CreateChatSessionRequest,
-    CreateProjectRequest,
-    CreateTemplateRequest,
-    ExecutorClientFactory,
-    ExecutorEnvironmentsFactory,
-    FileMetadataRequest,
-    OrchestratorToolsFactory,
-    PlanApprovalDecisionRequest,
-    RuntimeClientFactory,
-    ScientistSignoffRequest,
-    UpdateProjectRequest,
-)
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         log_entry = {
-            'level': record.levelname.lower(),
-            'msg': record.getMessage(),
-            'logger': record.name,
-            'time': self.formatTime(record, '%Y-%m-%dT%H:%M:%S'),
+            "level": record.levelname.lower(),
+            "msg": record.getMessage(),
+            "logger": record.name,
+            "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
         }
         if record.exc_info and record.exc_info[0]:
-            log_entry['exception'] = self.formatException(record.exc_info)
+            log_entry["exception"] = self.formatException(record.exc_info)
         return json.dumps(log_entry, ensure_ascii=False)
 
 
@@ -158,7 +136,7 @@ def _setup_json_logging() -> None:
 
 
 _setup_json_logging()
-_logger = logging.getLogger('biomni.fusion')
+_logger = logging.getLogger("biomni.fusion")
 
 
 def create_app(
@@ -216,7 +194,9 @@ def create_app(
                 if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
                     require_csrf_token(request)
             except HTTPException as exc:
-                return JSONResponse(format_error_payload(exc.status_code, exc.detail), status_code=exc.status_code, headers=exc.headers)
+                return JSONResponse(
+                    format_error_payload(exc.status_code, exc.detail), status_code=exc.status_code, headers=exc.headers
+                )
         try:
             return await call_next(request)
         finally:
@@ -315,13 +295,20 @@ def create_app(
                 continue
             try:
                 _reconcile_workspace_artifacts(
-                    storage, session, artifact_workspace_root, _run_workspace_snapshot(run.metadata), run_id=run.id,
+                    storage,
+                    session,
+                    artifact_workspace_root,
+                    _run_workspace_snapshot(run.metadata),
+                    run_id=run.id,
                 )
             except Exception:
                 _logger.exception("Failed to reconcile partial results for cancelled run %s", run.id)
             event = AgentEvent(
-                type="run_cancelled", session_id=session.id, run_id=run.id,
-                content="Cancellation confirmed by runtime.", metadata=acknowledgement,
+                type="run_cancelled",
+                session_id=session.id,
+                run_id=run.id,
+                content="Cancellation confirmed by runtime.",
+                metadata=acknowledgement,
             )
             _append_control_event(storage, session.id, run.id, event)
             run_manager.notify(run.id)
@@ -332,7 +319,10 @@ def create_app(
         if _has_cancellation_request(storage, session_id, run_id):
             return
         event = AgentEvent(
-            type="trace", session_id=session_id, run_id=run_id, content=reason,
+            type="trace",
+            session_id=session_id,
+            run_id=run_id,
+            content=reason,
             metadata={"phase": "cancellation_requested", "cancelled_by": source},
         )
         _append_control_event(storage, session_id, run_id, event)
@@ -402,7 +392,10 @@ def create_app(
         duration_ms = round((time.monotonic() - start) * 1000, 1)
         _logger.info(
             "%s %s -> %d (%.1fms)",
-            request.method, request.url.path, response.status_code, duration_ms,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
         )
         return response
 
@@ -483,21 +476,28 @@ def create_app(
         for run in storage.list_runs(session.id):
             if run.status in {"running", "awaiting_approval"}:
                 request_interrupted_run_cancellation(
-                    session.id, run.id, "Fusion API restarted; waiting for runtime termination.", "api_restart",
+                    session.id,
+                    run.id,
+                    "Fusion API restarted; waiting for runtime termination.",
+                    "api_restart",
                 )
         settle_requested_cancellations(session)
     return app
 
 
-
 def _use_fusion_orchestrator(request: ChatMessageRequest) -> bool:
     mode = (request.mode or "").strip().lower()
-    return request.orchestrator or request.tool_loop or mode in {
-        "orchestrator",
-        "fusion_orchestrator",
-        "fusion-agent-orchestrator",
-        *MODEL_TOOL_LOOP_MODES,
-    }
+    return (
+        request.orchestrator
+        or request.tool_loop
+        or mode
+        in {
+            "orchestrator",
+            "fusion_orchestrator",
+            "fusion-agent-orchestrator",
+            *MODEL_TOOL_LOOP_MODES,
+        }
+    )
 
 
 def _use_model_tool_loop(request: ChatMessageRequest) -> bool:
@@ -507,7 +507,6 @@ def _use_model_tool_loop(request: ChatMessageRequest) -> bool:
 
 def _suppress_lifecycle_noise(request: ChatMessageRequest) -> bool:
     return _use_model_tool_loop(request)
-
 
 
 def _fusion_web_dist_path(configured_path: str | None) -> Path | None:
@@ -648,7 +647,9 @@ def _runtime_stream_message(
         kwargs["history"] = history
     if any(parameter.name == "run_id" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters):
         kwargs["run_id"] = run_id
-    if any(parameter.name == "task_context" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters):
+    if any(
+        parameter.name == "task_context" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters
+    ):
         kwargs["task_context"] = task_context
     if any(
         parameter.name == "execution_mode" or parameter.kind is inspect.Parameter.VAR_KEYWORD
@@ -1240,7 +1241,9 @@ def _is_internal_runtime_trace(trace: StoredTrace) -> bool:
 
 
 def _is_lifecycle_noise_event(event: AgentEvent) -> bool:
-    return event.type == "trace" and isinstance(event.metadata, dict) and event.metadata.get("phase") == "runtime_started"
+    return (
+        event.type == "trace" and isinstance(event.metadata, dict) and event.metadata.get("phase") == "runtime_started"
+    )
 
 
 def _append_control_event(
@@ -1273,6 +1276,7 @@ def _is_restart_cancellation_request(storage: FusionStorage, session_id: str, ru
         if event.metadata.get("phase") == "cancellation_requested"
     ]
     return bool(requests and requests[-1].get("cancelled_by") == "api_restart")
+
 
 def _format_sse(event: AgentEvent) -> str:
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"

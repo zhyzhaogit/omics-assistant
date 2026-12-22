@@ -116,9 +116,32 @@ interface InFlightUpload {
 const inFlightUploads = new Set<InFlightUpload>();
 const uploadSessionCreations = new Map<string, Promise<SessionDetail>>();
 let activeHydrationGeneration = 0;
+let activeWorkspaceHydrationGeneration = 0;
 let activeSessionLoadGeneration = 0;
+let inFlightSwitchSessionId: string | null = null;
 let activeStreamGeneration = 0;
 let activeStreamTarget: { sessionId: string; runId: string | null; generation: number } | null = null;
+
+function readUrlRouteScope(): { projectId: string | null; sessionId: string | null } {
+  if (typeof window === 'undefined') return { projectId: null, sessionId: null };
+  const taskMatch = window.location.pathname.match(/^\/app\/projects\/([^/?#]+)\/tasks\/([^/?#]+)/);
+  if (taskMatch) {
+    try {
+      return { projectId: decodeURIComponent(taskMatch[1]), sessionId: decodeURIComponent(taskMatch[2]) };
+    } catch {
+      return { projectId: null, sessionId: null };
+    }
+  }
+  const projectMatch = window.location.pathname.match(/^\/app\/projects\/([^/?#]+)/);
+  if (projectMatch) {
+    try {
+      return { projectId: decodeURIComponent(projectMatch[1]), sessionId: null };
+    } catch {
+      return { projectId: null, sessionId: null };
+    }
+  }
+  return { projectId: null, sessionId: null };
+}
 
 function buildMessageWithArtifactAnchors(message: string, anchors: ArtifactAnchor[]): string {
   if (anchors.length === 0) return message;
@@ -775,6 +798,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
   },
   switchProject: async (projectId) => {
     activeHydrationGeneration += 1;
+    activeWorkspaceHydrationGeneration += 1;
     const sessionLoadGeneration = ++activeSessionLoadGeneration;
     get().disconnectActiveStream();
     set({ isLoading: true, statusText: 'Loading project tasks', errorMessage: null });
@@ -821,6 +845,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
   },
   createProject: async () => {
     activeHydrationGeneration += 1;
+    activeWorkspaceHydrationGeneration += 1;
     activeSessionLoadGeneration += 1;
     get().disconnectActiveStream();
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
@@ -885,6 +910,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     }
   },
   deleteProject: async (projectId) => {
+    activeHydrationGeneration += 1;
+    activeWorkspaceHydrationGeneration += 1;
     const previousProjects = get().projects;
     const previousSessions = get().sessions;
     const previousActiveProjectId = get().activeProjectId;
@@ -1198,38 +1225,79 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
   hydrateFromApi: async () => {
     if (inFlightHydration) return inFlightHydration;
     const hydrationGeneration = ++activeHydrationGeneration;
+    const workspaceGeneration = ++activeWorkspaceHydrationGeneration;
     inFlightHydration = (async () => {
       set({ isLoading: true, statusText: 'Loading sessions', errorMessage: null });
       try {
         const storedActiveId = readStoredActiveSessionId();
         const storedActiveProjectId = readStoredActiveProjectId();
+        const { projectId: urlProjectId, sessionId: urlSessionId } = readUrlRouteScope();
+        const prefetchId = urlSessionId ? (urlSessionId === storedActiveId ? storedActiveId : null) : storedActiveId;
 
-        const prefetchSessionPromise = storedActiveId
-          ? refreshSessionProjection(storedActiveId).catch(() => null)
+        const prefetchSessionPromise = prefetchId
+          ? refreshSessionProjection(prefetchId).catch(() => null)
           : null;
 
         const [projectsPayload, capabilities] = await Promise.all([
           fusionClient.listProjects(),
           fusionClient.getCapabilities().catch(() => null),
         ]);
-        if (hydrationGeneration !== activeHydrationGeneration) return;
+        if (workspaceGeneration !== activeWorkspaceHydrationGeneration) return;
         const projects = projectsPayload.map(mapProject);
-        const preferredProjectId = storedActiveProjectId ?? get().activeProjectId;
+        const preferredProjectId = urlProjectId ?? storedActiveProjectId ?? get().activeProjectId;
         const activeProjectId = projects.find((project) => project.id === preferredProjectId)?.id ?? projects[0]?.id ?? defaultProject.id;
         const sessions = projects.length > 0
           ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions())
           : await fusionClient.listSessions();
-        if (hydrationGeneration !== activeHydrationGeneration) return;
+        if (workspaceGeneration !== activeWorkspaceHydrationGeneration) return;
+        if (hydrationGeneration !== activeHydrationGeneration) {
+          set((state) => {
+            const stateHasValidProject = projects.some((p) => p.id === state.activeProjectId);
+            const shouldMergeSessions = !stateHasValidProject || state.activeProjectId === activeProjectId;
+            const fetchedIds = new Set(sessions.map((item) => item.id));
+            const nextSessions = shouldMergeSessions
+              ? [
+                  ...state.sessions.filter((item) => !fetchedIds.has(item.id)),
+                  ...sessions,
+                ]
+              : state.sessions;
+            return {
+              projects,
+              capabilities,
+              sessions: nextSessions,
+              ...(sessions.length > 0 && shouldMergeSessions ? { hasSeenOnboarding: true } : {}),
+            };
+          });
+          return;
+        }
         persistActiveProjectId(activeProjectId);
 
         if (sessions.length > 0) {
           persistHasSeenOnboarding(true);
         }
 
-        const activeId = storedActiveId ?? get().activeSessionId;
-        const target = sessions.find((session) => session.id === activeId)?.id ?? sessions[0]?.id;
+        if (urlSessionId && (inFlightSwitchSessionId === urlSessionId || get().activeSessionId === urlSessionId)) {
+          set((state) => {
+            const fetchedIds = new Set(sessions.map((item) => item.id));
+            return {
+              projects,
+              activeProjectId,
+              sessions: [
+                ...state.sessions.filter((item) => !fetchedIds.has(item.id)),
+                ...sessions,
+              ],
+              capabilities,
+            };
+          });
+          return;
+        }
+
+        const activeId = urlSessionId ?? storedActiveId ?? get().activeSessionId;
+        const target = urlSessionId
+          ?? sessions.find((session) => session.id === activeId)?.id
+          ?? sessions[0]?.id;
         if (target) {
-          if (target === storedActiveId && prefetchSessionPromise) {
+          if (target === prefetchId && prefetchSessionPromise) {
             const prefetched = await prefetchSessionPromise;
             if (hydrationGeneration !== activeHydrationGeneration) return;
             if (prefetched) {
@@ -1379,6 +1447,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
   switchSession: async (sessionId) => {
     activeHydrationGeneration += 1;
     const sessionLoadGeneration = ++activeSessionLoadGeneration;
+    inFlightSwitchSessionId = sessionId;
     const current = get();
     const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
     get().disconnectActiveStream();
@@ -1451,6 +1520,10 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
         statusText: 'Session needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      if (sessionLoadGeneration === activeSessionLoadGeneration && inFlightSwitchSessionId === sessionId) {
+        inFlightSwitchSessionId = null;
+      }
     }
   },
   renameSession: async (sessionId, title) => {
