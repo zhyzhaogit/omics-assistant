@@ -1,88 +1,103 @@
 <div align="center">
 
-# Omics Assistant · 组学助手 `v2.0.0`
+# Omics Assistant · 组学助手
 
-**English** | [中文说明](README.md)
+**English** | [中文](README.md)
 
 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v2.0.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.0.0)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](docker/standalone/requirements-runtime.txt)
-[![React 19](https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](services/fusion_web/package.json)
-[![Docker Compose](https://img.shields.io/badge/Deploy-Docker%20Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](docker/standalone/requirements-runtime.txt)
+[![React 19](https://img.shields.io/badge/Web-React%2019%20%2B%20Vite-61DAFB)](services/fusion_web/package.json)
 
-**A reproducible scientific computing workbench for bioinformatics and tabular data analysis**
-Upload raw data files and describe your analysis in natural language. The agent inspects real files first, clarifies only when experimental design or statistical validity depends on it, runs Python / Bash / R code inside isolated containers, and delivers reports, figures, reproducible scripts, and SHA-256 verified provenance dossiers.
+Self-hosted, reproducible scientific computing workbench for bioinformatics and tabular data analysis.
+Upload raw datasets, run Python / Bash / R code inside isolated containers, and export runnable scripts, figures, deterministic QC reports, and SHA-256 verified dossiers.
 
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.0.0 workbench showing botanical-teal mineral paper theme, TCGA-LUAD survival report, multi-tab docked viewer, SHA-256 checksums, and live executor telemetry" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.0.0 workbench" width="960" />
 </p>
 
-> **Scope (v2.0.0 GA)**: An original reproducible multi-omics scientific workbench featuring **Study Hub & Guided Study Launchpad**, deterministic statistical/QC gates across **Bulk RNA-seq, scRNA-seq, Clinical Cox/KM Survival, and Proteomics/Metabolomics**, **Memory-backed Adversarial Critic (`CriticAgent × ScientificMemories`)**, **Cryptographic PI Scientist Sign-off & Artifact Immutability**, **20,000+ row Virtualized Result Table Explorer**, **RDKit 2D Molecule & Druglikeness Studio**, and **Executable Multi-Stage Research Protocols (`/app/protocols`)**.
+---
+
+## Key Capabilities
+
+- **Data-first execution & multi-omics QC gates**: inspects uploaded files before proposing plans; runs deterministic validation gates across Bulk RNA-seq, scRNA-seq, clinical survival (Cox / KM), and proteomics/metabolomics, degrading honestly on confounded designs instead of fabricating statistics.
+- **Isolated Python / R execution with mutable project environments**: Python/Bash and R/Bioconductor run in quota-capped containers (`2 CPU / 3 GiB / 128 PID`); each project gets persistent `uv` (Python) and Posit P3M / Bioconductor (R) package overlays with streaming install logs and HITL package-install approvals.
+- **Multi-tab workbench & domain viewers**: view threads, execution traces, artifacts, and scientific reports side by side; includes a 20,000+ row paginated virtual table explorer, RDKit 2D molecule & druglikeness inspector, qPCR validation primers, live executor CPU/RAM telemetry, and 4 color-neutral themes (`Paper` / `Clinical Slate` × `Light` / `Dark`).
+- **92 bundled bioinformatics skills & executable protocols**: ships 92 domain skill guides in [`biomni/know_how/`](biomni/know_how/) with per-user enable/disable toggles, custom `SKILL.md` CRUD, per-turn attachment, guided study pre-flight contracts, and multi-stage executable protocols (`/app/protocols`).
+- **Auditable provenance & PI sign-off**: records final scripts, traces, and artifact SHA-256 checksums; supports cryptographic PI sign-off (blocking deletion of signed artifacts), offline Dossier ZIP exports (`REPORT.html` + `environment_lock.json` + `CHECKSUMS.sha256`), and revocable read-only replay links.
 
 ---
 
-## Architecture
+## One-Click Deployment via an AI Coding Agent
 
-Four decoupled services communicating over HTTP and SSE:
+Using **Claude Code, Codex, Cursor, OpenCode, or Antigravity**? Paste the prompt below and let your agent check prerequisites, generate `.env`, build the stack, and verify health automatically:
 
-```mermaid
-flowchart TB
-    Web["React 19 / Vite SPA<br/>(services/fusion_web/)"]
-    Api["Fusion API Control Plane<br/>(services/fusion_api/, :8002 -> host 18002)<br/>Auth / SQLite / SSE / Artifact Hashing / ZIP Dossier"]
-    Runtime["Biomni A1 Runtime<br/>(services/biomni_runtime/, :8001)<br/>Task Reasoning / Tool Loop / Event Adapter / MCP Context"]
-    PyExec["Python / Bash Executor<br/>(services/executor/, :8010)<br/>Process-Group Kill / 2C·3G·128PID / Durable Stop Proof"]
-    RExec["R / Bioconductor Executor<br/>(services/executor/, :8011)<br/>Optional DESeq2 / edgeR / limma Image"]
+```text
+Deploy Omics Assistant (https://github.com/zhyzhaogit/omics-assistant.git) on this machine by following these steps:
 
-    Web -- "REST + SSE" --> Api
-    Api -- "HTTP Stream" --> Runtime
-    Runtime -- "Isolated Exec API" --> PyExec
-    PyExec -- "Profile Route" --> RExec
+1. Preflight checks:
+   - Verify git, docker, and docker compose v2 are installed and the Docker daemon is running.
+   - Check that port 18002 is free and at least 10 GB of disk space is available.
+   - Clone the repository if not already present and check out tag v2.0.0 (or latest main).
+
+2. Collect required configuration interactively (do not guess, never print secrets to logs, and never commit .env):
+   Ask me for these 4 items, then copy .env.example to .env and fill them in:
+   - Local admin username and password (BIOMNI_LOCAL_USERNAME / BIOMNI_LOCAL_PASSWORD; no default fallback).
+   - LLM provider credentials (OpenAI, Anthropic, AWS Bedrock, or an OpenAI-compatible custom endpoint with Base URL, API key, and model name).
+   - LAN access: localhost only (BIOMNI_BIND_HOST=127.0.0.1) or trusted LAN access (BIOMNI_BIND_HOST=0.0.0.0, and report the host's LAN IP).
+   - Optional Bioconductor R image (DESeq2/edgeR/limma, ~10-20 min first build): if yes, set BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics.
+   Keep BIOMNI_LOAD_DATALAKE=false for fast cold startup.
+
+3. Build and start:
+   - Run `docker compose up --build -d` (never run `docker compose down -v`).
+   - Wait until all 4 services (executor-r-base, executor, biomni-runtime, fusion-api) report `healthy`.
+   - If any container fails, inspect `docker compose logs` and help resolve the error.
+
+4. Verify and report:
+   - Confirm `curl --fail http://127.0.0.1:<port>/health` returns `{"status":"ok","service":"omics-assistant-api"}`.
+   - Confirm `/api/v1/auth/config` returns HTTP 200 and unauthenticated `/api/v1/capabilities` returns HTTP 401.
+   - Print the local URL, LAN URL (if enabled), login username, and stop/restart commands.
 ```
 
-### Upstream Biomni vs. Custom Engineering Boundary
-
-| Layer | Path | Ownership & Scope |
-| --- | --- | --- |
-| **Upstream Agent Kernel** | `biomni/` | Incorporates Stanford [Biomni](https://github.com/snap-stanford/Biomni) (Apache-2.0) with original authorship, namespace, and license retained (see [`NOTICE`](NOTICE)); augmented with provenance tracking, statistical-honesty guardrails, and governance contracts |
-| **Decoupled Control Plane & UI** | `services/fusion_api/`, `services/fusion_web/` | **Custom**: FastAPI control plane (auth, SQLite schema versioning, SSE streaming, SHA-256 artifact reconciliation, ZIP dossier export) and React 19 / Vite three-pane workbench |
-| **Isolated Sandbox & Lifecycle** | `services/executor/`, `docker/standalone/` | **Custom**: separate Python/Bash and optional Bioconductor R containers with resource quotas (2C / 3G / 128 PID), process-group timeout kills, and durable stop proofs |
-| **Runtime Bridge & MCP Tools** | `services/biomni_runtime/`, `services/mcp_registry.py`, `services/chem_mcp.py` | **Custom**: runtime bridge, whitelisted stdio MCP registry, RDKit drug-likeness screening, and ChEMBL / PubChem MCP server |
-| **Tests, Smoke & Agent Eval** | `tests/`, `scripts/eval_domain.py`, `scripts/smoke_dev_stack.py` | **Custom**: 1,603 Python offline tests (including 7 headless Chrome E2E tests), 303 frontend Vitest tests, 12/12 standalone smoke test, and 22-task end-to-end domain eval suite (self-healing & anti-hallucination) |
-
 ---
 
-## Quick Start (Build from Scratch)
+## Manual Quick Start
 
-No prebuilt private images or 14 GB external data lake are required using the root [`docker-compose.yml`](docker-compose.yml).
+Requirements: **Docker 24+** (Compose v2), **≥ 8 GB RAM**, **≥ 10 GB free disk**. The root [`docker-compose.yml`](docker-compose.yml) builds from scratch without downloading the ~14 GB upstream data lake.
 
 ### 1. Configure `.env`
 
 ```bash
+git clone https://github.com/zhyzhaogit/omics-assistant.git
+cd omics-assistant
 cp -n .env.example .env
 ```
 
-Edit `.env` and set at least:
-- **Local password**: set `BIOMNI_LOCAL_PASSWORD` (no fallback password).
-- **LLM credentials**: configure one provider — e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or OpenAI-compatible `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`.
+Edit `.env` and set:
+- **Local login password**: replace `BIOMNI_LOCAL_PASSWORD` (no default fallback).
+- **LLM provider**: configure one provider (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or OpenAI-compatible `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`).
 
 <details>
-<summary>Optional toggles (lightweight startup / turn budget / Bioconductor R / MCP servers)</summary>
+<summary>Common environment variables</summary>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BIOMNI_LOAD_DATALAKE` | `false` | Keep `false` for fast cold startup directly on uploaded files; set `true` to load the ~14 GB upstream data lake |
-| `BIOMNI_MAX_GENERATE_CALLS` | `50` | Maximum LLM generation turns per user message (`50` in `docker-compose.yml`, paired with context compaction and stuck-loop guard) |
-| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | Per-request LLM HTTP timeout in seconds; paired with bounded transient stream retries (`BIOMNI_LLM_MAX_RETRIES`, default `3`) for upstream 5xx/disconnect recovery |
-| `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set to `docker/standalone/Dockerfile.executor-r-omics` for a Bioconductor R image with `DESeq2`, `edgeR`, `limma`, `ggplot2`, and `pheatmap` |
-| `BIOMNI_MCP_SERVERS` | empty | Administrator-defined stdio MCP server JSON list (e.g. built-in ChEMBL/PubChem + RDKit server [`services/chem_mcp.py`](services/chem_mcp.py)), validated and exposed via [`services/mcp_registry.py`](services/mcp_registry.py) |
-| `BIOMNI_MODEL_PROFILES_JSON` | empty | Server-allowlisted multi-model profile JSON (e.g. `Fast` / `Standard` / `Deep`) supporting `api_key_env` / `base_url_env` indirection for safe per-run model switching in the composer |
-| `BIOMNI_BIND_HOST` | `127.0.0.1` | Host bind interface; set to `0.0.0.0` to allow access from other devices on a trusted LAN (`http://<LAN-IP>:18002`) |
+| `BIOMNI_BIND_HOST` | `127.0.0.1` | Host bind address; set `0.0.0.0` for trusted LAN access (`http://<LAN-IP>:18002`) |
+| `BIOMNI_DEV_PORT` | `18002` | Host HTTP port |
+| `BIOMNI_ALLOW_REGISTER` | `true` | Allow self-registration on `/login`; set `false` for single-user setups |
+| `BIOMNI_LOAD_DATALAKE` | `false` | Keep `false` for fast startup; set `true` to fetch the ~14 GB upstream data lake |
+| `BIOMNI_MAX_GENERATE_CALLS` | `50` | Maximum LLM turns per user message |
+| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | Per-request LLM HTTP timeout (`BIOMNI_LLM_MAX_RETRIES=3` transient retries) |
+| `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | Set `docker/standalone/Dockerfile.executor-r-omics` to enable `DESeq2` / `edgeR` / `limma` / `ggplot2` |
+| `BIOMNI_MODEL_PROFILES_JSON` | empty | Server-allowlisted multi-model profile JSON (`api_key_env` / `base_url_env` supported) for per-run model switching |
+| `BIOMNI_MCP_SERVERS` | empty | Whitelisted stdio MCP servers (e.g. [`services/chem_mcp.py`](services/chem_mcp.py) for ChEMBL/PubChem + RDKit) |
 
 </details>
 
-### 2. Build and Launch
+### 2. Build and Start
 
 ```bash
 docker compose up --build -d
@@ -92,58 +107,61 @@ curl --fail http://127.0.0.1:18002/health
 
 ### 3. Open and Try the Sample Dataset
 
-- **Web UI**: `http://127.0.0.1:18002/app/`
-- **Sample dataset**: upload [`examples/rna_seq_mini/counts.csv`](examples/rna_seq_mini/counts.csv) and [`examples/rna_seq_mini/metadata.csv`](examples/rna_seq_mini/metadata.csv) (20 genes × 6 samples; see [`examples/rna_seq_mini/README.md`](examples/rna_seq_mini/README.md)) to reproduce the differential expression and volcano plot flow shown above.
-- **Smoke test**: `python3 scripts/smoke_dev_stack.py`
-- **Stop stack**: `docker compose down` (add `-v` only to wipe persistent volumes).
-
-> Bound to `127.0.0.1:18002` by default (`BIOMNI_BIND_HOST` / `BIOMNI_DEV_PORT`). Intended for single-user or trusted LAN research environments; **do not expose directly to the public internet**.
+- Open `http://127.0.0.1:18002` (or `http://<LAN-IP>:18002` when `BIOMNI_BIND_HOST=0.0.0.0`).
+- Click the **`rna_seq_mini`** starter card on the home page ([`examples/rna_seq_mini/`](examples/rna_seq_mini/), 20 genes × 6 samples) to verify data inspection, differential expression, plotting, and governance reports end-to-end.
+- Stop stack: `docker compose down` (**do not pass `-v`** unless you intend to wipe persistent volumes).
 
 ---
 
-## Key Capabilities & Boundaries
+## Architecture
 
-- **Data-first clarification & statistical honesty**: inspects uploaded files before proposing plans; prompts briefly only when metadata/design clarity affects validity; degrades honestly to descriptive statistics on completely confounded designs rather than fabricating p-values or FDR.
-- **Execution isolation, mutable project overlays & reliable cancellation**: container-level resource limits (`2 CPU / 3 GiB / 128 PID`, single-threaded BLAS cap, concurrency limit `2`, pre-run free-disk check) with **real-time bounded Python streaming output**, `SystemExit`-safe persistent namespaces, `ARG_MAX`-safe large scripts, pooled stdio MCP sessions, and `chem_mcp` 429/5xx retries; every project gets an isolated persistent **Python (`uv` overlay) + R (Posit P3M `trixie` CRAN / Bioconductor precompiled binaries)** environment (default 2 GiB quota on the `omics-envs` volume) with **real-time SSE streaming install logs**, one-click overlay reset, and **HITL package-install approval** (`RequestPackageInstall`); the control plane uses incremental SSE reads, SQL aggregation, and Cartesian-free session queries, while the runtime adds `ToolRetriever` caching/usage accounting and LRU/TTL eviction; cancellation kills the process group with a durable stop proof, paired with restart fences and `rAF`-coalesced frontend streaming with bounded SSE auto-reconnect.
-- **Reproducible provenance**: preserves the final runnable script alongside skill/environment hashes and artifact SHA-256 checksums; sealed run dossier ZIPs include `environment_lock.json` locking installed Python/R overlay packages plus shareable replay views.
-- **Boundaries**: SQLite persistence managed with `user_version` (currently `v5`), segmented across `app-net` and `executor-net` with non-root `1000:1000` `fusion-api` & `biomni-runtime` containers blocking lateral executor access to the control plane (not a multi-tenant public SaaS); local development with prebuilt images + read-only data lake uses [`deploy/compose.dev.yml`](deploy/compose.dev.yml) (see [`deploy/README.md`](deploy/README.md)).
+Four services segmented across two Docker networks (`app-net` and `executor-net`). `fusion-api` and `biomni-runtime` run as non-root (`1000:1000`); executors sit exclusively on `executor-net` with no lateral path to the control plane or SQLite database, and mount `/app/data` read-only.
+
+```mermaid
+flowchart TB
+    Web["fusion_web<br/>React 19 / Vite SPA"]
+    Api["fusion-api (:8002 -> 18002)<br/>app-net · non-root<br/>Auth / SQLite v5 / SSE / Governance & Dossiers"]
+    Runtime["biomni-runtime (:8001)<br/>app-net + executor-net · non-root<br/>A1 Loop / Event Adapter / executor-proxy"]
+    PyExec["executor (:8010)<br/>executor-net only<br/>Python / Bash · 2C 3G · uv overlay · Stop Proof"]
+    RExec["executor-r-base (:8011)<br/>executor-net only<br/>R / Bioconductor · P3M overlay"]
+
+    Web -- "REST + SSE" --> Api
+    Api -- "HTTP Stream / Proxy" --> Runtime
+    Runtime -- "Isolated Exec" --> PyExec
+    PyExec -- "Profile Route" --> RExec
+```
+
+### Repository Layout & Attribution Boundary
+
+| Path | Ownership & Responsibility |
+| --- | --- |
+| [`services/fusion_web/`](services/fusion_web/) | Custom React 19 / TypeScript / Zustand workbench & Vitest suite |
+| [`services/fusion_api/`](services/fusion_api/) | Custom FastAPI control plane (auth, SQLite schema versioning, SSE, artifact hashing, multi-omics governance, protocols, dossier ZIP) |
+| [`services/biomni_runtime/`](services/biomni_runtime/) | Custom runtime bridge (A1 adapter, event mapping, `executor-proxy`, LRU session management) |
+| [`services/executor/`](services/executor/) | Custom isolated sandbox (process-group kill, durable stop proofs, per-project Python/R overlays, `/metrics` telemetry) |
+| [`services/mcp_registry.py`](services/mcp_registry.py) / [`services/chem_mcp.py`](services/chem_mcp.py) | Custom stdio MCP registry and RDKit / ChEMBL / PubChem cheminformatics service |
+| [`biomni/`](biomni/) | Incorporates Stanford [Biomni](https://github.com/snap-stanford/Biomni) (Apache-2.0, see [`NOTICE`](NOTICE)), extended with governance contracts, deterministic gates, memory critic, model profiles, and 92 bundled skill guides |
+| [`docker/standalone/`](docker/standalone/) & [`deploy/`](deploy/) | From-scratch Dockerfiles, local dev compose ([`deploy/compose.dev.yml`](deploy/compose.dev.yml)), and TLS reverse-proxy setup ([`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml)) |
 
 ---
 
-## Verification & Live Evaluation
-
-See [benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) and [benchmark-eval-2026-12-02.md](docs/benchmark-eval-2026-12-02.md) for full scorecards:
+## Verification & Scope Boundaries
 
 | Check | Command | Observed Result |
 | --- | --- | --- |
-| Standalone stack E2E smoke test (live LLM) | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** (0 skipped) |
-| 22-task Agent Eval suite (core / traps / self-heal / RDKit) | `python3 scripts/eval_domain.py` | **21/22 (95.5%)** full run (`corrupted_csv` honest refusal re-verified **1/1** after grader alignment), Core **9/9**, Self-Heal **3/3**, RDKit Pharma **3/3**, token & retry telemetry |
-| Python offline test suite | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | Covers API, runtime, executor, mutable overlays, HITL, multi-omics governance & PI sign-off, virtualized tables, Protocols, dual-network security, RDKit, and MCP registry (**1,603 passed** locally including 7 headless Chrome E2E tests; 430 files Ruff clean; green in GitHub Actions CI) |
-| Heavy bioinformatics streaming install stress test | `POST /api/v1/projects/{id}/packages/stream` | Bioconductor **`limma 3.66.0`**: **16.84s** (46 live chunks); Python **`lifelines 0.30.3`** (22 pkgs): **11.9s** (44 live chunks, `336 MB / 2 GiB`); both verified with live statistical runs and `environment_lock.json` |
-| Frontend typecheck, unit tests & production bundle | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | Zero TS errors, **36 test files / 303 tests** passed, chunk-split Vite build |
+| Python offline suite (incl. 7 Chrome E2E) | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | **1,603 passed** (2 optional Gradio skipped) |
+| Lint & formatting | `ruff check . && ruff format --check .` | **0 issues** (520 files formatted) |
+| Frontend typecheck, tests & build | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | **36 files / 303 tests passed** |
+| Standalone live LLM smoke test | `python3 scripts/smoke_dev_stack.py` | **12/12 passed** |
+| Domain eval selftest / benchmark | `python3 scripts/eval_domain.py --selftest` | **17/17** offline; full 22-task scorecard in [docs/benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) |
+
+**Scope boundaries**:
+- Persistence uses SQLite (`user_version = 5`). Designed for **single-host or trusted-LAN research teams** — do not expose raw HTTP directly to the public internet; use [`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml) for HTTPS termination.
+- Upstream external data-lake components include non-commercial academic restrictions; review [`license_info.md`](license_info.md) before enabling `BIOMNI_LOAD_DATALAKE=true` in commercial settings.
 
 ---
 
-## Repository Layout
+## License & Acknowledgments
 
-| Path | Description |
-| --- | --- |
-| [`services/fusion_web/`](services/fusion_web/) | React 19 / Vite / Zustand workbench & Vitest tests |
-| [`services/fusion_api/`](services/fusion_api/) | FastAPI control plane (auth, sessions, SQLite, SSE, artifacts, governance) |
-| [`services/biomni_runtime/`](services/biomni_runtime/) | Biomni A1 runtime wrapper, execution bridge, and provenance guardrails |
-| [`services/executor/`](services/executor/) | Isolated Python / Bash / R execution service with resource limits |
-| [`services/mcp_registry.py`](services/mcp_registry.py) | Generic stdio MCP configuration parser, whitelist validation, and runtime invocation helpers |
-| [`services/chem_mcp.py`](services/chem_mcp.py) | RDKit drug-likeness (Lipinski / QED / TPSA / Morgan Tanimoto / 2D grids) and ChEMBL/PubChem MCP server |
-| [`biomni/`](biomni/) | Upstream Biomni A1 agent kernel, runtime adapter, contracts, and reporting |
-| [`docker/standalone/`](docker/standalone/) | From-scratch Dockerfiles (including optional `Dockerfile.executor-r-omics`) |
-| [`deploy/`](deploy/) | Local dev Compose setup reusing prebuilt images & read-only data lake (`compose.dev.yml`) |
-| [`examples/rna_seq_mini/`](examples/rna_seq_mini/) | Minimal 20-gene × 6-sample RNA-seq dataset for quick end-to-end verification |
-| [`tests/`](tests/) | Offline Python unit and regression tests |
-| [`docs/`](docs/README.md) | Architecture contracts, evaluation reports, and documentation index |
-
----
-
-## Acknowledgments & License
-
-- Incorporates upstream software from Stanford [Biomni](https://github.com/snap-stanford/Biomni) under the Apache-2.0 License; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-- External upstream data lake components include non-commercial / academic license restrictions; inspect [`license_info.md`](license_info.md) and [`docs/product-rebrand-2026-10-19.md`](docs/product-rebrand-2026-10-19.md) before any commercial use.
+- First-party code is licensed under [Apache-2.0](LICENSE).
+- Agent kernel components originate from Stanford [Biomni](https://github.com/snap-stanford/Biomni); see [`NOTICE`](NOTICE) for full attribution.
