@@ -346,6 +346,37 @@ def _run_multiomics_preflight_checks(
         )
         return [r.to_dict() for r in results], matched_samples, groups
 
+    if modality == "single_cell":
+        results = DeterministicGateRunner.validate_scrna_inputs(
+            counts=matrix_df,
+            metadata=metadata_df,
+            condition_col=condition_col,
+            donor_col=subject_col,
+            min_donors_per_group=min_replicates,
+        )
+        return [r.to_dict() for r in results], matched_samples, groups
+
+    if modality == "clinical_survival":
+        results = DeterministicGateRunner.validate_clinical_survival_inputs(
+            metadata=metadata_df,
+            condition_col=condition_col,
+            covariates=covariates or None,
+        )
+        return [r.to_dict() for r in results], len(metadata_df), groups
+
+    if modality in {"proteomics", "metabolomics"}:
+        results = DeterministicGateRunner.validate_proteomics_metabolomics_inputs(
+            abundance=matrix_df,
+            metadata=metadata_df,
+            condition_col=condition_col,
+            covariates=covariates or None,
+            batch_col=batch_col,
+            subject_col=subject_col,
+            contrast=contrast,
+            min_replicates=min_replicates,
+        )
+        return [r.to_dict() for r in results], matched_samples, groups
+
     # General multi-omics deterministic pre-flight (proteomics, metabolomics, single_cell, spatial, genomics, epigenomics)
     results: list[ValidationResult] = []
     matched_dim = None
@@ -695,7 +726,10 @@ def build_workbench_router(
     @router.post("/api/v1/projects/{project_id}/study-preflight")
     def run_project_study_preflight(project_id: str, payload: StudyPreflightRequest) -> dict[str, Any]:
         user = _require_owned_project(project_id)
-        if payload.matrix_project_file_id == payload.metadata_project_file_id:
+        if (
+            payload.matrix_project_file_id == payload.metadata_project_file_id
+            and payload.modality != "clinical_survival"
+        ):
             raise HTTPException(status_code=422, detail="Matrix and metadata must be distinct project files")
         matrix_record = storage.get_project_file_for_user(project_id, payload.matrix_project_file_id, user)
         metadata_record = storage.get_project_file_for_user(project_id, payload.metadata_project_file_id, user)

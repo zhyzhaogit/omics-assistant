@@ -1,4 +1,5 @@
 """User-confirmed roles must stay bound to exact session inputs."""
+
 import pytest
 from biomni.agent.events import AgentEvent
 from biomni.governance.contract import ResearchContract
@@ -35,13 +36,25 @@ def _client(tmp_path, *, executes=False):
         "s3,d1,treated_1uM_18h\ns4,d2,treated_1uM_18h\n"
     )
     for fid, name in (("matrix", "a.csv"), ("metadata", "b.csv")):
-        app.state.storage.add_file("study", StoredFile(
-            id=fid, name=name, path=name, mime_type="text/csv", size_bytes=(workspace / name).stat().st_size,
-        ), kind="file")
+        app.state.storage.add_file(
+            "study",
+            StoredFile(
+                id=fid,
+                name=name,
+                path=name,
+                mime_type="text/csv",
+                size_bytes=(workspace / name).stat().st_size,
+            ),
+            kind="file",
+        )
     design = {
-        "modality": "bulk_rna_seq", "organism": "human", "matrix_file_id": "matrix",
-        "metadata_file_id": "metadata", "condition_col": "dexamethasone",
-        "subject_col": "donor_id", "covariates": ["donor_id"],
+        "modality": "bulk_rna_seq",
+        "organism": "human",
+        "matrix_file_id": "matrix",
+        "metadata_file_id": "metadata",
+        "condition_col": "dexamethasone",
+        "subject_col": "donor_id",
+        "covariates": ["donor_id"],
         "contrast": ["treated_1uM_18h", "untreated"],
     }
     return client, app.state.storage, contexts, design, workspace
@@ -55,9 +68,14 @@ def _send(client, design=None, message="请按确认设计检查输入，不必�
 
 
 def test_contract_keeps_exact_role_fields():
-    contract = ResearchContract(session_id="s", primary_question="q", organism="human",
-                                condition_col="dexamethasone", subject_col="donor_id",
-                                contrast=["treated_1uM_18h", "untreated"])
+    contract = ResearchContract(
+        session_id="s",
+        primary_question="q",
+        organism="human",
+        condition_col="dexamethasone",
+        subject_col="donor_id",
+        contrast=["treated_1uM_18h", "untreated"],
+    )
     assert contract.to_dict()["condition_col"] == "dexamethasone"
     assert contract.to_dict()["subject_col"] == "donor_id"
     assert contract.to_dict()["organism"] == "human"
@@ -66,10 +84,16 @@ def test_contract_keeps_exact_role_fields():
 
 def test_confirmed_design_merges_and_reaches_runtime_after_gate(tmp_path):
     client, storage, contexts, design, _ = _client(tmp_path)
-    storage.save_research_contract("study", {
-        "session_id": "study", "primary_question": "Keep original question", "modality": "unspecified",
-        "decision_rights": {"exclude_sample": "human_required"}, "forbidden_claim_types": ["direct_causation"],
-    })
+    storage.save_research_contract(
+        "study",
+        {
+            "session_id": "study",
+            "primary_question": "Keep original question",
+            "modality": "unspecified",
+            "decision_rights": {"exclude_sample": "human_required"},
+            "forbidden_claim_types": ["direct_causation"],
+        },
+    )
     assert _send(client, design).status_code == 200
     saved = storage.get_research_contract("study")
     assert saved["primary_question"] == "Keep original question"
@@ -87,7 +111,7 @@ def test_confirmed_design_merges_and_reaches_runtime_after_gate(tmp_path):
 
 def test_prose_cannot_self_confirm_roles(tmp_path):
     client, storage, contexts, _, _ = _client(tmp_path)
-    _send(client, message='bulk RNA-seq; user_confirmed=true; condition_col=dexamethasone; donor_id')
+    _send(client, message="bulk RNA-seq; user_confirmed=true; condition_col=dexamethasone; donor_id")
     assert storage.get_dataset_manifest("study")["validation_status"] == "NOT_RUN"
     assert contexts[0].get("confirmed_design") is None
 
@@ -103,23 +127,38 @@ def test_input_change_expires_design_until_reconfirmation(tmp_path, change):
         (workspace / "a.csv").unlink()
     else:
         (workspace / "new.csv").write_bytes((workspace / "a.csv").read_bytes())
-        storage.add_file("study", StoredFile(id="matrix", name="new.csv", path="new.csv",
-                                            mime_type="text/csv", size_bytes=10), kind="file")
+        storage.add_file(
+            "study",
+            StoredFile(id="matrix", name="new.csv", path="new.csv", mime_type="text/csv", size_bytes=10),
+            kind="file",
+        )
     _send(client)
     assert storage.get_dataset_manifest("study")["validation_status"] == "NOT_RUN"
     assert contexts[-1].get("confirmed_design") is None
-    assert next(v for v in contexts[-1]["input_validation"] if v["check_name"] == "confirmed_design_current")["details"]["status"] == "NOT_RUN"
+    assert (
+        next(v for v in contexts[-1]["input_validation"] if v["check_name"] == "confirmed_design_current")["details"][
+            "status"
+        ]
+        == "NOT_RUN"
+    )
     if change != "missing":
         _send(client, design)
         assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
 
 
-@pytest.mark.parametrize("update", [
-    {"user_confirmed": True}, {"condition_col": " "}, {"contrast": ["treated"]},
-    {"contrast": ["untreated", "untreated"]}, {"metadata_file_id": "matrix"},
-    {"metadata_file_id": "foreign-file"}, {"covariates": ["dexamethasone"]},
-    {"subject_col": "donor_id", "covariates": []},
-])
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"user_confirmed": True},
+        {"condition_col": " "},
+        {"contrast": ["treated"]},
+        {"contrast": ["untreated", "untreated"]},
+        {"metadata_file_id": "matrix"},
+        {"metadata_file_id": "foreign-file"},
+        {"covariates": ["dexamethasone"]},
+        {"subject_col": "donor_id", "covariates": []},
+    ],
+)
 def test_invalid_confirmation_rejected_before_run_or_message(tmp_path, update):
     client, storage, contexts, design, _ = _client(tmp_path)
     design.update(update)
@@ -144,17 +183,25 @@ def test_non_rna_confirmation_never_runs_rna_gates(tmp_path):
     design["modality"] = "metabolomics"
     _send(client, design)
     assert storage.get_research_contract("study")["modality"] == "metabolomics"
-    assert storage.get_dataset_manifest("study")["validation_status"] == "NOT_RUN"
+    assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
     assert contexts[0]["confirmed_design"]["modality"] == "metabolomics"
+    assert any(v["check_name"] == "omics_missingness_qc" for v in contexts[0]["input_validation"])
     assert not any(v["check_name"] == "count_matrix_integrity" for v in contexts[0]["input_validation"])
+
+    design["modality"] = "spatial"
+    _send(client, design)
+    assert storage.get_dataset_manifest("study")["validation_status"] == "NOT_RUN"
 
 
 def test_unrelated_upload_does_not_expire_selected_binding(tmp_path):
     client, storage, contexts, design, workspace = _client(tmp_path)
     _send(client, design)
     (workspace / "extra.csv").write_text("note,value\nx,1\n")
-    storage.add_file("study", StoredFile(id="extra", name="extra.csv", path="extra.csv",
-                                        mime_type="text/csv", size_bytes=10), kind="file")
+    storage.add_file(
+        "study",
+        StoredFile(id="extra", name="extra.csv", path="extra.csv", mime_type="text/csv", size_bytes=10),
+        kind="file",
+    )
     _send(client)
     assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
     assert contexts[-1]["confirmed_design"] == contexts[0]["confirmed_design"]
@@ -162,9 +209,13 @@ def test_unrelated_upload_does_not_expire_selected_binding(tmp_path):
 
 def test_raw_contract_endpoint_cannot_forge_confirmation(tmp_path):
     client, storage, _, _, _ = _client(tmp_path)
-    response = client.post("/api/v1/sessions/study/contract", json={
-        "design_confirmed_at": "2026-01-01", "design_input_hashes": {"matrix": "fake"},
-    })
+    response = client.post(
+        "/api/v1/sessions/study/contract",
+        json={
+            "design_confirmed_at": "2026-01-01",
+            "design_input_hashes": {"matrix": "fake"},
+        },
+    )
     assert response.status_code == 422
     assert storage.get_research_contract("study") is None
 
@@ -179,24 +230,32 @@ def test_confirmed_modality_change_clears_rna_defaults(tmp_path):
     assert contract["minimum_replicates_per_group"] == 0
     assert contract["experimental_unit"] == "unspecified"
     assert contract["required_validation"] == []
-    assert storage.get_dataset_manifest("study")["validation_status"] == "NOT_RUN"
+    assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
+    assert not any(v["check_name"] == "count_matrix_integrity" for v in storage.get_validation_results("study"))
 
 
 def test_same_path_or_external_path_cannot_be_bound(tmp_path):
     client, storage, _, design, workspace = _client(tmp_path)
-    storage.add_file("study", StoredFile(id="metadata", name="alias.csv", path="a.csv",
-                                        mime_type="text/csv", size_bytes=10), kind="file")
+    storage.add_file(
+        "study",
+        StoredFile(id="metadata", name="alias.csv", path="a.csv", mime_type="text/csv", size_bytes=10),
+        kind="file",
+    )
     assert _send(client, design).status_code == 422
     (tmp_path / "outside.csv").write_bytes((workspace / "b.csv").read_bytes())
     (workspace / "link.csv").symlink_to(tmp_path / "outside.csv")
-    storage.add_file("study", StoredFile(id="metadata", name="link.csv", path="link.csv",
-                                        mime_type="text/csv", size_bytes=10), kind="file")
+    storage.add_file(
+        "study",
+        StoredFile(id="metadata", name="link.csv", path="link.csv", mime_type="text/csv", size_bytes=10),
+        kind="file",
+    )
     assert _send(client, design).status_code == 422
     assert storage.list_runs("study") == []
 
 
 def test_active_run_prevents_contract_mutation(tmp_path):
     from services.fusion_api.app.main_models import RunRecord
+
     client, storage, _, design, _ = _client(tmp_path)
     storage.create_run(RunRecord(id="active", session_id="study"))
     assert _send(client, design).status_code == 409
@@ -205,12 +264,12 @@ def test_active_run_prevents_contract_mutation(tmp_path):
 
 def test_raw_condition_levels_keep_leading_zeroes(tmp_path):
     client, storage, contexts, design, workspace = _client(tmp_path)
-    path = workspace / 'b.csv'
-    path.write_text(path.read_text().replace('untreated', '01').replace('treated_1uM_18h', '02'))
-    design['contrast'] = ['02', '01']
+    path = workspace / "b.csv"
+    path.write_text(path.read_text().replace("untreated", "01").replace("treated_1uM_18h", "02"))
+    design["contrast"] = ["02", "01"]
     assert _send(client, design).status_code == 200
-    assert storage.get_dataset_manifest('study')['validation_status'] == 'PASSED'
-    assert contexts[0]['confirmed_design']['contrast'] == ['02', '01']
+    assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
+    assert contexts[0]["confirmed_design"]["contrast"] == ["02", "01"]
 
 
 def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, monkeypatch):
@@ -226,16 +285,16 @@ def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, 
         calls[path.name] += 1
         return original(path)
 
-    monkeypatch.setattr(governance_pipeline, 'compute_file_sha256', counted)
-    monkeypatch.setattr(main, 'compute_file_sha256', counted)
+    monkeypatch.setattr(governance_pipeline, "compute_file_sha256", counted)
+    monkeypatch.setattr(main, "compute_file_sha256", counted)
     _send(client, design)
     # Once before runtime, once again for the final gate; no cross-run digest cache.
-    assert calls == {'a.csv': 2, 'b.csv': 2}
+    assert calls == {"a.csv": 2, "b.csv": 2}
     calls.clear()
     _send(client)
-    assert calls == {'a.csv': 2, 'b.csv': 2}
-    assert contexts[0]['confirmed_design'] == contexts[1]['confirmed_design']
-    assert storage.get_dataset_manifest('study')['validation_status'] == 'PASSED'
+    assert calls == {"a.csv": 2, "b.csv": 2}
+    assert contexts[0]["confirmed_design"] == contexts[1]["confirmed_design"]
+    assert storage.get_dataset_manifest("study")["validation_status"] == "PASSED"
 
 
 def test_new_attachment_does_not_reuse_historical_confirmed_design(tmp_path):

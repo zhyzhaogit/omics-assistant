@@ -10,6 +10,7 @@ from uuid import uuid4
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.governance.contract import StudyDesign
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
@@ -623,6 +624,50 @@ def build_runs_router(
                         and (not sid.startswith("custom:") or any(c["id"] == sid for c in enabled_custom_skills))
                     )
                 )
+                recalled_memories: list[dict[str, Any]] = []
+                try:
+                    owned_project_ids = {p.id for p in storage.list_projects_for_user(owner_scope)}
+                    raw_recalled = GovernedMemoryService(storage).recall_memories(
+                        MemoryRecallQuery(
+                            project_id=session.project_id,
+                            session_id=session_id,
+                            target_organism=contract.get("organism") or "unspecified",
+                            target_assay=(
+                                contract.get("modality")
+                                if contract.get("modality") and contract.get("modality") != "unspecified"
+                                else None
+                            ),
+                            target_condition=contract.get("comparison"),
+                            approved_only=True,
+                            limit=8,
+                        )
+                    )
+                    for mem in raw_recalled:
+                        md = mem.to_dict()
+                        m_proj = md.get("project_id")
+                        m_sess = md.get("session_id")
+                        visible = False
+                        if m_proj and str(m_proj) in owned_project_ids:
+                            visible = True
+                        elif (
+                            not m_proj and m_sess and storage.get_session_for_user(str(m_sess), owner_scope) is not None
+                        ):
+                            visible = True
+                        if visible:
+                            recalled_memories.append(
+                                {
+                                    "memory_id": md.get("memory_id"),
+                                    "memory_type": md.get("memory_type"),
+                                    "statement": md.get("statement"),
+                                    "confidence": md.get("confidence"),
+                                    "organism": md.get("organism"),
+                                    "assay": md.get("assay"),
+                                    "condition": md.get("condition"),
+                                    "approved_by": md.get("approved_by"),
+                                }
+                            )
+                except Exception:
+                    recalled_memories = []
                 task_context = {
                     "project_id": session.project_id,
                     "env_id": session.project_id,
@@ -645,11 +690,16 @@ def build_runs_router(
                     "disabled_builtin_skill_ids": disabled_builtin_skill_ids,
                     "custom_skills": enabled_custom_skills,
                     "selected_skill_ids": valid_selected_ids,
+                    "recalled_memories": recalled_memories,
                 }
                 if not suppress_lifecycle_noise:
                     event_task_context = {
                         **task_context,
                         "custom_skills": [{"id": item["id"], "name": item["name"]} for item in enabled_custom_skills],
+                        "recalled_memories": [
+                            {"memory_id": item.get("memory_id"), "memory_type": item.get("memory_type")}
+                            for item in recalled_memories
+                        ],
                     }
                     started = AgentEvent(
                         type="trace",

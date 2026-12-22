@@ -1069,6 +1069,7 @@ const translations = {
     launchpadModalityLabel: '组学模态',
     launchpadModalityBulkRna: '转录组 (Bulk RNA-seq)',
     launchpadModalitySingleCell: '单细胞转录组 (scRNA-seq)',
+    launchpadModalityClinicalSurvival: '临床队列生存分析 (Cox / KM)',
     launchpadModalityProteomics: '蛋白质组 (Proteomics)',
     launchpadModalityMetabolomics: '代谢组 (Metabolomics)',
     launchpadModalitySpatial: '空间组学 (Spatial Omics)',
@@ -1101,6 +1102,7 @@ const translations = {
     launchpadBlockedBadge: '发现硬性阻断项',
     launchpadWarnBadge: '{count} 项统计提示',
     launchpadPromptTemplate: '请基于已确认绑定的课题契约执行受控 {modality} 分析：{question}（主对比：{test} vs {ref}，分组列：{cond}）。严格执行质控、多重假设检验校正并生成可复现图表与结果表。',
+    inspectorSignoffLockedBadge: '已签核防删保护',
   },
   en: {
     inputQuickStart: "Start here:",
@@ -2167,6 +2169,7 @@ const translations = {
     launchpadModalityLabel: 'Omics Modality',
     launchpadModalityBulkRna: 'Bulk RNA-seq',
     launchpadModalitySingleCell: 'Single-Cell RNA-seq (scRNA-seq)',
+    launchpadModalityClinicalSurvival: 'Clinical Cohort Survival (Cox / KM)',
     launchpadModalityProteomics: 'Proteomics',
     launchpadModalityMetabolomics: 'Metabolomics',
     launchpadModalitySpatial: 'Spatial Omics',
@@ -2199,6 +2202,7 @@ const translations = {
     launchpadBlockedBadge: 'Hard Failure Blocked',
     launchpadWarnBadge: '{count} Warning(s)',
     launchpadPromptTemplate: 'Execute a governed {modality} study under the confirmed ResearchContract: {question} (primary contrast: {test} vs {ref}, condition column: {cond}). Enforce deterministic QC, multiple-testing correction, and reproducible figures and result tables.',
+    inspectorSignoffLockedBadge: 'PI Sign-off Protected',
   },
 } as const;
 

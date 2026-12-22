@@ -469,7 +469,7 @@ export interface OmicsState {
   disconnectActiveStream: () => void;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
-  exportDossier: () => Promise<boolean>;
+  exportDossier: (runId?: string) => Promise<boolean>;
   previewCloudFile: (fileId: string) => Promise<void>;
   previewArtifact: (artifactId: string) => Promise<void>;
   previewArtifactByName: (filename: string) => Promise<boolean>;

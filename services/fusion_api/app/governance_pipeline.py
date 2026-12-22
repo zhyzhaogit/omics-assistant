@@ -29,6 +29,7 @@ from biomni.governance import (
     ValidationResult,
 )
 from biomni.governance.contract import StudyDesign
+from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 from biomni.report import ScientificReportGenerator
 
 from services.fusion_api.app.main_models import StoredFile
@@ -75,6 +76,7 @@ def _positive_keyword_context(prompt: str) -> str:
 def _infer_modality(prompt: str) -> str:
     text = _positive_keyword_context(prompt)
     modality_terms = [
+        ("clinical_survival", ("kaplan-meier", "cox", "hazard ratio", "survival", "生存分析", "风险比", "预后模型")),
         ("single_cell", ("single-cell", "single cell", "scrna", "单细胞")),
         ("spatial", ("spatial", "空间转录", "空间组学")),
         ("proteomics", ("proteom", "蛋白组")),
@@ -195,7 +197,11 @@ def _read_metadata(path: Path, condition_col: str | None, subject_col: str | Non
 
 
 def prepare_confirmed_design(
-    design: StudyDesign, session: ChatSession, workspace: Path, *, user_id: str,
+    design: StudyDesign,
+    session: ChatSession,
+    workspace: Path,
+    *,
+    user_id: str,
 ) -> dict[str, Any]:
     """Validate human-requested binding before accepting a run; stamp server facts."""
     by_id = {item.id: item for item in session.files}
@@ -230,16 +236,17 @@ def prepare_confirmed_design(
 
 
 def current_confirmed_design(
-    contract: dict[str, Any], session: ChatSession, workspace: Path | None,
-    *, input_hashes: dict[str, str] | None = None,
+    contract: dict[str, Any],
+    session: ChatSession,
+    workspace: Path | None,
+    *,
+    input_hashes: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Return only an unchanged selected binding, not keyword or raw-contract hints."""
     if workspace is None or not contract.get("design_confirmed_at"):
         return None
     try:
-        design = StudyDesign.model_validate({
-            key: contract.get(key) for key in StudyDesign.model_fields
-        })
+        design = StudyDesign.model_validate({key: contract.get(key) for key in StudyDesign.model_fields})
         ids = (design.matrix_file_id, design.metadata_file_id)
         by_id = {item.id: item for item in session.files}
         hashes = contract.get("design_input_hashes") or {}
@@ -263,7 +270,9 @@ def current_confirmed_design(
 
 
 def current_session_contract(
-    storage: FusionStorage, session: ChatSession, workspace: Path | None,
+    storage: FusionStorage,
+    session: ChatSession,
+    workspace: Path | None,
 ) -> dict[str, Any] | None:
     """Read current design authority without rewriting stored historical bindings."""
     stored = storage.get_research_contract(session.id)
@@ -273,8 +282,13 @@ def current_session_contract(
     design = current_confirmed_design(contract, session, workspace)
     contract["comparison"] = f"{design['contrast'][0]}_vs_{design['contrast'][1]}" if design else "unspecified"
     if design is None:
-        for key in (*StudyDesign.model_fields, "design_input_hashes", "design_input_paths",
-                    "design_confirmed_at", "design_confirmed_by"):
+        for key in (
+            *StudyDesign.model_fields,
+            "design_input_hashes",
+            "design_input_paths",
+            "design_confirmed_at",
+            "design_confirmed_by",
+        ):
             if key not in ("modality", "organism"):
                 contract.pop(key, None)
     return contract
@@ -305,14 +319,17 @@ def _not_run_validation(check_name: str, message: str, *, gate_type: str = "stat
     ).to_dict()
 
 
-def _workspace_csv_inputs(workspace_dir: Path | None, registered_inputs: list[StoredFile] | None = None) -> tuple[Path | None, Path | None]:
+def _workspace_csv_inputs(
+    workspace_dir: Path | None, registered_inputs: list[StoredFile] | None = None
+) -> tuple[Path | None, Path | None]:
     if workspace_dir is None:
         return None, None
     matrix_path: Path | None = None
     metadata_path: Path | None = None
     candidates = (
         [workspace_dir / item.path for item in registered_inputs]
-        if registered_inputs is not None else list(workspace_dir.rglob("*.csv"))
+        if registered_inputs is not None
+        else list(workspace_dir.rglob("*.csv"))
     )
     matrices: list[Path] = []
     metadata_files: list[Path] = []
@@ -322,15 +339,12 @@ def _workspace_csv_inputs(workspace_dir: Path | None, registered_inputs: list[St
             continue
         filename = path.name.lower()
         is_metadata = bool(
-            re.search(r"(?:^|[_.-])(?:meta(?:data)?|pheno(?:type)?)(?:[_.-]|$)", filename)
+            re.search(r"(?:^|[_.-])(?:meta(?:data)?|pheno(?:type)?|cohort|clinical|survival|obs)(?:[_.-]|$)", filename)
         ) or filename in {"samples.csv", "sample_info.csv"}
         if is_metadata:
             metadata_files.append(path)
             continue
-        if any(
-            token in filename
-            for token in ("count", "matrix", "abundance", "intensity", "expression", "raw")
-        ):
+        if any(token in filename for token in ("count", "matrix", "abundance", "intensity", "expression", "raw")):
             matrices.append(path)
     matrix_path = matrices[0] if len(matrices) == 1 else None
     metadata_path = metadata_files[0] if len(metadata_files) == 1 else None
@@ -339,11 +353,13 @@ def _workspace_csv_inputs(workspace_dir: Path | None, registered_inputs: list[St
 
 def _matrix_data_type(modality: str, matrix_path: Path | None) -> str:
     if matrix_path is None:
-        return "unspecified"
+        return "clinical_cohort_table" if modality == "clinical_survival" else "unspecified"
     return {
         "bulk_rna_seq": "gene_count_matrix",
+        "single_cell": "single_cell_count_matrix",
         "metabolomics": "metabolite_abundance_matrix",
         "proteomics": "protein_abundance_matrix",
+        "clinical_survival": "clinical_biomarker_matrix",
     }.get(modality, "numeric_matrix")
 
 
@@ -368,6 +384,114 @@ def _read_consensus_metrics(workspace_dir: Path | None) -> tuple[dict[str, Any] 
     }, None
 
 
+_EXCLUDED_RESULT_FILENAMES = frozenset(
+    {
+        "sample_qc.csv",
+        "cell_qc.csv",
+        "wetlab_qpcr_primers.csv",
+        "metadata.csv",
+        "sample_metadata.csv",
+        "samples.csv",
+        "counts.csv",
+    }
+)
+_FEATURE_COLS = (
+    "gene_id",
+    "gene",
+    "feature",
+    "protein",
+    "protein_id",
+    "metabolite",
+    "pathway",
+    "variable",
+    "covariate",
+    "term",
+)
+_LFC_COLS = (
+    "mean_logfc",
+    "log2FoldChange",
+    "deseq2_log2fc",
+    "logFC",
+    "log2fc",
+    "log2_fc",
+    "avg_log2FC",
+    "diff",
+    "effect_size",
+)
+_PADJ_COLS = (
+    "deseq2_padj",
+    "padj",
+    "mean_padj",
+    "adj.P.Val",
+    "fdr",
+    "q_value",
+    "qval",
+    "pvals_adj",
+    "p_val_adj",
+)
+_HR_COLS = ("hr", "hazard_ratio", "exp(coef)")
+_SURV_P_COLS = ("padj", "fdr", "q_value", "p_value", "pvalue", "p", "Pr(>|z|)")
+
+
+def _discover_result_artifact(
+    artifacts: list[StoredFile],
+    workspace_dir: Path | None,
+    *,
+    excluded_paths: set[str] | None = None,
+) -> StoredFile | None:
+    """Discover the primary statistical result table by canonical name or column schema."""
+    if not artifacts:
+        return None
+    for exact_name in ("consensus_de_results.csv", "de_results.csv"):
+        found = next(
+            (art for art in reversed(artifacts) if art.name == exact_name or Path(art.path).name == exact_name),
+            None,
+        )
+        if found is not None:
+            return found
+
+    if workspace_dir is None:
+        return None
+    excl = excluded_paths or set()
+    best_artifact: StoredFile | None = None
+    best_score = 0
+    for art in reversed(artifacts):
+        if art.path in excl:
+            continue
+        base = Path(art.path).name
+        lower_base = base.lower()
+        if lower_base in _EXCLUDED_RESULT_FILENAMES:
+            continue
+        if Path(base).suffix.lower() not in {".csv", ".tsv"}:
+            continue
+        disk_path = workspace_dir / art.path
+        if not disk_path.is_file():
+            continue
+        try:
+            sep = "\t" if disk_path.suffix.lower() == ".tsv" else ","
+            cols = set(pd.read_csv(disk_path, sep=sep, nrows=2).columns.astype(str))
+        except Exception:
+            continue
+        has_lfc = any(c in cols for c in _LFC_COLS)
+        has_padj = any(c in cols for c in _PADJ_COLS)
+        has_hr = any(c in cols for c in (*_HR_COLS, "coef", "log_hr"))
+        has_surv_p = any(c in cols for c in _SURV_P_COLS)
+        has_feat = any(c in cols for c in _FEATURE_COLS)
+        score = 0
+        if has_lfc and has_padj:
+            score = 10 + (3 if has_feat else 0)
+        elif has_hr and has_surv_p:
+            score = 9 + (3 if has_feat else 0)
+        if score > 0 and any(
+            tok in lower_base for tok in ("result", "deg", "marker", "cox", "survival", "diff", "limma")
+        ):
+            score += 2
+        if score > best_score:
+            best_score = score
+            best_artifact = art
+    return best_artifact
+
+
 def _parse_de_result(
     result_file: StoredFile | None,
     workspace_dir: Path | None,
@@ -378,14 +502,12 @@ def _parse_de_result(
     if not csv_path.is_file():
         return None, None, [], "Registered differential-expression result is missing on disk."
     try:
-        result = pd.read_csv(csv_path)
+        sep = "\t" if csv_path.suffix.lower() == ".tsv" else ","
+        result = pd.read_csv(csv_path, sep=sep)
     except Exception as exc:
         return None, None, [], f"Differential-expression result could not be read: {exc}"
 
-    feature_column = next(
-        (column for column in ("gene_id", "gene", "feature") if column in result.columns),
-        None,
-    )
+    feature_column = next((column for column in _FEATURE_COLS if column in result.columns), None)
     has_trustworthy_feature_ids = False
     if feature_column is not None:
         feature_ids = result[feature_column].astype("string").str.strip()
@@ -395,26 +517,83 @@ def _parse_de_result(
         if has_trustworthy_feature_ids:
             result = result.assign(**{feature_column: feature_ids}).set_index(feature_column)
     display_result = result if has_trustworthy_feature_ids else None
-    lfc_column = next(
-        (column for column in ("mean_logfc", "log2FoldChange", "deseq2_log2fc") if column in result.columns),
-        None,
-    )
-    padj_column = next(
-        (column for column in ("deseq2_padj", "padj", "mean_padj") if column in result.columns),
-        None,
-    )
+
+    lfc_column = next((column for column in _LFC_COLS if column in result.columns), None)
+    padj_column = next((column for column in _PADJ_COLS if column in result.columns), None)
+
+    # Support clinical survival Cox PH hazard-ratio result tables seamlessly
+    hr_column = next((column for column in _HR_COLS if column in result.columns), None)
+    coef_column = next((column for column in ("coef", "log_hr") if column in result.columns), None)
+    surv_p_column = next((column for column in _SURV_P_COLS if column in result.columns), None)
+
+    if lfc_column is None and (hr_column is not None or coef_column is not None) and surv_p_column is not None:
+        pvals = pd.to_numeric(result[surv_p_column], errors="coerce")
+        if hr_column is not None:
+            hrs = pd.to_numeric(result[hr_column], errors="coerce")
+            log_hrs = hrs.map(lambda v: math.log2(v) if pd.notna(v) and v > 0 and math.isfinite(v) else math.nan)
+        else:
+            coefs = pd.to_numeric(result[coef_column], errors="coerce")
+            log_hrs = coefs / math.log(2.0)
+            hrs = coefs.map(lambda v: math.exp(v) if pd.notna(v) and math.isfinite(v) and abs(v) < 50 else math.nan)
+
+        if ((pvals.dropna() < 0) | (pvals.dropna() > 1)).any():
+            return display_result, None, [], "Survival result table contains invalid p-values."
+        valid = log_hrs.notna() & pvals.notna() & pvals.map(lambda v: math.isfinite(v) if pd.notna(v) else False)
+        if not valid.any():
+            return display_result, None, [], "Survival result table contains no finite hazard-ratio and p-value pairs."
+        sig = result.loc[valid & (pvals < 0.05)].copy()
+        sig_lhr = log_hrs.loc[sig.index]
+        sig_p = pvals.loc[sig.index]
+        risk_terms = sig.loc[sig_lhr > 0]
+        prot_terms = sig.loc[sig_lhr < 0]
+        top_up = (
+            risk_terms.assign(_p=sig_p.loc[risk_terms.index]).sort_values("_p").index.astype(str).tolist()
+            if has_trustworthy_feature_ids
+            else []
+        )
+        top_down = (
+            prot_terms.assign(_p=sig_p.loc[prot_terms.index]).sort_values("_p").index.astype(str).tolist()
+            if has_trustworthy_feature_ids
+            else []
+        )
+        summary: dict[str, Any] = {
+            "result_schema": "survival_cox",
+            "total_degs": int(len(sig)),
+            "significant_terms": int(len(sig)),
+            "up": int(len(risk_terms)),
+            "down": int(len(prot_terms)),
+            "p_threshold": 0.05,
+        }
+        if top_up:
+            summary["top_up"] = top_up[0]
+            if pd.notna(hrs.loc[top_up[0]]):
+                summary["top_risk_hr"] = round(float(hrs.loc[top_up[0]]), 3)
+        if top_down:
+            summary["top_down"] = top_down[0]
+        return display_result, summary, (top_up + top_down)[:10], None
+
     if lfc_column is None or padj_column is None:
         return display_result, None, [], "Differential-expression result lacks fold-change or adjusted-p-value columns."
 
     lfc = pd.to_numeric(result[lfc_column], errors="coerce")
     padj = pd.to_numeric(result[padj_column], errors="coerce")
     if ((padj.dropna() < 0) | (padj.dropna() > 1)).any() or not lfc.dropna().map(math.isfinite).all():
-        return display_result, None, [], "Differential-expression result contains invalid adjusted p-values or fold changes."
+        return (
+            display_result,
+            None,
+            [],
+            "Differential-expression result contains invalid adjusted p-values or fold changes.",
+        )
     finite_lfc = lfc.map(lambda value: math.isfinite(value) if pd.notna(value) else False)
     finite_padj = padj.map(lambda value: math.isfinite(value) if pd.notna(value) else False)
     valid = lfc.notna() & padj.notna() & finite_lfc & finite_padj
     if not valid.any():
-        return display_result, None, [], "Differential-expression result contains no finite effect and adjusted-p-value pairs."
+        return (
+            display_result,
+            None,
+            [],
+            "Differential-expression result contains no finite effect and adjusted-p-value pairs.",
+        )
     significant = result.loc[valid & (padj < 0.05) & (lfc.abs() >= 1.0)].copy()
     sig_lfc = pd.to_numeric(significant[lfc_column], errors="coerce")
     sig_padj = pd.to_numeric(significant[padj_column], errors="coerce")
@@ -422,14 +601,16 @@ def _parse_de_result(
     down = significant.loc[sig_lfc <= -1.0]
     top_up = (
         up.assign(_padj=sig_padj.loc[up.index]).sort_values("_padj").index.astype(str).tolist()
-        if has_trustworthy_feature_ids else []
+        if has_trustworthy_feature_ids
+        else []
     )
     top_down = (
         down.assign(_padj=sig_padj.loc[down.index]).sort_values("_padj").index.astype(str).tolist()
-        if has_trustworthy_feature_ids else []
+        if has_trustworthy_feature_ids
+        else []
     )
 
-    summary: dict[str, Any] = {
+    summary = {
         "total_degs": int(len(significant)),
         "up": int(len(up)),
         "down": int(len(down)),
@@ -483,8 +664,7 @@ def finalize_session_governance(
     run = storage.get_run(session_id, run_id) if run_id else None
     run_events = storage.list_events(session_id, run_id) if run_id else []
     current_ids = {
-        (event.payload.get("metadata") or {}).get("id")
-        for event in run_events if event.type == "artifact_created"
+        (event.payload.get("metadata") or {}).get("id") for event in run_events if event.type == "artifact_created"
     }
     artifacts = [artifact for artifact in artifacts if artifact.id in current_ids]
     if input_context is not None and workspace_dir is not None:
@@ -516,8 +696,8 @@ def finalize_session_governance(
             None,
         )
 
-    consensus_file = find_registered("consensus_de_results.csv")
-    de_file = find_registered("de_results.csv")
+    input_paths_set = {item.path for item in session.files}
+    target_result = _discover_result_artifact(artifacts, workspace_dir, excluded_paths=input_paths_set)
 
     contract = deepcopy(
         input_context["contract"] if input_context is not None else storage.get_research_contract(session_id) or {}
@@ -530,7 +710,9 @@ def finalize_session_governance(
         # A stale binding must never be rescued by guessing other files from their names.
         by_id = {item.id: item for item in session.files}
         matrix_path = _registered_input_path(workspace_dir, by_id[confirmed["matrix_file_id"]]) if confirmed else None
-        metadata_path = _registered_input_path(workspace_dir, by_id[confirmed["metadata_file_id"]]) if confirmed else None
+        metadata_path = (
+            _registered_input_path(workspace_dir, by_id[confirmed["metadata_file_id"]]) if confirmed else None
+        )
     else:
         matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir, session.files)
     modality = contract.get("modality") or "unspecified"
@@ -540,11 +722,13 @@ def finalize_session_governance(
     input_status = "NOT_RUN"
     validation_results: list[dict[str, Any]] = []
     if has_confirmation and confirmed is None:
-        validation_results.append(_not_run_validation(
-            "confirmed_design_current",
-            "Selected inputs changed or are missing. Reconfirm the study design before validation.",
-            gate_type="computational",
-        ))
+        validation_results.append(
+            _not_run_validation(
+                "confirmed_design_current",
+                "Selected inputs changed or are missing. Reconfirm the study design before validation.",
+                gate_type="computational",
+            )
+        )
     counts_frame: pd.DataFrame | None = None
     metadata_frame: pd.DataFrame | None = None
 
@@ -571,7 +755,11 @@ def finalize_session_governance(
 
             sample_count = len(metadata_frame)
             feature_count = len(counts_frame)
-            condition_candidates = [column for column in ("condition", "dex", "treatment", "group", "status") if column in metadata_frame.columns]
+            condition_candidates = [
+                column
+                for column in ("condition", "dex", "treatment", "group", "status")
+                if column in metadata_frame.columns
+            ]
             explicit_condition_column = contract.get("condition_col")
             condition_column = explicit_condition_column
             if not explicit_condition_column and len(condition_candidates) == 1:
@@ -584,9 +772,7 @@ def finalize_session_governance(
                         check_name="condition_column_available",
                         passed=False,
                         severity="HARD_FAIL",
-                        message=(
-                            f"Specified condition column '{explicit_condition_column}' is missing from metadata."
-                        ),
+                        message=(f"Specified condition column '{explicit_condition_column}' is missing from metadata."),
                         details={"status": "FAILED"},
                     ).to_dict()
                 )
@@ -599,8 +785,7 @@ def finalize_session_governance(
                 )
             else:
                 groups = {
-                    str(group): int(count)
-                    for group, count in metadata_frame[condition_column].value_counts().items()
+                    str(group): int(count) for group, count in metadata_frame[condition_column].value_counts().items()
                 }
                 covariates = list(contract.get("covariates") or [])
                 subject_column = contract.get("subject_col")
@@ -616,6 +801,36 @@ def finalize_session_governance(
                     )
                     validation_results.extend(result.to_dict() for result in input_validations)
                     input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
+                elif modality == "single_cell":
+                    input_validations = DeterministicGateRunner.validate_scrna_inputs(
+                        counts=counts_frame,
+                        metadata=metadata_frame,
+                        condition_col=condition_column,
+                        donor_col=subject_column,
+                        min_donors_per_group=max(2, int(contract.get("minimum_replicates_per_group", 2))),
+                    )
+                    validation_results.extend(result.to_dict() for result in input_validations)
+                    input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
+                elif modality == "clinical_survival":
+                    input_validations = DeterministicGateRunner.validate_clinical_survival_inputs(
+                        metadata=metadata_frame,
+                        condition_col=condition_column,
+                        covariates=covariates or None,
+                    )
+                    validation_results.extend(result.to_dict() for result in input_validations)
+                    input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
+                elif modality in {"proteomics", "metabolomics"}:
+                    input_validations = DeterministicGateRunner.validate_proteomics_metabolomics_inputs(
+                        abundance=counts_frame,
+                        metadata=metadata_frame,
+                        condition_col=condition_column,
+                        covariates=covariates or None,
+                        subject_col=subject_column,
+                        contrast=tuple(contract["contrast"]) if contract.get("contrast") else None,
+                        min_replicates=max(2, int(contract.get("minimum_replicates_per_group", 2))),
+                    )
+                    validation_results.extend(result.to_dict() for result in input_validations)
+                    input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
                 else:
                     validation_results.append(
                         _not_run_validation(
@@ -624,6 +839,39 @@ def finalize_session_governance(
                             gate_type="computational",
                         )
                     )
+    elif metadata_path is not None and modality == "clinical_survival":
+        try:
+            metadata_frame = _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
+        except Exception as exc:
+            input_status = "FAILED"
+            validation_results.append(
+                ValidationResult(
+                    gate_type="computational",
+                    check_name="input_files_readable",
+                    passed=False,
+                    severity="HARD_FAIL",
+                    message=f"Clinical cohort file could not be read: {exc}",
+                    details={"status": "FAILED"},
+                ).to_dict()
+            )
+        else:
+            sample_count = len(metadata_frame)
+            feature_count = len(metadata_frame.columns)
+            condition_column = contract.get("condition_col") or next(
+                (c for c in ("condition", "group", "arm", "treatment", "risk_group") if c in metadata_frame.columns),
+                None,
+            )
+            if condition_column and condition_column in metadata_frame.columns:
+                groups = {
+                    str(group): int(count) for group, count in metadata_frame[condition_column].value_counts().items()
+                }
+            input_validations = DeterministicGateRunner.validate_clinical_survival_inputs(
+                metadata=metadata_frame,
+                condition_col=condition_column,
+                covariates=list(contract.get("covariates") or []) or None,
+            )
+            validation_results.extend(result.to_dict() for result in input_validations)
+            input_status = "FAILED" if DeterministicGateRunner.has_hard_failure(input_validations) else "PASSED"
     else:
         required_checks = contract.get("required_validation") or ["input_dataset_available"]
         validation_results.extend(
@@ -635,12 +883,14 @@ def finalize_session_governance(
             for check_name in required_checks
         )
 
-    file_hashes: dict[str, str] = {
-        artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256
-    }
+    file_hashes: dict[str, str] = {artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256}
     for kind, input_path in (("matrix", matrix_path), ("metadata", metadata_path)):
         if input_path is not None:
-            digest = confirmed["design_input_hashes"][confirmed[f"{kind}_file_id"]] if confirmed else compute_file_sha256(input_path)
+            digest = (
+                confirmed["design_input_hashes"][confirmed[f"{kind}_file_id"]]
+                if confirmed
+                else compute_file_sha256(input_path)
+            )
             if digest:
                 file_hashes[input_path.name] = digest
 
@@ -660,7 +910,8 @@ def finalize_session_governance(
     metrics_artifact = find_registered("consensus_metrics.json")
     consensus_metrics, consensus_error = (
         _read_consensus_metrics((workspace_dir / metrics_artifact.path).parent)
-        if metrics_artifact is not None and workspace_dir is not None else (None, None)
+        if metrics_artifact is not None and workspace_dir is not None
+        else (None, None)
     )
     consensus_gate: ValidationResult | None = None
     if consensus_metrics is not None:
@@ -689,7 +940,6 @@ def finalize_session_governance(
             )
         )
 
-    target_result = consensus_file or de_file
     de_results, effect_summary, candidate_genes, result_error = _parse_de_result(target_result, workspace_dir)
     if result_error:
         validation_results.append(
@@ -738,6 +988,12 @@ def finalize_session_governance(
                 f"fold-change Pearson r={consensus_metrics['log2fc_pearson_r']:.2f}."
             )
             confidence = "moderate"
+        elif effect_summary.get("result_schema") == "survival_cox":
+            statement = (
+                f"Survival regression identified {effect_summary['total_degs']} significant prognostic association(s) "
+                f"at p < 0.05 ({effect_summary['up']} risk-associated, {effect_summary['down']} protective)."
+            )
+            confidence = "moderate"
         else:
             statement = (
                 "Differential-expression analysis identified "
@@ -757,9 +1013,15 @@ def finalize_session_governance(
         validation_results.extend(result.to_dict() for result in claim_validations)
 
         execution_id = run.id
-        execution_records = [event for event in run_events if event.type in {"execution_started", "execution_completed"}]
-        execution_metadata = next((event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {})
-        code_hashes = [event.metadata.get("code_sha256") for event in execution_records if event.metadata.get("code_sha256")]
+        execution_records = [
+            event for event in run_events if event.type in {"execution_started", "execution_completed"}
+        ]
+        execution_metadata = next(
+            (event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {}
+        )
+        code_hashes = [
+            event.metadata.get("code_sha256") for event in execution_records if event.metadata.get("code_sha256")
+        ]
         output_records = [
             ArtifactRecord(
                 artifact_id=artifact.id,
@@ -796,11 +1058,16 @@ def finalize_session_governance(
         if consensus_metrics is None:
             limitations.append("No validated dual-engine consensus metrics were available.")
 
+        claim_kind = (
+            "survival_association"
+            if effect_summary.get("result_schema") == "survival_cox"
+            else ("differential_abundance" if modality in {"proteomics", "metabolomics"} else "differential_expression")
+        )
         claim = Claim(
             claim_id=f"CLAIM-{run.id}",
             session_id=session_id,
             statement=statement,
-            claim_type="differential_expression",
+            claim_type=claim_kind,
             status=claim_status,
             confidence=confidence,
             provenance=provenance,
@@ -811,6 +1078,39 @@ def finalize_session_governance(
             allowed_inference="association",
             forbidden_upgrade="causal",
         )
+        recalled_memories: list[dict[str, Any]] = []
+        try:
+            owner_scope = getattr(session, "owner_user_id", None)
+            owned_projects = (
+                {p.id for p in storage.list_projects_for_user(owner_scope)}
+                if owner_scope
+                else ({session.project_id} if session.project_id else set())
+            )
+            mem_svc = GovernedMemoryService(storage)
+            recalled = mem_svc.recall_memories(
+                MemoryRecallQuery(
+                    project_id=session.project_id,
+                    session_id=session_id,
+                    target_organism=contract.get("organism") or "unspecified",
+                    target_assay=modality if modality != "unspecified" else None,
+                    target_condition=contract.get("comparison"),
+                    approved_only=True,
+                )
+            )
+            for mem in recalled:
+                md = mem.to_dict()
+                if owner_scope:
+                    m_proj = md.get("project_id")
+                    m_sess = md.get("session_id")
+                    if m_proj and str(m_proj) in owned_projects:
+                        recalled_memories.append(md)
+                    elif not m_proj and m_sess and storage.get_session_for_user(str(m_sess), owner_scope) is not None:
+                        recalled_memories.append(md)
+                else:
+                    recalled_memories.append(md)
+        except Exception:
+            recalled_memories = []
+
         critic_review = CriticAgent().review(
             session_id=session_id,
             contract=contract,
@@ -818,7 +1118,7 @@ def finalize_session_governance(
             consensus_metrics=consensus_metrics or {},
             de_results=de_results,
             groups=groups,
-            memories=[],
+            memories=recalled_memories,
         )
     evidence = {
         "contract": contract,

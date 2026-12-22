@@ -152,9 +152,10 @@ class UserPreferencesUpdateRequest(BaseModel):
 class StudyPreflightRequest(BaseModel):
     modality: Literal[
         "bulk_rna_seq",
+        "single_cell",
+        "clinical_survival",
         "metabolomics",
         "proteomics",
-        "single_cell",
         "spatial",
         "epigenomics",
         "genomics",
