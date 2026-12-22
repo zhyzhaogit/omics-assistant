@@ -34,11 +34,7 @@ from scripts.design_qpcr_primers import design_qpcr_primers
 # Sample GAPDH sequence (700 bp, exon 3-4 region)
 sequence = "ATGGGGAAGGTGAAGGTCGGAGTCAACGGATTTGGTCGTATTGGGCGCCTGGTCACCAGGGCTGCTTTTAACTCTGGTAAAGTGGATATTGTTGCCATCAATGACCCCTTCATTGACCTCAACTACATGGTTTACATGTTCCAATATGATTCCACCCATGGCAAATTCCATGGCACCGTCAAGGCTGAGAACGGGAAGCTTGTCATCAATGGAAATCCCATCACCATCTTCCAGGAGCGAGATCCCTCCAAAATCAAGTGGGGCGATGCTGGCGCTGAGTACGTCGTGGAGTCCACTGGCGTCTTCACCACCATGGAGAAGGCTGGGGCTCATTTGCAGGGGGGAGCCAAAAGGGTCATCATCTCTGCCCCCTCTGCTGATGCCCCCATGTTCGTCATGGGTGTGAACCATGAGAAGTATGACAACAGCCTCAAGATCATCAGCAATGCCTCCTGCACCACCAACTGCTTAGCACCCCTGGCCAAGGTCATCCATGACAACTTTGGTATCGTGGAAGGACTCATGACCACAGTCCATGCCATCACTGCCACCCAGAAGACTGTGGATGGCCCCTCCGGGAAACTGTGGCGTGATGGCCGCGGGGCTCTCCAGAACATCATCCCTGCCTCTACTGGCGCTGCCAAGGCTGTGGGCAAGGTCATCCCTGAGCTGAACGGGAAGCTCACTGGCATGGCCTTCCGTGTCCCCACTGCCAACGTGTCAGTGGTGGACCTGACCTGCCGTCTAGAAAAACCTGCCAAATATGATGACATCAAGAAGGTGGTGAAGCAGGCGTCGGAGGGCCCCCTCAAGGGCATCCTGGGCTACACTGAGCACCAGGTGGTCTCCTCTGACTTCAACAGCGACACCCACTCCTCCACCTTTGACGCTGGGGCTGGCATTGCCCTCAACGACCACTTTGTCAAGCTCATTTCCTGGTATGACAACGAATTTGGCTACAGCAACAGGGTGGTGGACCTCATGGCCCACATGGCCTCCAAGGAGTAAGACCCCTGGACCACCAGCCCCAGCAAGAGCACAAGAGGAAGAGAGAGACCCTCACTGCTGGGGAGTCCCTGCCACACTCAGTCCCCCACCACACTGAATCTCCCCTCCTCACAGTTGCCATGTAGACCCCTTGAAGAGGGGAGGGCTCTCTCTTCCTCTTGTGCTCTTGCTGGGGCTGGCATTGCCCTCAACGACCACTTTGTCAAGCTCATTTCCTGGTATGACAACG"
 
-primers = design_qpcr_primers(
-    sequence=sequence,
-    amplicon_size_range=(80, 120),
-    num_return=5
-)
+primers = design_qpcr_primers(sequence=sequence, amplicon_size_range=(80, 120), num_return=5)
 
 print(f"Found {len(primers['primers'])} primer pairs")
 print(f"MIQE-compliant: {sum(p.get('miqe_compliant', False) for p in primers['primers'])}")
@@ -231,6 +227,7 @@ What outputs do you need?
 
 ```python
 from Bio import SeqIO
+
 record = SeqIO.read("your_sequence.fasta", "fasta")
 sequence = str(record.seq)
 ```
@@ -259,7 +256,7 @@ primers = design_qpcr_primers(
     sequence=sequence,
     amplicon_size_range=(70, 140),  # MIQE guideline
     tm_match_threshold=2.0,
-    num_return=5
+    num_return=5,
 )
 ```
 
@@ -268,12 +265,7 @@ primers = design_qpcr_primers(
 ```python
 from scripts.design_standard_primers import design_pcr_primers
 
-primers = design_pcr_primers(
-    sequence=sequence,
-    amplicon_size_range=(100, 1000),
-    tm_range=(55, 65),
-    num_return=5
-)
+primers = design_pcr_primers(sequence=sequence, amplicon_size_range=(100, 1000), tm_range=(55, 65), num_return=5)
 ```
 
 **For TaqMan Assay:**
@@ -284,7 +276,7 @@ from scripts.design_taqman_probes import design_taqman_assay
 assay = design_taqman_assay(
     sequence=sequence,
     probe_tm_offset=8.0,  # Probe Tm = primer Tm + 8°C
-    num_return=5
+    num_return=5,
 )
 ```
 
@@ -298,17 +290,14 @@ assay = design_taqman_assay(
 from scripts.check_dimers import analyze_dimers
 from scripts.check_secondary_structures import analyze_secondary_structures
 
-top_primer = primers['primers'][0]
+top_primer = primers["primers"][0]
 
 # Check dimers
-dimer_result = analyze_dimers(
-    [top_primer['forward_seq'], top_primer['reverse_seq']],
-    temperature=60.0
-)
+dimer_result = analyze_dimers([top_primer["forward_seq"], top_primer["reverse_seq"]], temperature=60.0)
 
 # Check secondary structures
-fwd_structure = analyze_secondary_structures(top_primer['forward_seq'], 60.0)
-rev_structure = analyze_secondary_structures(top_primer['reverse_seq'], 60.0)
+fwd_structure = analyze_secondary_structures(top_primer["forward_seq"], 60.0)
+rev_structure = analyze_secondary_structures(top_primer["reverse_seq"], 60.0)
 ```
 
 **Complete validation (for publication):**
@@ -319,14 +308,14 @@ from scripts.validate_specificity import in_silico_pcr_report
 # In-silico PCR (fast, OFFLINE) — checks ONLY the supplied transcript.
 # Pass gene_symbol so pseudogene/paralog-prone targets (ACTB, GAPDH, ...) are flagged.
 spec = in_silico_pcr_report(
-    forward_primer=top_primer['forward_seq'],
-    reverse_primer=top_primer['reverse_seq'],
+    forward_primer=top_primer["forward_seq"],
+    reverse_primer=top_primer["reverse_seq"],
     sequence=sequence,
-    gene_symbol="ACTB"          # used for the pseudogene/paralog risk flag
+    gene_symbol="ACTB",  # used for the pseudogene/paralog risk flag
 )
-print(spec['specificity_status'])   # e.g. 'in_silico_on_target_only' or 'flagged_high_risk_unverified'
-if spec.get('warning'):
-    print(spec['warning'])          # prominent caveat for high-risk genes
+print(spec["specificity_status"])  # e.g. 'in_silico_on_target_only' or 'flagged_high_risk_unverified'
+if spec.get("warning"):
+    print(spec["warning"])  # prominent caveat for high-risk genes
 ```
 
 ⚠️ **In-silico PCR only checks the ONE sequence you pass in.** It cannot see
@@ -343,13 +332,13 @@ from scripts.validate_specificity import check_specificity_local_blast
 # If blastn or the db is unavailable, returns specificity_status == 'not_run'
 # (an honest "not checked"), NOT a misleading pass.
 spec = check_specificity_local_blast(
-    forward_primer=top_primer['forward_seq'],
-    reverse_primer=top_primer['reverse_seq'],
+    forward_primer=top_primer["forward_seq"],
+    reverse_primer=top_primer["reverse_seq"],
     blast_db_path="/path/to/blastdb/human_genome",
     max_mismatches=3,
-    gene_symbol="ACTB"
+    gene_symbol="ACTB",
 )
-print(spec['specificity_status'])   # 'local_blast_passed' | 'local_blast_failed' | 'not_run'
+print(spec["specificity_status"])  # 'local_blast_passed' | 'local_blast_failed' | 'not_run'
 
 # NCBI Primer-BLAST: check_primer_specificity() builds a submit URL and returns
 # 'not_run' (this offline build does NOT submit jobs to NCBI). See
@@ -401,24 +390,23 @@ from scripts.export_results import export_primers
 report = generate_primer_report(
     primers=primers,
     validation_results={
-        'dimers': dimer_result,
-        'secondary_structures': {'forward': fwd_structure, 'reverse': rev_structure}
+        "dimers": dimer_result,
+        "secondary_structures": {"forward": fwd_structure, "reverse": rev_structure},
     },
     output_format="markdown",
-    include_miqe_checklist=(application == 'qpcr')  # From Clarification Question #2
+    include_miqe_checklist=(application == "qpcr"),  # From Clarification Question #2
 )
 
 # Export in requested format(s). Pass validation_results so the
 # specificity_status (and pseudogene flag) appear in the CSV/JSON/MIQE outputs.
-export_primers(primers, format="csv", output_file="primers.csv",
-               validation_results=validation_results)
-export_primers(primers, format="excel", output_file="primers.xlsx",
-               validation_results=validation_results)
+export_primers(primers, format="csv", output_file="primers.csv", validation_results=validation_results)
+export_primers(primers, format="excel", output_file="primers.xlsx", validation_results=validation_results)
 
 # For qPCR: MIQE checklist (now carries the honest specificity_status)
-if application == 'qpcr':
-    export_primers(primers, format="miqe_checklist", output_file="miqe_checklist.xlsx",
-                   validation_results=validation_results)
+if application == "qpcr":
+    export_primers(
+        primers, format="miqe_checklist", output_file="miqe_checklist.xlsx", validation_results=validation_results
+    )
 ```
 
 **Excel export is verified.** Every `.xlsx` write is wrapped in error handling and

@@ -159,7 +159,8 @@ Rules that make this hold up:
 
 ```python
 from report_qc import assert_figures, write_facts
-figures = assert_figures("figures/manifest.json")   # each exists, none blank, all captioned
+
+figures = assert_figures("figures/manifest.json")  # each exists, none blank, all captioned
 write_facts("report_facts.json", {"summary": facts_summary, "figures": figures})
 ```
 
@@ -358,12 +359,25 @@ run's terminal step then writes the receipt itself — **you do not author this 
 
 ```python
 from report_qc import record_pdf_review, run_bundled, write_receipt
+
 run_bundled(command_argv, "scripts/scaffold_skill.py", generated_output_paths, invocation_id="primary")
-record_pdf_review(report_name, extracted_text_file, rendered_page_files, reviewed_page_numbers,
-                  visual_review_notes, visual_review_verdict, visual_review_issues)
-write_receipt(report_name="report_<slug>.pdf", figures=figures,
-              bundled_files=["scripts/scaffold_skill.py"], outputs=["skill_contract.json"],
-              infographics=["infographic.png"], qc_run_log="qc_run_log.json")
+record_pdf_review(
+    report_name,
+    extracted_text_file,
+    rendered_page_files,
+    reviewed_page_numbers,
+    visual_review_notes,
+    visual_review_verdict,
+    visual_review_issues,
+)
+write_receipt(
+    report_name="report_<slug>.pdf",
+    figures=figures,
+    bundled_files=["scripts/scaffold_skill.py"],
+    outputs=["skill_contract.json"],
+    infographics=["infographic.png"],
+    qc_run_log="qc_run_log.json",
+)
 ```
 
 `write_receipt` runs the gates and records what each one returned, with the artifact it was decided

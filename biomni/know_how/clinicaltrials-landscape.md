@@ -123,7 +123,9 @@ clearly disclose the fallback.
 
 **Step 1 — Load config and query ClinicalTrials.gov:**
 ```python
-import sys; sys.path.insert(0, ".")
+import sys
+
+sys.path.insert(0, ".")
 from scripts.disease_config import load_disease_config, get_default_conditions
 from scripts.query_clinicaltrials import query_trials
 
@@ -160,7 +162,7 @@ generate_landscape_plots(
     trials_df,
     output_dir="landscape_results",
     highlight_mechanism="Anti-IL-23 (p19)",  # or None for no highlight
-    highlight_sponsor=None,                   # or "Takeda" to highlight
+    highlight_sponsor=None,  # or "Takeda" to highlight
     config=config,
 )
 ```

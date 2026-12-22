@@ -113,6 +113,7 @@ clearly disclose the fallback.
 ```python
 # Option 1: Example query
 from scripts.load_example_query import load_example_query
+
 query = load_example_query("tp53")
 
 # Option 2: Your own protein
@@ -126,11 +127,11 @@ query = load_example_query("tp53")
 from scripts.run_target_genes_workflow import run_target_genes_workflow
 
 results = run_target_genes_workflow(
-    protein=query['protein'],
-    genome=query['genome'],
-    distance=query['distance'],
+    protein=query["protein"],
+    genome=query["genome"],
+    distance=query["distance"],
     top_n=500,
-    output_dir="target_genes_results"
+    output_dir="target_genes_results",
 )
 ```
 **DO NOT write inline download/parsing code. Just use the script.**
@@ -140,6 +141,7 @@ results = run_target_genes_workflow(
 **Step 3 - Generate visualizations:**
 ```python
 from scripts.generate_all_plots import generate_all_plots
+
 generate_all_plots(results, output_dir="target_genes_results", top_n=25)
 ```
 **DO NOT write inline plotting code. The script handles PNG + SVG with graceful fallback.**
@@ -149,6 +151,7 @@ generate_all_plots(results, output_dir="target_genes_results", top_n=25)
 **Step 4 - Export results:**
 ```python
 from scripts.export_all import export_all
+
 export_all(results, output_dir="target_genes_results")
 ```
 **DO NOT write custom export code. Use export_all().**

@@ -138,6 +138,7 @@ clearly disclose the fallback.
 **Step 1 — Load data:**
 ```python
 from scripts.load_example_data import load_example_drugs
+
 df = load_example_drugs()
 ```
 **Messy demo hit-list** (showcases standardization/dedup/sanity-flags): `from scripts.load_example_data import load_example_hitlist; df = load_example_hitlist()`
@@ -148,6 +149,7 @@ df = load_example_drugs()
 **Step 2 — Run analysis:**
 ```python
 from scripts.compute_properties import run_full_analysis
+
 results_df, summary = run_full_analysis(df)
 ```
 This one call **standardizes** inputs (desalt/neutralize/canonicalize/de-duplicate, adds `mol_id`/`sanity_flag`), then computes physicochemical descriptors, Lipinski/Veber rules, **QED**, **PAINS + toxicophore alerts**, and ADMET-AI predictions.
@@ -159,6 +161,7 @@ This one call **standardizes** inputs (desalt/neutralize/canonicalize/de-duplica
 **Step 3 — Generate visualizations:**
 ```python
 from scripts.generate_plots import generate_all_plots
+
 generate_all_plots(results_df, output_dir="results")
 ```
 🚨 **DO NOT write inline plotting code (seaborn, matplotlib, etc.). Just use the script.** 🚨
@@ -168,6 +171,7 @@ generate_all_plots(results_df, output_dir="results")
 **Step 4 — Export results:**
 ```python
 from scripts.export_results import export_all
+
 export_all(results_df, summary, output_dir="results")
 ```
 **DO NOT write custom export code. Use export_all().**

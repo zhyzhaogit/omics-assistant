@@ -94,10 +94,15 @@ Outputs written to `--outdir`: `report_<name>.pdf`, `master_frontier.csv`,
 
 ```python
 import run_pipeline
+
 res = run_pipeline.run(
-    vh=MY_VH, vl=MY_VL, name="MyAb", outdir="/path/out",
-    reference=None,           # or {"name":..., "VH":..., "VL":...} for benchmark
-    level="conservative", scheme="kabat",
+    vh=MY_VH,
+    vl=MY_VL,
+    name="MyAb",
+    outdir="/path/out",
+    reference=None,  # or {"name":..., "VH":..., "VL":...} for benchmark
+    level="conservative",
+    scheme="kabat",
     run_immunogenicity=True,  # False -> degrade honestly, no epitope numbers
 )
 # res -> {branch, mode, master (DataFrame), reassess, humanize, benchmark,

@@ -86,8 +86,9 @@ pip install pandas requests numpy plotnine plotnine-prism
 ```python
 # Option 1: Example data
 from scripts.load_example_data import load_example_data
+
 data = load_example_data("tp53_targets")
-gene_list = data['genes']
+gene_list = data["genes"]
 
 # Option 2: Your own genes
 # from scripts.load_user_data import load_user_data
@@ -105,7 +106,7 @@ results = run_enrichment_workflow(
     antigen_class="TFs and others",
     cell_class="All cell types",
     threshold=50,
-    output_dir="chipatlas_results"
+    output_dir="chipatlas_results",
 )
 ```
 **DO NOT write inline API query code. Just use the script.**
@@ -115,6 +116,7 @@ results = run_enrichment_workflow(
 **Step 3 - Generate visualizations:**
 ```python
 from scripts.generate_all_plots import generate_all_plots
+
 generate_all_plots(results, output_dir="chipatlas_results", top_n=15)
 ```
 **DO NOT write inline plotting code. The script handles PNG + SVG with graceful fallback.**
@@ -124,6 +126,7 @@ generate_all_plots(results, output_dir="chipatlas_results", top_n=15)
 **Step 4 - Export results:**
 ```python
 from scripts.export_all import export_all
+
 export_all(results, output_dir="chipatlas_results")
 ```
 **DO NOT write custom export code. Use export_all().**

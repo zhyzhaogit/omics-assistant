@@ -189,21 +189,23 @@ export_all(deconv, metadata = metadata, contrasts = contrasts,
 Python-first agents can run the same workflow via a single subprocess wrapper that returns parsed CSVs as pandas DataFrames. No `rpy2` dependency.
 
 ```python
-import sys; sys.path.insert(0, "scripts")
+import sys
+
+sys.path.insert(0, "scripts")
 from deconvolution import run_deconvolution, load_example
 
 # load_example() returns kwargs ready to splat into run_deconvolution().
-paths = load_example(output_dir="/mnt/results/deconvolution")     # writes example inputs + returns paths
+paths = load_example(output_dir="/mnt/results/deconvolution")  # writes example inputs + returns paths
 
 res = run_deconvolution(
-    **paths,                                                       # bulk_path, reference_path, metadata_path, ground_truth_path
+    **paths,  # bulk_path, reference_path, metadata_path, ground_truth_path
     output_dir="/mnt/results/deconvolution",
     methods=["bayesprism", "dwls"],
     group_col="group",
     timepoint_col="timepoint",
     subject_col="subject_id",
 )
-print(res["consensus"].head())                                     # pd.DataFrame
+print(res["consensus"].head())  # pd.DataFrame
 print(res["contrasts"].query("significant").head())
 ```
 

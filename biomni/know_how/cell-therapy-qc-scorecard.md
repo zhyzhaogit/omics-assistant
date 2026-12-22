@@ -131,12 +131,13 @@ output tree. Verify packages with direct imports.
 
 ```python
 from setup_qc_release import build_config
+
 cfg = build_config(
-    product="iPSC-derived NK cell (MSLN-CAR)",   # free text
+    product="iPSC-derived NK cell (MSLN-CAR)",  # free text
     target_cell="NK cell",
-    source="ipsc",            # or "esc" / "primary"; omit to auto-infer from `product`
+    source="ipsc",  # or "esc" / "primary"; omit to auto-infer from `product`
     species="human",
-    inputs=["GSE291599"],      # GEO accession OR list of local paths
+    inputs=["GSE291599"],  # GEO accession OR list of local paths
     run_name="ipsc_nk_qc",
 )
 ```
@@ -189,18 +190,18 @@ Assembles the Phylo-branded PDF with the infographic summary page first. Follows
 
 ```python
 {
-  "product": str,             # free-text product name (report title)
-  "target_cell": str,         # e.g. "NK cell" — resolved to a marker panel
-  "source": "ipsc"|"esc"|"primary",   # gates Module B
-  "engineering": str|None,    # e.g. "MSLN-CAR"; transgene features reported if present
-  "species": "human"|"mouse",
-  "multispecies": bool,       # if True, run species split (Step 2)
-  "keep_species_frac": 0.9,   # keep cells with product-species frac above this
-  "inputs": [str],            # GEO accession(s) OR local file/dir paths
-  "unit_metadata": str|None,  # optional CSV: unit -> {type,label,condition}
-  "modules": {"A":True,"B":auto,"C":True,"D":auto,"E":True},  # override to force on/off
-  "thresholds": {...},        # override any module's GREEN/AMBER/RED cut points
-  "run_name": str,            # output folder under /mnt/results/
+    "product": str,  # free-text product name (report title)
+    "target_cell": str,  # e.g. "NK cell" — resolved to a marker panel
+    "source": "ipsc" | "esc" | "primary",  # gates Module B
+    "engineering": str | None,  # e.g. "MSLN-CAR"; transgene features reported if present
+    "species": "human" | "mouse",
+    "multispecies": bool,  # if True, run species split (Step 2)
+    "keep_species_frac": 0.9,  # keep cells with product-species frac above this
+    "inputs": [str],  # GEO accession(s) OR local file/dir paths
+    "unit_metadata": str | None,  # optional CSV: unit -> {type,label,condition}
+    "modules": {"A": True, "B": auto, "C": True, "D": auto, "E": True},  # override to force on/off
+    "thresholds": {...},  # override any module's GREEN/AMBER/RED cut points
+    "run_name": str,  # output folder under /mnt/results/
 }
 ```
 
@@ -245,7 +246,8 @@ plausible-looking scorecard and a correct one.
 5. **dtype-safe boolean masks.** Integer (0/1) `.obs` columns break Python's `~` bitwise-NOT
    (`~[0,0,1] → [-1,-1,-2]`, which then mis-indexes). Always coerce to bool before masking:
    ```python
-   def B(ad, col): return ad.obs[col].values.astype(bool)
+   def B(ad, col):
+       return ad.obs[col].values.astype(bool)
    ```
    Used throughout `score_modules.py` and `make_figures.py`.
 

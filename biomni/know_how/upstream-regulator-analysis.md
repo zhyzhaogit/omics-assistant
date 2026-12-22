@@ -96,6 +96,7 @@ pip install pandas numpy scipy requests matplotlib seaborn reportlab
 ```python
 # For example data (real estrogen/MCF7 dataset, downloads from EBI Expression Atlas):
 from scripts.load_example_data import load_example_data
+
 de_data = load_example_data(source="estrogen")
 
 # Alternative: airway dataset (dexamethasone, real data):
@@ -106,6 +107,7 @@ de_data = load_example_data(source="synthetic")
 
 # For user data:
 from scripts.load_de_results import load_de_results
+
 de_data = load_de_results("path/to/de_results.csv")
 ```
 **✅ VERIFICATION:** `"✓ Data loaded successfully: N total genes, M DE genes (X up, Y down)"`
@@ -113,6 +115,7 @@ de_data = load_de_results("path/to/de_results.csv")
 **Step 2 - Run integration analysis:**
 ```python
 from scripts.run_integration_workflow import run_integration_workflow
+
 results = run_integration_workflow(de_data, genome="hg38", output_dir="regulator_results")
 ```
 **DO NOT write inline API code or custom scoring. Just call the workflow function.**
@@ -124,6 +127,7 @@ results = run_integration_workflow(de_data, genome="hg38", output_dir="regulator
 **Step 3 - Generate visualizations:**
 ```python
 from scripts.generate_all_plots import generate_all_plots
+
 generate_all_plots(results, output_dir="regulator_results")
 ```
 🚨 **DO NOT write inline plotting code (ggplot, ggsave, etc.). Just use the script.** 🚨
@@ -133,6 +137,7 @@ generate_all_plots(results, output_dir="regulator_results")
 **Step 4 - Export results:**
 ```python
 from scripts.export_all import export_all
+
 export_all(results, output_dir="regulator_results")
 ```
 **DO NOT write custom export code. Use export_all().**

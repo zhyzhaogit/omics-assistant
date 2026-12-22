@@ -116,6 +116,7 @@ clearly disclose the fallback.
 **Step 1 — Load data:**
 ```python
 from load_example_data import load_visium_heart
+
 adata = load_visium_heart()
 ```
 **DO NOT write inline data loading code. Just use the script.**
@@ -127,6 +128,7 @@ adata = load_visium_heart()
 **Step 2 — Run analysis:**
 ```python
 from spatial_workflow import run_spatial_analysis
+
 adata = run_spatial_analysis(adata, output_dir="visium_results")
 ```
 **DO NOT write inline analysis code. Just use the script.**
@@ -140,6 +142,7 @@ adata = run_spatial_analysis(adata, output_dir="visium_results")
 **Step 3 — Generate visualizations:**
 ```python
 from generate_all_plots import generate_all_plots
+
 generate_all_plots(adata, output_dir="visium_results")
 # For non-cardiac tissue, pass tissue-appropriate markers:
 # generate_all_plots(adata, output_dir="visium_results", marker_genes=["GENE1", "GENE2"])
@@ -155,6 +158,7 @@ generate_all_plots(adata, output_dir="visium_results")
 **Step 4 — Export results:**
 ```python
 from export_results import export_all
+
 export_all(adata, output_dir="visium_results")
 ```
 **DO NOT write custom export code. Use export_all().**

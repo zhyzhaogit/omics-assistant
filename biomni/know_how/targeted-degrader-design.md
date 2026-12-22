@@ -246,8 +246,14 @@ Rank with an explicit, weighted, documented score (0–100). A defensible defaul
 combining precedent-based and prior-free components:
 
 ```python
-W = {"c1_warhead":0.22, "c2_e3ligand":0.15, "c3_exitvector":0.15,
-     "c4_bro5":0.22, "c5_admet":0.16, "c6_similarity":0.10}
+W = {
+    "c1_warhead": 0.22,
+    "c2_e3ligand": 0.15,
+    "c3_exitvector": 0.15,
+    "c4_bro5": 0.22,
+    "c5_admet": 0.16,
+    "c6_similarity": 0.10,
+}
 # Degradability_Assessability = sum(df[c]*W[c] for c in W) * 100
 ```
 - c1 warhead precedent, c2 E3-ligand suitability — **encode known priors** (assign

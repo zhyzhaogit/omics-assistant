@@ -181,9 +181,12 @@ Two failure modes this encodes: (1) `pysam` `libunistring`/`libcrypto` ImportErr
 ### DeepVariant-class caller (long read, Biomni HPC)
 ```python
 from biomni.tool import hpc_search_tools, hpc_run_tool, hpc_get_job_results
+
 print(hpc_search_tools("pepper deepvariant long read variant calling"))  # READ the usage field
 # construct command per the returned usage, then:
-job = hpc_run_tool("pepper-deepvariant", "<command per usage>", {"reads.bam": "<local path>", "ref.fasta": "<local path>"})
+job = hpc_run_tool(
+    "pepper-deepvariant", "<command per usage>", {"reads.bam": "<local path>", "ref.fasta": "<local path>"}
+)
 # when the completion callback arrives: hpc_get_job_results(job_id)
 ```
 

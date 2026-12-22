@@ -91,9 +91,10 @@ pip install pandas requests numpy plotnine plotnine-prism
 ```python
 # Option 1: Example data
 from scripts.load_example_data import load_example_data
+
 data = load_example_data("tp53_k562_dmso_vs_daunorubicin")
-experiments_a = data['experiments_a']
-experiments_b = data['experiments_b']
+experiments_a = data["experiments_a"]
+experiments_b = data["experiments_b"]
 
 # Option 2: Your own experiment IDs
 # from scripts.load_user_data import load_user_data
@@ -109,11 +110,11 @@ from scripts.run_diff_workflow import run_diff_workflow
 results = run_diff_workflow(
     experiments_a=experiments_a,
     experiments_b=experiments_b,
-    genome=data.get('genome', 'hg38'),
-    analysis_type=data.get('analysis_type', 'diffbind'),
-    description_a=data.get('description_a', 'group_A'),
-    description_b=data.get('description_b', 'group_B'),
-    output_dir="diff_analysis_results"
+    genome=data.get("genome", "hg38"),
+    analysis_type=data.get("analysis_type", "diffbind"),
+    description_a=data.get("description_a", "group_A"),
+    description_b=data.get("description_b", "group_B"),
+    output_dir="diff_analysis_results",
 )
 ```
 **DO NOT write inline API query code. Just use the script.**
@@ -123,6 +124,7 @@ results = run_diff_workflow(
 **Step 3 - Generate visualizations:**
 ```python
 from scripts.generate_all_plots import generate_all_plots
+
 generate_all_plots(results, output_dir="diff_analysis_results")
 ```
 **DO NOT write inline plotting code. The script handles PNG + SVG with graceful fallback.**
@@ -132,6 +134,7 @@ generate_all_plots(results, output_dir="diff_analysis_results")
 **Step 4 - Export results:**
 ```python
 from scripts.export_all import export_all
+
 export_all(results, output_dir="diff_analysis_results")
 ```
 **DO NOT write custom export code. Use export_all().**
