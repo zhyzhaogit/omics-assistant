@@ -18,7 +18,17 @@ class StudyDesign(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    modality: Literal["bulk_rna_seq", "metabolomics", "proteomics", "single_cell", "spatial", "epigenomics", "genomics", "unspecified"]
+    modality: Literal[
+        "bulk_rna_seq",
+        "metabolomics",
+        "proteomics",
+        "single_cell",
+        "spatial",
+        "epigenomics",
+        "genomics",
+        "clinical_survival",
+        "unspecified",
+    ]
     organism: DesignName | None = None
     matrix_file_id: DesignName
     metadata_file_id: DesignName
@@ -65,9 +75,7 @@ class ResearchContract(BaseModel):
     design_confirmed_by: str | None = None
     known_batches: list[str] = Field(default_factory=list)
     inference_level: str = "association"  # association | causal
-    forbidden_claim_types: list[str] = Field(
-        default_factory=lambda: ["direct_causation"]
-    )
+    forbidden_claim_types: list[str] = Field(default_factory=lambda: ["direct_causation"])
     minimum_replicates_per_group: int = 0
     required_validation: list[str] = Field(default_factory=list)
     decision_rights: dict[str, str] = Field(

@@ -24,6 +24,7 @@ import {
   HardDrive,
   List,
   Loader2,
+  Lock,
   MessageSquarePlus,
   NotebookTabs,
   Package,
@@ -123,6 +124,7 @@ export function TaskInspector({
   const artifacts = useOmicsStore((state) => state.artifacts);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const runs = useOmicsStore((state) => state.runs);
+  const governance = useOmicsStore((state) => state.governance);
   const capabilities = useOmicsStore((state) => state.capabilities);
   const telemetryByRun = useOmicsStore((state) => state.telemetryByRun);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
@@ -1073,6 +1075,16 @@ export function TaskInspector({
 
                 {resultsExpanded ? (
                   <div className="flex min-h-0 flex-1 flex-col gap-2 p-2">
+                    {governance?.signoff ? (
+                      <div
+                        data-testid="inspector-signoff-lock-badge"
+                        title={t('inspectorArtifactProtected')}
+                        className="oa-seal-badge flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium"
+                      >
+                        <Lock className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{t('inspectorSignoffLockedBadge')}</span>
+                      </div>
+                    ) : null}
                     <div className="relative">
                       <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                       <input

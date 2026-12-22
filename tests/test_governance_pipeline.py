@@ -20,10 +20,17 @@ def _storage_with_session(session_id: str = "sess-governance-pipeline") -> tuple
 
 def _register_inputs(storage, session, *paths):
     for path in paths:
-        storage.add_file(session.id, StoredFile(
-            id=f"input-{path.name}", name=path.name, path=path.name,
-            mime_type="text/csv", size_bytes=path.stat().st_size,
-        ), kind="file")
+        storage.add_file(
+            session.id,
+            StoredFile(
+                id=f"input-{path.name}",
+                name=path.name,
+                path=path.name,
+                mime_type="text/csv",
+                size_bytes=path.stat().st_size,
+            ),
+            kind="file",
+        )
 
 
 def test_generic_prompt_does_not_invent_bulk_rna_contract() -> None:
@@ -109,17 +116,11 @@ def test_metabolomics_inputs_are_summarized_without_bulk_rna_validation(tmp_path
         "比较 treated 和 control 的代谢组丰度；不要使用 RNA-seq 或 DESeq2。",
     )
     (tmp_path / "metabolomics_abundance.csv").write_text(
-        "metabolite,control_1,control_2,treated_1,treated_2\n"
-        "M1,10,12,20,22\n"
-        "M2,100,90,50,45\n",
+        "metabolite,control_1,control_2,treated_1,treated_2\nM1,10,12,20,22\nM2,100,90,50,45\n",
         encoding="utf-8",
     )
     (tmp_path / "sample_metadata.csv").write_text(
-        "sample,group\n"
-        "control_1,control\n"
-        "control_2,control\n"
-        "treated_1,treated\n"
-        "treated_2,treated\n",
+        "sample,group\ncontrol_1,control\ncontrol_2,control\ntreated_1,treated\ntreated_2,treated\n",
         encoding="utf-8",
     )
     _register_inputs(storage, session, tmp_path / "metabolomics_abundance.csv", tmp_path / "sample_metadata.csv")
@@ -133,8 +134,9 @@ def test_metabolomics_inputs_are_summarized_without_bulk_rna_validation(tmp_path
     assert manifest["sample_count"] == 4
     assert manifest["feature_count"] == 2
     assert manifest["groups"] == {"control": 2, "treated": 2}
-    assert manifest["validation_status"] == "NOT_RUN"
+    assert manifest["validation_status"] == "PASSED"
     results = storage.get_validation_results(session.id)
+    assert any(result["check_name"] == "omics_missingness_qc" for result in results)
     assert not any(result["check_name"] == "count_matrix_integrity" for result in results)
 
 
@@ -228,12 +230,20 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
 
     run = RunRecord(id="run-result", session_id=session.id)
     storage.create_run(run)
-    artifact = StoredFile(id="artifact-result", name="de_results.csv", path="de_results.csv", mime_type="text/csv", size_bytes=1)
+    artifact = StoredFile(
+        id="artifact-result", name="de_results.csv", path="de_results.csv", mime_type="text/csv", size_bytes=1
+    )
     storage.add_file(session.id, artifact, kind="artifact")
-    storage.append_event(EventRecord(
-        event_id="event-result", run_id=run.id, session_id=session.id, sequence=1,
-        type="artifact_created", payload={"metadata": artifact.to_dict()},
-    ))
+    storage.append_event(
+        EventRecord(
+            event_id="event-result",
+            run_id=run.id,
+            session_id=session.id,
+            sequence=1,
+            type="artifact_created",
+            payload={"metadata": artifact.to_dict()},
+        )
+    )
     finalize_session_governance(storage, session.id, workspace_dir=tmp_path, run_id=run.id)
 
     claims = storage.get_claims(session.id)
@@ -255,8 +265,7 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
     assert claim["provenance"]["execution_id"] == run.id
     assert claim["provenance"]["executed_at"] == run.started_at
     fdr_gate = next(
-        item for item in storage.get_validation_results(session.id)
-        if item["check_name"] == "multiple_testing_control"
+        item for item in storage.get_validation_results(session.id) if item["check_name"] == "multiple_testing_control"
     )
     assert fdr_gate["passed"] is False
     assert fdr_gate["details"]["status"] == "NOT_RUN"
@@ -266,9 +275,7 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
 
 def test_de_result_uses_gene_id_as_feature_identity_without_changing_source(tmp_path):
     source = tmp_path / "de_results.csv"
-    source.write_text(
-        "gene_id,log2FoldChange,padj\nENSG000001,2.1,0.001\nENSG000002,-1.4,0.01\n"
-    )
+    source.write_text("gene_id,log2FoldChange,padj\nENSG000001,2.1,0.001\nENSG000002,-1.4,0.01\n")
     original = source.read_bytes()
     artifact = StoredFile(
         id="result",

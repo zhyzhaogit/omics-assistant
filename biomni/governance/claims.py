@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
-from biomni.governance.evidence import (
-    ArtifactRecord,
+from biomni.governance.evidence import (  # noqa: TC001
     BiologicalEvidence,
     MethodologicalEvidence,
     ResultProvenance,
@@ -23,6 +23,8 @@ class Claim(BaseModel):
     statement: str
     claim_type: Literal[
         "differential_expression",
+        "differential_abundance",
+        "survival_association",
         "pathway_enrichment",
         "quality_control",
         "functional_inference",

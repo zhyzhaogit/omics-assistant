@@ -69,12 +69,15 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       set({ statusText: 'Replay needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
     }
   },
-  exportDossier: async () => {
+  exportDossier: async (runId?: string) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return false;
     set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
     try {
-      await fusionClient.downloadResearchDossier(sessionId, get().governance?.analysis_run_id ?? undefined);
+      await fusionClient.downloadResearchDossier(
+        sessionId,
+        runId ?? get().governance?.analysis_run_id ?? undefined,
+      );
       set({ isExportingDossier: false, statusText: 'Dossier exported' });
       return true;
     } catch (error) {

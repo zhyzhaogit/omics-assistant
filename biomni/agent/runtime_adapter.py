@@ -418,6 +418,7 @@ class BiomniRuntimeAdapter:
                             "user_preferences",
                             "custom_instructions",
                             "selected_skill_ids",
+                            "recalled_memories",
                         }
                     },
                     ensure_ascii=False,
@@ -744,6 +745,24 @@ class BiomniRuntimeAdapter:
                 + "\n".join(lines)
                 + "\n(Note: Scientific validity, input verification, and governance checks take priority over preferences.)"
             )
+        recalled_memories = task_context.get("recalled_memories")
+        if isinstance(recalled_memories, list) and recalled_memories:
+            mem_lines: list[str] = []
+            for mem in recalled_memories[:8]:
+                if not isinstance(mem, dict):
+                    continue
+                stmt = str(mem.get("statement") or "").strip()
+                if not stmt:
+                    continue
+                m_type = str(mem.get("memory_type") or "semantic").strip()
+                conf = str(mem.get("confidence") or "medium").strip()
+                mem_lines.append(f"- [{m_type}, confidence={conf}] {stmt}")
+            if mem_lines:
+                sections.append(
+                    "[已批准的课题科研记忆 (Approved Scientific Memories)]\n"
+                    + "\n".join(mem_lines)
+                    + "\n(Cross-check current cohort results against these prior verified project findings and known confounders; never override empirical observations in the current dataset.)"
+                )
         if active_skill_docs:
             skill_blocks: list[str] = []
             remaining = 64_000

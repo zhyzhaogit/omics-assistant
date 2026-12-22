@@ -5315,6 +5315,7 @@
               "spatial",
               "epigenomics",
               "genomics",
+              "clinical_survival",
               "unspecified"
             ],
             "title": "Modality"
@@ -5401,9 +5402,10 @@
             "type": "string",
             "enum": [
               "bulk_rna_seq",
+              "single_cell",
+              "clinical_survival",
               "metabolomics",
               "proteomics",
-              "single_cell",
               "spatial",
               "epigenomics",
               "genomics",

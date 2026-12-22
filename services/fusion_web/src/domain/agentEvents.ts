@@ -20,9 +20,10 @@ export interface PackageInstallRequestPayload {
 
 export type StudyModality =
   | 'bulk_rna_seq'
+  | 'single_cell'
+  | 'clinical_survival'
   | 'metabolomics'
   | 'proteomics'
-  | 'single_cell'
   | 'spatial'
   | 'epigenomics'
   | 'genomics'

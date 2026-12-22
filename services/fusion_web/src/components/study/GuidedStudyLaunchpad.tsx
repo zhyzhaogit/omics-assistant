@@ -205,7 +205,11 @@ export function GuidedStudyLaunchpad({
 
   // Automatically inspect columns when matrix & metadata pair changes
   useEffect(() => {
-    if (matrixFileId && metadataFileId && matrixFileId !== metadataFileId) {
+    if (
+      matrixFileId &&
+      metadataFileId &&
+      (matrixFileId !== metadataFileId || modality === 'clinical_survival')
+    ) {
       setPreflight(null);
       setConditionCol('');
       setTestLevel('');
@@ -213,7 +217,7 @@ export function GuidedStudyLaunchpad({
       void executePreflight({ overrideCondition: '', overrideContrast: null });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matrixFileId, metadataFileId]);
+  }, [matrixFileId, metadataFileId, modality]);
 
   const availableConditionLevels = useMemo(() => {
     if (!preflight || !conditionCol) return [] as string[];
@@ -336,6 +340,7 @@ export function GuidedStudyLaunchpad({
   const modalityOptions: Array<{ value: StudyModality; label: string }> = [
     { value: 'bulk_rna_seq', label: t('launchpadModalityBulkRna') },
     { value: 'single_cell', label: t('launchpadModalitySingleCell') },
+    { value: 'clinical_survival', label: t('launchpadModalityClinicalSurvival') },
     { value: 'proteomics', label: t('launchpadModalityProteomics') },
     { value: 'metabolomics', label: t('launchpadModalityMetabolomics') },
     { value: 'spatial', label: t('launchpadModalitySpatial') },
