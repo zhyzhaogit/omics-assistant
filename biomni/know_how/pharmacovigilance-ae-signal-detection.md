@@ -96,11 +96,13 @@ The pipeline is orchestrated by `run_analysis.py`. Two steps need **agent tools*
 
 **Step 1 — Run the deterministic pipeline (resolve → query → compute → annotate → figures → tables → draft report):**
 ```python
-import sys; sys.path.insert(0, ".")
+import sys
+
+sys.path.insert(0, ".")
 from scripts.run_analysis import run_analysis, AnalysisConfig
 
 cfg = AnalysisConfig(
-    query="upadacitinib",                 # str | list | class | target
+    query="upadacitinib",  # str | list | class | target
     out_dir="pv_results/upadacitinib",
     # mode="target",                       # optional: force a mode
     # comparator=["tofacitinib", "baricitinib"],   # optional active comparator
@@ -111,14 +113,14 @@ result = run_analysis(cfg)
 
 **Step 2 — Ground the top signals in the literature (agent tool `LiteratureSearch`):**
 ```python
-q = result["literature_query"]     # pre-built query string from the orchestrator
+q = result["literature_query"]  # pre-built query string from the orchestrator
 print(q)
 ```
 Now **call the `LiteratureSearch` tool** with that query. Collect the returned records into a list of dicts with at least `title`, `authors`, `year`, `journal` (and `doi`/`url` if present).
 
 **Step 3 — Generate the mechanism/summary infographic (agent tool `GenerateImage`):**
 ```python
-print(result["infographic_prompt"])   # pre-built schematic prompt
+print(result["infographic_prompt"])  # pre-built schematic prompt
 ```
 **Call the `GenerateImage` tool** with that prompt; save the PNG to `out_dir` (e.g. `pv_results/upadacitinib/infographic.png`).
 
@@ -127,8 +129,9 @@ print(result["infographic_prompt"])   # pre-built schematic prompt
 from scripts.run_analysis import finalize_report
 
 final_pdf = finalize_report(
-    result["context"], cfg.out_dir,
-    references=lit_records,                 # from Step 2
+    result["context"],
+    cfg.out_dir,
+    references=lit_records,  # from Step 2
     infographic_path="pv_results/upadacitinib/infographic.png",  # from Step 3
 )
 print("Final report:", final_pdf)

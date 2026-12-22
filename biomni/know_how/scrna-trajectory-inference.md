@@ -137,6 +137,7 @@ clearly disclose the fallback.
 **Step 1 — Load data:**
 ```python
 from scripts.load_example_data import load_example_data
+
 adata = load_example_data()
 ```
 **DO NOT write inline data loading code. Just use the script.**
@@ -146,6 +147,7 @@ adata = load_example_data()
 **Step 2 — Run trajectory analysis:**
 ```python
 from scripts.run_trajectory_analysis import run_trajectory
+
 results = run_trajectory(adata, root_cell_type="Ductal", cluster_key="clusters")
 ```
 **DO NOT write inline trajectory code. Just use the script.**
@@ -155,6 +157,7 @@ results = run_trajectory(adata, root_cell_type="Ductal", cluster_key="clusters")
 **Step 3 — Generate visualizations:**
 ```python
 from scripts.generate_all_plots import generate_all_plots
+
 generate_all_plots(adata, results, output_dir="trajectory_results", cluster_key="clusters")
 ```
 🚨 **DO NOT write inline plotting code. Just use the script.** 🚨
@@ -164,6 +167,7 @@ generate_all_plots(adata, results, output_dir="trajectory_results", cluster_key=
 **Step 4 — Export results:**
 ```python
 from scripts.export_results import export_all
+
 export_all(adata, results, output_dir="trajectory_results")
 ```
 **DO NOT write custom export code. Use export_all().**

@@ -88,11 +88,14 @@ If the user already gave these, don't re-ask — proceed.
 
 ### Step 1 — Resolve gene(s) + cohorts
 ```python
-import sys; sys.path.insert(0, "scripts")
+import sys
+
+sys.path.insert(0, "scripts")
 import cbioportal_client as cb
-genes = cb.resolve_genes(["KRAS"])          # any symbol(s)
+
+genes = cb.resolve_genes(["KRAS"])  # any symbol(s)
 entrez = [g["entrezGeneId"] for g in genes]
-cohorts = cb.auto_select_cohorts()          # {"tcga":[...], "msk":study}
+cohorts = cb.auto_select_cohorts()  # {"tcga":[...], "msk":study}
 # override example: cohorts["msk"] = cb.find_studies_by_keyword("msk_impact_2017")[0]
 ```
 For each study, resolve profiles with `cb.resolve_profiles(study_id)` →
@@ -120,6 +123,7 @@ Build rows with `analyze_alterations.compute_row_common(...)` per cohort×cancer
 Concatenate to a DataFrame, then **self-check**:
 ```python
 import analyze_alterations as aa
+
 bad = aa.validate_common_invariant(freq_df)
 assert bad.empty, f"denominator invariant violated:\n{bad}"
 ```

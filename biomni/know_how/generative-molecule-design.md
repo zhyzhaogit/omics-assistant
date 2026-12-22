@@ -82,10 +82,10 @@ REINVENT 4's transform + aggregation design.
 
 ```python
 import scoring as S, graph_ga as GA
-activity_fn = S.make_tdc_oracle("DRD2")          # or train_qsar_backend(...)
+
+activity_fn = S.make_tdc_oracle("DRD2")  # or train_qsar_backend(...)
 sf = S.preset_production(activity_fn)
-history, all_scored, gen_first = GA.run_ga(
-    seed_smiles, sf, pop_size=100, n_generations=20, seed=42)
+history, all_scored, gen_first = GA.run_ga(seed_smiles, sf, pop_size=100, n_generations=20, seed=42)
 ```
 The GA is RDKit-native (BRICS fragment crossover + atom/bond/ring mutations, no
 external fragment DB). Guardrails keep it drug-like (heavy atoms 8–50; disconnected
@@ -96,8 +96,9 @@ comfortably on the default sandbox; scale up for harder targets.
 
 ```python
 import select_and_filter as SF
+
 df = SF.score_library(all_scored, gen_first, sf, known_smiles=seed_smiles)
-top, counts, work = SF.select_top(df, cfg_select)   # cfg_select from config
+top, counts, work = SF.select_top(df, cfg_select)  # cfg_select from config
 ```
 Cascade: unique/valid → novelty (Tanimoto < 0.4) → activity+QED gates →
 PAINS-clean → **ring-sanity** → **SA_Score ≤ 4.5** → top-N. A QED fallback keeps
@@ -114,11 +115,13 @@ computed; used in the objective and as a filter). Tier-2 = full retrosynthesis
 **Provision models at setup** (once), into a persistent cache:
 ```python
 from run_retro import provision_models
-provision_models("/mnt/shared-workspace/aizynth_models")   # ~750 MB, one time
+
+provision_models("/mnt/shared-workspace/aizynth_models")  # ~750 MB, one time
 ```
 Then run on the top designs:
 ```python
 from run_retro import run_retrosynthesis
+
 retro = run_retrosynthesis(top, out_data_dir, cache_dir="/mnt/shared-workspace/aizynth_models")
 ```
 **Graceful degradation is guaranteed.** If the models are missing or egress is

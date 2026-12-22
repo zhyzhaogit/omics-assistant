@@ -232,8 +232,8 @@ implements all steps above. To use for a new protein:
 1. Open `notebook_template.ipynb`
 2. In Cell 2 (Configuration), set:
    ```python
-   PROTEIN_GENE_NAME = "YOUR_GENE"   # e.g., "ADORA2A"
-   OUTPUT_DIR        = "./output"
+   PROTEIN_GENE_NAME = "YOUR_GENE"  # e.g., "ADORA2A"
+   OUTPUT_DIR = "./output"
    ```
 3. Run all cells (Kernel → Restart & Run All)
 

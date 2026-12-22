@@ -163,16 +163,16 @@ from scripts.load_and_preprocess import load_example_data, load_and_preprocess_d
 data, metadata = load_example_data()
 
 # Save to files for the standard pipeline
-data.to_csv('gse128959_expression.csv')
-metadata.to_csv('gse128959_metadata.csv', index=False)
+data.to_csv("gse128959_expression.csv")
+metadata.to_csv("gse128959_metadata.csv", index=False)
 
 # Run through standard preprocessing
 data, metadata, preprocessing_stats = load_and_preprocess_data(
-    data_file='gse128959_expression.csv',
-    metadata_file='gse128959_metadata.csv',
-    data_type='rnaseq',
+    data_file="gse128959_expression.csv",
+    metadata_file="gse128959_metadata.csv",
+    data_type="rnaseq",
     min_patients=10,
-    min_timepoints=3
+    min_timepoints=3,
 )
 ```
 
@@ -183,9 +183,9 @@ from scripts.load_and_preprocess import load_and_preprocess_data
 data, metadata, preprocessing_stats = load_and_preprocess_data(
     data_file="patient_expression.csv",
     metadata_file="sample_metadata.csv",
-    data_type='rnaseq',  # 'rnaseq', 'proteomics', 'metabolomics', 'clinical'
+    data_type="rnaseq",  # 'rnaseq', 'proteomics', 'metabolomics', 'clinical'
     min_patients=10,
-    min_timepoints=3
+    min_timepoints=3,
 )
 ```
 **DO NOT write inline data loading or preprocessing code. Just use the script.**
@@ -200,9 +200,9 @@ from scripts.run_trajectory_analysis import run_trajectory_analysis
 results = run_trajectory_analysis(
     data,
     metadata,
-    method='timeax',  # 'timeax', 'lmm', 'hmm'
-    patient_column='patient_id',
-    time_column='timepoint'
+    method="timeax",  # 'timeax', 'lmm', 'hmm'
+    patient_column="patient_id",
+    time_column="timepoint",
 )
 # Extract: pseudotime, trajectory_features, model, robustness_score
 ```
@@ -215,12 +215,7 @@ results = run_trajectory_analysis(
 from scripts.generate_all_plots import generate_all_plots
 
 # Generate all plots (PNG + SVG with graceful fallback)
-generate_all_plots(
-    data,
-    metadata,
-    results,
-    output_dir='trajectory_results'
-)
+generate_all_plots(data, metadata, results, output_dir="trajectory_results")
 ```
 🚨 **DO NOT write inline plotting code (plt.savefig, seaborn, etc.). Just use the script.** 🚨
 
@@ -233,12 +228,7 @@ generate_all_plots(
 from scripts.export_results import export_all
 
 # Export all results, model object, and metadata
-export_all(
-    data=data,
-    metadata=metadata,
-    results=results,
-    output_dir='trajectory_results'
-)
+export_all(data=data, metadata=metadata, results=results, output_dir="trajectory_results")
 ```
 **DO NOT write custom export code. Use export_all().**
 

@@ -48,11 +48,13 @@ conclusions, and figures.
 
 ### Method 1 — Bundled Addgene database
 ```python
-import sys; sys.path.insert(0, "scripts")
+import sys
+
+sys.path.insert(0, "scripts")
 from search_addgene import search_addgene
 
 hits = search_addgene("TP53", species="human", application="knockout")
-print(len(hits))   # 0 for TP53 -> still do Method 2 before Option 2
+print(len(hits))  # 0 for TP53 -> still do Method 2 before Option 2
 ```
 Each hit carries a clean `Target Sequence`, `pubmed_id`/`pubmed_url`, `plasmid_id`/`plasmid_url`,
 and `Depositor`. **Cite the PubMed ID** of the original publication in your methods.
@@ -106,9 +108,10 @@ Use when no validated guides exist, you need genome-wide coverage, or you want r
 ### Step 1 — Resolve the dataset URL
 ```python
 from find_crispick_dataset import find_crispick_dataset
+
 info = find_crispick_dataset("human", cas="SpCas9", application="knockout")
-print(info["matches"])   # GRCh38 + GRCh37 dataset URLs
-print(info["warning"])   # Cas12a variant warning, if applicable
+print(info["matches"])  # GRCh38 + GRCh37 dataset URLs
+print(info["warning"])  # Cas12a variant warning, if applicable
 ```
 > **AsCas12a vs enAsCas12a are different enzymes.** Guides for one may not work with the other.
 > The finder matches the exact enzyme token so datasets never cross-contaminate.
@@ -122,6 +125,7 @@ gunzip sgRNA_design_*.txt.gz
 ### Step 3 — Filter, rank, select
 ```python
 from select_crispick_sgrnas import select_crispick_sgrnas
+
 picks = select_crispick_sgrnas("sgRNA_design_..._CRISPRko_....txt", "TP53", n=4)
 ```
 Ranks by **Combined Rank** (lower = better) by default; `rank_by="on_target"` or
@@ -140,6 +144,7 @@ For genes/organisms not covered above. Follow `references/design_rules.md`:
 - KO → early exons (first ~50%); CRISPRa → −200 to +1 of TSS; CRISPRi → −50 to +300 of TSS.
 ```python
 from check_design_rules import check_design_rules, format_report
+
 print(format_report(check_design_rules("GAGGTTGTGAGGCGCTGCCC", "SpCas9", pam="AGG")))
 ```
 This checks rules only — for real off-target assessment use Cas-OFFinder/CRISPOR or CRISPick ranks.
@@ -149,9 +154,15 @@ This checks rules only — for real off-target assessment use Cas-OFFinder/CRISP
 ## Export (all tiers)
 ```python
 from export_results import from_addgene, from_crispick, export
+
 unified = from_addgene(hits, application="knockout", enzyme="SpCas9")  # or from_crispick(...)
-export(unified, gene="TP53", tier="Option 1 (validated Addgene)",
-       outdir="/path/to/results", rationale="Validated guides found via Method 1.")
+export(
+    unified,
+    gene="TP53",
+    tier="Option 1 (validated Addgene)",
+    outdir="/path/to/results",
+    rationale="Validated guides found via Method 1.",
+)
 ```
 
 ## Universal best practice

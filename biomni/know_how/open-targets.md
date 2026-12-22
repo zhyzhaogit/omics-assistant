@@ -80,6 +80,7 @@ Run the `meta` query to capture `dataVersion` and `apiVersion`, binding them to 
 
 ```python
 from open_targets_client import OpenTargetsClient
+
 client = OpenTargetsClient()
 meta = client.capture_release()
 ```
@@ -90,6 +91,7 @@ Query `associatedTargets` for the given EFO ID, retrieving a bounded top-N set w
 
 ```python
 from queries import REGISTRY
+
 result = client.request(
     "meta_and_associated_targets",
     REGISTRY["meta_and_associated_targets"]["query"],
@@ -103,7 +105,8 @@ Query `evidences` for the top-ranked target with cursor pagination, bounded by c
 
 ```python
 evidence = client.request(
-    "evidence", REGISTRY["evidence"]["query"],
+    "evidence",
+    REGISTRY["evidence"]["query"],
     {"efoId": disease_id, "ensemblId": top_target_id, "size": 25, "cursor": None},
 )
 ```
@@ -115,7 +118,8 @@ Query `study` metadata and `credible_sets` with L2G and colocalisation for the g
 ```python
 study = client.request("study", REGISTRY["study"]["query"], {"studyId": study_id})
 cred = client.request(
-    "credible_sets", REGISTRY["credible_sets"]["query"],
+    "credible_sets",
+    REGISTRY["credible_sets"]["query"],
     {"studyIds": [study_id], "size": 10},
 )
 ```
@@ -154,9 +158,15 @@ Then verify the run and write its receipt. `write_receipt` runs every gate — t
 
 ```python
 from report_content import write_report_content
-from report_qc import (finalize_report_artifacts, finalize_root_bundle,
-                       record_pdf_review, report_render_plan, run_bundled,
-                       staged_copy, write_receipt)
+from report_qc import (
+    finalize_report_artifacts,
+    finalize_root_bundle,
+    record_pdf_review,
+    report_render_plan,
+    run_bundled,
+    staged_copy,
+    write_receipt,
+)
 
 # Build figures and scientific lineage before presentation.
 run_bundled(
@@ -165,9 +175,14 @@ run_bundled(
     ["figures/figure_1_target_ranking.png", "figures/figure_2_datatype_heatmap.png"],
 )
 scientific_artifacts = [
-    "target_ranking.csv", "evidence_rows.csv", "operation_ledger.json",
-    "provenance.json", "report_facts.json", "figure_payloads.json",
-    "figures/figure_1_target_ranking.png", "figures/figure_2_datatype_heatmap.png",
+    "target_ranking.csv",
+    "evidence_rows.csv",
+    "operation_ledger.json",
+    "provenance.json",
+    "report_facts.json",
+    "figure_payloads.json",
+    "figures/figure_1_target_ranking.png",
+    "figures/figure_2_datatype_heatmap.png",
     "infographic_open_targets_workflow.png",
 ]
 finalize_root_bundle(scientific_artifacts)
@@ -176,8 +191,14 @@ render_plan = report_render_plan()
 bundled_files = ["scripts/visualize.py"]
 if render_plan["render_with_bundled"]:
     run_bundled(
-        ["python3", "scripts/build_report.py", "--content", str(report_content),
-         "--output", str(workspace_report_file)],
+        [
+            "python3",
+            "scripts/build_report.py",
+            "--content",
+            str(report_content),
+            "--output",
+            str(workspace_report_file),
+        ],
         "scripts/build_report.py",
         [str(workspace_report_file)],
     )
@@ -187,7 +208,9 @@ else:
 staged_copy(workspace_report_file, "report_open-targets.pdf")
 finalize_report_artifacts("report_open-targets.pdf")
 root_artifacts = [
-    *scientific_artifacts, "report_content.json", "report_structure.json",
+    *scientific_artifacts,
+    "report_content.json",
+    "report_structure.json",
     "report_open-targets.pdf",
 ]
 

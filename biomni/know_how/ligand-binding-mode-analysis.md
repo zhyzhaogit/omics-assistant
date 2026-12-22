@@ -148,9 +148,12 @@ the `scripts/` directory (or add it to `sys.path`).
 
 **Step 1 - (Optional) Load the bundled example:**
 ```python
-import sys; sys.path.insert(0, "scripts")
+import sys
+
+sys.path.insert(0, "scripts")
 from load_example import load_example, check_expectations
-params = load_example(extended_interactions=False)   # imatinib-ABL1 kwargs
+
+params = load_example(extended_interactions=False)  # imatinib-ABL1 kwargs
 ```
 
 **Step 2 - Run the analysis:**
@@ -158,11 +161,11 @@ params = load_example(extended_interactions=False)   # imatinib-ABL1 kwargs
 from run_pipeline import run_analysis
 
 payload = run_analysis(
-    primary="1IEP",                 # PDB id | local path | {"target":..,"ligand":..}
-    ligand_code="STI",              # optional; auto-detected if omitted
-    comparisons=["2HYY"],           # optional
-    extended_interactions=False,    # confirm with user first
-    use_plip=True,                  # PLIP primary; auto-falls back to hardened geometry
+    primary="1IEP",  # PDB id | local path | {"target":..,"ligand":..}
+    ligand_code="STI",  # optional; auto-detected if omitted
+    comparisons=["2HYY"],  # optional
+    extended_interactions=False,  # confirm with user first
+    use_plip=True,  # PLIP primary; auto-falls back to hardened geometry
     out_dir="pocket_analysis",
 )
 # (or: payload = run_analysis(**params) when using the example)
@@ -177,6 +180,7 @@ Call the platform **LiteratureSearch** tool with queries from
 Pass the REAL returned references into the payload:
 ```python
 import literature_context as lit
+
 payload["references"] = lit.format_references(my_literature_results)  # real results only
 ```
 Never fabricate references. If none are found, leave it empty — the report will
@@ -185,8 +189,9 @@ state the pocket was not cross-referenced.
 **Step 4 - Build and validate the PDF:**
 ```python
 from build_report import build_report, validate_pdf
+
 out = build_report(payload, "/mnt/results/report_pocket_1IEP.pdf")
-validate_pdf(out)                      # asserts pages >= 2, has text, > 5 KB
+validate_pdf(out)  # asserts pages >= 2, has text, > 5 KB
 ```
 Then run a visual check:
 ```
@@ -196,7 +201,7 @@ Also media-check each figure PNG. If a figure is blank/clipped, regenerate.
 
 **Step 5 - (Regression only) verify against expectations:**
 ```python
-ok, msgs = check_expectations(payload)   # for the imatinib example
+ok, msgs = check_expectations(payload)  # for the imatinib example
 print("\n".join(msgs))
 ```
 

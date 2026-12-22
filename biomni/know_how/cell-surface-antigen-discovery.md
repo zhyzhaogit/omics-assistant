@@ -159,8 +159,9 @@ direct imports. Install only what is missing.
 
 **Step 1 — Load surface-gene universe + tumor expression source:**
 ```python
-from scripts.load_example_data import load_demo_inputs        # demo
-inputs = load_demo_inputs()   # disease_label, census_version, surfaceome df, known_targets df
+from scripts.load_example_data import load_demo_inputs  # demo
+
+inputs = load_demo_inputs()  # disease_label, census_version, surfaceome df, known_targets df
 
 # (own data) instead:
 # from scripts.surfaceome_filter import load_surfaceome
@@ -176,12 +177,19 @@ from scripts.census_pull import discover_datasets, pull_compartment_expression
 from scripts.surfaceome_filter import apply_topology_filter
 from scripts.annotate_targets import annotate
 
-datasets = discover_datasets(inputs["disease_label"], inputs["census_version"])   # whole-cell atlases
-spec = pull_compartment_expression(inputs["surfaceome"]["gene_symbol"].tolist(),
-                                   disease_label=inputs["disease_label"],
-                                   census_version=inputs["census_version"], output_dir="results")
-surf = apply_topology_filter(spec, inputs["surfaceome"])  # per-gene topology gate: excludes cytoplasmic/ER/secreted-ECM/no-ectodomain
-ann  = annotate(surf["gene_symbol"].tolist(), output_dir="results")   # Open Targets tractability/locations/drugs + DepMap (annotation)
+datasets = discover_datasets(inputs["disease_label"], inputs["census_version"])  # whole-cell atlases
+spec = pull_compartment_expression(
+    inputs["surfaceome"]["gene_symbol"].tolist(),
+    disease_label=inputs["disease_label"],
+    census_version=inputs["census_version"],
+    output_dir="results",
+)
+surf = apply_topology_filter(
+    spec, inputs["surfaceome"]
+)  # per-gene topology gate: excludes cytoplasmic/ER/secreted-ECM/no-ectodomain
+ann = annotate(
+    surf["gene_symbol"].tolist(), output_dir="results"
+)  # Open Targets tractability/locations/drugs + DepMap (annotation)
 
 # GENOME-SCALE run (instead of the bundled seed):
 #   from scripts.surfaceome_filter import load_surfy_surfaceome
@@ -206,8 +214,9 @@ from scripts.normal_tissue_safety import compute_therapeutic_index
 build_hpa_baseline_long(surf["gene_symbol"].tolist(), output_dir="results")
 #   -> results/target_baseline_expression_long.csv (gene_symbol,tissue,organs,rna_value,rna_level,protein_level)
 
-ti = compute_therapeutic_index(ann, output_dir="results",
-                               baseline_long_path="results/target_baseline_expression_long.csv")
+ti = compute_therapeutic_index(
+    ann, output_dir="results", baseline_long_path="results/target_baseline_expression_long.csv"
+)
 ```
 The safety score is the **conservative min** of a protein-derived and an RNA-derived safety per gene, so a target that looks clean on RNA but is HIGH by IHC in a vital organ (or vice versa) is correctly demoted. Genes lacking HPA data → `safety_score = NaN`. See [references/hpa_baseline_guide.md](references/hpa_baseline_guide.md).
 **VERIFICATION:** `"✓ HPA dual baseline: ... rows"` then `"✓ Therapeutic index: N gene(s) with favorable normal-tissue safety ..."`
@@ -217,6 +226,7 @@ The safety score is the **conservative min** of a protein-derived and an RNA-der
 **Step 4 — Score (topology gate + therapeutic-index weighting + consensus + harness):**
 ```python
 from scripts.score_targets import score_surface_targets
+
 scores = score_surface_targets(spec, surf, ann, ti, inputs["known_targets"], output_dir="results")
 ```
 **DO NOT write a custom scorer.** `score_surface_targets()` applies the topology gate, cross-dataset consensus, therapeutic-index weighting, and the validation harness.
@@ -241,6 +251,7 @@ Run a `LiteratureSearch` pass on the top candidates (Tier 1/2 and any novel Tier
 **Step 6 — Generate visualizations:**
 ```python
 from scripts.generate_visualizations import generate_all_plots
+
 generate_all_plots(spec, surf, ann, ti, scores, inputs["known_targets"], output_dir="results")
 ```
 🚨 **DO NOT write inline plotting code. The script handles PNG + SVG with graceful fallback.** 🚨
@@ -252,6 +263,7 @@ generate_all_plots(spec, surf, ann, ti, scores, inputs["known_targets"], output_
 **Step 7 — Export results:**
 ```python
 from scripts.export_results import export_all
+
 export_all(spec, surf, ann, ti, scores, inputs["known_targets"], output_dir="results")
 ```
 **DO NOT write custom export code. Use export_all().**

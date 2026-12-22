@@ -31,17 +31,19 @@ Use pySCENIC GRN inference when you need to:
 ```python
 # Step 1: Load example PBMC data (500 cells)
 from scripts.load_example_data import load_pbmc3k_example
+
 adata, ex_matrix = load_pbmc3k_example(preprocess=True, subsample=500)
 
 # Step 2: Run complete GRN workflow
 from scripts.run_grn_workflow import run_complete_grn_workflow
+
 results = run_complete_grn_workflow(
     ex_matrix=ex_matrix,
     tf_list_file="pyscenic_databases/allTFs_hg38.txt",
     database_glob="pyscenic_databases/*.feather",
     motif_annotations_file="pyscenic_databases/motifs-v10nr_clust-nr.hgnc-m0.001-o0.0.tbl",
     output_dir="scenic_test_results",
-    n_workers=4
+    n_workers=4,
 )
 
 # Step 3: Visualize and export
@@ -49,11 +51,15 @@ from scripts.integrate_with_adata import integrate_with_adata
 from scripts.plot_regulon_visualizations import generate_all_visualizations
 from scripts.export_all import export_all
 
-adata = integrate_with_adata(adata, results['auc_matrix'], results['regulons'])
-generate_all_visualizations(results['auc_matrix'], results['regulons'], adata,
-                            output_dir="scenic_test_results/plots")
-export_all(results['regulons'], results['auc_matrix'], results['auc_summary'],
-           results['adjacencies'], output_dir="scenic_test_results")
+adata = integrate_with_adata(adata, results["auc_matrix"], results["regulons"])
+generate_all_visualizations(results["auc_matrix"], results["regulons"], adata, output_dir="scenic_test_results/plots")
+export_all(
+    results["regulons"],
+    results["auc_matrix"],
+    results["auc_summary"],
+    results["adjacencies"],
+    output_dir="scenic_test_results",
+)
 ```
 
 **Expected output:** 20-40 regulons, 13 output files (CSVs, plots, integrated H5AD)
@@ -207,6 +213,7 @@ clearly disclose the fallback.
 # Load expression data
 # Option A: Load your own data
 from scripts.load_expression_data import load_expression_data
+
 adata, ex_matrix = load_expression_data("scrnaseq_data.h5ad")
 
 # Option B: Load example PBMC 3k data for testing
@@ -215,12 +222,13 @@ adata, ex_matrix = load_expression_data("scrnaseq_data.h5ad")
 
 # Run GRN inference with GRNBoost2
 from scripts.run_grn_workflow import run_complete_grn_workflow
+
 results = run_complete_grn_workflow(
     ex_matrix=ex_matrix,
     tf_list_file="allTFs_hg38.txt",
     database_glob="pyscenic_databases/*.feather",
     motif_annotations_file="pyscenic_databases/motifs-v10nr_clust-nr.hgnc-m0.001-o0.0.tbl",
-    output_dir="scenic_results"
+    output_dir="scenic_results",
 )
 ```
 **DO NOT write inline GRNBoost2, cisTarget, or AUCell code. Use the script.**
@@ -234,11 +242,9 @@ results = run_complete_grn_workflow(
 **Step 2 - Integrate with AnnData:**
 ```python
 from scripts.integrate_with_adata import integrate_with_adata
+
 adata = integrate_with_adata(
-    adata,
-    results['auc_matrix'],
-    results['regulons'],
-    output_file="scenic_results/adata_with_scenic.h5ad"
+    adata, results["auc_matrix"], results["regulons"], output_file="scenic_results/adata_with_scenic.h5ad"
 )
 ```
 
@@ -247,12 +253,9 @@ adata = integrate_with_adata(
 **Step 3 - Generate visualizations:**
 ```python
 from scripts.plot_regulon_visualizations import generate_all_visualizations
+
 generate_all_visualizations(
-    results['auc_matrix'],
-    results['regulons'],
-    adata,
-    top_n=20,
-    output_dir="scenic_results/plots"
+    results["auc_matrix"], results["regulons"], adata, top_n=20, output_dir="scenic_results/plots"
 )
 ```
 🚨 **DO NOT write inline plotting code (matplotlib, seaborn, etc.). Just use the script.** 🚨
@@ -264,12 +267,13 @@ generate_all_visualizations(
 **Step 4 - Export results:**
 ```python
 from scripts.export_all import export_all
+
 export_all(
-    regulons=results['regulons'],
-    auc_matrix=results['auc_matrix'],
-    auc_summary=results['auc_summary'],
-    adjacencies=results['adjacencies'],
-    output_dir="scenic_results"
+    regulons=results["regulons"],
+    auc_matrix=results["auc_matrix"],
+    auc_summary=results["auc_summary"],
+    adjacencies=results["adjacencies"],
+    output_dir="scenic_results",
 )
 ```
 **DO NOT write custom export code. Use export_all().**

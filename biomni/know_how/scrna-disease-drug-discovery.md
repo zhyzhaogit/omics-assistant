@@ -24,34 +24,43 @@ Identify and prioritize drug targets from disease scRNA-seq data by integrating 
 ```python
 # Load demo dataset (GSE195452 SSc skin biopsies)
 from load_data import load_demo_ssc_data
+
 adata = load_demo_ssc_data()
 
 # Run full pipeline
 from pseudobulk_de import run_pseudobulk_de, get_disease_signature_genes
+
 de_results = run_pseudobulk_de(adata, reference="Healthy", layer="counts")
 
 from pathway_enrichment import run_pathway_analysis
+
 pathway_results = run_pathway_analysis(adata, de_results)
 
 from ligand_receptor import run_lr_analysis
+
 lr_results = run_lr_analysis(adata)
 
 sig_genes = get_disease_signature_genes(de_results)
 candidate_genes = list(set(g for genes in sig_genes.values() for g in genes))[:200]
 
 from genetic_evidence import collect_genetic_evidence
+
 genetic_results = collect_genetic_evidence(candidate_genes, "systemic sclerosis")
 
 from query_opentargets import query_target_annotations
+
 ot_annotations = query_target_annotations(candidate_genes[:50])
 
 from target_scoring import score_targets
+
 scores = score_targets(de_results, pathway_results, lr_results, genetic_results, ot_annotations)
 
 from generate_visualizations import generate_all_plots
+
 generate_all_plots(adata, de_results, pathway_results, lr_results, genetic_results, scores)
 
 from export_results import export_all
+
 export_all(adata, de_results, pathway_results, lr_results, genetic_results, scores, ot_annotations)
 ```
 
@@ -232,18 +241,20 @@ If you cannot find the expected output CSV files after a crash or restart:
 ```python
 # Option A: Demo data (GSE195452 SSc)
 from load_data import load_demo_ssc_data
+
 adata = load_demo_ssc_data()
 
 # Option B: Pre-annotated h5ad
 from load_data import load_annotated_h5ad
-adata = load_annotated_h5ad("path/to/adata.h5ad",
-                             celltype_key="cell_type",
-                             condition_key="condition",
-                             sample_key="sample_id")
+
+adata = load_annotated_h5ad(
+    "path/to/adata.h5ad", celltype_key="cell_type", condition_key="condition", sample_key="sample_id"
+)
 
 # Option C: Raw data (will preprocess)
 from load_data import load_raw_data
 from preprocess import run_preprocessing_pipeline
+
 adata = load_raw_data("path/to/data")
 adata = run_preprocessing_pipeline(adata, species="human")
 
@@ -270,27 +281,29 @@ print("Checkpoint saved: results/adata_processed.h5ad")
 # 2a. Differential expression (disease vs control per cell type)
 # IMPORTANT: pass layer="counts" if adata.X is log-normalized
 from pseudobulk_de import run_pseudobulk_de, get_disease_signature_genes
-de_results = run_pseudobulk_de(adata,
-                                condition_key="condition",
-                                sample_key="sample_id",
-                                celltype_key="cell_type",
-                                reference="Healthy",
-                                layer="counts")
+
+de_results = run_pseudobulk_de(
+    adata,
+    condition_key="condition",
+    sample_key="sample_id",
+    celltype_key="cell_type",
+    reference="Healthy",
+    layer="counts",
+)
 
 # 2b. Pathway enrichment (uses combined ranking: sign(LFC) x -log10(padj))
 from pathway_enrichment import run_pathway_analysis
+
 pathway_results = run_pathway_analysis(adata, de_results, species="human")
 
 # 2c. Ligand-receptor interactions
 # Auto-merges to max 20 cell types, subsamples to 2000 cells/type, 100 permutations
 # for tractable runtime (~5-10 min). Increase n_perms for more stable estimates.
 from ligand_receptor import run_lr_analysis
-lr_results = run_lr_analysis(adata,
-                              celltype_key="cell_type",
-                              condition_key="condition",
-                              max_celltypes=20,
-                              max_cells_per_type=2000,
-                              n_perms=100)
+
+lr_results = run_lr_analysis(
+    adata, celltype_key="cell_type", condition_key="condition", max_celltypes=20, max_cells_per_type=2000, n_perms=100
+)
 
 # 2d. Collect candidate gene list from DE results (for genetic + OT queries)
 sig_genes = get_disease_signature_genes(de_results, padj_threshold=0.05, log2fc_threshold=0.25)
@@ -298,28 +311,32 @@ candidate_genes = list(set(g for genes in sig_genes.values() for g in genes))[:2
 
 # 2e. Genetic evidence (queries Open Targets GWAS/ClinVar + TWAS + eQTL + L2G)
 from genetic_evidence import collect_genetic_evidence
+
 genetic_results = collect_genetic_evidence(
-    gene_list=candidate_genes,
-    disease_name="systemic sclerosis",
-    include_genebass=True)
+    gene_list=candidate_genes, disease_name="systemic sclerosis", include_genebass=True
+)
 
 # 2f. Target scoring
 # CRITICAL: Use score_targets_simple() — DO NOT write custom scoring code.
 # Custom scorers miss: convergence bonus, cross-compartment L-R bridging,
 # adaptive reweighting, NES-weighted pathway scoring, and DE cap logic.
 from target_scoring import score_targets_simple
-scores = score_targets_simple({
-    "de": de_results,
-    "pathway": pathway_results,
-    "lr": lr_results,
-    "genetic": genetic_results,
-})
+
+scores = score_targets_simple(
+    {
+        "de": de_results,
+        "pathway": pathway_results,
+        "lr": lr_results,
+        "genetic": genetic_results,
+    }
+)
 # Druggability auto-queried for top 20 genes. For all: pass "ot_annotations" key.
 
 # 2g. GWAS Gene Landscape (MANDATORY for SSc demo)
 # Maps top SSc GWAS genes to their cell-type expression context.
 # Separate from the DE-derived target list — bridges immune-fibroblast disconnect.
 from genetic_evidence import get_top_gwas_genes, assess_gwas_genes_in_adata
+
 gwas_genes = get_top_gwas_genes("systemic sclerosis", n=20)
 gwas_context = assess_gwas_genes_in_adata(adata, gwas_genes, de_results=de_results)
 ```
@@ -339,9 +356,17 @@ After 2g: `"GWAS gene landscape: N genes mapped, M are DE in at least one cell t
 **Step 3 -- Generate visualizations:**
 ```python
 from generate_visualizations import generate_all_plots
-generate_all_plots(adata, de_results, pathway_results, lr_results,
-                    genetic_results, scores, output_dir="results",
-                    gwas_context_df=gwas_context)
+
+generate_all_plots(
+    adata,
+    de_results,
+    pathway_results,
+    lr_results,
+    genetic_results,
+    scores,
+    output_dir="results",
+    gwas_context_df=gwas_context,
+)
 ```
 **DO NOT write inline plotting code. This generates 11 standard visualizations including the GWAS gene landscape.**
 
@@ -353,8 +378,8 @@ generate_all_plots(adata, de_results, pathway_results, lr_results,
 **Step 4 -- Export results:**
 ```python
 from export_results import export_all
-export_all(adata, de_results, pathway_results, lr_results,
-            genetic_results, scores, output_dir="results")
+
+export_all(adata, de_results, pathway_results, lr_results, genetic_results, scores, output_dir="results")
 ```
 **DO NOT write custom export code. Use export_all().**
 

@@ -122,11 +122,16 @@ authors = list(reversed(authors))
 
 ### BERTopic Configuration
 ```python
-UMAP(n_neighbors=min(15, len(valid_docs)-1), n_components=2, min_dist=0.0,
-     metric="cosine", random_state=42, low_memory=True)
-HDBSCAN(min_cluster_size=5, min_samples=3, metric="euclidean",
-        cluster_selection_method="eom", prediction_data=True)
-CountVectorizer(ngram_range=(1,2), stop_words="english", min_df=2, max_features=10000)
+UMAP(
+    n_neighbors=min(15, len(valid_docs) - 1),
+    n_components=2,
+    min_dist=0.0,
+    metric="cosine",
+    random_state=42,
+    low_memory=True,
+)
+HDBSCAN(min_cluster_size=5, min_samples=3, metric="euclidean", cluster_selection_method="eom", prediction_data=True)
+CountVectorizer(ngram_range=(1, 2), stop_words="english", min_df=2, max_features=10000)
 embedding_model = "all-MiniLM-L6-v2"
 ```
 
@@ -155,9 +160,18 @@ Note: umap_x/umap_y are NOT stored (computed in-memory at dashboard build time).
 
 ### Volume Number Helpers
 ```python
-def _acc_jacc_vol(year): return 87 + (year - 2026)   # JACC vol 87 = 2026
-def _hrs_vol(year):      return 23 + (year - 2026)   # Heart Rhythm vol 23 = 2026
-def _hfsa_vol(year):     return 32 + (year - 2026)   # JCF vol 32 = 2026
+def _acc_jacc_vol(year):
+    return 87 + (year - 2026)  # JACC vol 87 = 2026
+
+
+def _hrs_vol(year):
+    return 23 + (year - 2026)  # Heart Rhythm vol 23 = 2026
+
+
+def _hfsa_vol(year):
+    return 32 + (year - 2026)  # JCF vol 32 = 2026
+
+
 # AHA: Circulation vol 152 = 2025 (Suppl_3); vol 150 = 2024 (Suppl_1)
 # AHA 2026: volume not yet determined — update vol_map in _discover_aha_dois()
 ```
@@ -185,12 +199,18 @@ def _hfsa_vol(year):     return 32 + (year - 2026)   # JCF vol 32 = 2026
 ## Dashboard Colors
 ```python
 TAXONOMY_COLORS = {
-    "Heart Failure": "#0279EE", "Coronary Artery Disease": "#FF9400",
-    "Arrhythmia": "#75A025", "Cardiomyopathy": "#FD9BED",
-    "Valvular Heart Disease": "#E9ED4C", "Imaging & Diagnostics": "#9B59B6",
-    "Prevention & Risk Factors": "#E74C3C", "AI & Digital Health": "#1ABC9C",
-    "Amyloidosis": "#8B4513", "Vascular Biology": "#20B2AA",
-    "Other / Emerging": "#95A5A6", "Uncategorised": "#BDC3C7",
+    "Heart Failure": "#0279EE",
+    "Coronary Artery Disease": "#FF9400",
+    "Arrhythmia": "#75A025",
+    "Cardiomyopathy": "#FD9BED",
+    "Valvular Heart Disease": "#E9ED4C",
+    "Imaging & Diagnostics": "#9B59B6",
+    "Prevention & Risk Factors": "#E74C3C",
+    "AI & Digital Health": "#1ABC9C",
+    "Amyloidosis": "#8B4513",
+    "Vascular Biology": "#20B2AA",
+    "Other / Emerging": "#95A5A6",
+    "Uncategorised": "#BDC3C7",
 }
 ```
 

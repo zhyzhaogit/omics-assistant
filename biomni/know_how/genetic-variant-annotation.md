@@ -28,6 +28,7 @@ Test this skill with example variants:
 
 ```python
 from scripts.load_example_data import load_clinvar_pathogenic_sample
+
 data = load_clinvar_pathogenic_sample()  # Creates test VCF (~10 variants)
 print(f"Example VCF created: {data['vcf_path']}")
 ```
@@ -58,15 +59,18 @@ print(f"Example VCF created: {data['vcf_path']}")
 ```python
 # Check and install SNPEff if needed
 from scripts.run_snpeff import check_snpeff_installation
+
 is_installed, _, _ = check_snpeff_installation()
 if not is_installed:
     from scripts.install_tools import install_snpeff
+
     install_snpeff()  # Takes ~2-5 min, installs via conda
 ```
 
 **For VEP:**
 ```python
 from scripts.install_tools import install_vep
+
 install_vep()  # Takes ~5-10 min, then install cache separately
 ```
 
@@ -218,17 +222,19 @@ This is a 5-step workflow. Scripts handle annotation/export complexity; the fina
 ```python
 # Load example data (or use your own VCF file)
 from scripts.load_example_data import load_clinvar_pathogenic_sample
+
 data = load_clinvar_pathogenic_sample()
-input_vcf = data['vcf_path']
+input_vcf = data["vcf_path"]
 
 # Validate VCF format
 from scripts.validate_vcf import validate_vcf, vcf_summary_stats
+
 results = validate_vcf(input_vcf)
-if not results['is_valid']:
+if not results["is_valid"]:
     print(f"Errors: {results['errors']}")
 
 stats = vcf_summary_stats(input_vcf)
-indels = stats['insertions'] + stats['deletions']
+indels = stats["insertions"] + stats["deletions"]
 print(f"Total: {stats['total_variants']}, SNVs: {stats['snvs']}, Indels: {indels}")
 ```
 
@@ -243,40 +249,49 @@ print(f"Total: {stats['total_variants']}, SNVs: {stats['snvs']}, Indels: {indels
 ```python
 # Select and run annotation tool
 from scripts.select_tool import select_annotation_tool
-tool = select_annotation_tool(organism='human', use_case='clinical', resources='standard')
+
+tool = select_annotation_tool(organism="human", use_case="clinical", resources="standard")
 
 # Check if tool is installed, install if needed
-if tool == 'vep':
+if tool == "vep":
     from scripts.run_vep import check_vep_installation
+
     is_installed, _, _ = check_vep_installation()
     if not is_installed:
         print("VEP not found. Installing via conda...")
         from scripts.install_tools import install_vep
+
         install_vep()
         # Note: After VEP install, you must install cache separately
         print("\n⚠️ IMPORTANT: Now install VEP cache:")
         print("  vep_install -a c -s homo_sapiens -y GRCh38")
 
-elif tool == 'snpeff':
+elif tool == "snpeff":
     from scripts.run_snpeff import check_snpeff_installation
+
     is_installed, _, _ = check_snpeff_installation()
     if not is_installed:
         print("SNPEff not found. Installing via conda...")
         from scripts.install_tools import install_snpeff
+
         install_snpeff()
 
 # VEP annotation
-if tool == 'vep':
+if tool == "vep":
     from scripts.run_vep import run_vep
+
     annotated_vcf = run_vep(input_vcf, "annotated.vep.vcf.gz", genome="GRCh38", everything=True, fork=4)
     from scripts.parse_vep_output import parse_vep_vcf
+
     df = parse_vep_vcf("annotated.vep.vcf.gz")
 
 # SNPEff annotation
-elif tool == 'snpeff':
+elif tool == "snpeff":
     from scripts.run_snpeff import run_snpeff
+
     annotated_vcf = run_snpeff(input_vcf, "annotated.snpeff.vcf.gz", genome="GRCh38.115", canon=True, threads=4)
     from scripts.parse_snpeff_output import parse_snpeff_vcf
+
     df = parse_snpeff_vcf("annotated.snpeff.vcf.gz")
 ```
 
@@ -298,11 +313,11 @@ from scripts.plot_variant_distribution import (
     plot_impact_by_chromosome,
     plot_pathogenicity_scores,
     plot_allele_frequency,
-    plot_gene_burden
+    plot_gene_burden,
 )
 
 # Filter variants for analysis
-high_impact = filter_by_consequence(df, impact=['HIGH', 'MODERATE'])
+high_impact = filter_by_consequence(df, impact=["HIGH", "MODERATE"])
 rare = filter_by_frequency(df, max_af=0.01)
 
 # Generate gene-level summaries
@@ -330,13 +345,7 @@ if gene_df is not None:
 from scripts.export_results import export_all
 
 # Export all results in all formats
-export_all(
-    df=df,
-    gene_df=gene_df,
-    original_vcf=input_vcf,
-    output_dir="results",
-    tool_name=tool
-)
+export_all(df=df, gene_df=gene_df, original_vcf=input_vcf, output_dir="results", tool_name=tool)
 ```
 
 **✅ VERIFICATION:** You MUST see: `"=== Export Complete ==="`
@@ -351,6 +360,7 @@ The `analysis_report.pdf` output is a contracted deliverable for review and huma
 
 ```python
 from biomni.agent import Skill
+
 Skill(action="load", name="pdf-report-generation")
 ```
 

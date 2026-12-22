@@ -22,23 +22,22 @@ Before running any step, confirm:
 ```python
 import requests, re
 
+
 def fetch_uniprot(query: str, format: str = "fasta", reviewed: bool = True) -> str:
     """
     query: UniProt query string, e.g. 'ec:2.7.7.* AND reviewed:true'
     Returns: FASTA string
     """
     base = "https://rest.uniprot.org/uniprotkb/stream"
-    params = {
-        "query": query + (" AND reviewed:true" if reviewed else ""),
-        "format": format,
-        "compressed": "false"
-    }
+    params = {"query": query + (" AND reviewed:true" if reviewed else ""), "format": format, "compressed": "false"}
     r = requests.get(base, params=params, timeout=120)
     r.raise_for_status()
     return r.text
 
+
 # Example: fetch all Swiss-Prot EC 2.7.7.* sequences
 fasta = fetch_uniprot("ec:2.7.7.*")
+
 
 # Example: fetch specific accessions
 def fetch_uniprot_accessions(accessions: list[str]) -> str:
@@ -54,17 +53,14 @@ import io
 
 Entrez.email = "your@email.com"
 
+
 def fetch_ncbi_protein(accessions: list[str]) -> list:
     """Fetch protein sequences from NCBI by accession list."""
-    handle = Entrez.efetch(
-        db="protein",
-        id=",".join(accessions),
-        rettype="fasta",
-        retmode="text"
-    )
+    handle = Entrez.efetch(db="protein", id=",".join(accessions), rettype="fasta", retmode="text")
     records = list(SeqIO.parse(handle, "fasta"))
     handle.close()
     return records
+
 
 # Example
 records = fetch_ncbi_protein(["WP_211092143.1", "NP_057856.1"])
@@ -74,6 +70,7 @@ records = fetch_ncbi_protein(["WP_211092143.1", "NP_057856.1"])
 
 ```python
 import requests
+
 
 def fetch_pdb_fasta(pdb_id: str, chain: str = None) -> str:
     """Fetch FASTA for a PDB entry (all chains or specific chain)."""
@@ -92,6 +89,7 @@ def fetch_pdb_fasta(pdb_id: str, chain: str = None) -> str:
             result.append(line)
     return "\n".join(result)
 
+
 # Example: Drt3a (chain A) and Drt3b (chain G) from PDB 9Z6Z
 fasta_drt3a = fetch_pdb_fasta("9Z6Z", "A")
 fasta_drt3b = fetch_pdb_fasta("9Z6Z", "G")
@@ -101,6 +99,7 @@ fasta_drt3b = fetch_pdb_fasta("9Z6Z", "G")
 
 ```python
 import requests, time
+
 
 def get_pfam_coordinates(uniprot_acc: str, pfam_id: str = None) -> list[dict]:
     """
@@ -119,10 +118,10 @@ def get_pfam_coordinates(uniprot_acc: str, pfam_id: str = None) -> list[dict]:
         for loc in entry.get("proteins", [{}])[0].get("entry_protein_locations", []):
             for frag in loc.get("fragments", []):
                 if pfam_id is None or acc == pfam_id:
-                    results.append({"pfam_id": acc, "name": name,
-                                    "start": frag["start"], "end": frag["end"]})
+                    results.append({"pfam_id": acc, "name": name, "start": frag["start"], "end": frag["end"]})
     time.sleep(0.2)  # rate limit
     return results
+
 
 def trim_sequence_to_domain(seq: str, start: int, end: int, padding: int = 0) -> str:
     """Extract domain region (1-indexed, inclusive). Optional padding."""
@@ -136,8 +135,10 @@ def trim_sequence_to_domain(seq: str, start: int, end: int, padding: int = 0) ->
 ```python
 import re
 
-def find_motif_window(seq: str, motif_regex: str = r"Y[A-Z]DD",
-                      upstream: int = 100, downstream: int = 100) -> tuple[str, int]:
+
+def find_motif_window(
+    seq: str, motif_regex: str = r"Y[A-Z]DD", upstream: int = 100, downstream: int = 100
+) -> tuple[str, int]:
     """
     Extract a window around a conserved motif (e.g., YXDD for RT palm).
     Returns (subsequence, motif_start_position).
@@ -149,6 +150,7 @@ def find_motif_window(seq: str, motif_regex: str = r"Y[A-Z]DD",
     start = max(0, pos - upstream)
     end = min(len(seq), pos + downstream)
     return seq[start:end], pos
+
 
 # Example: extract RT palm domain around YXDD
 palm_seq, yxdd_pos = find_motif_window(full_seq, r"Y[A-Z]DD", upstream=100, downstream=100)
@@ -165,8 +167,8 @@ import subprocess, tempfile, os
 from Bio import SeqIO
 import io
 
-def run_mafft(sequences: dict[str, str], algorithm: str = "linsi",
-              n_threads: int = 4) -> dict[str, str]:
+
+def run_mafft(sequences: dict[str, str], algorithm: str = "linsi", n_threads: int = 4) -> dict[str, str]:
     """
     sequences: {name: sequence} dict
     algorithm: 'linsi' (≤200 seqs, divergent) or 'fftns' (>200 seqs)
@@ -190,6 +192,7 @@ def run_mafft(sequences: dict[str, str], algorithm: str = "linsi",
     os.unlink(outfile)
     return aligned
 
+
 # Decision rule:
 # - ≤200 sequences, divergent (e.g., <40% mean identity): use 'linsi'
 # - >200 sequences or fast preview needed: use 'fftns'
@@ -199,6 +202,7 @@ def run_mafft(sequences: dict[str, str], algorithm: str = "linsi",
 
 ```python
 import numpy as np
+
 
 def trim_alignment_by_gap(aligned: dict[str, str], max_gap_frac: float = 0.5) -> dict[str, str]:
     """
@@ -220,6 +224,7 @@ def trim_alignment_by_gap(aligned: dict[str, str], max_gap_frac: float = 0.5) ->
     for i, name in enumerate(names):
         trimmed[name] = "".join(seqs[i][col] for col in keep_cols)
     return trimmed
+
 
 # Alternative: trimAl (if installed)
 # subprocess.run(f"trimal -in aligned.fasta -out trimmed.fasta -automated1", shell=True)
@@ -253,8 +258,9 @@ def alignment_quality(aligned: dict[str, str]) -> dict:
         "n_columns": n_cols,
         "parsimony_informative_sites": pi_sites,
         "pi_fraction": pi_sites / n_cols,
-        "gap_content": gap_content
+        "gap_content": gap_content,
     }
+
 
 # Thresholds:
 # pi_fraction > 0.5 → good signal
@@ -271,8 +277,10 @@ def alignment_quality(aligned: dict[str, str]) -> dict:
 ```python
 import subprocess, os
 
-def run_iqtree2(alignment_fasta: str, prefix: str, outgroup: str = None,
-                n_threads: int = 4, bootstrap: int = 1000) -> str:
+
+def run_iqtree2(
+    alignment_fasta: str, prefix: str, outgroup: str = None, n_threads: int = 4, bootstrap: int = 1000
+) -> str:
     """
     alignment_fasta: path to trimmed FASTA alignment
     prefix: output file prefix
@@ -280,13 +288,20 @@ def run_iqtree2(alignment_fasta: str, prefix: str, outgroup: str = None,
     Returns: path to .treefile
     """
     cmd = [
-        "iqtree2", "-s", alignment_fasta,
-        "--prefix", prefix,
-        "-m", "TEST",           # ModelFinder
-        "-bb", str(bootstrap),  # ultrafast bootstrap
-        "-alrt", str(bootstrap),# SH-aLRT
-        "-T", str(n_threads),
-        "--quiet"
+        "iqtree2",
+        "-s",
+        alignment_fasta,
+        "--prefix",
+        prefix,
+        "-m",
+        "TEST",  # ModelFinder
+        "-bb",
+        str(bootstrap),  # ultrafast bootstrap
+        "-alrt",
+        str(bootstrap),  # SH-aLRT
+        "-T",
+        str(n_threads),
+        "--quiet",
     ]
     if outgroup:
         cmd += ["-o", outgroup]
@@ -297,6 +312,7 @@ def run_iqtree2(alignment_fasta: str, prefix: str, outgroup: str = None,
 
     subprocess.run(cmd, check=True)
     return f"{prefix}.treefile"
+
 
 # IMPORTANT: For datasets <50 taxa, UFBoot values are inflated.
 # Use -b 100 (standard bootstrap) instead of -bb 1000.
@@ -327,23 +343,31 @@ Always use `-m TEST` (ModelFinder) and let IQ-TREE2 select. Do not hard-code the
 ### 4a. IQ-TREE2 marginal reconstruction (default — fast, integrated)
 
 ```python
-def run_iqtree2_asr(alignment_fasta: str, treefile: str, prefix: str,
-                    model: str = "LG+I+G4", n_threads: int = 4) -> str:
+def run_iqtree2_asr(
+    alignment_fasta: str, treefile: str, prefix: str, model: str = "LG+I+G4", n_threads: int = 4
+) -> str:
     """
     Marginal ancestral reconstruction using IQ-TREE2.
     Returns path to .state file (posterior probabilities per node per site).
     """
     cmd = [
-        "iqtree2", "-s", alignment_fasta,
-        "-te", treefile,        # use fixed tree topology
-        "-m", model,            # use best-fit model from tree inference step
-        "--ancestral",          # marginal reconstruction
-        "--prefix", prefix + "_asr",
-        "-T", str(n_threads),
-        "--quiet"
+        "iqtree2",
+        "-s",
+        alignment_fasta,
+        "-te",
+        treefile,  # use fixed tree topology
+        "-m",
+        model,  # use best-fit model from tree inference step
+        "--ancestral",  # marginal reconstruction
+        "--prefix",
+        prefix + "_asr",
+        "-T",
+        str(n_threads),
+        "--quiet",
     ]
     subprocess.run(cmd, check=True)
     return f"{prefix}_asr.state"
+
 
 # Output files:
 # .state  → posterior probability of each amino acid at each internal node
@@ -386,8 +410,7 @@ PAML_CTL = """
 # CLI: fastml -s alignment.fasta -t tree.nwk -m LG -x -y
 
 # Python wrapper:
-def run_fastml(alignment_fasta: str, treefile: str, prefix: str,
-               model: str = "LG") -> None:
+def run_fastml(alignment_fasta: str, treefile: str, prefix: str, model: str = "LG") -> None:
     cmd = f"fastml -s {alignment_fasta} -t {treefile} -m {model} -x -y -d {prefix}_fastml/"
     subprocess.run(cmd, shell=True, check=True)
 ```
@@ -405,20 +428,26 @@ def run_fastml(alignment_fasta: str, treefile: str, prefix: str,
 ### 5a. LSD2 (integrated in IQ-TREE2) — for dated tips
 
 ```python
-def run_lsd2(alignment_fasta: str, treefile: str, dates_file: str,
-             prefix: str, n_threads: int = 4) -> str:
+def run_lsd2(alignment_fasta: str, treefile: str, dates_file: str, prefix: str, n_threads: int = 4) -> str:
     """
     dates_file: tab-separated file with taxon_name<TAB>date (e.g., 2020.5)
     Returns: path to dated tree
     """
     cmd = [
-        "iqtree2", "-s", alignment_fasta,
-        "-te", treefile,
-        "--date", dates_file,
-        "--date-ci", "100",     # 100 bootstrap replicates for CI
-        "--prefix", prefix + "_dated",
-        "-T", str(n_threads),
-        "--quiet"
+        "iqtree2",
+        "-s",
+        alignment_fasta,
+        "-te",
+        treefile,
+        "--date",
+        dates_file,
+        "--date-ci",
+        "100",  # 100 bootstrap replicates for CI
+        "--prefix",
+        prefix + "_dated",
+        "-T",
+        str(n_threads),
+        "--quiet",
     ]
     subprocess.run(cmd, check=True)
     return f"{prefix}_dated.timetree.nwk"
@@ -443,16 +472,17 @@ def run_lsd2(alignment_fasta: str, treefile: str, dates_file: str,
 # Longer branches = more substitutions = either older divergence OR faster evolution.
 # ALWAYS check for long-branch attraction (LBA) before interpreting branch lengths.
 
+
 def flag_long_branches(treefile: str, threshold_multiplier: float = 3.0) -> list[str]:
     """Flag taxa with branch length > threshold_multiplier × mean branch length."""
     from Bio import Phylo
     import io
+
     tree = Phylo.read(treefile, "newick")
     lengths = [c.branch_length for c in tree.find_clades() if c.branch_length]
     mean_bl = sum(lengths) / len(lengths)
     threshold = threshold_multiplier * mean_bl
-    flagged = [c.name for c in tree.get_terminals()
-               if c.branch_length and c.branch_length > threshold]
+    flagged = [c.name for c in tree.get_terminals() if c.branch_length and c.branch_length > threshold]
     return flagged, mean_bl, threshold
 ```
 
@@ -467,12 +497,13 @@ import re
 
 PALM_MOTIFS = {
     "motif_A": r"[DE]x{1,3}[LIVMF]x{1,3}[DE]",  # DxD or ExE variant
-    "motif_B": r"LP[A-Z]G",                        # LPXG (RT/RdRp)
-    "motif_C": r"Y[A-Z]DD",                        # YXDD (RT palm)
-    "motif_C_broad": r"[YF][A-Z][DE][DE]",         # broader motif C
-    "GDD": r"GDD",                                  # RdRp motif C
-    "YGDD": r"YGDD",                                # RdRp motif C strict
+    "motif_B": r"LP[A-Z]G",  # LPXG (RT/RdRp)
+    "motif_C": r"Y[A-Z]DD",  # YXDD (RT palm)
+    "motif_C_broad": r"[YF][A-Z][DE][DE]",  # broader motif C
+    "GDD": r"GDD",  # RdRp motif C
+    "YGDD": r"YGDD",  # RdRp motif C strict
 }
+
 
 def find_all_motifs(seq: str, motifs: dict = PALM_MOTIFS) -> dict[str, list[tuple]]:
     """
@@ -481,11 +512,11 @@ def find_all_motifs(seq: str, motifs: dict = PALM_MOTIFS) -> dict[str, list[tupl
     """
     results = {}
     for name, pattern in motifs.items():
-        matches = [(m.start() + 1, m.end(), m.group())
-                   for m in re.finditer(pattern, seq)]
+        matches = [(m.start() + 1, m.end(), m.group()) for m in re.finditer(pattern, seq)]
         if matches:
             results[name] = matches
     return results
+
 
 # Example
 motifs_found = find_all_motifs(drt3a_seq)
@@ -497,9 +528,13 @@ motifs_found = find_all_motifs(drt3a_seq)
 ```python
 import subprocess, tempfile
 
-def run_hmmsearch(sequences_fasta: str, hmm_db: str = None,
-                  pfam_db: str = "/mnt/shared-workspace/Pfam-A.hmm",
-                  e_threshold: float = 1e-3) -> str:
+
+def run_hmmsearch(
+    sequences_fasta: str,
+    hmm_db: str = None,
+    pfam_db: str = "/mnt/shared-workspace/Pfam-A.hmm",
+    e_threshold: float = 1e-3,
+) -> str:
     """
     Run hmmsearch against Pfam or custom HMM database.
     Returns path to output table.
@@ -509,6 +544,7 @@ def run_hmmsearch(sequences_fasta: str, hmm_db: str = None,
     cmd = f"hmmsearch --tblout {outfile} -E {e_threshold} --cpu 4 {db} {sequences_fasta}"
     subprocess.run(cmd, shell=True, check=True)
     return outfile
+
 
 def parse_hmmsearch_tbl(tbl_file: str) -> list[dict]:
     """Parse hmmsearch --tblout output."""
@@ -520,10 +556,9 @@ def parse_hmmsearch_tbl(tbl_file: str) -> list[dict]:
             parts = line.split()
             if len(parts) < 10:
                 continue
-            results.append({
-                "target": parts[0], "query": parts[2],
-                "e_value": float(parts[4]), "score": float(parts[5])
-            })
+            results.append(
+                {"target": parts[0], "query": parts[2], "e_value": float(parts[4]), "score": float(parts[5])}
+            )
     return results
 ```
 
@@ -539,20 +574,24 @@ import matplotlib.pyplot as plt
 
 # Color palette (colorblind-friendly)
 LINEAGE_COLORS = {
-    "DRT3": "#E69F00",       # orange
-    "Retroviral": "#56B4E9", # sky blue
-    "GroupII": "#009E73",    # green
-    "Retron": "#F0E442",     # yellow
-    "Telomerase": "#0072B2", # blue
-    "LINE": "#D55E00",       # vermillion
-    "RdRp": "#CC79A7",       # pink (outgroup)
-    "default": "#999999"     # gray
+    "DRT3": "#E69F00",  # orange
+    "Retroviral": "#56B4E9",  # sky blue
+    "GroupII": "#009E73",  # green
+    "Retron": "#F0E442",  # yellow
+    "Telomerase": "#0072B2",  # blue
+    "LINE": "#D55E00",  # vermillion
+    "RdRp": "#CC79A7",  # pink (outgroup)
+    "default": "#999999",  # gray
 }
 
-def plot_tree_ete3(treefile: str, output_png: str,
-                   lineage_map: dict[str, str],  # {taxon_name: lineage_label}
-                   support_threshold: float = 70.0,
-                   title: str = "") -> None:
+
+def plot_tree_ete3(
+    treefile: str,
+    output_png: str,
+    lineage_map: dict[str, str],  # {taxon_name: lineage_label}
+    support_threshold: float = 70.0,
+    title: str = "",
+) -> None:
     """
     Plot a phylogenetic tree with colored tips and bootstrap support labels.
     lineage_map: maps each leaf name to a lineage category for coloring.
@@ -599,17 +638,16 @@ import matplotlib.patches as mpatches
 from Bio import Phylo
 import io
 
-def plot_tree_matplotlib(treefile: str, output_png: str,
-                         lineage_map: dict[str, str],
-                         figsize: tuple = (10, 12),
-                         title: str = "") -> None:
+
+def plot_tree_matplotlib(
+    treefile: str, output_png: str, lineage_map: dict[str, str], figsize: tuple = (10, 12), title: str = ""
+) -> None:
     """Matplotlib-based tree plot using Bio.Phylo."""
     tree = Phylo.read(treefile, "newick")
     tree.ladderize()
 
     fig, ax = plt.subplots(figsize=figsize)
-    Phylo.draw(tree, axes=ax, do_show=False,
-               label_func=lambda x: x.name if x.is_terminal() else "")
+    Phylo.draw(tree, axes=ax, do_show=False, label_func=lambda x: x.name if x.is_terminal() else "")
 
     # Color leaf labels by lineage
     for text in ax.texts:
@@ -623,8 +661,7 @@ def plot_tree_matplotlib(treefile: str, output_png: str,
     ax.axis("off")
 
     # Legend
-    legend_patches = [mpatches.Patch(color=v, label=k)
-                      for k, v in LINEAGE_COLORS.items() if k != "default"]
+    legend_patches = [mpatches.Patch(color=v, label=k) for k, v in LINEAGE_COLORS.items() if k != "default"]
     ax.legend(handles=legend_patches, loc="lower left", fontsize=8)
 
     plt.tight_layout()

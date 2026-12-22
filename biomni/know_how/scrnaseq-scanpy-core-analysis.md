@@ -128,11 +128,13 @@ clearly disclose the fallback.
 ```python
 # Load data (Option A: example, Option B: your data)
 from load_example_data import load_example_data
+
 adata = load_example_data("pbmc3k")
 
 # QC metrics + adaptive filtering + doublet detection
 from qc_metrics import calculate_qc_metrics, batch_mad_outlier_detection
 from filter_cells import run_scrublet_detection, filter_by_mad_outliers
+
 adata = calculate_qc_metrics(adata, species="human")
 adata = batch_mad_outlier_detection(adata, batch_key="batch")  # creates 'outlier' column
 adata = run_scrublet_detection(adata, batch_key="batch")
@@ -149,6 +151,7 @@ adata = filter_by_mad_outliers(adata, remove_doublets=True)
 from normalize_data import run_standard_normalization
 from find_variable_genes import find_highly_variable_genes
 from scale_and_pca import scale_data, run_pca_analysis
+
 adata = run_standard_normalization(adata, target_sum=1e4)
 adata = find_highly_variable_genes(adata, n_top_genes=2000)
 adata = scale_data(adata, vars_to_regress=["total_counts", "pct_counts_mt"])
@@ -157,6 +160,7 @@ adata = run_pca_analysis(adata, n_pcs=50)
 # Multi-batch only: integration + diagnostics
 from integrate_scvi import run_scvi_integration
 from integration_diagnostics import compute_lisi_scores
+
 adata = run_scvi_integration(adata, batch_key="batch", condition_key="condition")
 lisi = compute_lisi_scores(adata, batch_key="batch", use_rep="X_scVI")
 ```

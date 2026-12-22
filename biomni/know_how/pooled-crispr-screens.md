@@ -21,10 +21,11 @@ Use this skill when you have:
 
 ```python
 from scripts.load_example_data import load_example_data
+
 data = load_example_data()  # Downloads Papalexi 2021 (~140MB, cached after first run)
 
-adata_list = data['adata_list']  # List of AnnData objects (one per batch)
-mapping_files = data['mapping_files']  # sgRNA mapping files
+adata_list = data["adata_list"]  # List of AnnData objects (one per batch)
+mapping_files = data["mapping_files"]  # sgRNA mapping files
 ```
 
 **What you get:**
@@ -192,9 +193,10 @@ This skill performs **core Perturb-seq analysis: screening, validation, and hit 
 **For example data:**
 ```python
 from scripts.load_example_data import load_example_data
+
 data = load_example_data()  # Papalexi 2021 CRISPRi (~140MB, cached)
-adata_list = data['adata_list']
-mapping_files = data['mapping_files']
+adata_list = data["adata_list"]
+mapping_files = data["mapping_files"]
 ```
 
 **For your own data:**
@@ -206,10 +208,8 @@ from scripts.concatenate_libraries import concatenate_libraries
 
 # Load, map, filter, concatenate
 adata_list = load_multiple_libraries(["lib1.h5", "lib2.h5"])
-adata_mapped = [map_sgrna_to_adata(ad, mf, sgrna_delimiter="_")
-                for ad, mf in zip(adata_list, mapping_files)]
-adata_filtered = [apply_qc_filters(ad, min_genes=2000, min_counts=8000, max_mito_pct=0.15)
-                  for ad in adata_mapped]
+adata_mapped = [map_sgrna_to_adata(ad, mf, sgrna_delimiter="_") for ad, mf in zip(adata_list, mapping_files)]
+adata_filtered = [apply_qc_filters(ad, min_genes=2000, min_counts=8000, max_mito_pct=0.15) for ad in adata_mapped]
 adata = concatenate_libraries(adata_filtered, batch_labels=["lib1", "lib2"])
 ```
 **DO NOT write inline loading/QC code. Use the functions above.**
@@ -223,8 +223,8 @@ from scripts.expression_filtering import filter_by_expression
 from scripts.normalize_and_scale import normalize_only
 
 # Preprocessing pipeline
-adata = correct_gene_names(adata, corrections={}, gene_col='gene')
-adata = filter_by_expression(adata, group_key='sgRNA', min_mean_expression=0.5)
+adata = correct_gene_names(adata, corrections={}, gene_col="gene")
+adata = filter_by_expression(adata, group_key="sgRNA", min_mean_expression=0.5)
 adata = normalize_only(adata, target_sum=1e6, exclude_highly_expressed=True)
 ```
 **DO NOT write inline preprocessing code. Use the functions above.**
@@ -238,22 +238,24 @@ from scripts.validate_perturbations import validate_target_effect
 from scripts.differential_expression_glmgampoi import run_glmgampoi_batch
 
 # Fast screening → preliminary hits → validation
-de_results = screen_all_perturbations(adata, control_group='non-targeting',
-                                       gene_col='gene', test_method='t-test',
-                                       output_dir='results/initial_screening/')
+de_results = screen_all_perturbations(
+    adata, control_group="non-targeting", gene_col="gene", test_method="t-test", output_dir="results/initial_screening/"
+)
 preliminary_hits = call_hits(de_results, min_de_genes=10)
-validation = validate_target_effect(de_results, expected_direction='down',  # 'up' for CRISPRa
-                                     min_log2fc=-0.5)
+validation = validate_target_effect(
+    de_results,
+    expected_direction="down",  # 'up' for CRISPRa
+    min_log2fc=-0.5,
+)
 validated_hits = preliminary_hits[
-    preliminary_hits['perturbation'].isin(
-        validation[validation['target_affected']]['perturbation']
-    )
+    preliminary_hits["perturbation"].isin(validation[validation["target_affected"]]["perturbation"])
 ]
 
 # Rigorous DE for top hits (optional, requires R + glmGamPoi)
 top_hits = validated_hits.head(50)
-glmgampoi_results = run_glmgampoi_batch(adata, perturbations=top_hits['perturbation'].tolist(),
-                                         donor_col='batch', output_dir='results/glmgampoi/')
+glmgampoi_results = run_glmgampoi_batch(
+    adata, perturbations=top_hits["perturbation"].tolist(), donor_col="batch", output_dir="results/glmgampoi/"
+)
 ```
 **DO NOT write inline DE code. Use the functions above.**
 
@@ -265,12 +267,11 @@ from scripts.visualize_perturbations import create_volcano_plots
 from scripts.export_results import export_all_results
 
 # Volcano plots for top hits
-for gene in top_hits['perturbation'].head(10):
-    create_volcano_plots(de_results[gene], perturbation=gene, output_dir='figures/')
+for gene in top_hits["perturbation"].head(10):
+    create_volcano_plots(de_results[gene], perturbation=gene, output_dir="figures/")
 
 # Export all results (CSV, H5AD, pickle, PDF report, hit lists)
-export_all_results(adata=adata, perturbation_summary=validated_hits,
-                   de_results=de_results, output_dir='results/')
+export_all_results(adata=adata, perturbation_summary=validated_hits, de_results=de_results, output_dir="results/")
 ```
 **DO NOT write custom export code. Use export_all_results().**
 

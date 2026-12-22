@@ -142,11 +142,13 @@ Then **validate**: `pypdf` page count / size / extractable text + a visual
 
 ### Quick start
 ```python
-import sys; sys.path.insert(0, "scripts")
+import sys
+
+sys.path.insert(0, "scripts")
 from tissue_expression import run_analysis
 from make_figures import make_all_figures
 
-res = run_analysis("GCGR", "/mnt/results")     # any symbol / Ensembl / UniProt id
+res = run_analysis("GCGR", "/mnt/results")  # any symbol / Ensembl / UniProt id
 figs = make_all_figures(res, "/mnt/results/figures")
 # then: GenerateImage infographic  ->  build PDF via pdf-report-generation skill
 print(res["tau_table"], res["warnings"])

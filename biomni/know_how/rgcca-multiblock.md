@@ -119,27 +119,23 @@ from rgcca_runner import run_rgcca
 config = {
     "blocks": {
         "transcriptomics": "/path/to/rna.csv",
-        "proteomics":      "/path/to/prot.csv",
-        "clinical":        "/path/to/clin.csv"
+        "proteomics": "/path/to/prot.csv",
+        "clinical": "/path/to/clin.csv",
     },
     "sample_id_col": "sample_id",
     "response_block": "clinical",
     "design": "star",
-    "preprocessing": {
-        "scale": True,
-        "scale_block": "inertia",
-        "NA_method": "na.ignore"
-    },
+    "preprocessing": {"scale": True, "scale_block": "inertia", "NA_method": "na.ignore"},
     "allow_constant_columns": False,
     "parameter_grid": [
         {
-            "tau":       [0, 0.5, 1],
-            "ncomp":     [2],
-            "scheme":    ["factorial"],
-            "method":    ["rgcca"],
-            "sparsity":  [1],
-            "superblock":[False],
-            "comp_orth": [True]
+            "tau": [0, 0.5, 1],
+            "ncomp": [2],
+            "scheme": ["factorial"],
+            "method": ["rgcca"],
+            "sparsity": [1],
+            "superblock": [False],
+            "comp_orth": [True],
         }
     ],
     "tuning": {
@@ -149,20 +145,15 @@ config = {
             "par_value": [0, 0.5, 1],
             "k": 5,
             "n_run": 10,
-            "metric": "RMSE",   # RGCCA 3.0.3: "RMSE" or "MAE" only
-            "prediction_model": "lm"
+            "metric": "RMSE",  # RGCCA 3.0.3: "RMSE" or "MAE" only
+            "prediction_model": "lm",
         },
-        "permutation": {
-            "enabled": True,
-            "par_type": "tau",
-            "par_value": [0, 0.5, 1],
-            "n_perms": 100
-        }
+        "permutation": {"enabled": True, "par_type": "tau", "par_value": [0, 0.5, 1], "n_perms": 100},
     },
     "ranking_criterion": "AVE_inner_mean",
     "ranking_direction": "max",
     "plots": {"n_mark": 10, "comp": [1, 2]},
-    "seed": 42
+    "seed": 42,
 }
 
 result = run_rgcca(config)

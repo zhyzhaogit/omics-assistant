@@ -275,10 +275,8 @@ metadata <- data_list$metadata
 ```python
 # Python
 from scripts.prepare_data import load_and_prepare_data
-data, sample_names, feature_names = load_and_prepare_data(
-    "your_data.csv",
-    normalize_method="zscore"
-)
+
+data, sample_names, feature_names = load_and_prepare_data("your_data.csv", normalize_method="zscore")
 ```
 
 ```r
@@ -297,33 +295,34 @@ data <- data_list$data
 
 # Option A: Hierarchical clustering (recommended for exploration)
 from scripts.hierarchical_clustering import hierarchical_clustering
+
 linkage_matrix, cluster_labels = hierarchical_clustering(
     data,
     n_clusters=2,  # For ALL dataset: B-cell vs T-cell; adjust for your data
     linkage_method="ward",
-    distance_metric="euclidean"
+    distance_metric="euclidean",
 )
 clustering_object = linkage_matrix
 
 # Option B: K-means clustering (fast, for large datasets)
 from scripts.kmeans_clustering import kmeans_clustering
+
 cluster_labels, kmeans_model = kmeans_clustering(
     data,
     n_clusters=2,  # For ALL dataset: B-cell vs T-cell; adjust for your data
-    n_init=50
+    n_init=50,
 )
 clustering_object = kmeans_model
 
 # Option C: HDBSCAN (automatic k detection)
 from scripts.density_clustering import hdbscan_clustering
-cluster_labels, hdbscan_model = hdbscan_clustering(
-    data,
-    min_cluster_size=10
-)
+
+cluster_labels, hdbscan_model = hdbscan_clustering(data, min_cluster_size=10)
 clustering_object = hdbscan_model
 
 # Validate clustering quality
 from scripts.cluster_validation import validate_clustering
+
 validation_results = validate_clustering(data, cluster_labels, metrics="all")
 print(f"Silhouette score: {validation_results['silhouette']:.3f}")
 ```
@@ -348,8 +347,8 @@ plot_all_results(
     feature_names=feature_names,
     pca_data=pca_data,
     umap_embedding=umap_data,
-    linkage_matrix=clustering_object if 'linkage_matrix' in locals() else None,
-    output_dir="clustering_results"
+    linkage_matrix=clustering_object if "linkage_matrix" in locals() else None,
+    output_dir="clustering_results",
 )
 ```
 🚨 **DO NOT write inline plotting code (matplotlib.pyplot.savefig, seaborn.clustermap, etc.). Use plot_all_results().** 🚨
@@ -369,7 +368,7 @@ export_all(
     feature_names=feature_names,
     validation_results=validation_results,
     clustering_object=clustering_object,
-    output_dir="clustering_results"
+    output_dir="clustering_results",
 )
 ```
 **DO NOT write custom export code. Use export_all().**
