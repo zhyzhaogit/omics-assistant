@@ -1,4 +1,5 @@
 from pathlib import Path
+
 import pytest
 from scripts.smoke.fusion_ui import (
     FusionUiSmokeFailure,
@@ -223,8 +224,8 @@ def test_react_ui_smoke_validates_structured_artifact_preview_selector():
 def test_react_ui_smoke_waits_for_structured_artifact_preview_components():
     source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
-    assert 'artifact-preview-table' in source
-    assert 'artifact-preview-image' in source
+    assert "artifact-preview-table" in source
+    assert "artifact-preview-image" in source
     assert 'page.get_by_text("gene,score")' not in source
     assert 'get_by_text("gene", exact=True)' not in source
     assert 'get_by_text("score", exact=True)' not in source
@@ -275,9 +276,11 @@ def test_react_ui_smoke_targets_omics_assistant_logo_not_cancer_heading():
     source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
 
-    assert 'aria-label={`${productName} logo`}' in Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    assert "aria-label={t('brandName')}" in Path("services/fusion_web/src/components/common/BrandLogo.tsx").read_text(
+        encoding="utf-8"
+    )
     assert 'name="组学助手"' in react_driver
-    assert 'page.get_by_role("heading", name="组学助手", exact=True)' in react_driver
+    assert 'page.get_by_role("img", name="组学助手")' in react_driver
     assert "Cancer Multi-omics Agent" not in react_driver
 
 
@@ -299,16 +302,16 @@ def test_react_ui_smoke_does_not_block_on_live_assistant_completion():
 def test_react_ui_smoke_retries_artifact_preview_button_after_async_artifact_render():
     source = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
     react_driver = source.split("def _playwright_react_app_driver", 1)[1].split("def _check_responsive_layouts", 1)[0]
-    artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
+    inspector = Path("services/fusion_web/src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
 
     assert "def _click_first_artifact_preview_button" in source
     assert "_click_first_artifact_preview_button(page, timeout_ms=config.timeout_ms)" in react_driver
     assert "#artifact-tree" in source
-    assert "data-testid=\"artifact-row\"" in artifact_tree
-    assert "data-testid=\"artifact-preview-button\"" in artifact_tree
+    assert 'data-testid="artifact-row"' in inspector
+    assert 'data-testid="artifact-preview-button"' in inspector
     assert "row.hover" not in source
     assert "force=True" in source
-    assert "button[aria-label^=\"预览\"]" in source
+    assert 'button[aria-label^="预览"]' in source
     assert 'button[aria-label^="Preview"]' in source
     assert '[data-testid="artifact-preview-button"]' in source
     assert "page.wait_for_timeout(250)" in source

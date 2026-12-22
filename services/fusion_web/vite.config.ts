@@ -10,7 +10,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'zustand'],
+          'react-vendor': ['react', 'react-dom', 'react-router-dom', 'zustand'],
           'markdown-katex': ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'katex'],
           icons: ['lucide-react'],
         },

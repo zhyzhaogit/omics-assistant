@@ -152,7 +152,7 @@ export function VolcanoPlotStudio({
     return (
       <div
         data-testid="volcano-empty-state"
-        className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500"
+        className="rounded-lg border border-dashed border-border/30 bg-muted/50 p-6 text-center text-sm text-muted-foreground"
       >
         {t("volcanoEmptyState")}
       </div>
@@ -160,25 +160,25 @@ export function VolcanoPlotStudio({
   }
 
   return (
-    <div className="flex flex-col gap-3 text-slate-800" data-testid="volcano-studio">
+    <div className="flex flex-col gap-3 text-foreground" data-testid="volcano-studio">
       {/* Top Toolbar with Interactive Cutoffs and SVG Export */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50/90 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/20 bg-sidebar/60 p-2.5">
         <div className="flex flex-wrap items-center gap-3">
           {/* FDR Cutoff Selector */}
-          <div className="flex items-center gap-1.5 text-xs text-slate-600">
-            <Sliders className="h-3.5 w-3.5 text-slate-500" />
-            <span className="font-medium">FDR:</span>
-            <div className="flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-xs font-mono">
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Sliders className="h-3.5 w-3.5 text-muted-foreground" />
+            <span className="font-medium text-foreground">FDR:</span>
+            <div className="flex items-center rounded-md border border-border/25 bg-card p-0.5 text-xs font-mono">
               {[0.01, 0.05, 0.1].map((val) => (
                 <button
                   key={`fdr-${val}`}
                   type="button"
                   data-testid={`volcano-fdr-${val}`}
                   onClick={() => setFdrCutoff(val)}
-                  className={`rounded px-2 py-0.5 transition ${
+                  className={`rounded px-2 py-0.5 transition cursor-pointer ${
                     fdrCutoff === val
-                      ? "bg-blue-600 text-white font-semibold"
-                      : "text-slate-600 hover:text-slate-900"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground hover:bg-sidebar-accent"
                   }`}
                 >
                   &le;{val}
@@ -188,8 +188,8 @@ export function VolcanoPlotStudio({
           </div>
 
           {/* Log2FC Interactive Slider & Presets */}
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <span className="font-medium">|log₂FC|:</span>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">|log₂FC|:</span>
             <input
               type="range"
               min="0.5"
@@ -198,22 +198,22 @@ export function VolcanoPlotStudio({
               data-testid="volcano-fc-slider"
               value={fcCutoff}
               onChange={(e) => setFcCutoff(Number(e.target.value))}
-              className="h-1.5 w-20 cursor-pointer accent-blue-600"
+              className="h-1.5 w-20 cursor-pointer accent-primary"
             />
-            <span className="font-mono font-bold text-blue-700 w-8">
+            <span className="font-mono font-bold text-primary-text w-8">
               &ge;{fcCutoff.toFixed(1)}
             </span>
-            <div className="flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-mono">
+            <div className="flex items-center rounded-md border border-border/25 bg-card p-0.5 text-[11px] font-mono">
               {[0.585, 1.0, 1.5, 2.0].map((val) => (
                 <button
                   key={`fc-${val}`}
                   type="button"
                   data-testid={`volcano-fc-${val}`}
                   onClick={() => setFcCutoff(val)}
-                  className={`rounded px-1.5 py-0.5 transition ${
+                  className={`rounded px-1.5 py-0.5 transition cursor-pointer ${
                     Math.abs(fcCutoff - val) < 0.01
-                      ? "bg-blue-600 text-white font-semibold"
-                      : "text-slate-600 hover:text-slate-900"
+                      ? "bg-primary text-primary-foreground font-semibold"
+                      : "text-muted-foreground hover:text-foreground hover:bg-sidebar-accent"
                   }`}
                   title={t("volcanoFoldChangeTitle", { fold: Math.pow(2, val).toFixed(1) })}
                 >
@@ -227,14 +227,14 @@ export function VolcanoPlotStudio({
         <div className="flex items-center gap-2">
           {/* Quick Search */}
           <div className="relative w-40">
-            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               data-testid="volcano-search-input"
               placeholder={t("volcanoSearchPlaceholder")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white py-1 pl-8 pr-2 text-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-md border border-border/25 bg-card py-1 pl-8 pr-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-border focus:outline-none"
             />
           </div>
 
@@ -243,10 +243,10 @@ export function VolcanoPlotStudio({
             type="button"
             data-testid="volcano-export-svg-btn"
             onClick={handleExportSvg}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-slate-900 transition"
+            className="inline-flex items-center gap-1 rounded-md border border-border/25 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-sidebar-accent transition cursor-pointer"
             title={t("volcanoExportSvgTitle")}
           >
-            <Download className="h-3.5 w-3.5 text-blue-600" />
+            <Download className="h-3.5 w-3.5 text-primary-text" />
             <span>{t("volcanoExportSvg")}</span>
           </button>
         </div>
@@ -254,28 +254,28 @@ export function VolcanoPlotStudio({
 
       {/* Metrics Banner */}
       <div className="grid grid-cols-4 gap-2 text-center text-xs">
-        <div className="rounded border border-slate-200 bg-white p-2">
-          <div className="text-[11px] text-slate-500">{t("volcanoTotalGenes")}</div>
-          <div className="font-mono font-semibold text-slate-800">{genes.length.toLocaleString()}</div>
+        <div className="rounded border border-border/20 bg-card p-2">
+          <div className="text-[11px] text-muted-foreground">{t("volcanoTotalGenes")}</div>
+          <div className="font-mono font-semibold text-foreground">{genes.length.toLocaleString()}</div>
         </div>
-        <div className="rounded border border-red-200 bg-red-50/50 p-2">
-          <div className="text-[11px] text-red-600 font-medium">{t("volcanoUpGenes")}</div>
-          <div className="font-mono font-bold text-red-700">{upGenes.length}</div>
+        <div className="rounded border border-rose-500/25 bg-rose-500/10 p-2">
+          <div className="text-[11px] text-rose-700 dark:text-rose-300 font-medium">{t("volcanoUpGenes")}</div>
+          <div className="font-mono font-bold text-rose-700 dark:text-rose-300">{upGenes.length}</div>
         </div>
-        <div className="rounded border border-blue-200 bg-blue-50/50 p-2">
-          <div className="text-[11px] text-blue-600 font-medium">{t("volcanoDownGenes")}</div>
-          <div className="font-mono font-bold text-blue-700">{downGenes.length}</div>
+        <div className="rounded border border-blue-500/25 bg-blue-500/10 p-2">
+          <div className="text-[11px] text-blue-700 dark:text-blue-300 font-medium">{t("volcanoDownGenes")}</div>
+          <div className="font-mono font-bold text-blue-700 dark:text-blue-300">{downGenes.length}</div>
         </div>
-        <div className="rounded border border-emerald-200 bg-emerald-50/50 p-2">
-          <div className="text-[11px] text-emerald-600 font-medium">{t("volcanoThresholdTotal")}</div>
-          <div className="font-mono font-bold text-emerald-700">
+        <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2">
+          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">{t("volcanoThresholdTotal")}</div>
+          <div className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
             {upGenes.length + downGenes.length}
           </div>
         </div>
       </div>
 
       {/* Main SVG Volcano Plot */}
-      <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-white p-2 shadow-xs">
+      <div className="relative overflow-hidden rounded-lg border border-border/20 bg-card p-2">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
@@ -283,7 +283,7 @@ export function VolcanoPlotStudio({
           style={{ maxHeight: "390px" }}
         >
           {/* Grid lines */}
-          <g className="grid opacity-20">
+          <g className="grid opacity-30">
             {[-4, -2, 0, 2, 4].map((x) => (
               <line
                 key={`grid-x-${x}`}
@@ -291,7 +291,7 @@ export function VolcanoPlotStudio({
                 x2={xScale(x)}
                 y1={margin.top}
                 y2={margin.top + innerHeight}
-                stroke="#64748b"
+                stroke="hsl(var(--muted-foreground))"
                 strokeDasharray={x === 0 ? "none" : "2,2"}
                 strokeWidth={x === 0 ? 1.5 : 1}
               />
@@ -303,7 +303,7 @@ export function VolcanoPlotStudio({
                 x2={margin.left + innerWidth}
                 y1={yScale(y)}
                 y2={yScale(y)}
-                stroke="#64748b"
+                stroke="hsl(var(--muted-foreground))"
                 strokeDasharray="2,2"
                 strokeWidth={1}
               />
@@ -316,7 +316,7 @@ export function VolcanoPlotStudio({
             x2={margin.left + innerWidth}
             y1={yScale(-Math.log10(fdrCutoff))}
             y2={yScale(-Math.log10(fdrCutoff))}
-            stroke="#94a3b8"
+            stroke="hsl(var(--muted-foreground))"
             strokeDasharray="4,4"
             strokeWidth={1.2}
           />
@@ -324,7 +324,7 @@ export function VolcanoPlotStudio({
             x={margin.left + 5}
             y={yScale(-Math.log10(fdrCutoff)) - 4}
             fontSize={9.5}
-            fill="#64748b"
+            fill="hsl(var(--muted-foreground))"
             fontFamily="monospace"
           >
             FDR = {fdrCutoff}
@@ -335,7 +335,7 @@ export function VolcanoPlotStudio({
             x2={xScale(fcCutoff)}
             y1={margin.top}
             y2={margin.top + innerHeight}
-            stroke="#94a3b8"
+            stroke="hsl(var(--muted-foreground))"
             strokeDasharray="4,4"
             strokeWidth={1.2}
           />
@@ -344,7 +344,7 @@ export function VolcanoPlotStudio({
             x2={xScale(-fcCutoff)}
             y1={margin.top}
             y2={margin.top + innerHeight}
-            stroke="#94a3b8"
+            stroke="hsl(var(--muted-foreground))"
             strokeDasharray="4,4"
             strokeWidth={1.2}
           />
@@ -355,7 +355,7 @@ export function VolcanoPlotStudio({
             x2={margin.left + innerWidth}
             y1={margin.top + innerHeight}
             y2={margin.top + innerHeight}
-            stroke="#334155"
+            stroke="hsl(var(--foreground) / 0.65)"
             strokeWidth={1.5}
           />
           <line
@@ -363,15 +363,15 @@ export function VolcanoPlotStudio({
             x2={margin.left}
             y1={margin.top}
             y2={margin.top + innerHeight}
-            stroke="#334155"
+            stroke="hsl(var(--foreground) / 0.65)"
             strokeWidth={1.5}
           />
 
           {/* X-Axis Ticks */}
           {[-6, -4, -2, 0, 2, 4, 6].map((x) => (
             <g key={`x-tick-${x}`} transform={`translate(${xScale(x)}, ${margin.top + innerHeight})`}>
-              <line y2={4} stroke="#334155" />
-              <text y={15} textAnchor="middle" fontSize={10} fill="#475569" fontFamily="monospace">
+              <line y2={4} stroke="hsl(var(--foreground) / 0.65)" />
+              <text y={15} textAnchor="middle" fontSize={10} fill="hsl(var(--muted-foreground))" fontFamily="monospace">
                 {x > 0 ? `+${x}` : x}
               </text>
             </g>
@@ -382,7 +382,7 @@ export function VolcanoPlotStudio({
             textAnchor="middle"
             fontSize={11}
             fontWeight="bold"
-            fill="#1e293b"
+            fill="hsl(var(--foreground))"
           >
             log₂ (Fold Change)
           </text>
@@ -390,8 +390,8 @@ export function VolcanoPlotStudio({
           {/* Y-Axis Ticks */}
           {[0, 10, 20, 30, 40].map((y) => (
             <g key={`y-tick-${y}`} transform={`translate(${margin.left}, ${yScale(y)})`}>
-              <line x2={-4} stroke="#334155" />
-              <text x={-6} y={3.5} textAnchor="end" fontSize={10} fill="#475569" fontFamily="monospace">
+              <line x2={-4} stroke="hsl(var(--foreground) / 0.65)" />
+              <text x={-6} y={3.5} textAnchor="end" fontSize={10} fill="hsl(var(--muted-foreground))" fontFamily="monospace">
                 {y}
               </text>
             </g>
@@ -403,7 +403,7 @@ export function VolcanoPlotStudio({
             textAnchor="middle"
             fontSize={11}
             fontWeight="bold"
-            fill="#1e293b"
+            fill="hsl(var(--foreground))"
           >
             -log₁₀ (FDR)
           </text>
@@ -415,8 +415,8 @@ export function VolcanoPlotStudio({
               cx={xScale(g.log2fc)}
               cy={yScale(g.neg_log10_fdr)}
               r={1.8}
-              fill="#cbd5e1"
-              opacity={0.5}
+              fill="hsl(var(--muted-foreground) / 0.45)"
+              opacity={0.55}
             />
           ))}
 
@@ -429,10 +429,10 @@ export function VolcanoPlotStudio({
                 cx={xScale(g.log2fc)}
                 cy={yScale(g.neg_log10_fdr)}
                 r={isSelected ? 5.5 : 3.2}
-                fill={isSelected ? "#1d4ed8" : "#3b82f6"}
-                stroke={isSelected ? "#ffffff" : "none"}
+                fill={isSelected ? "#2563eb" : "#3b82f6"}
+                stroke={isSelected ? "hsl(var(--card))" : "none"}
                 strokeWidth={isSelected ? 2 : 0}
-                opacity={0.85}
+                opacity={0.88}
                 className="cursor-pointer transition-all hover:scale-150 hover:opacity-100"
                 onMouseEnter={() => setHoveredGene(g)}
                 onMouseLeave={() => setHoveredGene(null)}
@@ -450,10 +450,10 @@ export function VolcanoPlotStudio({
                 cx={xScale(g.log2fc)}
                 cy={yScale(g.neg_log10_fdr)}
                 r={isSelected ? 5.5 : 3.2}
-                fill={isSelected ? "#b91c1c" : "#ef4444"}
-                stroke={isSelected ? "#ffffff" : "none"}
+                fill={isSelected ? "#dc2626" : "#ef4444"}
+                stroke={isSelected ? "hsl(var(--card))" : "none"}
                 strokeWidth={isSelected ? 2 : 0}
-                opacity={0.85}
+                opacity={0.88}
                 className="cursor-pointer transition-all hover:scale-150 hover:opacity-100"
                 onMouseEnter={() => setHoveredGene(g)}
                 onMouseLeave={() => setHoveredGene(null)}
@@ -479,7 +479,7 @@ export function VolcanoPlotStudio({
                 cy={yScale(searchedGene.neg_log10_fdr)}
                 r={5.5}
                 fill="#eab308"
-                stroke="#ffffff"
+                stroke="hsl(var(--card))"
                 strokeWidth={1.5}
               />
             </g>
@@ -495,16 +495,16 @@ export function VolcanoPlotStudio({
 
             return (
               <g key={`landmark-pin-${g.gene}`} className="cursor-pointer" onClick={() => handleGeneClick(g)}>
-                <line x1={cx} y1={cy} x2={textX} y2={cy - 10} stroke="#475569" strokeWidth={1} />
-                <circle cx={cx} cy={cy} r={4} fill={isUp ? "#dc2626" : "#2563eb"} stroke="#fff" strokeWidth={1.2} />
+                <line x1={cx} y1={cy} x2={textX} y2={cy - 10} stroke="hsl(var(--muted-foreground))" strokeWidth={1} />
+                <circle cx={cx} cy={cy} r={4} fill={isUp ? "#dc2626" : "#2563eb"} stroke="hsl(var(--card))" strokeWidth={1.2} />
                 <rect
                   x={isUp ? textX - 2 : textX - 58}
                   y={cy - 21}
                   width={60}
                   height={15}
                   rx={3}
-                  fill="#ffffff"
-                  stroke="#94a3b8"
+                  fill="hsl(var(--popover))"
+                  stroke="hsl(var(--border) / 0.35)"
                   strokeWidth={0.8}
                   opacity={0.95}
                 />
@@ -514,7 +514,7 @@ export function VolcanoPlotStudio({
                   textAnchor={textAnchor}
                   fontSize={9.5}
                   fontWeight="bold"
-                  fill="#0f172a"
+                  fill="hsl(var(--popover-foreground))"
                   fontFamily="monospace"
                 >
                   {g.gene}
@@ -527,7 +527,7 @@ export function VolcanoPlotStudio({
         {/* Tooltip */}
         {hoveredGene && (
           <div
-            className="pointer-events-none absolute z-20 rounded-md border border-slate-300 bg-slate-900/90 px-2 py-1 text-xs text-white shadow-lg backdrop-blur-xs"
+            className="pointer-events-none absolute z-20 rounded-md border border-border/30 bg-popover px-2 py-1 text-xs text-popover-foreground shadow-lg backdrop-blur-xs"
             style={{
               left: `${Math.min(Math.max(xScale(hoveredGene.log2fc) - 50, 10), width - 140)}px`,
               top: `${Math.max(yScale(hoveredGene.neg_log10_fdr) - 45, 10)}px`,
@@ -536,17 +536,17 @@ export function VolcanoPlotStudio({
             <div className="flex items-center gap-1 font-bold">
               <span>{hoveredGene.gene}</span>
               <span
-                className={`rounded px-1 text-[9px] ${
-                  hoveredGene.log2fc > 0 ? "bg-red-500" : "bg-blue-500"
+                className={`rounded px-1 text-[9px] text-white ${
+                  hoveredGene.log2fc > 0 ? "bg-rose-600" : "bg-blue-600"
                 }`}
               >
                 {hoveredGene.log2fc > 0 ? "Up" : "Down"}
               </span>
             </div>
-            <div className="font-mono text-[10px] text-slate-200">
+            <div className="font-mono text-[10px] text-muted-foreground">
               log₂FC: {hoveredGene.log2fc > 0 ? "+" : ""}{hoveredGene.log2fc}
             </div>
-            <div className="font-mono text-[10px] text-slate-200">
+            <div className="font-mono text-[10px] text-muted-foreground">
               FDR: {hoveredGene.deseq2_fdr < 1e-10 ? "< 1e-10" : hoveredGene.deseq2_fdr.toExponential(2)}
             </div>
           </div>
@@ -555,25 +555,25 @@ export function VolcanoPlotStudio({
 
       {/* Selected Gene Inspector */}
       {selectedGene && (
-        <div className="rounded-lg border border-slate-200 bg-gradient-to-r from-slate-50 to-blue-50/40 p-3">
+        <div className="rounded-lg border border-border/20 bg-sidebar/50 p-3">
           <div className="flex items-start justify-between gap-2.5">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-sm font-bold text-slate-900">
+                <span className="font-mono text-sm font-bold text-foreground">
                   {selectedGene.gene}
                 </span>
                 {selectedGene.title && (
-                  <span className="text-xs text-slate-600 font-medium">
+                  <span className="text-xs text-muted-foreground font-medium">
                     ({selectedGene.title})
                   </span>
                 )}
                 <span
                   className={`inline-flex items-center rounded-full px-2 py-0.2 text-[11px] font-semibold ${
                     !selectedGeneIsSignificant
-                      ? "bg-slate-100 text-slate-700 border border-slate-200"
+                      ? "bg-muted text-muted-foreground border border-border/20"
                       : selectedGene.log2fc > 0
-                      ? "bg-red-100 text-red-800 border border-red-200"
-                      : "bg-blue-100 text-blue-800 border border-blue-200"
+                      ? "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25"
+                      : "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25"
                   }`}
                 >
                   {selectedGeneIsSignificant
@@ -581,11 +581,11 @@ export function VolcanoPlotStudio({
                     : t("volcanoNotSig")}{" "}
                   ({selectedGene.log2fc > 0 ? "+" : ""}{selectedGene.log2fc})
                 </span>
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="font-mono text-[11px] text-muted-foreground">
                   FDR = {selectedGene.deseq2_fdr < 1e-10 ? "< 1e-10" : selectedGene.deseq2_fdr.toExponential(2)}
                 </span>
               </div>
-              <p className="text-xs leading-relaxed text-slate-700">
+              <p className="text-xs leading-relaxed text-foreground/85">
                 {selectedGene.detail ||
                   (selectedGeneIsSignificant
                     ? t("volcanoDefaultSigDetail")
@@ -599,7 +599,7 @@ export function VolcanoPlotStudio({
                   type="button"
                   data-testid="volcano-design-primers-btn"
                   onClick={() => onOpenValidationStudio(selectedGene.gene)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-700 transition"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/25 transition cursor-pointer"
                   title={t("volcanoDesignPrimersTitle")}
                 >
                   <FlaskConical className="h-3.5 w-3.5" />
@@ -609,7 +609,7 @@ export function VolcanoPlotStudio({
               <button
                 type="button"
                 onClick={() => handleAskAiClick(selectedGene)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 transition"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:brightness-95 transition cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>{t("volcanoAskAi")}</span>

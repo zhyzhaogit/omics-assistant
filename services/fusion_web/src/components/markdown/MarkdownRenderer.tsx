@@ -17,6 +17,8 @@ import {
   Terminal,
 } from "lucide-react";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
+import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { useI18n } from "../../i18n";
 
 type MarkdownDensity = "chat" | "preview" | "compact";
@@ -73,6 +75,7 @@ export function ArtifactFilePill({
   const previewArtifactByName = useOmicsStore(
     (state) => state.previewArtifactByName
   );
+  const openDockedTab = useUiStore((state) => state.openDockedTab);
   const type = getArtifactFileType(filename);
   const Icon =
     type === "image" ? Image : type === "table" ? FileSpreadsheet : FileText;
@@ -80,8 +83,31 @@ export function ArtifactFilePill({
   const handleClick = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const found = await previewArtifactByName(reference ?? filename);
+    const targetRef = reference ?? filename;
+    const found = await previewArtifactByName(targetRef);
     setUnresolved(!found);
+    if (found) {
+      const normalized = targetRef.trim().replace(/^(\.\/)+/, "");
+      const matches = useOmicsStore.getState().artifacts.filter((item) => {
+        const path = item.path || item.filename;
+        const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
+        return (
+          path === normalized ||
+          sourcePath === normalized ||
+          (!normalized.includes("/") && sourcePath.split("/").pop() === normalized)
+        );
+      });
+      if (matches.length === 1) {
+        const art = matches[0];
+        openDockedTab({
+          id: `artifact:${art.id}`,
+          kind: "artifact",
+          artifactId: art.id,
+          title: art.filename,
+          path: art.path || art.filename,
+        });
+      }
+    }
   };
 
   // Inline code inside a normal link must not turn into a nested interactive button.
@@ -94,17 +120,17 @@ export function ArtifactFilePill({
         data-testid="artifact-file-pill"
         data-filename={filename}
         onClick={handleClick}
-        className="inline-flex items-center gap-1 px-1.5 py-0 mx-0.5 rounded-md text-emerald-900 bg-emerald-50/75 border border-emerald-700/20 hover:bg-emerald-100/80 hover:border-emerald-700/35 font-medium text-[12px] leading-[1.4] transition-colors cursor-pointer align-baseline group select-none"
+        className="inline-flex items-center gap-1 px-1.5 py-0 mx-0.5 rounded-md text-emerald-800 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 hover:border-emerald-500/40 font-medium text-[12px] leading-[1.4] transition-colors cursor-pointer align-baseline group select-none"
         title={t("previewArtifactTooltip")}
-        aria-label={`预览产物 ${filename}`}
+        aria-label={`${t("preview")} ${filename}`}
       >
-        <Icon className="h-3 w-3 flex-shrink-0 text-emerald-700/80 group-hover:text-emerald-900" />
+        <Icon className="h-3 w-3 flex-shrink-0 text-emerald-700 dark:text-emerald-400" />
         <span className="font-mono text-[12px] leading-[1.4]">
           {filename}
         </span>
       </button>
       {unresolved && (
-        <span role="status" className="ml-1 text-xs text-amber-700">
+        <span role="status" className="ml-1 text-xs text-amber-700 dark:text-amber-300">
           {t("artifactReferenceUnresolved")}
         </span>
       )}
@@ -141,7 +167,7 @@ function CollapsibleCodeBlock({
     return (
       <pre
         data-testid="inline-text-block"
-        className="my-2 overflow-x-auto rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3.5 py-2 font-mono text-[12.5px] leading-relaxed text-slate-800"
+        className="my-2 overflow-x-auto rounded-lg border border-border/20 bg-sidebar/50 px-3.5 py-2 font-mono text-[12.5px] leading-relaxed text-foreground"
       >
         <code>{cleanCode}</code>
       </pre>
@@ -179,12 +205,12 @@ function CollapsibleCodeBlock({
   return (
     <div
       data-testid="collapsible-code-block"
-      className={`my-2.5 rounded-lg border overflow-hidden text-[13px] font-sans shadow-2xs ${
+      className={`my-2.5 rounded-lg border overflow-hidden text-[13px] font-sans ${
         isObservation
-          ? "border-blue-200 bg-blue-50/40"
+          ? "border-blue-500/25 bg-blue-500/10"
           : isThought
-            ? "border-amber-200 bg-amber-50/40"
-            : "border-slate-200 bg-slate-50/80"
+            ? "border-amber-500/25 bg-amber-500/10"
+            : "border-border/20 bg-sidebar/50"
       }`}
     >
       <div
@@ -197,43 +223,43 @@ function CollapsibleCodeBlock({
             setIsExpanded((prev) => !prev);
           }
         }}
-        className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-slate-100/90 select-none transition-colors border-b border-transparent data-[open=true]:border-slate-200"
+        className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-sidebar-accent/70 select-none transition-colors border-b border-transparent data-[open=true]:border-border/15"
         data-open={isExpanded}
         aria-expanded={isExpanded}
       >
-        <div className="flex items-center gap-2 text-slate-700 min-w-0">
+        <div className="flex items-center gap-2 text-foreground/85 min-w-0">
           {isExpanded ? (
-            <ChevronDown className="h-4 w-4 text-slate-500 shrink-0 transition-transform" />
+            <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0 transition-transform" />
           ) : (
-            <ChevronRight className="h-4 w-4 text-slate-500 shrink-0 transition-transform" />
+            <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0 transition-transform" />
           )}
           {isThought ? (
-            <Sparkles className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+            <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
           ) : isObservation ? (
-            <Activity className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+            <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
           ) : (
-            <Terminal className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+            <Terminal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           )}
           <span
             className={`font-semibold text-[11px] px-1.5 py-0.5 rounded tracking-wide font-mono shrink-0 ${
               isThought
-                ? "bg-amber-100 text-amber-800 border border-amber-300/60"
+                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30"
                 : isObservation
-                  ? "bg-blue-100 text-blue-800 border border-blue-300/60"
-                  : "bg-slate-200/80 text-slate-800"
+                  ? "bg-blue-500/15 text-blue-800 dark:text-blue-300 border border-blue-500/30"
+                  : "bg-muted text-foreground"
             }`}
           >
             {displayLang}
           </span>
           {customLabel ? (
-            <span className="text-slate-700 text-xs font-medium truncate">
+            <span className="text-foreground/85 text-xs font-medium truncate">
               {customLabel}
             </span>
           ) : null}
-          <span className="text-slate-500 text-xs font-mono shrink-0">
+          <span className="text-muted-foreground text-xs font-mono shrink-0">
             {lineCount} {lineCount === 1 ? "line" : "lines"}
           </span>
-          <span className="text-slate-400 text-xs truncate hidden sm:inline">
+          <span className="text-muted-foreground/75 text-xs truncate hidden sm:inline">
             {isExpanded ? `(${t("collapseCode")})` : `(${t("expandCode")})`}
           </span>
         </div>
@@ -242,20 +268,20 @@ function CollapsibleCodeBlock({
             type="button"
             data-testid="copy-code-button"
             onClick={handleCopy}
-            className="flex items-center gap-1 px-2 py-0.5 text-xs text-slate-600 hover:text-slate-900 rounded hover:bg-slate-200/70 transition cursor-pointer"
+            className="flex items-center gap-1 px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground rounded hover:bg-sidebar-accent transition cursor-pointer"
             title={t("copyCode")}
             aria-label={t("copyCode")}
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                <span className="text-emerald-600 font-medium">
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                   {t("codeCopied")}
                 </span>
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5 text-slate-500" />
+                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>{t("copyCode")}</span>
               </>
             )}
@@ -263,8 +289,8 @@ function CollapsibleCodeBlock({
         </div>
       </div>
       {isExpanded ? (
-        <div className="border-t border-slate-200 bg-slate-950 text-slate-100 p-3 overflow-x-auto text-[12px] font-mono leading-relaxed max-h-[500px]">
-          <pre className="p-0 m-0 bg-transparent text-slate-100 font-mono">
+        <div className="border-t border-border/15 bg-card text-foreground p-3 overflow-x-auto text-[12px] font-mono leading-relaxed max-h-[500px]">
+          <pre className="p-0 m-0 bg-transparent border-0 text-foreground font-mono">
             <code>{cleanCode}</code>
           </pre>
         </div>
@@ -376,7 +402,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     return names;
   }, [artifacts, cloudFiles]);
 
-  const rootClassName = ["omics-markdown", densityClass(density), className]
+  const rootClassName = ["biomni-prose", "omics-markdown", densityClass(density), className]
     .filter(Boolean)
     .join(" ");
 
@@ -427,7 +453,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           }
           return (
             <code
-              className="rounded-md bg-[#F3F2EC] px-1.5 py-0 font-mono text-[12px] leading-[1.4] text-slate-800 border border-[#E6E4DD] align-baseline"
+              className="rounded-md bg-sidebar px-1.5 py-0 font-mono text-[12px] leading-[1.4] text-foreground border border-border/20 align-baseline"
               {...props}
             >
               {children}

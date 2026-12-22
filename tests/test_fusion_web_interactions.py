@@ -18,39 +18,44 @@ def read_store_sources() -> str:
 def read_ui_sources() -> str:
     paths = [
         "src/App.tsx",
-        "src/components/sidebar/LeftNavigation.tsx",
-        "src/components/workspace/ChatStream.tsx",
-        "src/components/workspace/InputConsole.tsx",
-        "src/components/workspace/WorkspaceHeader.tsx",
-        "src/components/traces/TracePanel.tsx",
+        "src/components/layout/IconRail.tsx",
+        "src/components/layout/ProjectSidebar.tsx",
+        "src/components/layout/WorkbenchLayout.tsx",
+        "src/pages/ProjectHomePage.tsx",
+        "src/pages/AllTasksPage.tsx",
+        "src/pages/TaskDetailPage.tsx",
+        "src/components/composer/PromptComposer.tsx",
+        "src/components/workspace/TraceAccordion.tsx",
+        "src/components/workspace/DockedFileViewer.tsx",
+        "src/components/workspace/TaskInspector.tsx",
+        "src/components/artifacts/ArtifactPreviewContent.tsx",
         "src/components/approval/PlanApprovalCard.tsx",
-        "src/components/artifacts/ArtifactTree.tsx",
-        "src/components/plan/PlanList.tsx",
+        "src/components/modals/ProjectModals.tsx",
+        "src/components/modals/ShareSessionModal.tsx",
     ]
     return "\n".join((FRONTEND / path).read_text(encoding="utf-8") for path in paths)
 
 
 def test_react_composer_enter_sends_and_modified_enter_keeps_newline():
-    app = read_ui_sources()
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
 
-    assert "handleComposerKeyDown" in app
-    assert "event.key === 'Enter'" in app or 'event.key === "Enter"' in app
-    assert "!event.ctrlKey" in app
-    assert "!event.metaKey" in app
-    assert "!event.shiftKey" in app
-    assert "event.preventDefault()" in app
-    assert "void submitMessage(draft)" in app
-    assert "onKeyDown={handleComposerKeyDown}" in app
+    assert "handleComposerKeyDown" in composer
+    assert "event.key === 'Enter'" in composer or 'event.key === "Enter"' in composer
+    assert "!event.ctrlKey" in composer
+    assert "!event.metaKey" in composer
+    assert "!event.shiftKey" in composer
+    assert "event.preventDefault()" in composer
+    assert "submitMessage(" in composer
+    assert "onKeyDown={handleComposerKeyDown}" in composer
 
 
 def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_files():
-    app = read_ui_sources()
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
     assert "pendingMessageFiles" in store
-    assert "pendingAttachments" in app
-    assert "pendingAttachments" in app
+    assert "pendingMessageFiles" in composer
     assert "pendingMessageFiles: [...state.pendingMessageFiles" in store
     assert "const messageFiles = get().pendingMessageFiles" in submit_body
     assert "pendingMessageFiles: []" in submit_body
@@ -58,22 +63,22 @@ def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_fi
 
 
 def test_react_composer_attach_button_opens_file_picker_and_uploads_pending_files():
-    input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
 
-    assert "uploadCloudFiles" in input_console
-    assert "fileInputRef" in input_console
-    assert 'type="file"' in input_console
-    assert "hidden" in input_console
-    assert "multiple" in input_console
-    assert "fileInputRef.current?.click()" in input_console
-    assert "void uploadCloudFiles(files)" in input_console
+    assert "uploadCloudFiles" in composer
+    assert "fileInputRef" in composer
+    assert 'type="file"' in composer
+    assert "hidden" in composer
+    assert "multiple" in composer
+    assert "fileInputRef.current?.click()" in composer
+    assert "void uploadCloudFiles(files)" in composer
 
 
 def test_react_browser_smoke_targets_sidebar_cloud_upload_input_unambiguously():
-    artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
     smoke_ui = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
-    assert 'id="file-upload-input"' in artifact_tree
+    assert 'id="file-upload-input"' in sidebar
     assert 'page.locator("#file-upload-input").set_input_files' in smoke_ui
     assert "page.locator('input[type=\"file\"]').set_input_files" not in smoke_ui
 
@@ -100,18 +105,17 @@ def test_react_store_persists_active_project_across_refreshes():
 
 
 def test_react_plan_task_focus_scrolls_to_matching_trace_event():
-    app = read_ui_sources()
+    ui = read_ui_sources()
     store = read_store_sources()
-    trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
+    trace_reducer = (FRONTEND / "src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 
     assert "focusedStepId" in store
     assert "focusPlanStep" in store
     assert "metadata.step_id" in trace_reducer
     assert "stepId" in trace_reducer
-    assert "focusTaskAria" in app
-    assert "data-step-id" in app
-    assert "scrollIntoView" in app
-    assert "focusedStepId === trace.stepId" in app
+    assert "onLocateTrace" in ui
+    assert "matchesTraceFocus" in ui
+    assert "scrollIntoView" in ui
 
 
 def test_react_artifact_table_preview_renders_columns_and_rows_as_text():
@@ -122,43 +126,41 @@ def test_react_artifact_table_preview_renders_columns_and_rows_as_text():
     assert "cell" in store
 
 
-def test_react_sidebar_models_projects_with_nested_tasks_instead_of_flat_quick_tasks():
-    app = read_ui_sources()
+def test_react_sidebar_models_projects_with_tasks_instead_of_flat_quick_tasks():
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
 
     assert "interface ProjectSummary" in store
     assert "projects:" in store
     assert "activeProjectId" in store
-    assert "projectTasksExpanded" in store
-    assert "toggleProjectTasksExpanded" in store
-    assert "visibleProjectTasks" in app
-    assert "toggle-project-tasks" in app
-    assert "projectTasks.slice(0, 8)" in app and "projectTasksExpanded" in app
+    assert "workspace-switcher-trigger" in sidebar
+    assert "session-list" in sidebar
     assert "quickTasks" not in store
-    assert "visibleQuickTasks" not in app
-    assert "toggle-quick-tasks" not in app
+    assert "visibleQuickTasks" not in sidebar
+    assert "toggle-quick-tasks" not in sidebar
 
 
 def test_react_artifact_preview_uses_structured_table_image_text_components():
-    app = read_ui_sources()
+    preview = (FRONTEND / "src/components/artifacts/ArtifactPreviewContent.tsx").read_text(encoding="utf-8")
+    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "interface ArtifactPreviewState" in store
     assert "previewToState" in store
     assert "content_url" in client
-    assert "function ArtifactPreviewPanel" in app
-    assert 'id="artifact-tree"' in app
-    assert "artifact-preview-table" in app
-    assert "artifact-preview-image" in app
-    assert "artifact-preview-text" in app
-    assert "<table" in app
-    assert "<img" in app
+    assert "export function ArtifactPreviewPanel" in preview
+    assert 'id="artifact-tree"' in inspector
+    assert "artifact-preview-table" in preview
+    assert "artifact-preview-image" in preview
+    assert "artifact-preview-text" in preview
+    assert "<table" in preview
+    assert "<img" in preview
 
 
 def test_react_store_hydrates_session_from_projection_and_durable_events():
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "interface ApiSessionProjection" in client
     assert "interface ApiEventsPage" in client
@@ -184,7 +186,7 @@ def test_react_store_pages_durable_events_per_run_when_hydrating_session():
 
 
 def test_react_client_and_store_hydrate_projects_then_project_tasks():
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
     store = read_store_sources()
 
     assert "export interface ApiProject" in client
@@ -197,58 +199,53 @@ def test_react_client_and_store_hydrate_projects_then_project_tasks():
     assert "activeProjectId: activeProjectId" in store
 
 
-def test_react_sidebar_can_switch_and_create_projects_through_fusion_api():
-    app = read_ui_sources()
+def test_react_sidebar_and_modals_switch_and_create_projects_through_fusion_api():
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
+    modals = (FRONTEND / "src/components/modals/ProjectModals.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async createProject" in client
     assert "switchProject" in store
     assert "createProject" in store
-    assert "fusionClient.createProject" in store
+    assert "fusionClient.createProject" in modals
     assert "fusionClient.listProjectTasks(projectId)" in store
-    assert "onClick={() => void switchProject(project.id)}" in app
-    assert "onClick={() => void createProject()}" in app
-    assert 't("newProject")' in app
+    assert "switchProject(" in sidebar
+    assert "setCreateProjectOpen(true)" in sidebar
 
 
-def test_react_sidebar_can_rename_and_archive_projects_with_optimistic_rollback():
-    app = read_ui_sources()
+def test_react_project_modals_rename_and_delete_projects_without_browser_dialogs():
+    modals = (FRONTEND / "src/components/modals/ProjectModals.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async updateProject" in client
     assert "async deleteProject" in client
-    assert "renameProject" in store
-    assert "deleteProject" in store
-    assert "fusionClient.updateProject" in store
-    assert "fusionClient.deleteProject" in store
+    assert "fusionClient.updateProject" in modals
+    assert "fusionClient.deleteProject" in modals
     assert "previousProjects" in store
     assert "Project archive needs attention" in store
-    assert 't("renameProjectPrompt")' in app
-    assert 't("deleteProjectConfirm"' in app
-    assert "openDialog" in app
-    assert "window.prompt" not in app
-    assert "window.confirm" not in app
+    assert "openDialog" in modals
+    assert "window.prompt" not in modals
+    assert "window.confirm" not in modals
 
 
-def test_react_sidebar_keeps_project_rename_visible_and_uploaded_files_previewable():
-    sidebar = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    artifact_tree = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
+def test_react_sidebar_exposes_project_settings_and_previewable_drive_files():
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
+    viewer = (FRONTEND / "src/components/workspace/DockedFileViewer.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
-    rename_button = sidebar.split('aria-label={t("renameProjectAria"', 1)[1].split("</Button>", 1)[0]
-    assert "opacity-0" not in rename_button
-    assert 'title={t("renameProjectAria"' in rename_button
-    assert "previewCloudFile" in artifact_tree
-    assert "previewCloudFile" in store
+    assert "sidebarProjectSettings" in sidebar
+    assert "setProjectSettingsId" in sidebar
+    assert "openDockedTab" in sidebar
+    assert "previewCloudFile" in viewer or "previewCloudFile" in store
     assert "async previewFile" in client
     assert "/files/${encodePathPart(fileId)}/preview" in client
 
 
 def test_react_client_streams_file_body_without_base64_copy():
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
     upload_body = client.split("async uploadFile(sessionId: string, file: File)", 1)[1].split("async previewFile", 1)[0]
 
     assert "body: file" in upload_body
@@ -292,51 +289,43 @@ def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel
 
 def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message():
     store = read_store_sources()
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
 
     assert "runtime_heartbeat" in store
     assert "elapsed_seconds" in store
     assert "pendingLabel" in store
-    assert "message.pendingLabel" in chat
+    assert "msg.pendingLabel" in detail
 
 
 def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
-    app = read_ui_sources()
+    card = (FRONTEND / "src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "async decidePlanApproval" in client
     assert "approvePlan" in store
     assert "editAndResumePlan" in store
     assert "rejectPlan" in store
     assert "fusionClient.decidePlanApproval" in store
-    assert "handleApprove" in app
-    assert "handleSubmitEdit" in app
-    assert "handleReject" in app
+    assert "handleApprove" in card
+    assert "handleSubmitEdit" in card
+    assert "handleReject" in card
     assert "plan_approved" in store and "plan_rejected" in store
 
 
-def test_react_chat_stream_places_meaningful_traces_inside_each_conversation_turn():
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+def test_react_task_detail_places_compacted_traces_inside_conversation_turns():
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
 
-    assert "useState(false)" in chat
-    assert "showTraces" in chat
-    assert 't("showTraces")' in chat
-    assert 't("hideTraces")' in chat
-    assert "buildConversationTurns" in chat
-    assert "turn.traces" in chat
-    assert "compactToolInvocationTraces" in chat
-    assert "visibleInTimeline !== false" in chat
-    user_render = chat.index("turn.user")
-    trace_render = chat.index("turn.traces")
-    assistant_render = chat.index("turn.assistants")
-    assert user_render < trace_render < assistant_render
-    assert "TimelineItem" not in chat
-    assert "visibleTimelineItems" not in chat
+    assert "buildTurns" in detail
+    assert "compactTraceInvocations" in detail
+    assert "turn.traces" in detail
+    assert "tr.visibleInTimeline !== false" in detail
+    assert "TraceAccordion" in detail
+    assert "TimelineItem" not in detail
 
 
 def test_react_streaming_assistant_placeholder_renders_before_first_token_delta():
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
     submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
 
@@ -348,12 +337,12 @@ def test_react_streaming_assistant_placeholder_renders_before_first_token_delta(
     assert "pendingLabel: '正在生成回答…'" in submit_body
     assert "isPending: false" in store
     assert "createStreamEventHandler(" in submit_body
-    assert 't("generatingResponse")' in chat
-    assert "animate-pulse" in chat
+    assert "t('taskDetailStreamingLabel')" in detail
+    assert "animate-spin" in detail
 
 
 def test_react_trace_reducer_hides_lifecycle_noise_from_message_timeline():
-    reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
+    reducer = (FRONTEND / "src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 
     assert "isTimelineTraceEvent" in reducer
     for phase in ["runtime_started", "model_thinking", "no_tool_needed"]:
@@ -365,7 +354,7 @@ def test_react_trace_reducer_hides_lifecycle_noise_from_message_timeline():
 
 
 def test_react_trace_reducer_generates_tool_invocation_titles_from_metadata():
-    reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
+    reducer = (FRONTEND / "src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 
     assert "titleForEvent" in reducer
     assert "direct_python_calculation" not in reducer
@@ -375,21 +364,19 @@ def test_react_trace_reducer_generates_tool_invocation_titles_from_metadata():
     assert "language" in reducer
 
 
-def test_react_trace_toolbar_can_copy_expand_and_collapse_traces():
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+def test_react_trace_accordion_supports_collapse_and_separate_stdout_stderr():
+    accordion = (FRONTEND / "src/components/workspace/TraceAccordion.tsx").read_text(encoding="utf-8")
 
-    assert "formatTraceClipboard" in chat
-    assert "navigator.clipboard.writeText" in chat
-    assert "expandedTraceIds" in chat
-    assert "onValueChange={setExpandedTraceIds}" in chat
-    assert "value={expandedTraceIds}" in chat
-    assert 't("copyTraces")' in chat
-    assert 't("expandAll")' in chat
-    assert 't("collapseAll")' in chat
+    assert 'data-testid="trace-accordion"' in accordion
+    assert 'data-testid="trace-accordion-toggle"' in accordion
+    assert 'data-testid="trace-accordion-stdout"' in accordion
+    assert 'data-testid="trace-accordion-stderr"' in accordion
+    assert "stdout || stderr" not in accordion
+    assert "stderr || stdout" not in accordion
 
 
 def test_react_plan_approval_card_keeps_decision_status_visible_after_action():
-    card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
+    card = (FRONTEND / "src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
     assert "t('planApproved')" in card
     assert "t('planEditedAndResumed')" in card
@@ -399,7 +386,7 @@ def test_react_plan_approval_card_keeps_decision_status_visible_after_action():
 
 
 def test_react_plan_approval_card_supports_real_three_state_hitl_resume_without_audit_only_disclaimer():
-    card = Path("services/fusion_web/src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
+    card = (FRONTEND / "src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
 
     assert "planApprovalAuditNote" not in card
     assert "editAndResumePlan" in card
@@ -408,18 +395,20 @@ def test_react_plan_approval_card_supports_real_three_state_hitl_resume_without_
     assert "planApprovalInspectedContext" in card
 
 
-def test_react_task_focus_auto_expands_hidden_traces_before_scroll():
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+def test_react_task_focus_highlights_matching_trace_and_opens_trace_tab():
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
+    accordion = (FRONTEND / "src/components/workspace/TraceAccordion.tsx").read_text(encoding="utf-8")
 
-    assert "if (!showTraces)" in chat
-    assert "setShowTraces(true)" in chat
-    assert "showTraces" in chat.split("scrollIntoView", 1)[0]
-    assert "[focusedStepId, showTraces, turns]" in chat or "[focusedStepId, turns, showTraces]" in chat
+    assert "focusedStepId" in detail
+    assert "matchesTraceFocus" in detail
+    assert "handleOpenTraceTab" in detail
+    assert "focusedStepId" in accordion
+    assert "scrollIntoView" in accordion
 
 
 def test_react_trace_timeline_keeps_only_actionable_agent_events():
-    reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
+    reducer = (FRONTEND / "src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
 
     assert "ACTIONABLE_TIMELINE_EVENT_TYPES" in reducer
     for event_type in [
@@ -444,87 +433,67 @@ def test_react_trace_timeline_keeps_only_actionable_agent_events():
     ]:
         assert noisy_text in reducer
     assert "if (normalized.type === 'trace') return false" in reducer
-    assert "visibleInTimeline !== false" in chat
+    assert "tr.visibleInTimeline !== false" in detail
 
 
-def test_react_sidebar_hides_raw_session_ids_from_task_list_and_footer():
-    left_nav = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+def test_react_sidebar_hides_raw_session_ids_from_task_list():
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
 
-    assert "formatTaskMeta" in left_nav
-    assert "message_count" in left_nav
-    assert "updated_at" in left_nav
-    assert "{task.message_count ?? 0} messages · {task.id}" not in left_nav
-    assert "session/{activeSessionId" not in left_nav
-    assert "border-t border-slate-200 px-3 py-2 font-mono" not in left_nav
+    assert "{task.message_count ?? 0} messages · {task.id}" not in sidebar
+    assert "session/{activeSessionId" not in sidebar
+    assert "border-t border-slate-200 px-3 py-2 font-mono" not in sidebar
 
 
-def test_react_right_panel_keeps_only_agent_plan_and_artifacts():
-    app = Path("services/fusion_web/src/App.tsx").read_text(encoding="utf-8")
-    unified_right = Path("services/fusion_web/src/components/workspace/UnifiedWorkspacePane.tsx").read_text(
-        encoding="utf-8"
-    )
+def test_react_right_inspector_keeps_todo_results_and_compute_sections():
+    app = (FRONTEND / "src/App.tsx").read_text(encoding="utf-8")
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
+    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
 
     assert "CurrentStatus" not in app
     assert "ResearchContractCard" not in app
-    assert "RuntimeCapabilities" not in app
-    assert "ExecutorCapabilities" not in app
-    assert "RunList" not in app
-    assert "<UnifiedWorkspacePane />" in app
-    assert "<PlanList />" in unified_right
-    assert "<ArtifactTree />" in unified_right
+    assert "<TaskInspector" in detail
+    assert 'id="plan-list"' in inspector
+    assert 'id="artifact-tree"' in inspector
+    assert "capabilities?.executor?.profiles" in inspector
 
 
-def test_react_runtime_state_is_expressed_by_composer_action_only():
-    input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
-    workspace = Path("services/fusion_web/src/components/workspace/WorkspaceHeader.tsx").read_text(encoding="utf-8")
-    user_footer = Path("services/fusion_web/src/components/sidebar/UserFooter.tsx").read_text(encoding="utf-8")
+def test_react_composer_expresses_stop_and_send_actions():
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
 
-    assert "isStreaming ?" in input_console
-    assert 't("stop")' in input_console
-    assert 't("send")' in input_console
-    assert "statusText" not in workspace
-    assert "displayStatusText" not in workspace
-    assert "statusText" not in user_footer
-    assert "displayStatusText" not in user_footer
+    assert "isStreaming ?" in composer
+    assert "t('stop')" in composer or "stopStreaming" in composer
+    assert "t('send')" in composer
+    assert "isAwaitingStopConfirmation" in composer
 
 
 def test_react_plan_and_artifact_panels_show_empty_states_for_lower_cognitive_load():
-    plan = Path("services/fusion_web/src/components/plan/PlanList.tsx").read_text(encoding="utf-8")
-    artifacts = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
+    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
 
-    assert 't("noPlanTasks")' in plan
-    assert 't("resultsEmpty")' in artifacts
-    assert "artifacts.length === 0" in artifacts
+    assert "t('inspectorTodoEmpty')" in inspector
+    assert "artifacts.length === 0" in inspector
 
 
 def test_react_global_typography_uses_readable_fourteen_pixel_baseline():
-    app = Path("services/fusion_web/src/components/layout/AppShell.tsx").read_text(encoding="utf-8")
-    left_nav = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    css = Path("services/fusion_web/src/index.css").read_text(encoding="utf-8")
+    layout = (FRONTEND / "src/components/layout/WorkbenchLayout.tsx").read_text(encoding="utf-8")
+    css = (FRONTEND / "src/index.css").read_text(encoding="utf-8")
 
     assert "font-size: 14px" in css
     assert "line-height: 1.5" in css
-    assert "text-[14px]" in app
-    assert "text-[14px]" in left_nav
-    assert "text-[13px] text-slate-600" not in left_nav
+    assert "text-[14px]" in layout
 
 
-def test_react_send_button_label_is_visible_without_hover():
-    input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
-    button_source = Path("services/fusion_web/src/components/ui/button.tsx").read_text(encoding="utf-8")
+def test_react_send_button_uses_semantic_primary_tokens_and_is_visible_without_hover():
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
 
-    send_block = input_console.split('type="submit"', 1)[1].split("</Button>", 1)[0]
-    assert 't("send")' in send_block
-    assert "!text-white" in send_block
-    assert "!bg-slate-900" in send_block
-    assert "hover:" in send_block
+    send_block = composer.split('id="send-button"', 1)[1].split("</button>", 1)[0]
+    assert "bg-primary" in send_block
+    assert "text-primary-foreground" in send_block
     assert "opacity-0" not in send_block
     assert "group-hover" not in send_block
-    assert "bg-white" in button_source, "this regression test guards the base button background conflict"
 
 
 def test_react_locale_toggle_defaults_to_chinese_and_persists_choice():
-    i18n = Path("services/fusion_web/src/i18n.ts").read_text(encoding="utf-8")
+    i18n = (FRONTEND / "src/i18n.ts").read_text(encoding="utf-8")
     store = read_store_sources()
 
     assert "export type Locale = 'zh' | 'en'" in i18n
@@ -536,24 +505,14 @@ def test_react_locale_toggle_defaults_to_chinese_and_persists_choice():
 
 
 def test_react_chrome_uses_locale_dictionary_instead_of_mixed_english_labels():
-    left_nav = Path("services/fusion_web/src/components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
-    input_console = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text(encoding="utf-8")
-    chat = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text(encoding="utf-8")
-    artifacts = Path("services/fusion_web/src/components/artifacts/ArtifactTree.tsx").read_text(encoding="utf-8")
-    workspace = Path("services/fusion_web/src/components/workspace/WorkspaceHeader.tsx").read_text(encoding="utf-8")
+    sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
+    composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
+    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
+    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
+    viewer = (FRONTEND / "src/components/workspace/DockedFileViewer.tsx").read_text(encoding="utf-8")
 
-    for source in [left_nav, input_console, chat, artifacts, workspace]:
+    for source in [sidebar, composer, detail, inspector, viewer]:
         assert "useI18n" in source
-
-    assert 't("languageToggleAria")' in left_nav
-    assert 't("projects")' in left_nav
-    assert 't("tasks")' in left_nav
-    assert 't("send")' in input_console
-    assert 't("inputPlaceholder")' in input_console
-    assert 't("showTraces")' in chat
-    assert 't("hideTraces")' in chat
-    assert 't("results")' in artifacts
-    assert 't("untitledTask")' in workspace
 
     mixed_literals = [
         '"Projects"',
@@ -566,6 +525,6 @@ def test_react_chrome_uses_locale_dictionary_instead_of_mixed_english_labels():
         '"Replay"',
         '"Ready"',
     ]
-    combined = "\n".join([left_nav, input_console, chat, artifacts, workspace])
+    combined = "\n".join([sidebar, composer, detail, inspector, viewer])
     for literal in mixed_literals:
         assert literal not in combined

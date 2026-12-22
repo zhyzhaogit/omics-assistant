@@ -402,6 +402,19 @@ export interface ApiCompactSessionResponse {
   estimated_tokens_after?: number;
 }
 
+export interface ApiReplaySummary {
+  id: string;
+  replay_id: string;
+  session_id: string;
+  view_url: string;
+  created_at: string;
+}
+
+export interface ApiFinalizeGovernanceResponse {
+  status: string;
+  session_id: string;
+}
+
 export interface ValidationPrimersResponse {
   query: string;
   total: number;
@@ -846,6 +859,38 @@ export class FusionClient {
     const shareId = String(payload.id ?? '');
     if (!shareId) throw new Error('Replay create failed: missing share id');
     return `/replay/${encodePathPart(shareId)}/view`;
+  }
+
+  async listReplays(sessionId: string): Promise<ApiReplaySummary[]> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/replays`)),
+      'Replay list',
+    );
+    return requireArray<ApiReplaySummary>(await readJson(response), 'replays');
+  }
+
+  async revokeReplay(shareId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/replays/${encodePathPart(shareId)}`), {
+        method: 'DELETE',
+      }),
+      'Replay revoke',
+    );
+  }
+
+  async finalizeGovernance(sessionId: string): Promise<ApiFinalizeGovernanceResponse> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/governance/finalize`), {
+        method: 'POST',
+        headers: jsonHeaders,
+      }),
+      'Governance finalize',
+    );
+    const payload = await readJson(response);
+    return {
+      status: typeof payload.status === 'string' ? payload.status : 'ok',
+      session_id: typeof payload.session_id === 'string' ? payload.session_id : sessionId,
+    };
   }
 
   async getScientificReport(sessionId: string, runId?: string): Promise<ScientificReportState> {
