@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  Copy,
   FileImage,
   FileSpreadsheet,
   FileText,
@@ -22,6 +23,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useOmicsStore, type Artifact } from '../../store/useOmicsStore';
+import { fusionClient } from '../../api/fusionClient';
 import { useUiStore } from '../../store/uiStore';
 import { type I18nKey, type Locale, useI18n } from '../../i18n';
 import { cn, truncateMiddle } from '../../lib/utils';
@@ -283,6 +285,31 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
     const currentTitle = formatSidebarTaskTitle(task, t('untitledTask'));
     if (nextTitle && nextTitle !== currentTitle) {
       await renameSession(task.id, nextTitle);
+    }
+  };
+
+  const handleDuplicateTask = async (task: SidebarTask) => {
+    setTaskMenuId(null);
+    try {
+      const copy = await fusionClient.duplicateSession(task.id);
+      const targetProj = copy.project_id || effectiveProjectId;
+      useOmicsStore.setState((state) => ({
+        sessions: [
+          {
+            id: copy.id,
+            title: copy.title || copy.id,
+            project_id: targetProj,
+            updated_at: copy.updated_at,
+            created_at: copy.created_at,
+          },
+          ...state.sessions.filter((item) => item.id !== copy.id),
+        ],
+      }));
+      pushToast(t('taskDuplicateSuccess'), 'success');
+      navigate(`/app/projects/${targetProj}/tasks/${copy.id}`);
+      onNavigate?.();
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     }
   };
 
@@ -807,6 +834,14 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                       >
                         <AtSign className="h-3 w-3" aria-hidden="true" />
                         <span>{t('sidebarReferenceAt')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDuplicateTask(task)}
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
+                      >
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>{t('taskDuplicate')}</span>
                       </button>
                       <button
                         type="button"

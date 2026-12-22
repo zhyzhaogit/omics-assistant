@@ -356,5 +356,67 @@ def build_files_router(
             inline=inline,
         )
 
+    @router.delete("/api/v1/sessions/{session_id}/artifacts/{artifact_id}", status_code=204)
+    def delete_artifact(session_id: str, artifact_id: str) -> Response:
+        session = _get_session_or_404(storage, session_id)
+        artifact = _get_artifact_or_404(session, artifact_id)
+        runs = storage.list_runs(session.id)
+        if any(run.status in {"queued", "running", "awaiting_approval"} for run in runs):
+            raise HTTPException(
+                status_code=409,
+                detail="Session has an active run; wait for it to finish or cancel it before deleting artifacts.",
+            )
+        if _is_artifact_protected_by_signoff(storage, session.id, runs, artifact):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot delete artifact protected by a signed ScientistSignoff attestation.",
+            )
+        removed = storage.delete_artifact_for_user(session_id, artifact_id, _current_user())
+        if removed is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        try:
+            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
+            if path.is_file():
+                path.unlink()
+        except HTTPException:
+            pass
+        return Response(status_code=204)
 
     return router
+
+
+def _is_artifact_protected_by_signoff(
+    storage: FusionStorage,
+    session_id: str,
+    runs: list[RunRecord],
+    artifact: StoredFile,
+) -> bool:
+    """Protect any artifact referenced by or belonging to a signed ScientistSignoff run."""
+    has_session_signoff = storage.get_signoff(session_id) is not None
+    if has_session_signoff:
+        return True
+    signed_runs = [run for run in runs if isinstance(run.metadata, dict) and isinstance(run.metadata.get("signoff"), dict)]
+    if not signed_runs:
+        return False
+    art_path = artifact.path
+    art_name = artifact.name
+    art_sha = artifact.sha256
+    for run in signed_runs:
+        meta_text = json.dumps(
+            {
+                "governance": run.metadata.get("governance"),
+                "provenance": run.metadata.get("provenance"),
+                "signoff": run.metadata.get("signoff"),
+                "workspace_snapshot": run.metadata.get("workspace_snapshot"),
+            },
+            ensure_ascii=False,
+        )
+        if art_path and art_path in meta_text:
+            return True
+        if art_sha and art_sha in meta_text:
+            return True
+        if f"/{run.id}/" in art_path:
+            return True
+        if art_name and art_name in meta_text:
+            return True
+    return False

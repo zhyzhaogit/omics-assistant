@@ -106,7 +106,7 @@ def test_fusion_shadow_ui_streams_success_and_failure_paths_with_playwright(tmp_
             expect(page.locator("#artifact-tree")).to_contain_text("plot.png", timeout=5000)
             expect(page.locator("#connection-status")).to_have_text("Ready")
             page.locator("#create-replay-button").click()
-            expect(page.locator("#replay-link")).to_contain_text("/api/v1/replays/share-", timeout=5000)
+            expect(page.locator("#replay-link")).to_contain_text("/replay/share-", timeout=5000)
             expect(page.locator("#replay-link")).to_contain_text("/view", timeout=5000)
 
             page.goto(f"http://127.0.0.1:{port}/legacy", wait_until="networkidle")
@@ -565,11 +565,11 @@ def test_fusion_react_app_replay_link_is_created_from_artifact_panel(tmp_path):
             page.get_by_role("button", name="发送").click()
             expect(page.get_by_text("Replay smoke complete.")).to_be_visible(timeout=5000)
 
-            page.get_by_test_id("right-pane").get_by_role("button", name="复现").click()
-            replay_link = page.locator('a[href*="/api/v1/replays/share-"][href$="/view"]').first
+            page.get_by_role("button", name="分享", exact=True).click()
+            replay_link = page.locator('a[href*="/replay/share-"][href$="/view"]').first
             expect(replay_link).to_be_visible(timeout=5000)
             href = replay_link.get_attribute("href")
-            assert href and "/api/v1/replays/share-" in href and href.endswith("/view")
+            assert href and "/replay/share-" in href and href.endswith("/view")
             assert console_problems == []
             browser.close()
     finally:

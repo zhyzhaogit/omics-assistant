@@ -12,7 +12,7 @@ describe('TaskInspector', () => {
 
   beforeEach(() => {
     useUiStore.setState({
-      layoutConfig: { todo: true, results: true, compute: true },
+      layoutConfig: { todo: true, results: true, notes: true, compute: true },
       rightInspectorWidth: 300,
       dockedTabs: [],
       activeDockedTabId: null,

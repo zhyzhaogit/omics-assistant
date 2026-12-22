@@ -592,6 +592,42 @@ def build_runs_router(
                     "validation_results": admission["validation_results"],
                 }
                 storage.save_run_snapshot(session_id, run_id, key="input_context", snapshot=input_context)
+                owner_scope = session.owner_user_id or _current_user()
+                user_prefs = storage.get_user_preferences(owner_scope)
+                enabled_instructions = [
+                    {"title": item["title"], "content": item["content"]}
+                    for item in storage.list_custom_instructions(owner_scope)
+                    if item.get("enabled")
+                ]
+                skill_overrides = storage.get_user_skill_overrides(owner_scope)
+                disabled_builtin_skill_ids = sorted(
+                    sid for sid, enabled in skill_overrides.items() if not enabled
+                )
+                all_user_skills = storage.list_user_skills(owner_scope)
+                requested_skill_ids = [
+                    str(sid).strip()
+                    for sid in (getattr(request, "selected_skills", None) or [])
+                    if str(sid).strip()
+                ]
+                enabled_custom_skills = [
+                    {
+                        "id": f"custom:{item['slug']}",
+                        "name": item["name"],
+                        "description": item["description"],
+                        "content": item["content"],
+                    }
+                    for item in all_user_skills
+                    if item.get("enabled")
+                ]
+                valid_selected_ids = [
+                    sid
+                    for sid in requested_skill_ids
+                    if sid not in disabled_builtin_skill_ids
+                    and (
+                        not sid.startswith("custom:")
+                        or any(c["id"] == sid for c in enabled_custom_skills)
+                    )
+                ]
                 task_context = {
                     "project_id": session.project_id,
                     "env_id": session.project_id,
@@ -606,14 +642,29 @@ def build_runs_router(
                     "inputs": input_context["inputs"],
                     "input_validation": input_context["validation_results"],
                     "execution_mode": request.execution_mode,
+                    "user_preferences": {
+                        "preferred_language": user_prefs.get("preferred_language", "auto"),
+                        "plot_format": user_prefs.get("plot_format", "png"),
+                    },
+                    "custom_instructions": enabled_instructions,
+                    "disabled_builtin_skill_ids": disabled_builtin_skill_ids,
+                    "custom_skills": enabled_custom_skills,
+                    "selected_skill_ids": valid_selected_ids,
                 }
                 if not suppress_lifecycle_noise:
+                    event_task_context = {
+                        **task_context,
+                        "custom_skills": [
+                            {"id": item["id"], "name": item["name"]}
+                            for item in enabled_custom_skills
+                        ],
+                    }
                     started = AgentEvent(
                         type="trace",
                         session_id=session_id,
                         run_id=run_id,
                         content="Runtime request started.",
-                        metadata={"phase": "runtime_started", "task_context": task_context},
+                        metadata={"phase": "runtime_started", "task_context": event_task_context},
                     )
                     storage.append_next_event(
                         EventRecord(

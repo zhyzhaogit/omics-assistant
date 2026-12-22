@@ -193,6 +193,11 @@ class MemoryFusionStorage(FusionStorage):
             ):
                 raise ValueError("Session has an active run; wait for it to finish or cancel it before compacting.")
             session.messages = [deepcopy(message) for message in messages]
+            feedback_store = getattr(self, "_message_feedback", None)
+            if isinstance(feedback_store, dict):
+                self._message_feedback = {
+                    key: value for key, value in feedback_store.items() if key[0] != session_id
+                }
             session.updated_at = _now()
 
     def add_trace(self, session_id: str, trace: StoredTrace) -> None:
@@ -571,10 +576,16 @@ class MemoryFusionStorage(FusionStorage):
                 "_research_briefs",
                 "_critic_reviews",
                 "_signoffs",
+                "_session_notes",
             ):
                 store = getattr(self, attr, None)
                 if isinstance(store, dict):
                     store.pop(session_id, None)
+            feedback_store = getattr(self, "_message_feedback", None)
+            if isinstance(feedback_store, dict):
+                self._message_feedback = {
+                    key: value for key, value in feedback_store.items() if key[0] != session_id
+                }
             memories = getattr(self, "_scientific_memories", None)
             if isinstance(memories, dict):
                 self._scientific_memories = {
@@ -591,8 +602,11 @@ class MemoryFusionStorage(FusionStorage):
         session.updated_at = _now()
 
 
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
-        if username in self._users or any(user["id"] == user_id or user["email"] == email for user in self._users.values()):
+    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool:
+        if username in self._users or any(
+            user["id"] == user_id or (email is not None and user["email"] == email)
+            for user in self._users.values()
+        ):
             return False
         self._users[username] = {
             'id': user_id,
@@ -830,5 +844,518 @@ class MemoryFusionStorage(FusionStorage):
             if m.get("project_id") == project_id or (include_global and m.get("scope") == "global"):
                 results.append(m)
         return results
+
+    # --- Step 2 Workbench Methods (parity with WorkbenchRepoMixin) ---
+
+    def delete_artifact_for_user(
+        self, session_id: str, artifact_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> StoredFile | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        session = self.sessions.get(session_id)
+        if session is None or session.owner_user_id != owner_user_id:
+            return None
+        for idx, item in enumerate(session.artifacts):
+            if item.id == artifact_id:
+                removed = session.artifacts.pop(idx)
+                session.updated_at = _now()
+                return removed
+        return None
+
+    def get_session_note_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        session = self.sessions.get(session_id)
+        if session is None or session.owner_user_id != owner_user_id:
+            return None
+        notes = getattr(self, "_session_notes", {})
+        note = notes.get(session_id)
+        if note is None:
+            return {"session_id": session_id, "content": "", "updated_at": None}
+        return deepcopy(note)
+
+    def save_session_note_for_user(
+        self, session_id: str, content: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        session = self.sessions.get(session_id)
+        if session is None or session.owner_user_id != owner_user_id:
+            raise KeyError(session_id)
+        if not hasattr(self, "_session_notes"):
+            self._session_notes: dict[str, dict[str, Any]] = {}
+        now = _now()
+        record = {"session_id": session_id, "content": content, "updated_at": now}
+        self._session_notes[session_id] = record
+        session.updated_at = now
+        return deepcopy(record)
+
+    def upsert_message_feedback_for_user(
+        self,
+        session_id: str,
+        message_index: int,
+        rating: str,
+        comment: str | None,
+        user_scope: UserScope | AuthenticatedUser | str,
+    ) -> dict[str, Any]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        session = self.sessions.get(session_id)
+        if session is None or session.owner_user_id != owner_user_id:
+            raise KeyError(session_id)
+        if not hasattr(self, "_message_feedback"):
+            self._message_feedback: dict[tuple[str, int, str], dict[str, Any]] = {}
+        key = (session_id, message_index, owner_user_id)
+        now = _now()
+        existing = self._message_feedback.get(key)
+        record = {
+            "id": existing["id"] if existing else f"fb-{uuid4().hex[:16]}",
+            "session_id": session_id,
+            "message_index": message_index,
+            "rating": rating,
+            "comment": comment,
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        self._message_feedback[key] = record
+        return deepcopy(record)
+
+    def delete_message_feedback_for_user(
+        self, session_id: str, message_index: int, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool:
+        owner_user_id = _user_id_from_scope(user_scope)
+        feedback = getattr(self, "_message_feedback", None)
+        if not isinstance(feedback, dict):
+            return False
+        return feedback.pop((session_id, message_index, owner_user_id), None) is not None
+
+    def list_message_feedback_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[int, dict[str, Any]]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        feedback = getattr(self, "_message_feedback", None)
+        if not isinstance(feedback, dict):
+            return {}
+        return {
+            idx: deepcopy(val)
+            for (sid, idx, uid), val in sorted(feedback.items(), key=lambda item: item[0][1])
+            if sid == session_id and uid == owner_user_id
+        }
+
+    def save_project_file_for_user(
+        self, record: dict[str, Any], user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        project = self.get_project_for_user(record["project_id"], owner_user_id)
+        if project is None:
+            raise KeyError(record["project_id"])
+        if not hasattr(self, "_project_files"):
+            self._project_files: dict[str, dict[str, Any]] = {}
+        existing_id = next(
+            (
+                fid
+                for fid, item in self._project_files.items()
+                if item["project_id"] == record["project_id"]
+                and item["category"] == record["category"]
+                and item["path"] == record["path"]
+            ),
+            None,
+        )
+        file_id = existing_id or record["id"]
+        saved = {
+            "id": file_id,
+            "project_id": record["project_id"],
+            "owner_user_id": owner_user_id,
+            "category": record["category"],
+            "name": record["name"],
+            "path": record["path"],
+            "mime_type": record["mime_type"],
+            "size_bytes": int(record["size_bytes"]),
+            "sha256": record.get("sha256", ""),
+            "source_session_id": record.get("source_session_id"),
+            "source_file_id": record.get("source_file_id"),
+            "source_kind": record.get("source_kind"),
+            "created_at": record.get("created_at") or _now(),
+        }
+        self._project_files[file_id] = saved
+        return {k: v for k, v in deepcopy(saved).items() if k != "owner_user_id"}
+
+    def list_project_files_for_user(
+        self,
+        project_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        category: str | None = None,
+    ) -> list[dict[str, Any]]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        files = getattr(self, "_project_files", {})
+        items = [
+            {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+            for item in files.values()
+            if item["project_id"] == project_id
+            and item["owner_user_id"] == owner_user_id
+            and (category is None or item["category"] == category)
+        ]
+        return sorted(items, key=lambda item: (item["created_at"], item["id"]), reverse=True)
+
+    def get_project_file_for_user(
+        self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        item = getattr(self, "_project_files", {}).get(file_id)
+        if item is None or item["project_id"] != project_id or item["owner_user_id"] != owner_user_id:
+            return None
+        return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+
+    def delete_project_file_for_user(
+        self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        files = getattr(self, "_project_files", {})
+        item = files.get(file_id)
+        if item is None or item["project_id"] != project_id or item["owner_user_id"] != owner_user_id:
+            return None
+        files.pop(file_id, None)
+        return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+
+    def get_user_preferences(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, Any]:
+        from services.fusion_api.app.db.workbench_repo import DEFAULT_USER_PREFERENCES
+
+        user_id = _user_id_from_scope(user_scope)
+        prefs = getattr(self, "_user_preferences", {}).get(user_id)
+        if prefs is None:
+            return {**DEFAULT_USER_PREFERENCES, "updated_at": None}
+        return deepcopy(prefs)
+
+    def save_user_preferences(
+        self, user_scope: UserScope | AuthenticatedUser | str, updates: dict[str, Any]
+    ) -> dict[str, Any]:
+        user_id = _user_id_from_scope(user_scope)
+        if not hasattr(self, "_user_preferences"):
+            self._user_preferences: dict[str, dict[str, Any]] = {}
+        current = self.get_user_preferences(user_id)
+        now = _now()
+        merged = {
+            "preferred_language": updates.get("preferred_language", current["preferred_language"]),
+            "plot_format": updates.get("plot_format", current["plot_format"]),
+            "theme_mode": updates.get("theme_mode", current["theme_mode"]),
+            "color_scheme": updates.get("color_scheme", current["color_scheme"]),
+            "ui_locale": updates.get("ui_locale", current["ui_locale"]),
+            "updated_at": now,
+        }
+        self._user_preferences[user_id] = merged
+        return deepcopy(merged)
+
+    def list_custom_instructions(self, user_scope: UserScope | AuthenticatedUser | str) -> list[dict[str, Any]]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_custom_instructions", {})
+        items = [
+            {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+            for item in store.values()
+            if item["owner_user_id"] == owner_user_id
+        ]
+        return sorted(items, key=lambda item: (item["order_index"], item["created_at"], item["id"]))
+
+    def create_custom_instruction(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        title: str,
+        content: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        if not hasattr(self, "_custom_instructions"):
+            self._custom_instructions: dict[str, dict[str, Any]] = {}
+        owned = [item for item in self._custom_instructions.values() if item["owner_user_id"] == owner_user_id]
+        next_order = max((item["order_index"] for item in owned), default=-1) + 1
+        instruction_id = f"inst-{uuid4().hex[:12]}"
+        now = _now()
+        record = {
+            "id": instruction_id,
+            "owner_user_id": owner_user_id,
+            "title": title,
+            "content": content,
+            "enabled": bool(enabled),
+            "order_index": next_order,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._custom_instructions[instruction_id] = record
+        return {k: v for k, v in deepcopy(record).items() if k != "owner_user_id"}
+
+    def update_custom_instruction(
+        self,
+        instruction_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_custom_instructions", {})
+        item = store.get(instruction_id)
+        if item is None or item["owner_user_id"] != owner_user_id:
+            return None
+        for key in ("title", "content", "order_index"):
+            if key in updates:
+                item[key] = updates[key]
+        if "enabled" in updates:
+            item["enabled"] = bool(updates["enabled"])
+        item["updated_at"] = _now()
+        return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+
+    def delete_custom_instruction(
+        self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_custom_instructions", {})
+        item = store.get(instruction_id)
+        if item is None or item["owner_user_id"] != owner_user_id:
+            return False
+        store.pop(instruction_id, None)
+        return True
+
+    def list_user_skills(self, user_scope: UserScope | AuthenticatedUser | str) -> list[dict[str, Any]]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_user_skills", {})
+        items = [
+            {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+            for item in store.values()
+            if item["owner_user_id"] == owner_user_id
+        ]
+        return sorted(items, key=lambda item: (item["updated_at"], item["name"]), reverse=True)
+
+    def get_user_skill(
+        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        item = getattr(self, "_user_skills", {}).get(skill_id)
+        if item is None or item["owner_user_id"] != owner_user_id:
+            return None
+        return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+
+    def create_user_skill(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        slug: str,
+        name: str,
+        description: str,
+        category: str,
+        content: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        if not hasattr(self, "_user_skills"):
+            self._user_skills: dict[str, dict[str, Any]] = {}
+        if any(
+            item["owner_user_id"] == owner_user_id and item["slug"] == slug
+            for item in self._user_skills.values()
+        ):
+            raise sqlite3.IntegrityError("UNIQUE constraint failed: user_skills.owner_user_id, user_skills.slug")
+        skill_id = f"skill-{uuid4().hex[:12]}"
+        now = _now()
+        record = {
+            "id": skill_id,
+            "owner_user_id": owner_user_id,
+            "slug": slug,
+            "name": name,
+            "description": description,
+            "category": category,
+            "content": content,
+            "enabled": bool(enabled),
+            "source": "custom",
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._user_skills[skill_id] = record
+        return {k: v for k, v in deepcopy(record).items() if k != "owner_user_id"}
+
+    def update_user_skill(
+        self,
+        skill_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_user_skills", {})
+        item = store.get(skill_id)
+        if item is None or item["owner_user_id"] != owner_user_id:
+            return None
+        new_slug = updates.get("slug", item["slug"])
+        if any(
+            other["id"] != skill_id and other["owner_user_id"] == owner_user_id and other["slug"] == new_slug
+            for other in store.values()
+        ):
+            raise sqlite3.IntegrityError("UNIQUE constraint failed: user_skills.owner_user_id, user_skills.slug")
+        for key in ("slug", "name", "description", "category", "content"):
+            if key in updates:
+                item[key] = updates[key]
+        if "enabled" in updates:
+            item["enabled"] = bool(updates["enabled"])
+        item["updated_at"] = _now()
+        return {k: v for k, v in deepcopy(item).items() if k != "owner_user_id"}
+
+    def delete_user_skill(self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_user_skills", {})
+        item = store.get(skill_id)
+        if item is None or item["owner_user_id"] != owner_user_id:
+            return False
+        store.pop(skill_id, None)
+        return True
+
+    def get_user_skill_overrides(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, bool]:
+        owner_user_id = _user_id_from_scope(user_scope)
+        store = getattr(self, "_user_skill_overrides", {})
+        return dict(store.get(owner_user_id, {}))
+
+    def set_user_skill_override(
+        self, skill_id: str, enabled: bool, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        owner_user_id = _user_id_from_scope(user_scope)
+        if not hasattr(self, "_user_skill_overrides"):
+            self._user_skill_overrides: dict[str, dict[str, bool]] = {}
+        self._user_skill_overrides.setdefault(owner_user_id, {})[skill_id] = bool(enabled)
+
+    def search_for_user(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        query: str,
+        scope: str = "all",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        from services.fusion_api.app.db.workbench_repo import _snippet
+
+        owner_user_id = _user_id_from_scope(user_scope)
+        clean_q = query.strip()
+        q = clean_q.lower()
+        capped = max(1, min(limit, 100))
+        results: list[dict[str, Any]] = []
+
+        if scope in {"all", "task"}:
+            sessions = sorted(
+                (s for s in self.sessions.values() if s.owner_user_id == owner_user_id),
+                key=lambda s: s.updated_at,
+                reverse=True,
+            )
+            notes = getattr(self, "_session_notes", {})
+            for s in sessions:
+                title = s.title or s.id
+                if not q or q in title.lower() or q in s.id.lower():
+                    results.append(
+                        {
+                            "key": f"task_{s.id}",
+                            "scope": "task",
+                            "id": s.id,
+                            "title": title,
+                            "subtitle": s.id,
+                            "project_id": s.project_id,
+                            "session_id": s.id,
+                            "updated_at": s.updated_at,
+                            "match_snippet": None,
+                        }
+                    )
+                    continue
+                msg_match = next((m.content for m in reversed(s.messages) if q in m.content.lower()), None)
+                if msg_match is not None:
+                    results.append(
+                        {
+                            "key": f"task_{s.id}",
+                            "scope": "task",
+                            "id": s.id,
+                            "title": title,
+                            "subtitle": s.id,
+                            "project_id": s.project_id,
+                            "session_id": s.id,
+                            "updated_at": s.updated_at,
+                            "match_snippet": _snippet(msg_match, clean_q),
+                        }
+                    )
+                    continue
+                note_content = (notes.get(s.id) or {}).get("content", "")
+                if note_content and q in note_content.lower():
+                    results.append(
+                        {
+                            "key": f"task_{s.id}",
+                            "scope": "task",
+                            "id": s.id,
+                            "title": title,
+                            "subtitle": s.id,
+                            "project_id": s.project_id,
+                            "session_id": s.id,
+                            "updated_at": s.updated_at,
+                            "match_snippet": _snippet(note_content, clean_q),
+                        }
+                    )
+
+        if scope in {"all", "file"}:
+            for s in self.sessions.values():
+                if s.owner_user_id != owner_user_id:
+                    continue
+                for kind, items in (("file", s.files), ("artifact", s.artifacts)):
+                    for item in items:
+                        if not q or q in item.name.lower() or q in item.path.lower():
+                            results.append(
+                                {
+                                    "key": f"{kind}_{item.id}",
+                                    "scope": "file",
+                                    "id": item.id,
+                                    "title": item.name,
+                                    "subtitle": item.path,
+                                    "project_id": s.project_id,
+                                    "session_id": s.id,
+                                    "file_id": item.id,
+                                    "file_kind": kind,
+                                    "project_file_id": None,
+                                    "path": item.path,
+                                    "updated_at": item.created_at,
+                                    "match_snippet": None,
+                                }
+                            )
+            for pf in getattr(self, "_project_files", {}).values():
+                if pf["owner_user_id"] != owner_user_id:
+                    continue
+                if not q or q in pf["name"].lower() or q in pf["path"].lower():
+                    results.append(
+                        {
+                            "key": f"pfile_{pf['id']}",
+                            "scope": "file",
+                            "id": pf["id"],
+                            "title": pf["name"],
+                            "subtitle": f"{pf['category']}/{pf['path']}",
+                            "project_id": pf["project_id"],
+                            "session_id": None,
+                            "file_id": None,
+                            "file_kind": "project_file",
+                            "project_file_id": pf["id"],
+                            "path": pf["path"],
+                            "updated_at": pf["created_at"],
+                            "match_snippet": None,
+                        }
+                    )
+
+        if scope in {"all", "project"}:
+            projects = sorted(
+                (p for p in self.projects.values() if p.owner_user_id == owner_user_id and p.archived_at is None),
+                key=lambda p: p.updated_at,
+                reverse=True,
+            )
+            for p in projects:
+                if not q or q in p.title.lower() or q in (p.description or "").lower() or q in p.id.lower():
+                    results.append(
+                        {
+                            "key": f"project_{p.id}",
+                            "scope": "project",
+                            "id": p.id,
+                            "title": p.title,
+                            "subtitle": p.description or p.id,
+                            "project_id": p.id,
+                            "session_id": None,
+                            "updated_at": p.updated_at,
+                            "match_snippet": None,
+                        }
+                    )
+
+        return results[:capped]
+
 
 

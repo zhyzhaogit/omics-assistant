@@ -341,8 +341,8 @@ def test_sqlite_v3_to_v4_migration_and_approval_metadata_roundtrip(tmp_path: Pat
     conn.close()
 
     res = migrate_database_file(db_path)
-    assert res["version"] == FUSION_SCHEMA_VERSION == 4
-    assert res["applied"] == ["v4_plan_approval_metadata"]
+    assert res["version"] == FUSION_SCHEMA_VERSION == 5
+    assert res["applied"] == ["v4_plan_approval_metadata", "v5_step2_workbench_features"]
 
     # apply_schema_v4 is idempotent
     with sqlite3.connect(str(db_path)) as check_conn:

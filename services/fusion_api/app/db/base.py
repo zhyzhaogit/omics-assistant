@@ -31,7 +31,7 @@ from services.fusion_api.app.main_models import (
     default_project_id_for_user,
 )
 
-FUSION_SCHEMA_VERSION = 4
+FUSION_SCHEMA_VERSION = 5
 RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
 
 
@@ -118,6 +118,103 @@ class FusionStorage:
     def delete_file_for_user(
         self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> StoredFile | None: ...
+    def delete_artifact_for_user(
+        self, session_id: str, artifact_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> StoredFile | None: ...
+    def get_session_note_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None: ...
+    def save_session_note_for_user(
+        self, session_id: str, content: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any]: ...
+    def upsert_message_feedback_for_user(
+        self,
+        session_id: str,
+        message_index: int,
+        rating: str,
+        comment: str | None,
+        user_scope: UserScope | AuthenticatedUser | str,
+    ) -> dict[str, Any]: ...
+    def delete_message_feedback_for_user(
+        self, session_id: str, message_index: int, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool: ...
+    def list_message_feedback_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[int, dict[str, Any]]: ...
+    def save_project_file_for_user(
+        self, record: dict[str, Any], user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any]: ...
+    def list_project_files_for_user(
+        self,
+        project_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        category: str | None = None,
+    ) -> list[dict[str, Any]]: ...
+    def get_project_file_for_user(
+        self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None: ...
+    def delete_project_file_for_user(
+        self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None: ...
+    def get_user_preferences(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, Any]: ...
+    def save_user_preferences(
+        self, user_scope: UserScope | AuthenticatedUser | str, updates: dict[str, Any]
+    ) -> dict[str, Any]: ...
+    def list_custom_instructions(self, user_scope: UserScope | AuthenticatedUser | str) -> list[dict[str, Any]]: ...
+    def create_custom_instruction(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        title: str,
+        content: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]: ...
+    def update_custom_instruction(
+        self,
+        instruction_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None: ...
+    def delete_custom_instruction(
+        self, instruction_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool: ...
+    def list_user_skills(self, user_scope: UserScope | AuthenticatedUser | str) -> list[dict[str, Any]]: ...
+    def get_user_skill(
+        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> dict[str, Any] | None: ...
+    def create_user_skill(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        slug: str,
+        name: str,
+        description: str,
+        category: str,
+        content: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]: ...
+    def update_user_skill(
+        self,
+        skill_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None: ...
+    def delete_user_skill(
+        self, skill_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> bool: ...
+    def get_user_skill_overrides(self, user_scope: UserScope | AuthenticatedUser | str) -> dict[str, bool]: ...
+    def set_user_skill_override(
+        self, skill_id: str, enabled: bool, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None: ...
+    def search_for_user(
+        self,
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        query: str,
+        scope: str = "all",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]: ...
     def create_run(self, run: RunRecord) -> None: ...
     def update_run_status(self, session_id: str, run_id: str, *, status: str) -> RunRecord | None: ...
     def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None: ...
@@ -159,7 +256,7 @@ class FusionStorage:
     def delete_session_for_user(self, session_id: str, user_scope: UserScope | AuthenticatedUser | str) -> bool: ...
     def update_session_timestamp(self, session_id: str) -> None: ...
     def update_session_title(self, session_id: str, title: str) -> None: ...
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool: ...
+    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool: ...
     def upsert_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool: ...
     def get_user_by_username(self, username: str) -> dict[str, str] | None: ...
     def get_user_by_id(self, user_id: str) -> dict[str, str] | None: ...
@@ -271,14 +368,21 @@ def _project_from_row(row: sqlite3.Row) -> ProjectRecord:
 
 
 def _stored_session_from_row(row: sqlite3.Row) -> ChatSession:
+    keys = set(row.keys())
     return ChatSession(
         id=row["id"],
-        project_id=row["project_id"] if "project_id" in row.keys() else DEFAULT_PROJECT_ID,
+        project_id=row["project_id"] if "project_id" in keys else DEFAULT_PROJECT_ID,
         workspace_path=row["workspace_path"],
-        title=row["title"] if "title" in row.keys() else None,
+        title=row["title"] if "title" in keys else None,
+        parent_session_id=row["parent_session_id"] if "parent_session_id" in keys else None,
+        forked_from_message_index=(
+            int(row["forked_from_message_index"])
+            if "forked_from_message_index" in keys and row["forked_from_message_index"] is not None
+            else None
+        ),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in keys else DEFAULT_DISABLED_USER_ID,
     )
 
 

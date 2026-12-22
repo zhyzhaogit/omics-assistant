@@ -202,6 +202,13 @@ def build_governance_router(
         )
         return {"memories": [m.to_dict() for m in memories]}
 
+    @router.get("/api/v1/projects/{project_id}/memories")
+    def list_project_memories(project_id: str, include_global: bool = True) -> dict[str, Any]:
+        if storage.get_project_for_user(project_id, current_user()) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        memories = storage.list_scientific_memories(project_id=project_id, include_global=include_global)
+        return {"memories": memories}
+
     @router.post("/api/v1/projects/{project_id}/memories")
     def create_project_memory(project_id: str, memory_data: CreateProjectMemoryRequest) -> dict[str, Any]:
         if storage.get_project_for_user(project_id, current_user()) is None:

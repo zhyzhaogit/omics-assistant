@@ -63,8 +63,37 @@ Status: Phase 0 contract. This matrix is the acceptance source for future endpoi
 | GET | `/api/v1/sessions/{session_id}/export-dossier` | public/global | protected | owner-scoped scientific research dossier ZIP export | not required | Bundles offline REPORT.html, data CSVs, and SHA-256 checksums. |
 | POST | `/api/v1/sessions/{session_id}/signoff` | public/global mutation | protected | owner-scoped scientist signoff write | CSRF required | Generates SHA-256 cryptographic attestation. |
 | GET | `/api/v1/sessions/{session_id}/memories` | public/global | protected | owner-scoped session memories read | not required | Recalls memories for session. |
+| GET | `/api/v1/projects/{project_id}/memories` | new | protected | owner-scoped project memories read | not required | Lists project memories and optionally global approved memories. |
 | POST | `/api/v1/projects/{project_id}/memories` | public/global mutation | protected | owner-scoped project memories write | CSRF required | Creates memory in project. |
 | POST | `/api/v1/memories/{memory_id}/approve` | public/global mutation | protected | owner-scoped memory approve | CSRF required | Approves candidate memory. |
+| DELETE | `/api/v1/sessions/{session_id}/artifacts/{artifact_id}` | new mutation | protected | owner-scoped artifact delete | CSRF required | Deletes unsigned artifact; returns 409 when protected by ScientistSignoff or active run. |
+| GET | `/api/v1/sessions/{session_id}/notes` | new | protected | owner-scoped session note read | not required | Returns persistent session notebook content. |
+| PUT | `/api/v1/sessions/{session_id}/notes` | new mutation | protected | owner-scoped session note write | CSRF required | Upserts persistent session notebook content. |
+| POST | `/api/v1/sessions/{session_id}/fork` | new mutation | protected | owner-scoped session fork | CSRF required | Forks messages up to `message_index` and uploaded files into a new session without copying signoffs. |
+| POST | `/api/v1/sessions/{session_id}/duplicate` | new mutation | protected | owner-scoped session duplicate | CSRF required | Duplicates full session messages, files, unsigned artifacts, and notes into a new session. |
+| PUT | `/api/v1/sessions/{session_id}/messages/{message_index}/feedback` | new mutation | protected | owner-scoped message feedback write | CSRF required | Saves thumbs-up/down rating and optional comment on a session message. |
+| DELETE | `/api/v1/sessions/{session_id}/messages/{message_index}/feedback` | new mutation | protected | owner-scoped message feedback delete | CSRF required | Clears feedback rating on a session message. |
+| GET | `/api/v1/sessions/{session_id}/follow-ups` | new | protected | owner-scoped follow-up suggestions read | not required | Returns deterministic session-grounded follow-up suggestions. |
+| GET | `/api/v1/projects/{project_id}/files` | new | protected | owner-scoped project shared drive list | not required | Lists project shared drive files filtered optionally by `category=uploads|results`. |
+| POST | `/api/v1/projects/{project_id}/files/upload` | new mutation | protected | owner-scoped project shared drive upload | CSRF required | Uploads a file directly into owner-scoped project shared drive. |
+| POST | `/api/v1/projects/{project_id}/files/save-from-session` | new mutation | protected | owner-scoped session-to-project file copy | CSRF required | Copies an owned session file or artifact into the project shared drive. |
+| POST | `/api/v1/sessions/{session_id}/files/import-from-project` | new mutation | protected | owner-scoped project-to-session file copy | CSRF required | Copies an owned project shared drive file into the session `uploads/` workspace. |
+| GET | `/api/v1/projects/{project_id}/files/{file_id}/preview` | new | protected | owner-scoped project shared drive preview | not required | Bounded preview of an owned project shared drive file. |
+| GET | `/api/v1/projects/{project_id}/files/{file_id}/content` | new | protected | owner-scoped project shared drive content | not required | Isolated download/inline response for an owned project shared drive file. |
+| DELETE | `/api/v1/projects/{project_id}/files/{file_id}` | new mutation | protected | owner-scoped project shared drive delete | CSRF required | Deletes an owned project shared drive record and file. |
+| GET | `/api/v1/search` | new | protected | owner-scoped global search | not required | Searches owned projects, tasks (title/id/messages/notes), session files, artifacts, and project drive files. |
+| GET | `/api/v1/preferences` | new | protected | owner-scoped user preferences read | not required | Returns persisted user preferences and custom instructions. |
+| PUT | `/api/v1/preferences` | new mutation | protected | owner-scoped user preferences write | CSRF required | Persists language, plot format, theme, color scheme, and UI locale preferences. |
+| GET | `/api/v1/instructions` | new | protected | owner-scoped custom instructions list | not required | Lists user custom instructions. |
+| POST | `/api/v1/instructions` | new mutation | protected | owner-scoped custom instruction create | CSRF required | Creates a user custom instruction. |
+| PATCH | `/api/v1/instructions/{instruction_id}` | new mutation | protected | owner-scoped custom instruction update | CSRF required | Updates an owned custom instruction; cross-user returns 404. |
+| DELETE | `/api/v1/instructions/{instruction_id}` | new mutation | protected | owner-scoped custom instruction delete | CSRF required | Deletes an owned custom instruction; cross-user returns 404. |
+| GET | `/api/v1/skills` | new | protected | owner-scoped skills hub list | not required | Returns built-in `biomni/know_how` skills with user enable overrides and custom `user_skills`. |
+| GET | `/api/v1/skills/builtin/{skill_id}` | new | protected | owner-scoped built-in skill read | not required | Returns built-in skill markdown content via safe catalog path validation. |
+| PATCH | `/api/v1/skills/builtin/{skill_id}` | new mutation | protected | owner-scoped built-in skill toggle | CSRF required | Persists per-user enable/disable override for a built-in skill. |
+| POST | `/api/v1/skills` | new mutation | protected | owner-scoped custom skill create | CSRF required | Creates a custom `SKILL.md` record for the current user. |
+| PATCH | `/api/v1/skills/{skill_id}` | new mutation | protected | owner-scoped custom skill update | CSRF required | Updates an owned custom skill; cross-user returns 404. |
+| DELETE | `/api/v1/skills/{skill_id}` | new mutation | protected | owner-scoped custom skill delete | CSRF required | Deletes an owned custom skill; cross-user returns 404. |
 | GET | `/api/v1/sessions/{session_id}/replays` | public/global | protected | owner-scoped replay list | not required | Lists active (unrevoked) replay shares for session owner. |
 | POST | `/api/v1/sessions/{session_id}/replay` | public/global mutation | protected | owner-scoped private replay creation | CSRF required | Public share output must be sanitized and revocable. |
 | DELETE | `/api/v1/replays/{share_id}` | public/global mutation | protected | owner-scoped replay revocation | CSRF required | Marks replay revoked so public reads return 404. |

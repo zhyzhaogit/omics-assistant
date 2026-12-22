@@ -383,3 +383,107 @@ def apply_schema_v4(conn: sqlite3.Connection) -> None:
     approval_cols = {row[1] for row in conn.execute("PRAGMA table_info(plan_approvals)").fetchall()}
     if "metadata" not in approval_cols:
         conn.execute("ALTER TABLE plan_approvals ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+
+
+def apply_schema_v5(conn: sqlite3.Connection) -> None:
+    """Add Step 2 workbench tables: notes, fork lineage, feedback, shared drive, prefs, instructions, skills."""
+    session_cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "parent_session_id" not in session_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")
+    if "forked_from_message_index" not in session_cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN forked_from_message_index INTEGER")
+
+    for statement in (
+        """
+        CREATE TABLE IF NOT EXISTS session_notes (
+            session_id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+            content TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_session_notes_owner ON session_notes(owner_user_id, updated_at)",
+        """
+        CREATE TABLE IF NOT EXISTS message_feedback (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            message_index INTEGER NOT NULL,
+            owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+            rating TEXT NOT NULL,
+            comment TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(session_id, message_index, owner_user_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_message_feedback_session ON message_feedback(session_id, owner_user_id)",
+        """
+        CREATE TABLE IF NOT EXISTS project_files (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL DEFAULT 'user-local-dev',
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL DEFAULT '',
+            source_session_id TEXT,
+            source_file_id TEXT,
+            source_kind TEXT,
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_files_proj_cat_path ON project_files(project_id, category, path)",
+        "CREATE INDEX IF NOT EXISTS idx_project_files_owner_proj ON project_files(owner_user_id, project_id, category)",
+        """
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            user_id TEXT PRIMARY KEY,
+            preferred_language TEXT NOT NULL DEFAULT 'auto',
+            plot_format TEXT NOT NULL DEFAULT 'png',
+            theme_mode TEXT NOT NULL DEFAULT 'classic',
+            color_scheme TEXT NOT NULL DEFAULT 'light',
+            ui_locale TEXT NOT NULL DEFAULT 'zh',
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS custom_instructions (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            order_index INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_custom_instructions_owner ON custom_instructions(owner_user_id, enabled, order_index)",
+        """
+        CREATE TABLE IF NOT EXISTS user_skills (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'Custom',
+            content TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(owner_user_id, slug)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_user_skills_owner ON user_skills(owner_user_id, enabled)",
+        """
+        CREATE TABLE IF NOT EXISTS user_skill_overrides (
+            owner_user_id TEXT NOT NULL,
+            skill_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner_user_id, skill_id)
+        )
+        """,
+    ):
+        conn.execute(statement)

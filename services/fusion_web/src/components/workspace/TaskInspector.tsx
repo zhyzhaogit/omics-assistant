@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Ban,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderUp,
   GitBranch,
   Globe,
   List,
@@ -26,11 +28,15 @@ import {
   Package,
   RefreshCw,
   Search,
+  StickyNote,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useOmicsStore, type Artifact, type PlanStep, type RunSummary } from '../../store/useOmicsStore';
 import { clampInspectorWidth, useUiStore } from '../../store/uiStore';
 import { fusionClient, type ApiProjectPackages, type ArtifactTreeNode } from '../../api/fusionClient';
+import { ApiStatusError } from '../../api/fusionClient';
+import { MemoriesPanel } from '../governance/MemoriesPanel';
 import { authenticatedFetch } from '../../auth/authClient';
 import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { planStepRunId } from '../../store/reducers/planReducer';
@@ -131,6 +137,7 @@ export function TaskInspector({
   const openDockedTab = useUiStore((state) => state.openDockedTab);
   const packagesModalOpen = useUiStore((state) => state.packagesModalOpen);
   const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
+  const openDialog = useUiStore((state) => state.openDialog);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [todoExpanded, setTodoExpanded] = useState(true);
@@ -138,9 +145,125 @@ export function TaskInspector({
   const [resultsExpanded, setResultsExpanded] = useState(true);
   const [intermediatesExpanded, setIntermediatesExpanded] = useState(false);
   const [inputsExpanded, setInputsExpanded] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(true);
+  const [memoriesExpanded, setMemoriesExpanded] = useState(false);
   const [computeExpanded, setComputeExpanded] = useState(true);
   const [packagesExpanded, setPackagesExpanded] = useState(false);
   const [runsExpanded, setRunsExpanded] = useState(false);
+
+  const [noteContent, setNoteContent] = useState('');
+  const [noteStatus, setNoteStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const noteSaveTimerRef = useRef<number | null>(null);
+  const noteLoadedSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setNoteContent('');
+      setNoteStatus('idle');
+      noteLoadedSessionRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    noteLoadedSessionRef.current = null;
+    void fusionClient
+      .getSessionNote(activeSessionId)
+      .then((res) => {
+        if (cancelled) return;
+        noteLoadedSessionRef.current = activeSessionId;
+        setNoteContent(res.content ?? '');
+        setNoteStatus('idle');
+      })
+      .catch(() => {
+        if (!cancelled) noteLoadedSessionRef.current = activeSessionId;
+      });
+    return () => {
+      cancelled = true;
+      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(noteSaveTimerRef.current);
+      }
+    };
+  }, [activeSessionId]);
+
+  const handleNoteChange = (value: string) => {
+    setNoteContent(value);
+    if (!activeSessionId || noteLoadedSessionRef.current !== activeSessionId) return;
+    setNoteStatus('saving');
+    if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(noteSaveTimerRef.current);
+    }
+    const targetSession = activeSessionId;
+    noteSaveTimerRef.current = window.setTimeout(() => {
+      void fusionClient
+        .saveSessionNote(targetSession, value)
+        .then(() => {
+          if (useOmicsStore.getState().activeSessionId === targetSession) {
+            setNoteStatus('saved');
+          }
+        })
+        .catch(() => {
+          if (useOmicsStore.getState().activeSessionId === targetSession) {
+            setNoteStatus('idle');
+          }
+        });
+    }, 450);
+  };
+
+  const handleSaveItemToProject = async (
+    itemId: string,
+    name: string,
+    sourceKind: 'file' | 'artifact',
+  ) => {
+    if (!activeSessionId || !activeProjectId) return;
+    try {
+      await fusionClient.saveSessionItemToProject(activeProjectId, {
+        session_id: activeSessionId,
+        item_id: itemId,
+        source_kind: sourceKind,
+        category: sourceKind === 'file' ? 'uploads' : 'results',
+        overwrite: true,
+      });
+      pushToast(t('inspectorSaveToProjectSuccess', { name }), 'success');
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    }
+  };
+
+  const handleDeleteArtifact = (artifact: Artifact) => {
+    if (!activeSessionId) return;
+    const targetSession = activeSessionId;
+    openDialog({
+      kind: 'confirm',
+      title: t('inspectorDeleteArtifact'),
+      message: t('inspectorDeleteArtifactConfirm', { name: artifact.filename }),
+      confirmLabel: t('commonDelete'),
+      destructive: true,
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await fusionClient.deleteArtifact(targetSession, artifact.id);
+            useOmicsStore.setState((state) => ({
+              artifacts: state.artifacts.filter((item) => item.id !== artifact.id),
+            }));
+            pushToast(t('inspectorArtifactDeleted', { name: artifact.filename }), 'success');
+          } catch (err) {
+            if (err instanceof ApiStatusError && err.status === 409) {
+              pushToast(
+                err.message.includes('ScientistSignoff')
+                  ? t('inspectorArtifactProtected')
+                  : err.message,
+                'error',
+              );
+            } else {
+              pushToast(
+                t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+                'error',
+              );
+            }
+          }
+        })();
+      },
+    });
+  };
 
   const [resultView, setResultView] = useState<'list' | 'column'>('list');
   const [resultSort, setResultSort] = useState<'time' | 'size' | 'name'>('size');
@@ -391,7 +514,7 @@ export function TaskInspector({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
-  const anyVisible = layoutConfig.todo || layoutConfig.results || layoutConfig.compute;
+  const anyVisible = layoutConfig.todo || layoutConfig.results || layoutConfig.notes || layoutConfig.compute;
   const sortLabel =
     resultSort === 'size'
       ? t('inspectorSortSize')
@@ -501,6 +624,26 @@ export function TaskInspector({
             >
               <Download className="h-3 w-3" />
             </a>
+          ) : null}
+          {activeSessionId && artifact.id.startsWith('artifact-') ? (
+            <>
+              <button
+                type="button"
+                title={t('inspectorSaveToProject')}
+                onClick={() => void handleSaveItemToProject(artifact.id, artifact.filename, 'artifact')}
+                className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
+              >
+                <FolderUp className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                title={t('inspectorDeleteArtifact')}
+                onClick={() => handleDeleteArtifact(artifact)}
+                className="rounded p-0.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </>
           ) : null}
         </div>
       </li>
@@ -1042,15 +1185,23 @@ export function TaskInspector({
                           {inputsExpanded ? (
                             <ul className="mt-1 space-y-0.5">
                               {cloudFiles.map((file) => (
-                                <li key={file.id}>
+                                <li key={file.id} className="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-sidebar">
                                   <button
                                     type="button"
                                     onClick={() => openInputFile(file)}
-                                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11.5px] text-foreground hover:bg-sidebar cursor-pointer"
+                                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11.5px] text-foreground cursor-pointer"
                                   >
                                     <FileText className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                                     <span className="min-w-0 flex-1 truncate">{file.filename}</span>
-                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{file.size}</span>
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-hover:hidden">{file.size}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={t('inspectorSaveToProject')}
+                                    onClick={() => void handleSaveItemToProject(file.id, file.filename, 'file')}
+                                    className="hidden shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground group-hover:inline-flex cursor-pointer"
+                                  >
+                                    <FolderUp className="h-3 w-3" />
                                   </button>
                                 </li>
                               ))}
@@ -1059,6 +1210,84 @@ export function TaskInspector({
                         </div>
                       ) : null}
                     </div>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* 2.5 Session Notes Section */}
+            {layoutConfig.notes ? (
+              <section
+                data-testid="inspector-notes-section"
+                className="flex shrink-0 flex-col border-b border-border/15"
+              >
+                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setNotesExpanded((v) => !v)}
+                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
+                  >
+                    {notesExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <StickyNote className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{t('inspectorNotesHeading')}</span>
+                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {noteStatus === 'saving' ? (
+                      <span className="font-mono text-[10px] text-muted-foreground">{t('inspectorNotesSaving')}</span>
+                    ) : noteStatus === 'saved' ? (
+                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">{t('inspectorNotesSaved')}</span>
+                    ) : null}
+                    <button
+                      type="button"
+                      title={t('inspectorHidePanel')}
+                      onClick={() => toggleLayoutPanel('notes')}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                {notesExpanded ? (
+                  <div className="p-2.5">
+                    <textarea
+                      aria-label={t('inspectorNotesHeading')}
+                      value={noteContent}
+                      onChange={(e) => handleNoteChange(e.target.value)}
+                      disabled={!activeSessionId}
+                      rows={4}
+                      placeholder={t('inspectorNotesPlaceholder')}
+                      className="w-full resize-y rounded-lg border border-border/20 bg-sidebar/40 px-2.5 py-1.5 text-[12px] leading-relaxed text-foreground placeholder:text-muted-foreground outline-none focus:border-border disabled:opacity-50"
+                    />
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* 2.8 Scientific Memories (Collapsible) */}
+            {activeSessionId && activeProjectId ? (
+              <section className="flex shrink-0 flex-col border-b border-border/15">
+                <div className="biomni-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => setMemoriesExpanded((v) => !v)}
+                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
+                  >
+                    {memoriesExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <Brain className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{t('memoriesTitle')}</span>
+                  </button>
+                </div>
+                {memoriesExpanded ? (
+                  <div className="max-h-[240px] overflow-y-auto p-2.5">
+                    <MemoriesPanel projectId={activeProjectId} sessionId={activeSessionId} compact />
                   </div>
                 ) : null}
               </section>

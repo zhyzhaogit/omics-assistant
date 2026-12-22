@@ -35,7 +35,7 @@ from services.fusion_api.app.db.base import _user_session_from_row
 
 
 class AuthRepoMixin:
-    def create_user(self, user_id: str, username: str, email: str, display_name: str, password_hash: str) -> bool:
+    def create_user(self, user_id: str, username: str, email: str | None, display_name: str, password_hash: str) -> bool:
         now = _now()
         with self._connection_context() as conn:
             result = conn.execute(

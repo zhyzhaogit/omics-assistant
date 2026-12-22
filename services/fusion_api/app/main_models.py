@@ -157,6 +157,8 @@ class ChatSession:
     project_id: str = DEFAULT_PROJECT_ID
     workspace_path: str | None = None
     title: str | None = None
+    parent_session_id: str | None = None
+    forked_from_message_index: int | None = None
     messages: list[StoredMessage] = field(default_factory=list)
     traces: list[StoredTrace] = field(default_factory=list)
     files: list[StoredFile] = field(default_factory=list)
@@ -172,6 +174,8 @@ class ChatSession:
             "project_id": self.project_id,
             "workspace_path": self.workspace_path,
             "title": self.title or self.id,
+            "parent_session_id": self.parent_session_id,
+            "forked_from_message_index": self.forked_from_message_index,
             "message_count": len(self.messages),
             "messages": [message.to_dict() for message in self.messages],
             "created_at": self.created_at,

@@ -68,7 +68,7 @@ describe('App Step 1 routing and global orchestration', () => {
       leftSidebarCollapsed: false,
       rightSidebarCollapsed: false,
       isFocusMode: false,
-      layoutConfig: { todo: true, results: true, compute: true },
+      layoutConfig: { todo: true, results: true, notes: true, compute: true },
       dockedTabs: [],
       activeDockedTabId: null,
       searchOpen: false,

@@ -20,7 +20,7 @@ describe('SettingsPage', () => {
     useUiStore.setState({
       themeMode: 'classic',
       colorScheme: 'light',
-      layoutConfig: { todo: true, results: true, compute: true },
+      layoutConfig: { todo: true, results: true, notes: true, compute: true },
       dialog: null,
       toasts: [],
     });
