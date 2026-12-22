@@ -18,6 +18,7 @@ from services.fusion_api.app.db.schema import (
     apply_schema_v3,
     apply_schema_v4,
     apply_schema_v5,
+    apply_schema_v6,
     create_schema_v2,
     validate_schema_identity,
 )
@@ -80,6 +81,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         to_version=5,
         name="v5_step2_workbench_features",
         apply=apply_schema_v5,
+    ),
+    Migration(
+        from_version=5,
+        to_version=6,
+        name="v6_run_durability_heartbeat_and_checkpoints",
+        apply=apply_schema_v6,
     ),
 )
 

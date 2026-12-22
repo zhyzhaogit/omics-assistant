@@ -23,17 +23,17 @@ from services.fusion_api.app.main_models import (
 )
 from services.fusion_api.app.projections import build_session_projection
 from services.fusion_api.app.run_manager import RunManager
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
-def _make_storage(tmp_path: Any, kind: str) -> MemoryFusionStorage | SQLiteFusionStorage:
+def _make_storage(tmp_path: Any, kind: str) -> SQLiteFusionStorage:
     if kind == "sqlite":
         return SQLiteFusionStorage(str(tmp_path / "u11.sqlite3"))
-    return MemoryFusionStorage()
+    return SQLiteFusionStorage(":memory:")
 
 
 def _seed_event(
-    storage: MemoryFusionStorage | SQLiteFusionStorage,
+    storage: SQLiteFusionStorage,
     *,
     event_id: str,
     session_id: str,

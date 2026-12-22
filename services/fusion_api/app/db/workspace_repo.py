@@ -379,36 +379,61 @@ class WorkspaceRepoMixin:
             if session is None:
                 raise KeyError(session_id)
             owner_user_id = session["owner_user_id"]
-            existing = conn.execute(
+            existing_by_path = conn.execute(
                 "SELECT id FROM files WHERE session_id = ? AND kind = ? AND path = ?",
                 (session_id, kind, file.path),
             ).fetchone()
-            file_id = existing["id"] if existing is not None else file.id
-            conn.execute(
-                """
-                INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(session_id, kind, path) DO UPDATE SET
-                    owner_user_id = excluded.owner_user_id,
-                    name = excluded.name,
-                    mime_type = excluded.mime_type,
-                    size_bytes = excluded.size_bytes,
-                    sha256 = excluded.sha256,
-                    created_at = excluded.created_at
-                """,
-                (
-                    file_id,
-                    session_id,
-                    owner_user_id,
-                    kind,
-                    file.name,
-                    file.path,
-                    file.mime_type,
-                    file.size_bytes,
-                    file.sha256,
-                    file.created_at,
-                ),
-            )
+            existing_by_id = conn.execute(
+                "SELECT id FROM files WHERE id = ? AND session_id = ? AND kind = ?",
+                (file.id, session_id, kind),
+            ).fetchone()
+            if existing_by_id is not None and (existing_by_path is None or existing_by_path["id"] == file.id):
+                conn.execute(
+                    """
+                    UPDATE files
+                    SET owner_user_id = ?, name = ?, path = ?, mime_type = ?, size_bytes = ?, sha256 = ?, created_at = ?
+                    WHERE id = ? AND session_id = ? AND kind = ?
+                    """,
+                    (
+                        owner_user_id,
+                        file.name,
+                        file.path,
+                        file.mime_type,
+                        file.size_bytes,
+                        file.sha256,
+                        file.created_at,
+                        file.id,
+                        session_id,
+                        kind,
+                    ),
+                )
+            else:
+                file_id = existing_by_path["id"] if existing_by_path is not None else file.id
+                conn.execute(
+                    """
+                    INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id, kind, path) DO UPDATE SET
+                        owner_user_id = excluded.owner_user_id,
+                        name = excluded.name,
+                        mime_type = excluded.mime_type,
+                        size_bytes = excluded.size_bytes,
+                        sha256 = excluded.sha256,
+                        created_at = excluded.created_at
+                    """,
+                    (
+                        file_id,
+                        session_id,
+                        owner_user_id,
+                        kind,
+                        file.name,
+                        file.path,
+                        file.mime_type,
+                        file.size_bytes,
+                        file.sha256,
+                        file.created_at,
+                    ),
+                )
             self._touch(conn, session_id)
 
     def add_file_for_user(

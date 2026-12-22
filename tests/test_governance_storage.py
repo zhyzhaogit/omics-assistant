@@ -3,13 +3,13 @@
 import pytest
 from biomni.governance import Claim, DatasetManifest, ResearchContract, ValidationResult
 from services.fusion_api.app.main_models import ChatSession
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 @pytest.fixture(params=["memory", "sqlite"])
 def storage(request, tmp_path):
     if request.param == "memory":
-        return MemoryFusionStorage()
+        return SQLiteFusionStorage(":memory:")
     else:
         db_path = str(tmp_path / "test.sqlite3")
         s = SQLiteFusionStorage(db_path)

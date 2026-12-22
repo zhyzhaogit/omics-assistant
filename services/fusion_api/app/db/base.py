@@ -22,7 +22,7 @@ from services.fusion_api.app.main_models import (
     UserSessionRecord,
 )
 
-FUSION_SCHEMA_VERSION = 5
+FUSION_SCHEMA_VERSION = 6
 RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
 
 
@@ -214,6 +214,21 @@ class FusionStorage:
     def append_event(self, event: EventRecord) -> None: ...
     def append_next_event(self, event: EventRecord) -> EventRecord: ...
     def list_runs(self, session_id: str) -> list[RunRecord]: ...
+    def list_active_runs(
+        self,
+        *,
+        statuses: tuple[str, ...] = ("running", "awaiting_approval", "queued"),
+    ) -> list[RunRecord]: ...
+    def touch_run_heartbeat(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        worker_instance_id: str | None = None,
+        heartbeat_at: str | None = None,
+    ) -> bool: ...
+    def save_run_checkpoint(self, session_id: str, run_id: str, checkpoint: dict[str, Any] | None) -> bool: ...
+    def get_run_checkpoint(self, session_id: str, run_id: str) -> dict[str, Any] | None: ...
     def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]: ...
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None: ...
     def get_run_for_user(
@@ -398,6 +413,7 @@ def _stored_session_from_row(row: sqlite3.Row) -> ChatSession:
 
 
 def _run_record_from_row(row: sqlite3.Row) -> RunRecord:
+    keys = set(row.keys())
     return RunRecord(
         id=row["id"],
         session_id=row["session_id"],
@@ -406,7 +422,10 @@ def _run_record_from_row(row: sqlite3.Row) -> RunRecord:
         ended_at=row["ended_at"],
         error_summary=row["error_summary"],
         metadata=json.loads(row["metadata"]),
-        owner_user_id=row["owner_user_id"] if "owner_user_id" in row.keys() else DEFAULT_DISABLED_USER_ID,
+        owner_user_id=row["owner_user_id"] if "owner_user_id" in keys else DEFAULT_DISABLED_USER_ID,
+        worker_instance_id=row["worker_instance_id"] if "worker_instance_id" in keys else None,
+        heartbeat_at=row["heartbeat_at"] if "heartbeat_at" in keys else None,
+        checkpoint_json=row["checkpoint_json"] if "checkpoint_json" in keys else None,
     )
 
 

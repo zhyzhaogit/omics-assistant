@@ -208,6 +208,7 @@ class BiomniRuntimeAdapter:
         )
         self.executor_timeout_seconds = executor_timeout_seconds
         self.env_id: str | None = None
+        self.tenant_uid: int | None = None
         self._cancel_event = threading.Event()
         self._cancel_lock = threading.Lock()
         self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
@@ -457,6 +458,13 @@ class BiomniRuntimeAdapter:
             raw_env_id = (task_context or {}).get("env_id") or (task_context or {}).get("project_id")
             env_id = str(raw_env_id).strip() if raw_env_id else None
             self.env_id = env_id
+            raw_tenant_uid = (task_context or {}).get("tenant_uid")
+            tenant_uid = (
+                int(raw_tenant_uid)
+                if isinstance(raw_tenant_uid, int) and not isinstance(raw_tenant_uid, bool)
+                else None
+            )
+            self.tenant_uid = tenant_uid
             project_env_note = self._project_env_context_note(env_id)
             if project_env_note:
                 a1_message = f"{project_env_note}\n\n{a1_message}"
@@ -465,6 +473,7 @@ class BiomniRuntimeAdapter:
             self.a1.require_execution = False
             self.a1.execution_mode = normalized_execution_mode
             self.a1.env_id = env_id
+            self.a1.tenant_uid = tenant_uid
             self.a1._plan_approval_gate = self._plan_approval_gate
             self.a1._cancel_event = self._cancel_event
             on_project_env_changed = getattr(self, "_on_project_env_changed", None)
@@ -1141,6 +1150,7 @@ class BiomniRuntimeAdapter:
             "session_key": self.session_id,
             "run_id": self.run_id,
             "env_id": self.env_id,
+            "tenant_uid": self.tenant_uid,
         }
         stream_execute = self.executor_client.stream_execute
         try:
@@ -1377,6 +1387,7 @@ class BiomniRuntimeAdapter:
             "session_key": self.session_id,
             "run_id": self.run_id,
             "env_id": self.env_id,
+            "tenant_uid": self.tenant_uid,
         }
         try:
             parameters = inspect.signature(self.executor_client.execute).parameters

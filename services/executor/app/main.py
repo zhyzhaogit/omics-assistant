@@ -8,6 +8,7 @@ import os
 import queue
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,45 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 
+_DEFAULT_SINGLE_USER_UID = 1000
+_WORKSPACE_SHARED_GID = 1000
+_TENANT_UID_MIN = 20000
+_TENANT_UID_MAX = 59999
+_MAX_NORMALIZE_DEPTH = 128
+_STDLIB_URLOPEN = urllib_request.urlopen
+_DIRECT_OPENER = urllib_request.build_opener(urllib_request.ProxyHandler({}))
+_DEFAULT_NO_PROXY = "localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api"
+
+
+def _validate_tenant_uid(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("tenant_uid must be an integer")
+    if value == _DEFAULT_SINGLE_USER_UID or (_TENANT_UID_MIN <= value <= _TENANT_UID_MAX):
+        return value
+    raise ValueError(f"tenant_uid must be {_DEFAULT_SINGLE_USER_UID} or in {_TENANT_UID_MIN}..{_TENANT_UID_MAX}")
+
+
+def _resolve_tenant_identity(
+    base_identity: tuple[int, int] | None,
+    tenant_uid: int | None,
+) -> tuple[int, int] | None:
+    if base_identity is None:
+        return None
+    if tenant_uid is not None:
+        uid = int(tenant_uid)
+        return (uid, uid)
+    return base_identity
+
+
+def _direct_urlopen(request: urllib_request.Request, *, timeout: float):
+    """Bypass HTTP(S)_PROXY for internal executor-to-runner calls while preserving test monkeypatches."""
+    if urllib_request.urlopen is not _STDLIB_URLOPEN:
+        return urllib_request.urlopen(request, timeout=timeout)
+    return _DIRECT_OPENER.open(request, timeout=timeout)
+
+
 class ExecuteRequest(BaseModel):
     language: Literal["python", "bash", "r"]
     profile_id: str | None = None
@@ -64,6 +104,7 @@ class ExecuteRequest(BaseModel):
     session_key: str | None = Field(default=None, min_length=1)
     run_id: str | None = Field(default=None, min_length=1)
     env_id: str | None = Field(default=None, min_length=1, max_length=128)
+    tenant_uid: int | None = None
 
     @field_validator("env_id")
     @classmethod
@@ -72,12 +113,23 @@ class ExecuteRequest(BaseModel):
             return None
         return validate_env_id(value)
 
+    @field_validator("tenant_uid")
+    @classmethod
+    def _check_tenant_uid(cls, value: int | None) -> int | None:
+        return _validate_tenant_uid(value)
+
 
 class InstallPackagesRequest(BaseModel):
     ecosystem: Literal["python", "r"]
     packages: list[str]
     source: Literal["pypi", "cran", "bioconductor"] | None = None
     timeout_seconds: int = DEFAULT_INSTALL_TIMEOUT_SECONDS
+    tenant_uid: int | None = None
+
+    @field_validator("tenant_uid")
+    @classmethod
+    def _check_tenant_uid(cls, value: int | None) -> int | None:
+        return _validate_tenant_uid(value)
 
 
 class ExecuteResponse(BaseModel):
@@ -150,8 +202,14 @@ class _LocalExecutions:
             if self.proofs:
                 self.proofs.admit(request.run_id, "local")
             credentials = {}
-            if self.identity:
-                credentials = {"user": self.identity[0], "group": self.identity[1], "extra_groups": [], "umask": 0o077}
+            exec_identity = _resolve_tenant_identity(self.identity, request.tenant_uid)
+            if exec_identity:
+                credentials = {
+                    "user": exec_identity[0],
+                    "group": exec_identity[1],
+                    "extra_groups": [],
+                    "umask": 0o007,
+                }
             try:
                 process = subprocess.Popen(  # nosec: internal workspace-scoped code execution service
                     command,
@@ -271,6 +329,14 @@ def create_app(
         identity = _durable_execution_identity(private, root)
         proofs = StopProofStore(private)
         proofs.prune_terminated()
+    if root.is_dir():
+        try:
+            if identity and os.geteuid() == 0 and root.stat().st_uid == 0:
+                os.chown(root, _WORKSPACE_SHARED_GID, _WORKSPACE_SHARED_GID)
+            os.chmod(root, 0o711)
+        except PermissionError:
+            if identity:
+                raise
     rscript = shutil.which("Rscript")
     if rscript:
         detect_installed_r_packages(rscript)
@@ -326,20 +392,31 @@ def create_app(
     output_limit = _max_output_bytes(max_output_bytes)
     started_monotonic = time.monotonic()
 
-    def prepare_workspace(workspace_path: str) -> Path:
+    def prepare_workspace(workspace_path: str, *, tenant_uid: int | None = None) -> Path:
         workspace = _safe_workspace_path(root, workspace_path)
         if identity:
-            # Session-root output remains supported. This grants unlink/rename
-            # access to root inputs too: NOT input isolation or a raw-data sandbox.
-            # Never recursively rewrite input or archived-file ownership.
-            os.chown(workspace, *identity)
+            uid = int(tenant_uid) if tenant_uid is not None else identity[0]
+            existing_uid = workspace.stat().st_uid
+            if _TENANT_UID_MIN <= existing_uid <= _TENANT_UID_MAX and existing_uid != uid:
+                raise HTTPException(status_code=403, detail="Workspace is owned by a different tenant")
+            # Session-root output remains supported. Ownership is tenant_uid:1000
+            # with SGID 0o2770 so fusion-api (gid=1000) can read/archive outputs
+            # while other tenants are isolated at the kernel UID/GID boundary.
+            os.chown(workspace, uid, _WORKSPACE_SHARED_GID)
+            os.chmod(workspace, 0o2770)
             for name in ("results", ".scratch"):
                 directory = workspace / name
                 if directory.is_symlink():
                     raise HTTPException(status_code=400, detail="Reserved output directory must not be a symlink")
                 if directory.is_dir():
-                    os.chown(directory, *identity, follow_symlinks=False)
+                    os.chown(directory, uid, _WORKSPACE_SHARED_GID, follow_symlinks=False)
+                    os.chmod(directory, 0o2770)
         return workspace
+
+    def normalize_workspace(workspace: Path, *, tenant_uid: int | None = None) -> None:
+        if identity:
+            uid = int(tenant_uid) if tenant_uid is not None else identity[0]
+            _normalize_workspace_shared_group(workspace, tenant_uid=uid)
 
     def admit_remote(request: ExecuteRequest, runner_url: str) -> Callable[[], None]:
         def admit() -> None:
@@ -466,7 +543,9 @@ def create_app(
     def execute(request: ExecuteRequest) -> ExecuteResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
-        workspace = root if profile.runner_url else prepare_workspace(request.workspace_path)
+        workspace = (
+            root if profile.runner_url else prepare_workspace(request.workspace_path, tenant_uid=request.tenant_uid)
+        )
         lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
             try:
@@ -502,11 +581,14 @@ def create_app(
                     env_generation=overlay["python_generation"] if overlay else 0,
                     overlay_venv=overlay["python_venv"] if overlay else None,
                     overlay_site_packages=overlay["python_site_packages"] if overlay else None,
+                    tenant_uid=request.tenant_uid,
                 )
             except HTTPException as exc:
                 if "termination is unconfirmed" not in str(exc.detail).lower():
                     lease.release()
                 raise
+            finally:
+                normalize_workspace(workspace, tenant_uid=request.tenant_uid)
             lease.release()
             return ExecuteResponse(**result)
         r_lib_dir = env_manager.r_lib_dir(request.env_id) if request.language == "r" and request.env_id else None
@@ -514,8 +596,9 @@ def create_app(
             _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
         )
         script_path: Path | None = None
+        exec_identity = _resolve_tenant_identity(identity, request.tenant_uid)
         try:
-            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
+            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=exec_identity)
             command = _command_for(
                 request.language,
                 request.code,
@@ -571,6 +654,7 @@ def create_app(
             if script_path is not None:
                 script_path.unlink(missing_ok=True)
             if local.finish(process):
+                normalize_workspace(workspace, tenant_uid=request.tenant_uid)
                 lease.release()
             else:
                 raise HTTPException(status_code=503, detail="Execution termination is unconfirmed")
@@ -579,7 +663,9 @@ def create_app(
     def execute_stream(request: ExecuteRequest) -> StreamingResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
-        workspace = root if profile.runner_url else prepare_workspace(request.workspace_path)
+        workspace = (
+            root if profile.runner_url else prepare_workspace(request.workspace_path, tenant_uid=request.tenant_uid)
+        )
         lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
             return StreamingResponse(
@@ -605,6 +691,7 @@ def create_app(
                     output_limit=output_limit,
                     lease=lease,
                     overlay=overlay,
+                    on_after_execute=lambda: normalize_workspace(workspace, tenant_uid=request.tenant_uid),
                 ),
                 media_type="text/event-stream",
             )
@@ -613,8 +700,9 @@ def create_app(
             _overlay_python_executable(env_manager, request.env_id) if request.language == "python" else None
         )
         script_path: Path | None = None
+        exec_identity = _resolve_tenant_identity(identity, request.tenant_uid)
         try:
-            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=identity)
+            script_path = _maybe_write_temp_script(request.language, request.code, workspace, identity=exec_identity)
             command = _command_for(
                 request.language,
                 request.code,
@@ -637,6 +725,7 @@ def create_app(
                 lease=lease,
                 r_lib_dir=r_lib_dir,
                 cleanup_path=script_path,
+                on_after_execute=lambda: normalize_workspace(workspace, tenant_uid=request.tenant_uid),
             ),
             media_type="text/event-stream",
         )
@@ -659,16 +748,19 @@ def create_app(
         if request.ecosystem == "r":
             r_runner_url = _r_runner_url()
             if r_runner_url:
+                forward_payload: dict[str, object] = {
+                    "ecosystem": request.ecosystem,
+                    "packages": validated_packages,
+                    "source": request.source,
+                    "timeout_seconds": clamped_timeout,
+                }
+                if request.tenant_uid is not None:
+                    forward_payload["tenant_uid"] = request.tenant_uid
                 return _forward_env_request(
                     r_runner_url,
                     f"/envs/{urllib_parse.quote(validated_env_id, safe='')}/packages",
                     method="POST",
-                    payload={
-                        "ecosystem": request.ecosystem,
-                        "packages": validated_packages,
-                        "source": request.source,
-                        "timeout_seconds": clamped_timeout,
-                    },
+                    payload=forward_payload,
                     timeout_seconds=clamped_timeout + 30,
                 )
         try:
@@ -679,6 +771,7 @@ def create_app(
                 source=request.source,
                 timeout_seconds=clamped_timeout,
                 recycle_fn=sessions.recycle_env if request.ecosystem == "python" else None,
+                tenant_uid=request.tenant_uid,
             )
         except EnvValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -699,15 +792,18 @@ def create_app(
         if request.ecosystem == "r":
             r_runner_url = _r_runner_url()
             if r_runner_url:
+                stream_payload: dict[str, object] = {
+                    "ecosystem": request.ecosystem,
+                    "packages": validated_packages,
+                    "source": request.source,
+                    "timeout_seconds": clamped_timeout,
+                }
+                if request.tenant_uid is not None:
+                    stream_payload["tenant_uid"] = request.tenant_uid
                 stream = _stream_forward_env_install(
                     r_runner_url,
                     f"/envs/{urllib_parse.quote(validated_env_id, safe='')}/packages/stream",
-                    payload={
-                        "ecosystem": request.ecosystem,
-                        "packages": validated_packages,
-                        "source": request.source,
-                        "timeout_seconds": clamped_timeout,
-                    },
+                    payload=stream_payload,
                     timeout_seconds=clamped_timeout + 30,
                 )
                 return StreamingResponse(stream, media_type="text/event-stream", headers=sse_headers)
@@ -719,6 +815,7 @@ def create_app(
                 source=request.source,
                 timeout_seconds=clamped_timeout,
                 recycle_fn=sessions.recycle_env if request.ecosystem == "python" else None,
+                tenant_uid=request.tenant_uid,
             )
         except EnvValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -915,6 +1012,20 @@ def _execution_environment(
         value = os.environ.get(key)
         if value:
             env[key] = value
+    if os.environ.get("BIOMNI_EXECUTOR_ALLOW_SCIENCE_EGRESS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        egress_proxy_url = os.environ.get("BIOMNI_EGRESS_PROXY_URL", "").strip()
+        http_proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or egress_proxy_url
+        https_proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or egress_proxy_url
+        no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or _DEFAULT_NO_PROXY
+        if http_proxy:
+            env["HTTP_PROXY"] = http_proxy
+            env["http_proxy"] = http_proxy
+        if https_proxy:
+            env["HTTPS_PROXY"] = https_proxy
+            env["https_proxy"] = https_proxy
+        if http_proxy or https_proxy:
+            env["NO_PROXY"] = no_proxy
+            env["no_proxy"] = no_proxy
     return env
 
 
@@ -963,7 +1074,7 @@ def _forward_env_request(
         method=method,
     )
     try:
-        with urllib_request.urlopen(http_request, timeout=timeout_seconds) as response:  # nosec: internal runner URL configured by deployer
+        with _direct_urlopen(http_request, timeout=timeout_seconds) as response:  # nosec: internal runner URL configured by deployer
             return json_module.loads(response.read().decode("utf-8"))
     except urllib_error.HTTPError as exc:
         if exc.code in {409, 422, 507}:
@@ -1011,8 +1122,17 @@ def _forward_execute(
     if admit:
         admit()
     try:
-        with urllib_request.urlopen(http_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
+        with _direct_urlopen(http_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             body = json_module.loads(response.read().decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        if exc.code in {400, 403, 409, 422}:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json_module.loads(raw).get("detail", raw)
+            except (TypeError, ValueError):
+                detail = raw or exc.reason
+            raise HTTPException(status_code=exc.code, detail=detail) from exc
+        raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
     return ExecuteResponse(
@@ -1045,7 +1165,7 @@ def _stream_forward_env_install(
         method="POST",
     )
     try:
-        response = urllib_request.urlopen(http_request, timeout=timeout_seconds)  # nosec: internal runner URL configured by deployer
+        response = _direct_urlopen(http_request, timeout=timeout_seconds)  # nosec: internal runner URL configured by deployer
     except urllib_error.HTTPError as exc:
         if exc.code in {409, 422, 507}:
             raw = exc.read().decode("utf-8", errors="replace")
@@ -1077,7 +1197,7 @@ def _forward_cancel(runner_url: str, run_id: str, *, fence: bool = False) -> dic
         method="POST",
     )
     try:
-        with urllib_request.urlopen(request, timeout=5) as response:  # nosec: internal runner URL
+        with _direct_urlopen(request, timeout=5) as response:  # nosec: internal runner URL
             body = json_module.loads(response.read().decode("utf-8"))
         if not isinstance(body, dict) or body.get("run_id") != run_id:
             return _cancel_ack()
@@ -1140,7 +1260,7 @@ def _forward_execute_stream(
         yield _stream_rejection(request, profile_id, exc)
         return
     try:
-        with urllib_request.urlopen(stream_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
+        with _direct_urlopen(stream_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             terminal_event_seen = False
             event_buffer = ""
             for chunk in response:
@@ -1155,6 +1275,29 @@ def _forward_execute_stream(
                     lease.release()
                 yield content
             return
+    except urllib_error.HTTPError as exc:
+        if exc.code in {400, 403, 409, 422}:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json_module.loads(raw).get("detail", raw)
+            except (TypeError, ValueError):
+                detail = raw or exc.reason
+            if lease:
+                lease.release()
+            yield _stream_rejection(request, profile_id, HTTPException(status_code=exc.code, detail=detail))
+            return
+        yield _format_sse(
+            "error",
+            {
+                "type": "error",
+                "content": "Executor profile runner unavailable.",
+                "metadata": {
+                    **_base_execution_metadata(request, profile_id),
+                    "error_code": "executor_profile_runner_unavailable",
+                    "retryable": False,
+                },
+            },
+        )
     except Exception:
         # A remote stream failure cannot prove whether code started or stopped.
         # Never retry it or manufacture execution_started/completed evidence.
@@ -1183,6 +1326,7 @@ def _stream_local_execute(
     lease: ExecutionLease | None = None,
     r_lib_dir: Path | None = None,
     cleanup_path: Path | None = None,
+    on_after_execute: Callable[[], None] | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
@@ -1200,6 +1344,7 @@ def _stream_local_execute(
         if lease:
             lease.release()
         raise
+    normalized = False
     try:
         started_mono = time.monotonic()
         yield _format_sse(
@@ -1280,6 +1425,9 @@ def _stream_local_execute(
 
         for thread in threads:
             thread.join(timeout=0.2)
+        if on_after_execute is not None:
+            on_after_execute()
+            normalized = True
         exit_code = -1 if timed_out else int(process.wait(timeout=0.1))
         cancelled = local.was_cancelled(request.run_id)
         duration_ms = max(0, int(round((time.monotonic() - started_mono) * 1000)))
@@ -1305,6 +1453,8 @@ def _stream_local_execute(
             cleanup_path.unlink(missing_ok=True)
         # Also covers GeneratorExit immediately after the first stream chunk.
         if local.finish(process):
+            if not normalized and on_after_execute is not None:
+                on_after_execute()
             if lease:
                 lease.release()
         else:
@@ -1321,6 +1471,7 @@ def _stream_session_execute(
     output_limit: int,
     lease: ExecutionLease | None = None,
     overlay: dict[str, object] | None = None,
+    on_after_execute: Callable[[], None] | None = None,
 ) -> Iterator[str]:
     metadata = _base_execution_metadata(request, profile_id)
     try:
@@ -1349,6 +1500,7 @@ def _stream_session_execute(
         overlay_site_packages=(
             str(overlay["python_site_packages"]) if overlay and overlay.get("python_site_packages") else None
         ),
+        tenant_uid=request.tenant_uid,
     )
     try:
         try:
@@ -1414,6 +1566,8 @@ def _stream_session_execute(
             # confirmed termination receipt. A duplicate run never owns it.
             if sessions.cancel_run(request.run_id)["terminated"]:
                 lease.release()
+        if (started or execution_finished) and on_after_execute is not None:
+            on_after_execute()
     if lease:
         lease.release()
     if not emitted_stdout and result.get("stdout"):
@@ -1572,6 +1726,129 @@ def _terminate_process(process: subprocess.Popen) -> bool:
         except ProcessLookupError:
             return True
         time.sleep(0.01)
+
+
+def _normalize_workspace_shared_group(
+    workspace: Path,
+    *,
+    tenant_uid: int,
+    shared_gid: int = _WORKSPACE_SHARED_GID,
+    max_depth: int = _MAX_NORMALIZE_DEPTH,
+) -> None:
+    """Normalize tenant-owned files and nested directories inside workspace to shared_gid.
+
+    Uses dir_fd + O_NOFOLLOW + fchown/fchmod so symlinks are never followed and
+    symlink-swap TOCTOU races cannot escape the workspace. Only entries owned by
+    ``tenant_uid`` are modified so files created by fusion-api or other UIDs
+    remain untouched.
+    """
+    try:
+        root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        root_stat = os.fstat(root_fd)
+        if not stat.S_ISDIR(root_stat.st_mode):
+            return
+        root_dev = root_stat.st_dev
+        if root_stat.st_uid == tenant_uid:
+            desired_root_mode = (stat.S_IMODE(root_stat.st_mode) & 0o0700) | 0o2070
+            need_chown = root_stat.st_gid != shared_gid
+            try:
+                if need_chown:
+                    os.fchown(root_fd, -1, shared_gid)
+                if need_chown or stat.S_IMODE(root_stat.st_mode) != desired_root_mode:
+                    os.fchmod(root_fd, desired_root_mode)
+            except OSError:
+                pass
+
+        def _walk_dir(dir_fd: int, depth: int) -> None:
+            if depth >= max_depth:
+                return
+            try:
+                names = os.listdir(dir_fd)
+            except OSError:
+                return
+            for name in names:
+                try:
+                    entry_stat = os.lstat(name, dir_fd=dir_fd)
+                except OSError:
+                    continue
+                mode = entry_stat.st_mode
+                if stat.S_ISLNK(mode):
+                    continue
+                if stat.S_ISDIR(mode):
+                    if (
+                        depth == 0
+                        and name == ".artifacts"
+                        and entry_stat.st_uid == shared_gid
+                        and entry_stat.st_gid == shared_gid
+                    ):
+                        continue
+                    try:
+                        child_fd = os.open(
+                            name,
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=dir_fd,
+                        )
+                    except OSError:
+                        continue
+                    try:
+                        child_stat = os.fstat(child_fd)
+                        if not stat.S_ISDIR(child_stat.st_mode) or child_stat.st_dev != root_dev:
+                            continue
+                        if child_stat.st_uid == tenant_uid:
+                            desired_dir_mode = (stat.S_IMODE(child_stat.st_mode) & 0o0700) | 0o2070
+                            need_chown = child_stat.st_gid != shared_gid
+                            if need_chown:
+                                os.fchown(child_fd, -1, shared_gid)
+                            if need_chown or stat.S_IMODE(child_stat.st_mode) != desired_dir_mode:
+                                os.fchmod(child_fd, desired_dir_mode)
+                        _walk_dir(child_fd, depth + 1)
+                    except OSError:
+                        continue
+                    finally:
+                        os.close(child_fd)
+                elif stat.S_ISREG(mode):
+                    if entry_stat.st_uid != tenant_uid:
+                        continue
+                    desired_file_mode = (stat.S_IMODE(mode) & 0o0770) | stat.S_IRGRP | stat.S_IWGRP
+                    if mode & stat.S_IXUSR:
+                        desired_file_mode |= stat.S_IXGRP
+                    if entry_stat.st_gid == shared_gid and stat.S_IMODE(mode) == desired_file_mode:
+                        continue
+                    try:
+                        file_fd = os.open(
+                            name,
+                            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+                            dir_fd=dir_fd,
+                        )
+                    except OSError:
+                        continue
+                    try:
+                        file_stat = os.fstat(file_fd)
+                        if (
+                            not stat.S_ISREG(file_stat.st_mode)
+                            or file_stat.st_dev != root_dev
+                            or file_stat.st_uid != tenant_uid
+                        ):
+                            continue
+                        desired_mode = (stat.S_IMODE(file_stat.st_mode) & 0o0770) | stat.S_IRGRP | stat.S_IWGRP
+                        if file_stat.st_mode & stat.S_IXUSR:
+                            desired_mode |= stat.S_IXGRP
+                        need_chown = file_stat.st_gid != shared_gid
+                        if need_chown:
+                            os.fchown(file_fd, -1, shared_gid)
+                        if need_chown or stat.S_IMODE(file_stat.st_mode) != desired_mode:
+                            os.fchmod(file_fd, desired_mode)
+                    except OSError:
+                        continue
+                    finally:
+                        os.close(file_fd)
+
+        _walk_dir(root_fd, 0)
+    finally:
+        os.close(root_fd)
 
 
 def _safe_workspace_path(root: Path, workspace_path: str) -> Path:

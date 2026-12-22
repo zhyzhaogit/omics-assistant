@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import inspect
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,7 @@ class FusionAgentOrchestrator:
         session_id: str | None = None,
         run_id: str | None = None,
         files: list[str] | None = None,
+        tenant_uid: int | None = None,
     ) -> Iterator[AgentEvent]:
         if self.tools is not None:
             yield from stream_task(
@@ -56,6 +58,7 @@ class FusionAgentOrchestrator:
                 session_id=session_id,
                 run_id=run_id,
                 files=files,
+                tenant_uid=tenant_uid,
             )
             return
 
@@ -244,6 +247,7 @@ def stream_task(
     session_id: str | None = None,
     run_id: str | None = None,
     files: list[str] | None = None,
+    tenant_uid: int | None = None,
 ) -> Iterator[AgentEvent]:
     """Run the legacy controlled Python CSV task used by backend smoke tests."""
     del files
@@ -302,13 +306,21 @@ def stream_task(
         return
 
     try:
-        for raw_event in executor.stream_execute(
-            language="python",
-            profile_id="python-general",
-            code=code,
-            workspace_path=str(workspace),
-            timeout_seconds=60,
-        ):
+        exec_kwargs: dict[str, Any] = {
+            "language": "python",
+            "profile_id": "python-general",
+            "code": code,
+            "workspace_path": str(workspace),
+            "timeout_seconds": 60,
+        }
+        if isinstance(tenant_uid, int) and not isinstance(tenant_uid, bool):
+            try:
+                params = inspect.signature(executor.stream_execute).parameters
+                if "tenant_uid" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    exec_kwargs["tenant_uid"] = tenant_uid
+            except (TypeError, ValueError):
+                pass
+        for raw_event in executor.stream_execute(**exec_kwargs):
             yield _event_from_executor_payload(raw_event, session_id=session_id, run_id=run_id)
     except Exception as exc:
         safe_message = sanitize_failure_message(str(exc)) or "Controlled Python execution failed."

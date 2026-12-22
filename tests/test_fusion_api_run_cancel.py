@@ -5,7 +5,7 @@ from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 class EmptyRuntimeClient:
@@ -285,7 +285,9 @@ def test_final_cancellation_ack_precedes_throwable_result_finalization(tmp_path,
 @pytest.mark.parametrize("storage_kind", ["memory", "sqlite"])
 def test_storage_cancel_run_is_idempotent_for_running_only(tmp_path, storage_kind):
     storage = (
-        MemoryFusionStorage() if storage_kind == "memory" else SQLiteFusionStorage(str(tmp_path / "cancel.sqlite3"))
+        SQLiteFusionStorage(":memory:")
+        if storage_kind == "memory"
+        else SQLiteFusionStorage(str(tmp_path / "cancel.sqlite3"))
     )
     storage.save_session(ChatSession(id="sess-cancel"))
     storage.create_run(RunRecord(id="run-cancel", session_id="sess-cancel"))

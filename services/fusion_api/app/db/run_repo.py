@@ -32,10 +32,15 @@ class RunRepoMixin:
             if session is None:
                 raise ValueError("session does not exist")
             run.owner_user_id = session["owner_user_id"]
+            heartbeat_at = run.heartbeat_at or run.started_at
+            run.heartbeat_at = heartbeat_at
             inserted = conn.execute(
                 """
-                INSERT INTO runs(id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata)
-                SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                INSERT INTO runs(
+                    id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                    worker_instance_id, heartbeat_at, checkpoint_json
+                )
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE NOT EXISTS (
                     SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')
                 )
@@ -49,6 +54,9 @@ class RunRepoMixin:
                     run.ended_at,
                     run.error_summary,
                     json.dumps(run.metadata, ensure_ascii=False),
+                    run.worker_instance_id,
+                    heartbeat_at,
+                    run.checkpoint_json,
                     run.session_id,
                 ),
             )
@@ -74,7 +82,8 @@ class RunRepoMixin:
                 self._touch(conn, session_id)
                 row = conn.execute(
                     """
-                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                           worker_instance_id, heartbeat_at, checkpoint_json
                     FROM runs
                     WHERE session_id = ? AND id = ?
                     """,
@@ -88,7 +97,7 @@ class RunRepoMixin:
             result = conn.execute(
                 """
                 UPDATE runs
-                SET status = ?, ended_at = ?, error_summary = ?
+                SET status = ?, ended_at = ?, error_summary = ?, checkpoint_json = NULL
                 WHERE id = ? AND session_id = ? AND status != 'cancelled'
                 """,
                 (status, ended_at, error_summary, run_id, session_id),
@@ -109,8 +118,8 @@ class RunRepoMixin:
                 result = conn.execute(
                     """
                     UPDATE runs
-                    SET status = 'cancelled', ended_at = ?, error_summary = ?
-                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval')
+                    SET status = 'cancelled', ended_at = ?, error_summary = ?, checkpoint_json = NULL
+                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval', 'queued')
                     """,
                     (ended_at, error_summary, run_id, session_id),
                 )
@@ -127,7 +136,8 @@ class RunRepoMixin:
                 self._touch(conn, session_id)
                 row = conn.execute(
                     """
-                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                           worker_instance_id, heartbeat_at, checkpoint_json
                     FROM runs
                     WHERE session_id = ? AND id = ?
                     """,
@@ -192,7 +202,8 @@ class RunRepoMixin:
                 _run_record_from_row(row)
                 for row in conn.execute(
                     """
-                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                           worker_instance_id, heartbeat_at, checkpoint_json
                     FROM runs
                     WHERE session_id = ?
                     ORDER BY started_at, id
@@ -200,6 +211,84 @@ class RunRepoMixin:
                     (session_id,),
                 )
             ]
+
+    def list_active_runs(
+        self,
+        *,
+        statuses: tuple[str, ...] = ("running", "awaiting_approval", "queued"),
+    ) -> list[RunRecord]:
+        if not statuses:
+            return []
+        placeholders = ",".join("?" for _ in statuses)
+        with self._connection_context() as conn:
+            return [
+                _run_record_from_row(row)
+                for row in conn.execute(
+                    f"""
+                    SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                           worker_instance_id, heartbeat_at, checkpoint_json
+                    FROM runs
+                    WHERE status IN ({placeholders})
+                    ORDER BY started_at ASC, id ASC
+                    """,
+                    statuses,
+                )
+            ]
+
+    def touch_run_heartbeat(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        worker_instance_id: str | None = None,
+        heartbeat_at: str | None = None,
+    ) -> bool:
+        beat = heartbeat_at or _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET heartbeat_at = ?, worker_instance_id = COALESCE(?, worker_instance_id)
+                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval', 'queued')
+                    """,
+                    (beat, worker_instance_id, run_id, session_id),
+                )
+                return result.rowcount == 1
+
+    def save_run_checkpoint(
+        self,
+        session_id: str,
+        run_id: str,
+        checkpoint: dict[str, Any] | None,
+    ) -> bool:
+        serialized = json.dumps(checkpoint, ensure_ascii=False) if checkpoint is not None else None
+        beat = _now()
+        with self._connection_context() as conn:
+            with conn:
+                result = conn.execute(
+                    """
+                    UPDATE runs
+                    SET checkpoint_json = ?, heartbeat_at = ?
+                    WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval', 'queued')
+                    """,
+                    (serialized, beat, run_id, session_id),
+                )
+                return result.rowcount == 1
+
+    def get_run_checkpoint(self, session_id: str, run_id: str) -> dict[str, Any] | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT checkpoint_json FROM runs WHERE session_id = ? AND id = ?",
+                (session_id, run_id),
+            ).fetchone()
+            if row is None or not row["checkpoint_json"]:
+                return None
+            try:
+                parsed = json.loads(row["checkpoint_json"])
+            except (TypeError, ValueError):
+                return None
+            return parsed if isinstance(parsed, dict) else None
 
     def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]:
         if not session_ids:
@@ -271,7 +360,8 @@ class RunRepoMixin:
         with self._connection_context() as conn:
             row = conn.execute(
                 """
-                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                       worker_instance_id, heartbeat_at, checkpoint_json
                 FROM runs
                 WHERE session_id = ? AND id = ?
                 """,
@@ -286,7 +376,8 @@ class RunRepoMixin:
         with self._connection_context() as conn:
             row = conn.execute(
                 """
-                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata
+                SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
+                       worker_instance_id, heartbeat_at, checkpoint_json
                 FROM runs
                 WHERE session_id = ? AND id = ? AND owner_user_id = ?
                 """,

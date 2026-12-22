@@ -7,7 +7,7 @@ from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord, UserScope
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 class DeleteRuntimeClient:
@@ -223,7 +223,7 @@ def test_active_session_cannot_be_deleted_or_lose_its_workspace(tmp_path, sqlite
 
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_storage_delete_checks_run_state_and_ownership_before_mutation(tmp_path, sqlite):
-    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else SQLiteFusionStorage(":memory:")
     session = ChatSession(id="sess-running", owner_user_id="owner")
     storage.save_session(session)
     storage.create_run(RunRecord(id="run-running", session_id=session.id))
@@ -238,7 +238,7 @@ def test_storage_delete_checks_run_state_and_ownership_before_mutation(tmp_path,
 
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_run_admission_after_session_deletion_does_not_create_orphan(tmp_path, sqlite):
-    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="sess-deleted"))
     assert storage.delete_session("sess-deleted")
 
@@ -250,7 +250,7 @@ def test_run_admission_after_session_deletion_does_not_create_orphan(tmp_path, s
 
 @pytest.mark.parametrize("sqlite", [False, True])
 def test_delete_and_run_admission_are_serialized(tmp_path, sqlite):
-    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else MemoryFusionStorage()
+    storage = SQLiteFusionStorage(str(tmp_path / "fusion.db")) if sqlite else SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="sess-race"))
     barrier = threading.Barrier(2)
 

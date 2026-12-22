@@ -16,6 +16,45 @@ x-service-common: &service-common
       max-file: "3"
 
 services:
+  egress-proxy:
+    <<: *service-common
+    build:
+      context: .
+      dockerfile: docker/standalone/Dockerfile.egress-proxy
+    cpus: "${BIOMNI_EGRESS_PROXY_CPUS:-0.5}"
+    mem_limit: ${BIOMNI_EGRESS_PROXY_MEMORY_LIMIT:-256m}
+    pids_limit: ${BIOMNI_EGRESS_PROXY_PIDS_LIMIT:-64}
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/.cache
+      BIOMNI_EGRESS_PROXY_HOST: 0.0.0.0
+      BIOMNI_EGRESS_PROXY_PORT: "3128"
+      BIOMNI_EGRESS_ALLOWLIST_PATH: /etc/omics-egress/allowlist.conf
+      BIOMNI_EGRESS_EXTRA_DOMAINS: ${BIOMNI_EGRESS_EXTRA_DOMAINS:-}
+      BIOMNI_EGRESS_ALLOWED_CIDRS: ${BIOMNI_EGRESS_ALLOWED_CIDRS:-}
+    volumes:
+      - ./deploy/egress-allowlist.conf:/etc/omics-egress/allowlist.conf:ro
+    networks:
+      - executor-net
+      - egress-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:3128/health', timeout=5).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+
   executor-r-base:
     <<: *service-common
     build:
@@ -24,6 +63,19 @@ services:
     cpus: "${BIOMNI_EXECUTOR_CPUS:-2}"
     mem_limit: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
     pids_limit: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+      - KILL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=512m
     environment:
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_ENVS_ROOT: /app/envs
@@ -35,6 +87,8 @@ services:
       BIOMNI_EXECUTOR_CPUS: ${BIOMNI_EXECUTOR_CPUS:-2}
       BIOMNI_EXECUTOR_MEMORY_LIMIT: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+      BIOMNI_EGRESS_PROXY_URL: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api
     volumes:
       - omics-workspace:/app/workspace
       - omics-data:/app/data:ro
@@ -42,6 +96,9 @@ services:
       - executor-r-state:/var/lib/biomni-executor
     networks:
       - executor-net
+    depends_on:
+      egress-proxy:
+        condition: service_healthy
     command:
       - python
       - -m
@@ -68,6 +125,19 @@ services:
     cpus: "${BIOMNI_EXECUTOR_CPUS:-2}"
     mem_limit: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
     pids_limit: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+      - KILL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=512m
     environment:
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_ENVS_ROOT: /app/envs
@@ -79,6 +149,8 @@ services:
       BIOMNI_EXECUTOR_CPUS: ${BIOMNI_EXECUTOR_CPUS:-2}
       BIOMNI_EXECUTOR_MEMORY_LIMIT: ${BIOMNI_EXECUTOR_MEMORY_LIMIT:-3g}
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
+      BIOMNI_EGRESS_PROXY_URL: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api
       BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
       BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
       BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS: ${BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS:-60}
@@ -101,6 +173,8 @@ services:
       - --timeout-graceful-shutdown
       - "2"
     depends_on:
+      egress-proxy:
+        condition: service_healthy
       executor-r-base:
         condition: service_healthy
     healthcheck:
@@ -118,10 +192,17 @@ services:
     cpus: "${BIOMNI_RUNTIME_CPUS:-2}"
     mem_limit: ${BIOMNI_RUNTIME_MEMORY_LIMIT:-3g}
     pids_limit: ${BIOMNI_RUNTIME_PIDS_LIMIT:-128}
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
     env_file:
       - path: .env
         required: true
     environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/.cache
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_PATH: /app/data
       BIOMNI_DATA_PATH: /app/data
@@ -157,10 +238,17 @@ services:
     cpus: "${BIOMNI_API_CPUS:-2}"
     mem_limit: ${BIOMNI_API_MEMORY_LIMIT:-2g}
     pids_limit: ${BIOMNI_API_PIDS_LIMIT:-128}
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
     env_file:
       - path: .env
         required: true
     environment:
+      HOME: /tmp
+      XDG_CACHE_HOME: /tmp/.cache
       BIOMNI_RUNTIME_URL: http://biomni-runtime:8001
       BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS: ${BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS:-1200}
       BIOMNI_FUSION_RUNTIME_MAX_SECONDS: ${BIOMNI_FUSION_RUNTIME_MAX_SECONDS:-1200}
@@ -192,6 +280,9 @@ networks:
   app-net:
     driver: bridge
   executor-net:
+    driver: bridge
+    internal: true
+  egress-net:
     driver: bridge
 
 volumes:

@@ -8,11 +8,11 @@ from services.fusion_api.app.governance_pipeline import (
     finalize_session_governance,
 )
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord, StoredFile
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
-def _storage_with_session(session_id: str = "sess-governance-pipeline") -> tuple[MemoryFusionStorage, ChatSession]:
-    storage = MemoryFusionStorage()
+def _storage_with_session(session_id: str = "sess-governance-pipeline") -> tuple[SQLiteFusionStorage, ChatSession]:
+    storage = SQLiteFusionStorage(":memory:")
     session = ChatSession(id=session_id)
     storage.save_session(session)
     return storage, session

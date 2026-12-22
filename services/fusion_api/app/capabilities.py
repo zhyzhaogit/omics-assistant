@@ -8,7 +8,7 @@ from typing import Any
 from biomni.llm_config import build_streaming_capabilities, resolve_llm_config
 from biomni.model_profiles import public_model_profiles
 
-from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import FusionStorage, SQLiteFusionStorage
 from services.mcp_registry import load_mcp_registry_from_env
 from services.skill_catalog import summarize_catalog
 
@@ -76,9 +76,7 @@ def build_capabilities(
 
 def _storage_mode(storage: FusionStorage) -> str:
     if isinstance(storage, SQLiteFusionStorage):
-        return "sqlite"
-    if isinstance(storage, MemoryFusionStorage):
-        return "memory"
+        return "memory" if str(storage.path) == ":memory:" else "sqlite"
     return storage.__class__.__name__.removesuffix("FusionStorage").lower() or "unknown"
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from types import MethodType
 from typing import TYPE_CHECKING, Any
@@ -54,16 +55,27 @@ def instrument_a1_execution(agent: Any) -> Any:
             explicit_rejection = False
             invalid_terminal = False
             try:
-                stream = self.executor_client.stream_execute(
-                    language=language,
-                    profile_id=profile_id,
-                    code=code,
-                    workspace_path=getattr(self, "session_workspace_path", "") or "",
-                    timeout_seconds=self.timeout_seconds,
-                    session_key=getattr(self, "session_key", None),
-                    run_id=run_id or None,
-                    env_id=getattr(self, "env_id", None),
-                )
+                stream_kwargs: dict[str, Any] = {
+                    "language": language,
+                    "profile_id": profile_id,
+                    "code": code,
+                    "workspace_path": getattr(self, "session_workspace_path", "") or "",
+                    "timeout_seconds": self.timeout_seconds,
+                    "session_key": getattr(self, "session_key", None),
+                    "run_id": run_id or None,
+                    "env_id": getattr(self, "env_id", None),
+                }
+                tenant_uid = getattr(self, "tenant_uid", None)
+                if isinstance(tenant_uid, int) and not isinstance(tenant_uid, bool):
+                    try:
+                        params = inspect.signature(self.executor_client.stream_execute).parameters
+                        if "tenant_uid" in params or any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        ):
+                            stream_kwargs["tenant_uid"] = tenant_uid
+                    except (TypeError, ValueError):
+                        pass
+                stream = self.executor_client.stream_execute(**stream_kwargs)
                 for raw in stream:
                     raw_type, raw_metadata = _raw_event_identity(raw)
                     if raw_type == "execution_completed" and not _valid_completion(raw_metadata, run_id):

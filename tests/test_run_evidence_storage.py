@@ -5,15 +5,15 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-import services.fusion_api.app.db.memory_storage as storage_module
+import services.fusion_api.app.db.run_repo as storage_module
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 @pytest.fixture(params=["memory", "sqlite"])
 def storage(request, tmp_path):
     if request.param == "memory":
-        return MemoryFusionStorage()
+        return SQLiteFusionStorage(":memory:")
     return SQLiteFusionStorage(str(tmp_path / "fusion.sqlite3"))
 
 
@@ -73,7 +73,7 @@ def test_run_snapshots_survive_sqlite_reopen(tmp_path):
 
 
 def test_memory_run_records_do_not_alias_canonical_metadata():
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="session-a"))
     original = RunRecord(id="run-a", session_id="session-a", metadata={"original": {"value": 1}})
     storage.create_run(original)
@@ -96,7 +96,7 @@ def test_memory_run_records_do_not_alias_canonical_metadata():
 
 @pytest.mark.parametrize(("action", "terminal_status"), [("complete", "completed"), ("cancel", "cancelled")])
 def test_memory_run_snapshot_and_terminal_transition_share_lifecycle_lock(monkeypatch, action, terminal_status):
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     _create_run(storage)
     snapshot_holds_lock = threading.Event()
     allow_snapshot = threading.Event()
@@ -257,7 +257,7 @@ def test_run_snapshot_rejects_missing_and_cross_session_runs(storage):
 
 
 def test_concurrent_run_snapshot_writers_do_not_overwrite_memory():
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     _create_run(storage)
     barrier = threading.Barrier(2)
 

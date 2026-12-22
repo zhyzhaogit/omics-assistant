@@ -7,11 +7,11 @@ from fastapi.testclient import TestClient
 from services.fusion_api.app.governance_pipeline import finalize_session_governance
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord
-from services.fusion_api.app.storage import MemoryFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
 def test_followup_cannot_attribute_previous_result_to_new_run(tmp_path):
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="sess-lineage"))
     storage.create_run(RunRecord(id="run-old", session_id="sess-lineage"))
     storage.complete_run("sess-lineage", "run-old", status="completed")

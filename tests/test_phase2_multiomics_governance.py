@@ -27,7 +27,7 @@ from services.fusion_api.app.governance_pipeline import (
 )
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord, StoredFile
-from services.fusion_api.app.storage import MemoryFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -67,7 +67,7 @@ def test_schema_based_discovery_finds_limma_and_cox_tables_without_fixed_names(t
         encoding="utf-8",
     )
 
-    storage = MemoryFusionStorage()
+    storage = SQLiteFusionStorage(":memory:")
     session = ChatSession(id="sess-limma-disc")
     storage.save_session(session)
     for fid, fp in (("in-1", abund_csv), ("in-2", meta_csv)):

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from scripts import backup_dev
 from services.fusion_api.app.main_models import ChatSession, UserSessionRecord
-from services.fusion_api.app.storage import MemoryFusionStorage, SQLiteFusionStorage
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,7 +52,7 @@ def test_delete_session_clears_all_nine_governance_tables_in_sqlite_and_memory(t
             assert count == 0, table
 
     # Memory
-    mem_store = MemoryFusionStorage()
+    mem_store = SQLiteFusionStorage(":memory:")
     _seed_governance(mem_store, "sess-gov")
     assert mem_store.delete_session("sess-gov") is True
     assert mem_store.get_research_contract("sess-gov") is None

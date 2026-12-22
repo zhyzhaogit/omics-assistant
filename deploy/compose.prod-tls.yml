@@ -3,6 +3,9 @@
 #   BIOMNI_PUBLIC_DOMAIN=omics.example.com \
 #     docker compose -f docker-compose.yml -f deploy/compose.prod-tls.yml up -d
 services:
+  egress-proxy:
+    restart: unless-stopped
+
   executor-r-base:
     restart: unless-stopped
 

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from biomni.agent.events import AgentEvent
+from biomni.agent.executor_client import tenant_uid_for_user
 from biomni.report import ScientificReportGenerator
 from fastapi import APIRouter, HTTPException
 
@@ -1254,15 +1255,26 @@ def build_protocols_router(
                         )
                     )
                     try:
-                        res = executor_client.execute(
-                            language=lang,
-                            profile_id="r-base" if lang == "r" else None,
-                            code=code,
-                            workspace_path=str(workspace),
-                            timeout_seconds=180,
-                            run_id=f"{run_id}-s{idx}",
-                            env_id=target_project_id,
-                        )
+                        exec_kwargs: dict[str, Any] = {
+                            "language": lang,
+                            "profile_id": "r-base" if lang == "r" else None,
+                            "code": code,
+                            "workspace_path": str(workspace),
+                            "timeout_seconds": 180,
+                            "run_id": f"{run_id}-s{idx}",
+                            "env_id": target_project_id,
+                        }
+                        try:
+                            import inspect as _inspect
+
+                            _params = _inspect.signature(executor_client.execute).parameters
+                            if "tenant_uid" in _params or any(
+                                p.kind is _inspect.Parameter.VAR_KEYWORD for p in _params.values()
+                            ):
+                                exec_kwargs["tenant_uid"] = tenant_uid_for_user(session.owner_user_id)
+                        except (TypeError, ValueError):
+                            pass
+                        res = executor_client.execute(**exec_kwargs)
                     except Exception as exec_exc:
                         if lang == "r":
                             stage_outputs.append(

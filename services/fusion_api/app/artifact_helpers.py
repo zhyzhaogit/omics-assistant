@@ -6,6 +6,7 @@ import csv
 import json
 import logging
 import mimetypes
+import os
 import re
 import shutil
 import tempfile
@@ -648,8 +649,11 @@ def _ensure_workspace_dir(root: Path, workspace_path: str) -> Path:
             raise ValueError("workspace path must not resolve to root")
     except (OSError, ValueError):
         raise HTTPException(status_code=400, detail="Unsafe workspace path") from None
+    existed = workspace.exists()
     try:
-        workspace.mkdir(parents=True, exist_ok=True)
+        workspace.mkdir(parents=True, exist_ok=True, mode=0o750)
+        if not existed:
+            os.chmod(workspace, 0o750)
     except (FileNotFoundError, PermissionError):
         if not root.exists():
             return workspace

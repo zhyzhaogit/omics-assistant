@@ -2,12 +2,14 @@
 
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from biomni.agent.events import AgentEvent, error_event, plan_approved, plan_rejected
+from biomni.agent.executor_client import tenant_uid_for_user
 from biomni.agent.failure_tracker import sanitize_failure_message
 from biomni.governance.contract import StudyDesign
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
@@ -53,6 +55,7 @@ def build_runs_router(
     settle_requested_cancellations: Callable[[ChatSession], None],
     request_interrupted_run_cancellation: Callable[[str, str, str, str], None],
     main_helpers: dict[str, Any],
+    worker_instance_id: str | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["runs"])
     _current_user = main_helpers["_current_user"]
@@ -146,6 +149,120 @@ def build_runs_router(
             "X-Accel-Buffering": "no",
             "X-Run-Id": run_id,
         }
+
+    def _commit_terminal_state(
+        session_id: str,
+        run_id: str,
+        *,
+        ok: bool,
+        error_summary: str | None,
+        interrupted: bool,
+        plan_rejected_run: bool,
+        cancellation_requested: bool,
+        final_cancellation_ack: dict[str, Any] | None,
+        finalization_error: AgentEvent | None,
+        pending_done: AgentEvent | None,
+        resumed: bool = False,
+    ) -> None:
+        """Persist terminal events before flipping run status so readers never see a terminal run without `done`."""
+        with run_manager.cancel_guard(run_id):
+            current_run = storage.get_run(session_id, run_id)
+            transition: tuple[str, str, str | None] | None = None
+            cancellation_event: AgentEvent | None = None
+            cache_warning: AgentEvent | None = None
+
+            if current_run and current_run.status in {"running", "awaiting_approval"}:
+                if plan_rejected_run:
+                    transition = ("cancel", "cancelled", error_summary or "Plan rejected by user.")
+                elif cancellation_requested and final_cancellation_ack is not None:
+                    if final_cancellation_ack["terminated"]:
+                        cancellation_summary = error_summary if interrupted else "Cancelled by user."
+                        transition = ("cancel", "cancelled", cancellation_summary)
+                        cancellation_event = AgentEvent(
+                            type="run_cancelled",
+                            session_id=session_id,
+                            run_id=run_id,
+                            content=cancellation_summary,
+                            metadata={
+                                "cancelled_by": "runtime_interruption" if interrupted else "user",
+                                **final_cancellation_ack,
+                            },
+                        )
+                    elif not final_cancellation_ack["accepted"] and not interrupted:
+                        transition = ("complete", "completed" if ok else "failed", error_summary)
+                else:
+                    transition = ("complete", "completed" if ok else "failed", error_summary)
+
+            if (
+                transition is not None
+                and transition[1] == "completed"
+                and current_run is not None
+                and "governance" in current_run.metadata
+            ):
+                try:
+                    persist_session_evidence(storage, session_id, current_run.metadata["governance"])
+                except Exception:
+                    label = "resumed run" if resumed else "run"
+                    _logger.exception("Secondary session summary sync failed for %s %s", label, run_id)
+                    cache_warning = AgentEvent(
+                        type="trace",
+                        session_id=session_id,
+                        run_id=run_id,
+                        content="Analysis completed; session summary sync failed. Frozen run evidence remains available.",
+                        metadata={"phase": "session_cache_sync_failed", "non_authoritative": True},
+                    )
+
+            final_status: str | None = (
+                transition[1]
+                if transition is not None
+                else (
+                    current_run.status
+                    if current_run is not None and current_run.status not in {"running", "awaiting_approval"}
+                    else None
+                )
+            )
+
+            terminal_events: list[AgentEvent] = []
+            if finalization_error is not None:
+                terminal_events.append(finalization_error)
+            if cancellation_event is not None:
+                terminal_events.append(cancellation_event)
+            if cache_warning is not None:
+                terminal_events.append(cache_warning)
+            if (pending_done is not None or not ok) and final_status is not None:
+                done_meta: dict[str, Any] = {
+                    **(pending_done.metadata if pending_done else {}),
+                    "ok": bool(final_status == "completed" and ok),
+                }
+                if plan_rejected_run:
+                    done_meta["rejected"] = True
+                terminal_events.append(
+                    AgentEvent(
+                        type="done",
+                        session_id=session_id,
+                        run_id=run_id,
+                        metadata=done_meta,
+                    )
+                )
+
+            for event in terminal_events:
+                _apply_plan_event(storage, session_id, event)
+                _append_control_event(storage, session_id, run_id, event)
+
+            if transition is not None:
+                kind, target_status, target_summary = transition
+                if kind == "cancel":
+                    storage.cancel_run(session_id, run_id, error_summary=target_summary)
+                else:
+                    storage.complete_run(
+                        session_id,
+                        run_id,
+                        status=target_status,
+                        error_summary=target_summary,
+                    )
+
+            if terminal_events or transition is not None:
+                run_manager.notify(run_id)
 
     def _record_fallback_cancelled_event_if_missing(
         session_id: str,
@@ -296,7 +413,7 @@ def build_runs_router(
 
     @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval")
     def decide_plan_approval(session_id: str, run_id: str, request: PlanApprovalDecisionRequest) -> dict[str, Any]:
-        _get_session_meta_or_404(storage, session_id)
+        session = _get_session_meta_or_404(storage, session_id)
         run = storage.get_run_for_user(session_id, run_id, _current_user())
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -313,10 +430,16 @@ def build_runs_router(
         if pending.status != "pending":
             raise HTTPException(status_code=409, detail="Plan approval is not pending")
         has_live_decide = False
+        resume_fn = None
         try:
-            has_live_decide = callable(getattr(make_runtime_client(), "decide_plan_approval", None))
+            rt_client = make_runtime_client()
+            has_live_decide = callable(getattr(rt_client, "decide_plan_approval", None))
+            candidate_resume = getattr(rt_client, "resume_run", None)
+            if callable(candidate_resume):
+                resume_fn = candidate_resume
         except Exception:
             has_live_decide = False
+            resume_fn = None
         runtime_ack = decide_active_runtime_plan_approval(
             session_id,
             run_id,
@@ -324,28 +447,35 @@ def build_runs_router(
             action,
             feedback=feedback,
         )
+        checkpoint_to_resume: dict[str, Any] | None = None
         if (
             decision == "approved"
             and has_live_decide
             and run.status == "awaiting_approval"
             and not runtime_ack.get("accepted")
         ):
-            storage.decide_plan_approval(
-                session_id,
-                request.approval_id,
-                status="expired",
-                reason="Runtime is no longer awaiting this approval.",
-            )
-            storage.cancel_run(
-                session_id,
-                run_id,
-                error_summary="Approval gate expired on runtime; please retry.",
-            )
-            run_manager.notify(run_id)
-            raise HTTPException(
-                status_code=409,
-                detail="Runtime is no longer awaiting this approval; the session has been unlocked for retry.",
-            )
+            saved_checkpoint = storage.get_run_checkpoint(session_id, run_id)
+            if saved_checkpoint is not None and resume_fn is not None and not run_manager.is_active(run_id):
+                checkpoint_to_resume = saved_checkpoint
+            else:
+                expired = storage.decide_plan_approval(
+                    session_id,
+                    request.approval_id,
+                    status="expired",
+                    reason="Runtime is no longer awaiting this approval.",
+                )
+                if expired is None:
+                    raise HTTPException(status_code=409, detail="Plan approval is not pending")
+                storage.cancel_run(
+                    session_id,
+                    run_id,
+                    error_summary="Approval gate expired on runtime; please retry.",
+                )
+                run_manager.notify(run_id)
+                raise HTTPException(
+                    status_code=409,
+                    detail="Runtime is no longer awaiting this approval; the session has been unlocked for retry.",
+                )
         approval = storage.decide_plan_approval(
             session_id,
             request.approval_id,
@@ -357,9 +487,13 @@ def build_runs_router(
             if current is not None and current.approval_id == request.approval_id:
                 raise HTTPException(status_code=409, detail="Plan approval is not pending")
             raise HTTPException(status_code=404, detail="Plan approval not found")
-        resumed = bool(runtime_ack.get("resumed"))
+        resumed = bool(runtime_ack.get("resumed")) or checkpoint_to_resume is not None
+        emit_post_restart_rejected_done = False
         if decision == "approved":
             storage.update_run_status(session_id, run_id, status="running")
+            storage.touch_run_heartbeat(session_id, run_id, worker_instance_id=worker_instance_id)
+            if checkpoint_to_resume is not None:
+                storage.save_run_checkpoint(session_id, run_id, None)
             event = plan_approved(
                 request.approval_id,
                 action=action,
@@ -383,13 +517,42 @@ def build_runs_router(
                     if approval.metadata.get("approval_kind") == "package_install"
                     else "Plan rejected by user."
                 )
-                storage.cancel_run(
+                cancelled_run = storage.cancel_run(
                     session_id,
                     run_id,
                     error_summary=feedback or default_reject_reason,
                 )
+                if cancelled_run is not None and not run_manager.is_active(run_id):
+                    emit_post_restart_rejected_done = True
         record = _append_control_event(storage, session_id, run_id, event)
+        if emit_post_restart_rejected_done:
+            _append_control_event(
+                storage,
+                session_id,
+                run_id,
+                AgentEvent(
+                    type="done",
+                    session_id=session_id,
+                    run_id=run_id,
+                    metadata={"ok": False, "rejected": True},
+                ),
+            )
         run_manager.notify(run_id)
+        if checkpoint_to_resume is not None and resume_fn is not None:
+            normalized_checkpoint = dict(checkpoint_to_resume)
+            raw_tc = normalized_checkpoint.get("task_context")
+            tc = dict(raw_tc) if isinstance(raw_tc, dict) else {}
+            tc.setdefault("tenant_uid", tenant_uid_for_user(session.owner_user_id))
+            normalized_checkpoint["task_context"] = tc
+            _start_checkpoint_resume(
+                session=session,
+                run_id=run_id,
+                approval_id=request.approval_id,
+                action=action,
+                feedback=feedback,
+                checkpoint=normalized_checkpoint,
+                resume_fn=resume_fn,
+            )
         updated_run = storage.get_run(session_id, run_id)
         return {
             "approval": approval.to_dict(),
@@ -398,6 +561,334 @@ def build_runs_router(
             "action": action,
             "resumed": resumed,
         }
+
+    def _start_checkpoint_resume(
+        *,
+        session: ChatSession,
+        run_id: str,
+        approval_id: str,
+        action: str,
+        feedback: str | None,
+        checkpoint: dict[str, Any],
+        resume_fn: Callable[..., Any],
+    ) -> None:
+        session_id = session.id
+        workspace_before = (
+            dict(checkpoint["workspace_before"])
+            if isinstance(checkpoint.get("workspace_before"), dict)
+            else _workspace_file_snapshot(artifact_workspace_root, session)
+        )
+        suppress_lifecycle_noise = bool(checkpoint.get("suppress_lifecycle_noise", False))
+
+        def resume_worker(cancel_event: threading.Event) -> None:
+            final_content: str | None = None
+            assistant_delta_parts: list[str] = []
+            ok = True
+            error_summary: str | None = None
+            pending_done: AgentEvent | None = None
+            finalization_error: AgentEvent | None = None
+            interrupted = False
+            plan_rejected_run = False
+            last_heartbeat_mono = 0.0
+
+            def _maybe_touch_heartbeat(*, force: bool = False) -> None:
+                nonlocal last_heartbeat_mono
+                now_mono = time.monotonic()
+                if force or (now_mono - last_heartbeat_mono) >= 2.0:
+                    storage.touch_run_heartbeat(session_id, run_id, worker_instance_id=worker_instance_id)
+                    last_heartbeat_mono = now_mono
+
+            try:
+                _maybe_touch_heartbeat(force=True)
+                runtime_events = resume_fn(
+                    session_id,
+                    run_id,
+                    approval_id=approval_id,
+                    action=action,
+                    feedback=feedback,
+                    checkpoint=checkpoint,
+                )
+                for event in _stream_with_runtime_heartbeats(
+                    runtime_events,
+                    session_id=session_id,
+                    run_id=run_id,
+                    heartbeat_seconds=heartbeat_seconds,
+                    max_seconds=runtime_budget_seconds,
+                    cancel_event=cancel_event,
+                    is_paused=lambda: (
+                        (active_run := storage.get_run(session_id, run_id)) is not None
+                        and active_run.status == "awaiting_approval"
+                    ),
+                ):
+                    _maybe_touch_heartbeat(force=event.type in {"heartbeat", "enter_plan_mode"})
+                    if _has_cancellation_request(storage, session_id, run_id):
+                        acknowledgement = cancel_active_runtime_stream(session_id, run_id)
+                        if acknowledgement["terminated"]:
+                            with run_manager.cancel_guard(run_id):
+                                cancelled = storage.cancel_run(session_id, run_id, error_summary="Cancelled by user.")
+                                if cancelled is not None:
+                                    cancelled_event = AgentEvent(
+                                        type="run_cancelled",
+                                        session_id=session_id,
+                                        run_id=run_id,
+                                        content="Run cancelled by user.",
+                                        metadata={"cancelled_by": "user", **acknowledgement},
+                                    )
+                                    _append_control_event(storage, session_id, run_id, cancelled_event)
+                                    run_manager.notify(run_id)
+                    current_run = storage.get_run(session_id, run_id)
+                    if current_run and current_run.status == "cancelled":
+                        ok = False
+                        error_summary = current_run.error_summary or "Run cancelled by user."
+                        approval_state = storage.get_plan_approval(session_id)
+                        if (
+                            approval_state is not None
+                            and approval_state.run_id == run_id
+                            and approval_state.status == "rejected"
+                        ):
+                            plan_rejected_run = True
+                            break
+                        cancel_active_runtime_stream(session_id, run_id)
+                        _record_fallback_cancelled_event_if_missing(session_id, run_id, error_summary)
+                        break
+                    event = _sanitize_runtime_event(event)
+                    event = _event_with_run_id(event, run_id)
+                    if _is_runtime_provenance_event(event):
+                        provenance = normalize_runtime_provenance(event.metadata.get("provenance"), run_id=run_id)
+                        event_metadata = dict(event.metadata)
+                        if provenance is None:
+                            event_metadata.pop("provenance", None)
+                            event_metadata["provenance_status"] = "not_reported"
+                        else:
+                            event_metadata["provenance"] = provenance
+                        event = AgentEvent(
+                            type=event.type,
+                            session_id=event.session_id,
+                            run_id=event.run_id,
+                            content=event.content,
+                            metadata=event_metadata,
+                            timestamp=event.timestamp,
+                        )
+                        current_run = storage.get_run(session_id, run_id)
+                        if (
+                            provenance is not None
+                            and current_run is not None
+                            and "provenance" not in current_run.metadata
+                        ):
+                            storage.save_run_snapshot(session_id, run_id, key="provenance", snapshot=provenance)
+                    if suppress_lifecycle_noise and _is_lifecycle_noise_event(event):
+                        continue
+                    event_metadata = event.metadata or {}
+                    error_code = event_metadata.get("error_code")
+                    if event.type == "done":
+                        pending_done = event
+                        if event.metadata.get("rejected") is True:
+                            plan_rejected_run = True
+                            ok = False
+                        elif event.metadata.get("ok") is False:
+                            ok = False
+                        continue
+                    _apply_plan_event(storage, session_id, event)
+                    if event.type == "enter_plan_mode":
+                        storage.update_run_status(session_id, run_id, status="awaiting_approval")
+                        nested_checkpoint = {
+                            **checkpoint,
+                            "approval_id": event_metadata.get("approval_id"),
+                            "approval_kind": event_metadata.get("approval_kind") or "plan",
+                            "plan_id": event_metadata.get("plan_id"),
+                            "summary": event.content or "",
+                            "steps": event_metadata.get("steps") or [],
+                            "package_request": event_metadata.get("package_request"),
+                        }
+                        storage.save_run_checkpoint(session_id, run_id, nested_checkpoint)
+                    elif event.type == "trace" and event_metadata.get("phase") == "plan_rejected_terminated":
+                        plan_rejected_run = True
+                        ok = False
+                        error_summary = str(event_metadata.get("feedback") or "Plan rejected by user.")
+                    elif event.type == "error" and error_code == "plan_approval_timeout":
+                        timeout_approval_id = str(event_metadata.get("approval_id") or "")
+                        if timeout_approval_id:
+                            storage.decide_plan_approval(
+                                session_id,
+                                timeout_approval_id,
+                                status="expired",
+                                reason="Plan approval timed out.",
+                            )
+                    if event.type == "artifact_created":
+                        stored_session = storage.get_session(session_id) or session
+                        if _is_registered_input_artifact(event, stored_session):
+                            continue
+                        artifact = _artifact_from_event(event)
+                        if artifact is not None:
+                            source_path = artifact.path
+                            artifact = main_helpers["_snapshot_run_artifact"](
+                                artifact_workspace_root,
+                                session,
+                                artifact,
+                                run_id,
+                            )
+                            if artifact is None:
+                                continue
+                            existing = next(
+                                (item for item in stored_session.artifacts if item.path == artifact.path), None
+                            )
+                            if existing is not None:
+                                continue
+                            storage.add_file(session_id, artifact, kind="artifact")
+                            event = AgentEvent(
+                                type=event.type,
+                                session_id=event.session_id,
+                                run_id=run_id,
+                                content=event.content,
+                                metadata={**(event.metadata or {}), **artifact.to_dict(), "source_path": source_path},
+                                timestamp=event.timestamp,
+                            )
+                    payload = event.to_dict()
+                    if event.type in {"error", "failure_converged"}:
+                        ok = False
+                        error_summary = (
+                            event.content or event.metadata.get("error_code")
+                            if isinstance(event.metadata, dict)
+                            else event.content
+                        )
+                        if error_code in {
+                            "runtime_unavailable",
+                            "protocol_error",
+                            "runtime_stream_timeout",
+                            "executor_stream_incomplete",
+                            "executor_execution_failed",
+                            "executor_profile_runner_unavailable",
+                        }:
+                            interrupted = True
+                            request_interrupted_run_cancellation(
+                                session_id,
+                                run_id,
+                                error_summary or "Runtime stream interrupted.",
+                                "runtime_interruption",
+                            )
+                            run_manager.notify(run_id)
+                    storage.append_next_event(
+                        EventRecord(
+                            event_id=f"event-{uuid4().hex}",
+                            run_id=run_id,
+                            session_id=session_id,
+                            sequence=0,
+                            type=event.type,
+                            payload=payload,
+                            error_summary=error_summary if event.type in {"error", "failure_converged"} else None,
+                            metadata=dict(event.metadata or {}),
+                            created_at=event.timestamp,
+                        )
+                    )
+                    if event.type == "final_answer" and event.content:
+                        final_content = event.content
+                    if event.type == "assistant_delta" and event.content:
+                        assistant_delta_parts.append(event.content)
+                    run_manager.notify(run_id)
+
+                current_run = storage.get_run(session_id, run_id)
+                if plan_rejected_run:
+                    ok = False
+                    error_summary = (
+                        error_summary
+                        or (current_run.error_summary if current_run else None)
+                        or "Plan rejected by user."
+                    )
+                elif cancel_event.is_set() or (current_run is not None and current_run.status == "cancelled"):
+                    ok = False
+                    error_summary = (current_run.error_summary if current_run else None) or "Run cancelled by user."
+                    _record_fallback_cancelled_event_if_missing(session_id, run_id, error_summary)
+                elif ok and not final_content and not assistant_delta_parts:
+                    raise RuntimeError("Runtime ended without an answer.")
+            except Exception as exc:
+                ok = False
+                error_summary = sanitize_failure_message(str(exc)) or "Resumed runtime execution failed."
+                interrupted = True
+                request_interrupted_run_cancellation(session_id, run_id, error_summary, "runtime_interruption")
+                _logger.exception("Resumed runtime failed for run %s", run_id)
+                failed = error_event("runtime_exception", error_summary, session_id=session_id, run_id=run_id)
+                storage.append_next_event(
+                    EventRecord(
+                        event_id=f"event-{uuid4().hex}",
+                        run_id=run_id,
+                        session_id=session_id,
+                        sequence=0,
+                        type=failed.type,
+                        payload=failed.to_dict(),
+                        error_summary=error_summary,
+                        metadata=dict(failed.metadata or {}),
+                        created_at=failed.timestamp,
+                    )
+                )
+                run_manager.notify(run_id)
+            finally:
+                run_before_finalize = storage.get_run(session_id, run_id)
+                already_cancelled = run_before_finalize is not None and run_before_finalize.status == "cancelled"
+                cancellation_requested = _has_cancellation_request(storage, session_id, run_id)
+                final_cancellation_ack = (
+                    cancel_active_runtime_stream(session_id, run_id)
+                    if cancellation_requested and not already_cancelled
+                    else None
+                )
+                try:
+                    assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
+                    if assistant_content:
+                        storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
+                    main_helpers["_reconcile_workspace_artifacts"](
+                        storage,
+                        session,
+                        artifact_workspace_root,
+                        workspace_before,
+                        run_id=run_id,
+                    )
+                    if ok and not cancellation_requested:
+                        workspace_dir = _ensure_workspace_dir(
+                            artifact_workspace_root,
+                            session.workspace_path or session.id,
+                        )
+                        cur_run = storage.get_run(session_id, run_id)
+                        if (
+                            cur_run is not None
+                            and cur_run.status != "cancelled"
+                            and "input_context" in cur_run.metadata
+                            and "governance" not in cur_run.metadata
+                            and _has_analysis_evidence(storage, session_id, run_id)
+                        ):
+                            evidence = main_helpers["finalize_session_governance"](
+                                storage,
+                                session_id,
+                                workspace_dir=workspace_dir,
+                                run_id=run_id,
+                                input_context=cur_run.metadata["input_context"],
+                                persist=False,
+                            )
+                            storage.save_run_snapshot(session_id, run_id, key="governance", snapshot=evidence)
+                except Exception as exc:
+                    ok = False
+                    error_summary = sanitize_failure_message(str(exc)) or "Result finalization failed."
+                    _logger.exception("Failed to finalize resumed run %s", run_id)
+                    finalization_error = error_event(
+                        "finalization_failed",
+                        error_summary,
+                        session_id=session_id,
+                        run_id=run_id,
+                    )
+                finally:
+                    _commit_terminal_state(
+                        session_id,
+                        run_id,
+                        ok=ok,
+                        error_summary=error_summary,
+                        interrupted=interrupted,
+                        plan_rejected_run=plan_rejected_run,
+                        cancellation_requested=cancellation_requested,
+                        final_cancellation_ack=final_cancellation_ack,
+                        finalization_error=finalization_error,
+                        pending_done=pending_done,
+                        resumed=True,
+                    )
+
+        run_manager.start_run(session_id, run_id, resume_worker)
 
     @router.post("/api/v1/sessions/{session_id}/messages", responses={200: {"content": {"text/event-stream": {}}}})
     async def stream_message(session_id: str, request: ChatMessageRequest) -> StreamingResponse:
@@ -452,6 +943,7 @@ def build_runs_router(
                 RunRecord(
                     id=run_id,
                     session_id=session_id,
+                    worker_instance_id=worker_instance_id,
                     metadata={
                         "files": list(request.files),
                         "workspace_snapshot": workspace_before,
@@ -486,8 +978,6 @@ def build_runs_router(
             error_summary: str | None = None
             pending_done: AgentEvent | None = None
             finalization_error: AgentEvent | None = None
-            cancellation_event: AgentEvent | None = None
-            cache_warning: AgentEvent | None = None
             interrupted = False
             plan_rejected_run = False
             rejected_executor_action_ids: set[str] = set()
@@ -678,6 +1168,7 @@ def build_runs_router(
                 task_context = {
                     "project_id": session.project_id,
                     "env_id": session.project_id,
+                    "tenant_uid": tenant_uid_for_user(session.owner_user_id),
                     "modality_hint": contract.get("modality", "unspecified"),
                     "comparison_hint": (
                         f"{current_design['contrast'][0]}_vs_{current_design['contrast'][1]}"
@@ -757,11 +1248,22 @@ def build_runs_router(
                             orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
                     else:
                         orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
+                    orch_kwargs: dict[str, Any] = {
+                        "session_id": session_id,
+                        "run_id": run_id,
+                        "files": request.files,
+                    }
+                    try:
+                        import inspect as _inspect
+
+                        _orch_params = _inspect.signature(orchestrator.stream_task).parameters
+                        if "tenant_uid" in _orch_params:
+                            orch_kwargs["tenant_uid"] = tenant_uid_for_user(session.owner_user_id)
+                    except (TypeError, ValueError):
+                        pass
                     runtime_events = orchestrator.stream_task(
                         request.message,
-                        session_id=session_id,
-                        run_id=run_id,
-                        files=request.files,
+                        **orch_kwargs,
                     )
                 else:
                     runtime_client = make_runtime_client()
@@ -775,6 +1277,7 @@ def build_runs_router(
                         task_context=task_context,
                         execution_mode=request.execution_mode,
                     )
+                last_heartbeat_mono = 0.0
                 for event in _stream_with_runtime_heartbeats(
                     runtime_events,
                     session_id=session_id,
@@ -787,6 +1290,10 @@ def build_runs_router(
                         and active_run.status == "awaiting_approval"
                     ),
                 ):
+                    now_mono = time.monotonic()
+                    if event.type in {"heartbeat", "enter_plan_mode"} or (now_mono - last_heartbeat_mono) >= 2.0:
+                        storage.touch_run_heartbeat(session_id, run_id, worker_instance_id=worker_instance_id)
+                        last_heartbeat_mono = now_mono
                     if _has_cancellation_request(storage, session_id, run_id):
                         acknowledgement = cancel_active_runtime_stream(session_id, run_id)
                         if acknowledgement["terminated"]:
@@ -890,6 +1397,29 @@ def build_runs_router(
                     _apply_plan_event(storage, session_id, event)
                     if event.type == "enter_plan_mode":
                         storage.update_run_status(session_id, run_id, status="awaiting_approval")
+                        storage.save_run_checkpoint(
+                            session_id,
+                            run_id,
+                            {
+                                "version": 1,
+                                "run_id": run_id,
+                                "session_id": session_id,
+                                "workspace_path": session.workspace_path or session.id,
+                                "approval_id": event_metadata.get("approval_id"),
+                                "approval_kind": event_metadata.get("approval_kind") or "plan",
+                                "plan_id": event_metadata.get("plan_id"),
+                                "summary": event.content or "",
+                                "steps": event_metadata.get("steps") or [],
+                                "package_request": event_metadata.get("package_request"),
+                                "message": request.message,
+                                "files": list(request.files),
+                                "history": history,
+                                "task_context": task_context,
+                                "execution_mode": request.execution_mode,
+                                "workspace_before": workspace_before,
+                                "suppress_lifecycle_noise": suppress_lifecycle_noise,
+                            },
+                        )
                     elif event.type == "trace" and event_metadata.get("phase") == "plan_rejected_terminated":
                         plan_rejected_run = True
                         ok = False
@@ -1106,96 +1636,19 @@ def build_runs_router(
                         run_id=run_id,
                     )
                 finally:
-                    with run_manager.cancel_guard(run_id):
-                        current_run = storage.get_run(session_id, run_id)
-                        if current_run and current_run.status in {"running", "awaiting_approval"}:
-                            if plan_rejected_run:
-                                storage.cancel_run(
-                                    session_id,
-                                    run_id,
-                                    error_summary=error_summary or "Plan rejected by user.",
-                                )
-                            elif cancellation_requested and final_cancellation_ack is not None:
-                                if final_cancellation_ack["terminated"]:
-                                    cancellation_summary = error_summary if interrupted else "Cancelled by user."
-                                    if (
-                                        storage.cancel_run(
-                                            session_id,
-                                            run_id,
-                                            error_summary=cancellation_summary,
-                                        )
-                                        is not None
-                                    ):
-                                        cancellation_event = AgentEvent(
-                                            type="run_cancelled",
-                                            session_id=session_id,
-                                            run_id=run_id,
-                                            content=cancellation_summary,
-                                            metadata={
-                                                "cancelled_by": "runtime_interruption" if interrupted else "user",
-                                                **final_cancellation_ack,
-                                            },
-                                        )
-                                elif not final_cancellation_ack["accepted"] and not interrupted:
-                                    storage.complete_run(
-                                        session_id,
-                                        run_id,
-                                        status="completed" if ok else "failed",
-                                        error_summary=error_summary,
-                                    )
-                            else:
-                                storage.complete_run(
-                                    session_id,
-                                    run_id,
-                                    status="completed" if ok else "failed",
-                                    error_summary=error_summary,
-                                )
-                    completed_run = storage.get_run(session_id, run_id)
-                    if completed_run and completed_run.status == "completed" and "governance" in completed_run.metadata:
-                        try:
-                            persist_session_evidence(storage, session_id, completed_run.metadata["governance"])
-                        except Exception:
-                            _logger.exception("Secondary session summary sync failed for run %s", run_id)
-                            cache_warning = AgentEvent(
-                                type="trace",
-                                session_id=session_id,
-                                run_id=run_id,
-                                content="Analysis completed; session summary sync failed. Frozen run evidence remains available.",
-                                metadata={"phase": "session_cache_sync_failed", "non_authoritative": True},
-                            )
-
-                with run_manager.cancel_guard(run_id):
-                    terminal_events: list[AgentEvent] = []
-                    if finalization_error is not None:
-                        terminal_events.append(finalization_error)
-                    if cancellation_event is not None:
-                        terminal_events.append(cancellation_event)
-                    if cache_warning is not None:
-                        terminal_events.append(cache_warning)
-                    current_run = storage.get_run(session_id, run_id)
-                    if (
-                        (pending_done is not None or not ok)
-                        and current_run is not None
-                        and current_run.status not in {"running", "awaiting_approval"}
-                    ):
-                        done_meta: dict[str, Any] = {
-                            **(pending_done.metadata if pending_done else {}),
-                            "ok": bool(current_run.status == "completed" and ok),
-                        }
-                        if plan_rejected_run:
-                            done_meta["rejected"] = True
-                        terminal_events.append(
-                            AgentEvent(
-                                type="done",
-                                session_id=session_id,
-                                run_id=run_id,
-                                metadata=done_meta,
-                            )
-                        )
-                    for event in terminal_events:
-                        _apply_plan_event(storage, session_id, event)
-                        _append_control_event(storage, session_id, run_id, event)
-                        run_manager.notify(run_id)
+                    _commit_terminal_state(
+                        session_id,
+                        run_id,
+                        ok=ok,
+                        error_summary=error_summary,
+                        interrupted=interrupted,
+                        plan_rejected_run=plan_rejected_run,
+                        cancellation_requested=cancellation_requested,
+                        final_cancellation_ack=final_cancellation_ack,
+                        finalization_error=finalization_error,
+                        pending_done=pending_done,
+                        resumed=False,
+                    )
 
         try:
             run_manager.start_run(session_id, run_id, execute_run)

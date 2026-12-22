@@ -10,9 +10,9 @@ from biomni.agent.events import AgentEvent
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from fastapi.testclient import TestClient
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
-from services.fusion_api.app.db.memory_storage import MemoryFusionStorage
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import apply_schema_v3, apply_schema_v4, apply_schema_v5, create_schema_v2
+from services.fusion_api.app.db.sqlite_storage import SQLiteFusionStorage
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import RunRecord, StoredFile, StoredMessage
 
@@ -85,8 +85,8 @@ def test_v4_to_v5_migration_is_idempotent_and_preserves_existing_data(tmp_path: 
     conn.close()
 
     res = migrate_database_file(db_path)
-    assert res["version"] == FUSION_SCHEMA_VERSION == 5
-    assert res["applied"] == ["v5_step2_workbench_features"]
+    assert res["version"] == FUSION_SCHEMA_VERSION == 6
+    assert res["applied"] == ["v5_step2_workbench_features", "v6_run_durability_heartbeat_and_checkpoints"]
 
     with sqlite3.connect(str(db_path)) as check:
         apply_schema_v5(check)
@@ -549,7 +549,7 @@ def test_signoff_guard_avoids_substring_false_positives_and_global_memory_isolat
     """Unrelated artifacts must not be blocked by substring matches, and global memories must not cross users."""
     from services.fusion_api.app.routers.files import _is_artifact_protected_by_signoff
 
-    mem_store = MemoryFusionStorage()
+    mem_store = SQLiteFusionStorage(":memory:")
     signed_run = RunRecord(
         id="run-signed-1",
         session_id="sess-1",
