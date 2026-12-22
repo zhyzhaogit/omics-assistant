@@ -9,10 +9,12 @@ import { SearchCommandModal } from "./components/modals/SearchCommandModal";
 import { ProjectModals } from "./components/modals/ProjectModals";
 import { ShareSessionModal } from "./components/modals/ShareSessionModal";
 import { AllCapabilitiesModal } from "./components/modals/AllCapabilitiesModal";
+import { MoleculeStudioModal } from "./components/modals/MoleculeStudioModal";
 import { ProjectPackagesModal } from "./components/workspace/ProjectPackagesModal";
 import { ProjectHomePage } from "./pages/ProjectHomePage";
 import { AllTasksPage } from "./pages/AllTasksPage";
 import { TaskDetailPage } from "./pages/TaskDetailPage";
+import { ProtocolsPage } from "./pages/ProtocolsPage";
 import { SkillsPage } from "./pages/SkillsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useOmicsStore } from "./store/useOmicsStore";
@@ -68,7 +70,9 @@ function WorkbenchRoutes() {
   }, [toggleFocusMode]);
 
   const isSkillsOrSettings =
-    location.pathname.startsWith("/app/skills") || location.pathname.startsWith("/app/settings");
+    location.pathname.startsWith("/app/skills") ||
+    location.pathname.startsWith("/app/protocols") ||
+    location.pathname.startsWith("/app/settings");
   const defaultProjectId = activeProjectId || projects[0]?.id || "default";
   const defaultProjectUrl = `/app/projects/${encodeURIComponent(defaultProjectId)}`;
 
@@ -80,6 +84,7 @@ function WorkbenchRoutes() {
             <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
             <Route path="/app/projects/:projectId/tasks" element={<AllTasksPage />} />
             <Route path="/app/projects/:projectId/tasks/:taskId" element={<TaskDetailPage />} />
+            <Route path="/app/protocols" element={<ProtocolsPage />} />
             <Route path="/app/skills" element={<SkillsPage />} />
             <Route path="/app/settings" element={<SettingsPage />} />
             <Route path="/app" element={<Navigate to={defaultProjectUrl} replace />} />
@@ -101,6 +106,7 @@ function WorkbenchRoutes() {
         onClose={() => setPackagesModalOpen(false)}
       />
       <AllCapabilitiesModal />
+      <MoleculeStudioModal />
     </>
   );
 }

@@ -128,6 +128,43 @@ def compute_druglikeness(smiles: str, name: str | None = None) -> dict[str, Any]
     }
 
 
+def render_molecule_2d_svg(smiles: str, *, width: int = 380, height: int = 260) -> str | None:
+    """Render a clean RDKit 2D chemical structure SVG for a valid SMILES string."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+    from rdkit.Chem.Draw import rdMolDraw2D
+
+    raw = str(smiles or "").strip()
+    if not raw:
+        return None
+    mol = Chem.MolFromSmiles(raw)
+    if mol is None:
+        return None
+    rdDepictor.Compute2DCoords(mol)
+    drawer = rdMolDraw2D.MolDraw2DSVG(int(width), int(height))
+    opts = drawer.drawOptions()
+    opts.clearBackground = False
+    opts.padding = 0.08
+    drawer.DrawMolecule(mol)
+    drawer.FinishDrawing()
+    return drawer.GetDrawingText()
+
+
+def inspect_molecule(
+    smiles: str,
+    name: str | None = None,
+    *,
+    width: int = 380,
+    height: int = 260,
+) -> dict[str, Any]:
+    """Validate SMILES, compute Lipinski/QED descriptors, and render 2D SVG."""
+    metrics = compute_druglikeness(smiles, name=name)
+    if not metrics.get("valid"):
+        return {**metrics, "svg": None}
+    svg = render_molecule_2d_svg(metrics["canonical_smiles"], width=width, height=height)
+    return {**metrics, "svg": svg}
+
+
 def screen_compounds_druglikeness(
     compounds: list[dict[str, Any]],
     *,
@@ -403,6 +440,11 @@ def build_chem_mcp_server():
     def evaluate_molecule_druglikeness(smiles: str, name: str | None = None) -> dict[str, Any]:
         """Calculate MW, cLogP, HBD, HBA, TPSA, QED, and Lipinski rule-of-five pass status from SMILES."""
         return compute_druglikeness(smiles, name=name)
+
+    @server.tool()
+    def render_smiles_2d(smiles: str, name: str | None = None) -> dict[str, Any]:
+        """Validate SMILES, compute Lipinski/QED descriptors, and render a 2D SVG depiction."""
+        return inspect_molecule(smiles, name=name)
 
     @server.tool()
     def screen_compounds_lipinski(

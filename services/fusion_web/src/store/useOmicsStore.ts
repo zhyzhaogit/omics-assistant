@@ -1728,6 +1728,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
     let sessionId = get().activeSessionId;
     const selectedSkills = useUiStore.getState().selectedSkills;
+    const selectedModelProfileId = useUiStore.getState().selectedModelProfileId;
     const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -1810,7 +1811,19 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
           : null;
       useUiStore.getState().clearSelectedSkills();
       try {
-        if (selectedSkills.length > 0) {
+        if (selectedModelProfileId) {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+            selectedSkills.length > 0 ? selectedSkills : undefined,
+            selectedModelProfileId,
+          );
+        } else if (selectedSkills.length > 0) {
           await fusionClient.streamMessage(
             sessionId,
             outgoingMessage,

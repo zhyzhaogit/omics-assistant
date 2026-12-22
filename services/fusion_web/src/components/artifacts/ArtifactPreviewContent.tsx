@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -12,16 +12,17 @@ import {
   FileText,
   Flame,
   Globe,
+  Loader2,
   Maximize2,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
-import type { Artifact, ArtifactPreviewState } from '../../store/useOmicsStore';
+import { useOmicsStore, type Artifact, type ArtifactPreviewState } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 import { wrapSandboxedHtmlDoc } from '../../utils/sandboxHtml';
-import type { ArtifactTreeNode } from '../../api/fusionClient';
+import { fusionClient, type ArtifactTreeNode } from '../../api/fusionClient';
 import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { isDegTable, parseDegTable } from '../../utils/degParser';
 import { isEnrichmentTable, parseEnrichmentTable } from '../../utils/enrichmentParser';
@@ -233,31 +234,125 @@ function formatTableCell(cell: string): string {
 
 export function TableArtifactPreview({
   name,
+  artifactId,
   columns = [],
   rows = [],
   truncated,
   expanded,
 }: {
   name?: string;
+  artifactId?: string;
   columns?: string[];
   rows?: string[][];
   truncated?: boolean;
   expanded?: boolean;
 }) {
   const { t } = useI18n();
+  const activeSessionId = useOmicsStore((state) => state.activeSessionId);
+  const cloudFiles = useOmicsStore((state) => state.cloudFiles);
+  const targetKind: 'artifact' | 'file' = useMemo(
+    () => (artifactId && cloudFiles.some((f) => f.id === artifactId) ? 'file' : 'artifact'),
+    [artifactId, cloudFiles],
+  );
+
   const [filterQuery, setFilterQuery] = useState('');
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
-  const isDeg = useMemo(() => isDegTable(columns), [columns]);
-  const parsedGenes = useMemo(() => (isDeg ? parseDegTable(columns, rows) : []), [isDeg, columns, rows]);
-  const isEnrichment = useMemo(() => isEnrichmentTable(columns), [columns]);
+
+  const [serverColumns, setServerColumns] = useState<string[] | null>(null);
+  const [serverRows, setServerRows] = useState<string[][] | null>(null);
+  const [serverTotalRows, setServerTotalRows] = useState<number | null>(null);
+  const [serverFilteredRows, setServerFilteredRows] = useState<number | null>(null);
+  const [loadingServerTable, setLoadingServerTable] = useState(false);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(480);
+
+  const canUseServerPagination = Boolean(expanded && truncated && activeSessionId && artifactId);
+  const activeColumns = serverColumns ?? columns;
+
+  useEffect(() => {
+    if (!canUseServerPagination || !activeSessionId || !artifactId) return;
+    let cancelled = false;
+    setLoadingServerTable(true);
+    const sortBy = sortCol !== null ? activeColumns[sortCol] ?? '' : '';
+    const timer = window.setTimeout(() => {
+      void fusionClient
+        .queryTabularData(activeSessionId, artifactId, targetKind, {
+          offset: 0,
+          limit: 500,
+          sort_by: sortBy || undefined,
+          sort_dir: sortAsc ? 'asc' : 'desc',
+          q: filterQuery.trim() || undefined,
+        })
+        .then((res) => {
+          if (cancelled) return;
+          setServerColumns(res.columns);
+          setServerRows(res.rows);
+          setServerTotalRows(res.total_rows);
+          setServerFilteredRows(res.filtered_rows);
+          setScrollTop(0);
+          if (scrollRef.current) scrollRef.current.scrollTop = 0;
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingServerTable(false);
+        });
+    }, filterQuery.trim() ? 150 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canUseServerPagination, activeSessionId, artifactId, targetKind, sortCol, sortAsc, filterQuery]);
+
+  const loadMoreServerRows = () => {
+    if (
+      !canUseServerPagination ||
+      !activeSessionId ||
+      !artifactId ||
+      loadingServerTable ||
+      !serverRows ||
+      serverFilteredRows === null ||
+      serverRows.length >= serverFilteredRows
+    ) {
+      return;
+    }
+    setLoadingServerTable(true);
+    const sortBy = sortCol !== null ? activeColumns[sortCol] ?? '' : '';
+    void fusionClient
+      .queryTabularData(activeSessionId, artifactId, targetKind, {
+        offset: serverRows.length,
+        limit: 500,
+        sort_by: sortBy || undefined,
+        sort_dir: sortAsc ? 'asc' : 'desc',
+        q: filterQuery.trim() || undefined,
+      })
+      .then((res) => {
+        setServerRows((prev) => (prev ? [...prev, ...res.rows] : res.rows));
+        setServerTotalRows(res.total_rows);
+        setServerFilteredRows(res.filtered_rows);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingServerTable(false));
+  };
+
+  const baseRows = serverRows ?? rows;
+  const isDeg = useMemo(() => isDegTable(activeColumns), [activeColumns]);
+  const parsedGenes = useMemo(
+    () => (isDeg ? parseDegTable(activeColumns, baseRows) : []),
+    [isDeg, activeColumns, baseRows],
+  );
+  const isEnrichment = useMemo(() => isEnrichmentTable(activeColumns), [activeColumns]);
   const parsedTerms = useMemo(
-    () => (isEnrichment ? parseEnrichmentTable(columns, rows) : []),
-    [isEnrichment, columns, rows],
+    () => (isEnrichment ? parseEnrichmentTable(activeColumns, baseRows) : []),
+    [isEnrichment, activeColumns, baseRows],
   );
   const [viewMode, setViewMode] = useState<'table' | 'volcano' | 'dotplot'>('table');
 
   const filteredRows = useMemo(() => {
+    if (serverRows !== null) return serverRows;
     let result = rows;
     if (filterQuery.trim()) {
       const q = filterQuery.toLowerCase();
@@ -276,7 +371,24 @@ export function TableArtifactPreview({
       });
     }
     return result;
-  }, [rows, filterQuery, sortCol, sortAsc]);
+  }, [serverRows, rows, filterQuery, sortCol, sortAsc]);
+
+  const VIRTUAL_ROW_HEIGHT = 30;
+  const VIRTUAL_OVERSCAN = 15;
+  const isVirtualized = filteredRows.length > 80;
+  const effectiveViewport = viewportHeight > 0 ? viewportHeight : 480;
+  const startIdx = isVirtualized
+    ? Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN)
+    : 0;
+  const endIdx = isVirtualized
+    ? Math.min(
+        filteredRows.length,
+        Math.ceil((scrollTop + effectiveViewport) / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN,
+      )
+    : filteredRows.length;
+  const visibleRows = isVirtualized ? filteredRows.slice(startIdx, endIdx) : filteredRows;
+  const topPaddingPx = isVirtualized ? startIdx * VIRTUAL_ROW_HEIGHT : 0;
+  const bottomPaddingPx = isVirtualized ? (filteredRows.length - endIdx) * VIRTUAL_ROW_HEIGHT : 0;
 
   const handleSort = (idx: number) => {
     if (sortCol === idx) {
@@ -440,11 +552,30 @@ export function TableArtifactPreview({
             />
           </div>
         ) : null}
-        <span className="shrink-0 text-[11px] text-muted-foreground">
-          {filteredRows.length} / {rows.length} {t('rowsCount')}
+        <span
+          data-testid="virtual-table-row-counter"
+          className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground"
+        >
+          {loadingServerTable ? <Loader2 className="h-3 w-3 animate-spin text-primary-text" /> : null}
+          <span>
+            {serverFilteredRows !== null && serverTotalRows !== null
+              ? `${serverFilteredRows} / ${serverTotalRows} ${t('rowsCount')}`
+              : `${filteredRows.length} / ${rows.length} ${t('rowsCount')}`}
+          </span>
         </span>
       </div>
       <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          setScrollTop(el.scrollTop);
+          if (el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
+            setViewportHeight(el.clientHeight);
+          }
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+            loadMoreServerRows();
+          }
+        }}
         className={`artifact-preview-table overflow-auto rounded-md border border-border/20 bg-card ${
           expanded ? 'flex-1' : 'max-h-40'
         }`}
@@ -452,7 +583,7 @@ export function TableArtifactPreview({
         <table className="w-full border-collapse font-mono text-[12px] text-foreground">
           <thead className="sticky top-0 z-10 bg-sidebar text-foreground">
             <tr>
-              {columns.map((column, colIdx) => (
+              {activeColumns.map((column, colIdx) => (
                 <th
                   key={column}
                   onClick={() => handleSort(colIdx)}
@@ -476,35 +607,48 @@ export function TableArtifactPreview({
             </tr>
           </thead>
           <tbody>
-            {filteredRows.map((row, rowIndex) => (
-              <tr
-                key={`${rowIndex}-${row.join('|')}`}
-                className="odd:bg-card even:bg-muted/35 hover:bg-accent/45 transition-colors"
-              >
-                {row.map((cell, cellIndex) => {
-                  const displayCell = formatTableCell(cell);
-                  const isFormatted = displayCell !== cell;
-                  return (
-                    <td
-                      key={`${cellIndex}-${cell}`}
-                      title={isFormatted ? cell : undefined}
-                      className="border-b border-border/10 px-2.5 py-1.5 whitespace-nowrap tabular-nums"
-                    >
-                      {filterQuery.trim() && cell.toLowerCase().includes(filterQuery.toLowerCase()) ? (
-                        <mark className="rounded-sm bg-primary/45 px-0.5 text-foreground">
-                          {displayCell}
-                        </mark>
-                      ) : (
-                        displayCell
-                      )}
-                    </td>
-                  );
-                })}
+            {topPaddingPx > 0 ? (
+              <tr aria-hidden="true" style={{ height: `${topPaddingPx}px` }}>
+                <td colSpan={Math.max(1, activeColumns.length)} />
               </tr>
-            ))}
+            ) : null}
+            {visibleRows.map((row, localIdx) => {
+              const rowIndex = startIdx + localIdx;
+              return (
+                <tr
+                  key={`${rowIndex}-${row[0] ?? ''}`}
+                  className="odd:bg-card even:bg-muted/35 hover:bg-accent/45 transition-colors"
+                >
+                  {row.map((cell, cellIndex) => {
+                    const displayCell = formatTableCell(cell);
+                    const isFormatted = displayCell !== cell;
+                    return (
+                      <td
+                        key={`${cellIndex}-${cell}`}
+                        title={isFormatted ? cell : undefined}
+                        className="border-b border-border/10 px-2.5 py-1.5 whitespace-nowrap tabular-nums"
+                      >
+                        {filterQuery.trim() && cell.toLowerCase().includes(filterQuery.toLowerCase()) ? (
+                          <mark className="rounded-sm bg-primary/45 px-0.5 text-foreground">
+                            {displayCell}
+                          </mark>
+                        ) : (
+                          displayCell
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+            {bottomPaddingPx > 0 ? (
+              <tr aria-hidden="true" style={{ height: `${bottomPaddingPx}px` }}>
+                <td colSpan={Math.max(1, activeColumns.length)} />
+              </tr>
+            ) : null}
           </tbody>
         </table>
-        {truncated ? (
+        {truncated && serverRows === null ? (
           <p className="px-2 py-1 font-mono text-[10px] text-muted-foreground">
             {t('previewTruncated')}
           </p>
@@ -951,8 +1095,9 @@ export function ArtifactPreviewPanel({
   if (preview.kind === 'table') {
     return (
       <TableArtifactPreview
-        key={preview.name}
+        key={preview.artifactId ?? preview.name}
         name={preview.name}
+        artifactId={preview.artifactId}
         columns={preview.columns}
         rows={preview.rows}
         truncated={preview.truncated}

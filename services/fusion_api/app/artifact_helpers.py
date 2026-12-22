@@ -300,6 +300,119 @@ def _table_preview(name: str, path: Path, *, delimiter: str) -> dict[str, Any]:
     }
 
 
+MAX_TABLE_EXPLORER_BYTES = 50 * 1024 * 1024
+
+
+def _query_tabular_slice(
+    name: str,
+    path: Path,
+    *,
+    delimiter: str = ",",
+    offset: int = 0,
+    limit: int = 200,
+    sort_by: str = "",
+    sort_dir: str = "asc",
+    q: str = "",
+) -> dict[str, Any]:
+    """Paginated, numeric-aware sorted, and substring-filtered tabular query for 20k+ row tables."""
+    import numpy as np
+    import pandas as pd
+
+    stat_size = path.stat().st_size
+    if stat_size > MAX_TABLE_EXPLORER_BYTES:
+        raise ValueError(f"Tabular file exceeds {MAX_TABLE_EXPLORER_BYTES // (1024 * 1024)} MB interactive limit")
+    if stat_size == 0:
+        return {
+            "name": name,
+            "columns": [],
+            "numeric_columns": [],
+            "rows": [],
+            "total_rows": 0,
+            "filtered_rows": 0,
+            "offset": offset,
+            "limit": limit,
+            "sort_by": None,
+            "sort_dir": sort_dir,
+            "q": q,
+        }
+
+    df = pd.read_csv(
+        path,
+        sep=delimiter,
+        dtype=str,
+        keep_default_na=False,
+        on_bad_lines="skip",
+    )
+    # Normalize unnamed first index column cleanly
+    raw_cols = [str(c) for c in df.columns]
+    if raw_cols and (not raw_cols[0].strip() or raw_cols[0].startswith("Unnamed:")):
+        raw_cols[0] = "feature_id"
+        df.columns = raw_cols
+
+    total_rows = int(len(df))
+    numeric_cols: list[str] = []
+    for col in raw_cols:
+        sample = df[col].iloc[:500]
+        non_empty = sample[sample != ""]
+        if len(non_empty) > 0:
+            parsed = pd.to_numeric(non_empty, errors="coerce")
+            if float(parsed.notna().mean()) >= 0.80:
+                numeric_cols.append(col)
+
+    clean_q = q.strip().lower()
+    if clean_q and total_rows > 0:
+        mask = pd.Series(False, index=df.index)
+        for col in raw_cols:
+            mask = mask | df[col].str.lower().str.contains(clean_q, regex=False, na=False)
+        df = df.loc[mask]
+
+    filtered_rows = int(len(df))
+    clean_sort = sort_by.strip()
+    ascending = sort_dir.strip().lower() != "desc"
+    resolved_sort: str | None = None
+    if clean_sort and clean_sort in df.columns and filtered_rows > 1:
+        resolved_sort = clean_sort
+        if clean_sort in numeric_cols:
+            num_key = pd.to_numeric(df[clean_sort], errors="coerce")
+            num_key = num_key.where(np.isfinite(num_key), np.nan)
+            order = num_key.argsort(kind="mergesort")
+            if not ascending:
+                valid_mask = num_key.notna().to_numpy()
+                valid_idx = np.flatnonzero(valid_mask)
+                nan_idx = np.flatnonzero(~valid_mask)
+                valid_sorted = valid_idx[np.argsort(-num_key.to_numpy()[valid_idx], kind="mergesort")]
+                order = np.concatenate([valid_sorted, nan_idx])
+            df = df.iloc[order]
+        else:
+            df = df.sort_values(
+                by=clean_sort,
+                ascending=ascending,
+                kind="mergesort",
+                key=lambda s: s.str.lower(),
+            )
+
+    safe_offset = max(0, int(offset))
+    safe_limit = max(1, min(1000, int(limit)))
+    page_df = df.iloc[safe_offset : safe_offset + safe_limit]
+    sliced_rows = [
+        [str(cell)[:MAX_PREVIEW_CELL_CHARS] for cell in row]
+        for row in page_df.itertuples(index=False, name=None)
+    ]
+    return {
+        "name": name,
+        "columns": [c[:MAX_PREVIEW_CELL_CHARS] for c in raw_cols],
+        "numeric_columns": numeric_cols,
+        "rows": sliced_rows,
+        "total_rows": total_rows,
+        "filtered_rows": filtered_rows,
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "sort_by": resolved_sort,
+        "sort_dir": "asc" if ascending else "desc",
+        "q": q,
+    }
+
+
 def _text_preview(name: str, path: Path, *, kind: str = "text") -> dict[str, Any]:
     content, truncated = _read_preview_text(path)
     return {"kind": kind, "name": name, "content": content, "truncated": truncated}

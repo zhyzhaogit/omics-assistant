@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from biomni.llm_config import build_streaming_capabilities, resolve_llm_config
+from biomni.model_profiles import public_model_profiles
 
 from services.fusion_api.app.storage import FusionStorage, MemoryFusionStorage, SQLiteFusionStorage
 from services.mcp_registry import load_mcp_registry_from_env
@@ -52,6 +53,7 @@ def build_capabilities(
             "a1_available": None,
             "availability_status": "unknown",
             "model": model,
+            "model_profiles": public_model_profiles(),
             "max_steps": _configured_max_steps(),
             "context_window_tokens": _configured_context_window_tokens(model),
             "streaming": _runtime_streaming_capabilities(model),

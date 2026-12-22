@@ -78,6 +78,11 @@ class ExecutionBudget:
         self._by_run_id: dict[str, set[ExecutionLease]] = {}
         self._lock = threading.Lock()
 
+    @property
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._active)
+
     def acquire(self, workspace: Path, run_id: str | None) -> ExecutionLease:
         if self._disk_usage(workspace).free < self.min_free_disk_bytes:
             raise HTTPException(

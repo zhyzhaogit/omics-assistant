@@ -201,6 +201,10 @@ class ExecutorClient:
         query = urlencode({"ecosystem": ecosystem})
         return self._transport("DELETE", f"{self.base_url}/envs/{encoded_env_id}/packages?{query}")
 
+    def get_metrics(self) -> dict[str, Any]:
+        data = self._call_transport("GET", f"{self.base_url}/metrics", timeout=5)
+        return dict(data) if isinstance(data, dict) else {}
+
     def _call_transport(
         self,
         method: str,

@@ -147,10 +147,12 @@ interface UiStoreState {
   shareSessionId: string | null;
   packagesModalOpen: boolean;
   allCapabilitiesOpen: boolean;
+  moleculeStudioOpen: boolean;
 
   // Composer prefill (e.g. SkillsPage -> ProjectHomePage)
   composerPrefill: string;
   selectedSkills: string[];
+  selectedModelProfileId: string | null;
 
   // Notifications & dialogs
   toasts: ToastItem[];
@@ -192,6 +194,7 @@ interface UiStoreState {
   setShareSessionId: (id: string | null) => void;
   setPackagesModalOpen: (open: boolean) => void;
   setAllCapabilitiesOpen: (open: boolean) => void;
+  setMoleculeStudioOpen: (open: boolean) => void;
 
   // Composer prefill actions
   setComposerPrefill: (text: string) => void;
@@ -199,6 +202,7 @@ interface UiStoreState {
   addSelectedSkill: (skillId: string) => void;
   toggleSelectedSkill: (skillId: string) => void;
   clearSelectedSkills: () => void;
+  setSelectedModelProfileId: (profileId: string | null) => void;
 
   // Toast & dialog actions
   pushToast: (message: string, variant?: ToastVariant) => void;
@@ -249,9 +253,11 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
   shareSessionId: null,
   packagesModalOpen: false,
   allCapabilitiesOpen: false,
+  moleculeStudioOpen: false,
 
   composerPrefill: '',
   selectedSkills: [],
+  selectedModelProfileId: null,
 
   toasts: [],
   dialog: null,
@@ -431,6 +437,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
   setShareSessionId: (shareSessionId) => set({ shareSessionId }),
   setPackagesModalOpen: (packagesModalOpen) => set({ packagesModalOpen }),
   setAllCapabilitiesOpen: (allCapabilitiesOpen) => set({ allCapabilitiesOpen }),
+  setMoleculeStudioOpen: (moleculeStudioOpen) => set({ moleculeStudioOpen }),
 
   setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
   clearComposerPrefill: () => set({ composerPrefill: '' }),
@@ -447,6 +454,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
         : [...state.selectedSkills, skillId].slice(0, 20),
     })),
   clearSelectedSkills: () => set({ selectedSkills: [] }),
+  setSelectedModelProfileId: (selectedModelProfileId) => set({ selectedModelProfileId }),
 
   pushToast: (message, variant = 'info') => {
     const id = `toast-${Date.now()}-${++toastSeq}`;

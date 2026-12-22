@@ -25,6 +25,7 @@ import type {
   GovernanceState,
   ValidationResultState,
 } from "../../domain/agentEvents";
+import { fusionClient, type ValidationPrimerTarget } from "../../api/fusionClient";
 import { useOmicsStore } from "../../store/useOmicsStore";
 import { useUiStore } from "../../store/uiStore";
 import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
@@ -344,6 +345,8 @@ export function ScientificReportPanel({
   const [isSubmittingSignoff, setIsSubmittingSignoff] = useState(false);
   const [signoffError, setSignoffError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
+  const [primerTargets, setPrimerTargets] = useState<ValidationPrimerTarget[]>([]);
+  const [primerFilter, setPrimerFilter] = useState("");
 
   useEffect(() => {
     setShowNotRunChecks(false);
@@ -351,6 +354,22 @@ export function ScientificReportPanel({
     setSignoffError(null);
     if (!activeSessionId) return;
     void loadScientificReport(effectiveRunId);
+    let cancelled = false;
+    const maybeFetchPrimers = fusionClient.getValidationPrimers?.bind(fusionClient);
+    if (typeof maybeFetchPrimers === "function") {
+      void maybeFetchPrimers(activeSessionId)
+        .then((res) => {
+          if (!cancelled && res && Array.isArray(res.targets)) {
+            setPrimerTargets(res.targets);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPrimerTargets([]);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [activeSessionId, effectiveRunId, loadScientificReport]);
 
   const contract = governance?.analysis_contract ?? governance?.contract ?? null;
@@ -896,6 +915,84 @@ export function ScientificReportPanel({
                 </li>
               ))}
             </ul>
+          </div>
+        ) : null}
+
+        {/* 5.5 Wet-Lab RT-qPCR Validation Primers (when produced in session) */}
+        {primerTargets.length > 0 ? (
+          <div
+            data-testid="report-validation-primers-section"
+            className="rounded-xl border border-border/20 bg-card p-4"
+          >
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
+                <FlaskConical className="h-4 w-4 text-primary-text" />
+                <span>
+                  {isZh ? "湿实验 RT-qPCR 验证引物清单" : "Wet-Lab RT-qPCR Validation Primers"}
+                </span>
+              </div>
+              <input
+                type="text"
+                value={primerFilter}
+                onChange={(e) => setPrimerFilter(e.target.value)}
+                placeholder={isZh ? "按靶基因筛选…" : "Filter gene…"}
+                className="h-7 w-36 rounded-md border border-border/25 bg-background px-2 font-mono text-[11px] text-foreground outline-none focus:border-border"
+              />
+            </div>
+            <div className="space-y-2">
+              {primerTargets
+                .filter(
+                  (pt) =>
+                    !primerFilter.trim() ||
+                    pt.gene.toLowerCase().includes(primerFilter.trim().toLowerCase()),
+                )
+                .map((pt) => (
+                  <div
+                    key={pt.gene}
+                    className="rounded-lg border border-border/15 bg-sidebar/35 p-3 text-[11.5px]"
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <strong className="font-mono text-[12.5px] text-foreground">{pt.gene}</strong>
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                          {pt.regulation}
+                        </span>
+                        {pt.refseq_accession ? (
+                          <span className="font-mono text-[10.5px] text-muted-foreground">
+                            {pt.refseq_accession}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                        {pt.amplicon_size} bp ·{" "}
+                        {pt.exon_junction_spanning
+                          ? isZh
+                            ? "跨外显子接头"
+                            : "Exon-junction"
+                          : isZh
+                            ? "单外显子"
+                            : "Single-exon"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px] sm:grid-cols-2">
+                      <div className="rounded border border-border/15 bg-card px-2 py-1">
+                        <span className="text-muted-foreground">Fwd: </span>
+                        <span className="text-foreground">{pt.forward_primer?.sequence}</span>
+                        <span className="ml-1.5 text-[10px] text-muted-foreground">
+                          (Tm {pt.forward_primer?.tm}°C)
+                        </span>
+                      </div>
+                      <div className="rounded border border-border/15 bg-card px-2 py-1">
+                        <span className="text-muted-foreground">Rev: </span>
+                        <span className="text-foreground">{pt.reverse_primer?.sequence}</span>
+                        <span className="ml-1.5 text-[10px] text-muted-foreground">
+                          (Tm {pt.reverse_primer?.tm}°C)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
           </div>
         ) : null}
 

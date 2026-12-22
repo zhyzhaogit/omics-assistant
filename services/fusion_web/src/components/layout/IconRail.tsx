@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  FlaskConical,
   Folder,
   HelpCircle,
   Keyboard,
@@ -77,6 +78,7 @@ export function IconRail({ onNavigate }: IconRailProps) {
     location.pathname === '/app' ||
     location.pathname === '/app/';
   const isSkills = location.pathname.startsWith('/app/skills');
+  const isProtocols = location.pathname.startsWith('/app/protocols');
 
   const displayName = user?.display_name || user?.username || t('roleResearcher');
   const subtitle = user?.email || user?.username || '';
@@ -141,6 +143,34 @@ export function IconRail({ onNavigate }: IconRailProps) {
               )}
             >
               {t('projects')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="rail-protocols-button"
+            aria-label={t('railProtocolsTooltip')}
+            title={t('railProtocolsTooltip')}
+            onClick={() => go('/app/protocols')}
+            className="group flex w-full flex-col items-center gap-1 py-2"
+          >
+            <span
+              className={cn(
+                'flex h-9 w-9 items-center justify-center rounded-full border transition-colors',
+                isProtocols
+                  ? 'border-border bg-primary text-primary-foreground'
+                  : 'border-transparent text-foreground/75 group-hover:bg-sidebar-accent group-hover:text-foreground',
+              )}
+            >
+              <FlaskConical className="h-[18px] w-[18px]" strokeWidth={1.7} />
+            </span>
+            <span
+              className={cn(
+                'text-[11px] leading-none',
+                isProtocols ? 'font-medium text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              {t('railProtocolsLabel')}
             </span>
           </button>
 

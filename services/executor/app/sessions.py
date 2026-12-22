@@ -363,6 +363,13 @@ class SessionRegistry:
         while len(self._cancel_outcomes) > self._max_cancel_outcomes:
             self._cancel_outcomes.popitem(last=False)
 
+    def pool_stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "active_sessions": len(self._pool),
+                "max_sessions": self._max_sessions,
+            }
+
     def cancel_run(self, run_id: str) -> dict[str, bool]:
         with self._lock:
             cached = self._cancel_outcomes.get(run_id)

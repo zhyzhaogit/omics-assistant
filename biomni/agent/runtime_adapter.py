@@ -121,6 +121,27 @@ def sanitize_error_message(message: str) -> str:
     return sanitize_failure_message(_SECRET_RE.sub("<redacted>", message))
 
 
+def _mcp_and_tool_availability_note() -> str:
+    """Return concise read-only MCP and ToolUniverse availability notes when configured."""
+    notes: list[str] = []
+    if os.environ.get("BIOMNI_TOOLUNIVERSE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        notes.append(
+            "- 【可选公开知识查询】：管理员已启用固定的 UniProt 查询 helper。Python 执行器中可调用 "
+            "`from services.executor.app.tooluniverse import query_uniprot_function`，只接受公开 accession；"
+            "不接受文件、矩阵、URL 或任意工具名。返回 `protocol_ok` 只代表 MCP 协议调用成功，"
+            "不是科学语义验证，也不能替代本地分析。"
+        )
+    from services.mcp_registry import describe_mcp_registry_for_prompt
+
+    try:
+        mcp_note = describe_mcp_registry_for_prompt().strip()
+    except ValueError:
+        mcp_note = ""
+    if mcp_note:
+        notes.append(mcp_note)
+    return ("\n\n".join(notes) + "\n\n") if notes else ""
+
+
 def reinforce_explicit_execution_request(message: str) -> str:
     """Expose executor capability context to A1 without taking over decisions.
 
@@ -129,27 +150,18 @@ def reinforce_explicit_execution_request(message: str) -> str:
     availability note; A1 remains responsible for deciding whether to emit
     ``<execute>`` or answer directly.
     """
+    extra_mcp_note = _mcp_and_tool_availability_note()
     if not _EXPLICIT_EXECUTION_REQUEST_RE.search(message):
+        if extra_mcp_note:
+            return f"[可用只读 MCP 工具说明]\n{extra_mcp_note}{message}"
         return message
-    tooluniverse_note = ""
-    if os.environ.get("BIOMNI_TOOLUNIVERSE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
-        tooluniverse_note = (
-            "- 【可选公开知识查询】：管理员已启用固定的 UniProt 查询 helper。Python 执行器中可调用 "
-            "`from services.executor.app.tooluniverse import query_uniprot_function`，只接受公开 accession；"
-            "不接受文件、矩阵、URL 或任意工具名。返回 `protocol_ok` 只代表 MCP 协议调用成功，"
-            "不是科学语义验证，也不能替代本地分析。\n\n"
-        )
-    from services.mcp_registry import describe_mcp_registry_for_prompt
-
-    mcp_note = describe_mcp_registry_for_prompt()
     return (
         "[可用工具说明与分析规范]\n"
         "- 当前计算环境已挂载 Python/R/Bash 真实代码执行容器；工具可用不代表本轮必须执行。\n"
         "- 本次用户要求计算或检查新数据时，选择合适工具并通过真实执行核对所需依赖、获取结果；"
         "如果用户只讨论、规划、澄清或明确禁止执行，应直接回答，不要重复已有分析。"
         "未验证且不能执行的事实应说明未知，不得编造。\n"
-        f"{tooluniverse_note}"
-        f"{mcp_note}"
+        f"{extra_mcp_note}"
         "- 【执行与自愈】：需要执行时输出代码块运行真实计算并导出产物。若执行遇到报错，请阅读 Traceback 报错原因修正代码后重新执行，切勿在报错后直接放弃或输出中止解答。\n\n"
         "- 【可复现交付】：计算任务完成后保存最终成功版本的可重运行脚本，并简要说明必要参数与环境；不要把失败尝试拼成所谓复现脚本。\n\n"
         f"{message}"
@@ -377,6 +389,8 @@ class BiomniRuntimeAdapter:
                 "before drawing conclusions. Otherwise explain what remains unknown; "
                 "never invent file contents or statistics. "
             )
+            mcp_context = _mcp_and_tool_availability_note()
+            mcp_prefix = f"[可用只读 MCP 工具说明]\n{mcp_context}" if mcp_context else ""
             if files:
                 attached = "\n".join(f"- {name}" for name in files)
                 a1_message = (
@@ -384,7 +398,7 @@ class BiomniRuntimeAdapter:
                     "the executor workspace root). "
                     f"{resource_note}"
                     f"{naming_note} Attached "
-                    f"files:\n{attached}\n\n{message}"
+                    f"files:\n{attached}\n\n{mcp_prefix}{message}"
                 )
             elif workspace_inventory:
                 listing = "\n".join(f"- {name}" for name in workspace_inventory)
@@ -392,7 +406,7 @@ class BiomniRuntimeAdapter:
                     "Execution context: the session workspace contains these files (paths "
                     "relative to the executor workspace root). "
                     f"{resource_note}{naming_note} Session "
-                    f"files:\n{listing}\n\n{message}"
+                    f"files:\n{listing}\n\n{mcp_prefix}{message}"
                 )
             else:
                 a1_message = reinforce_explicit_execution_request(message)
@@ -419,6 +433,8 @@ class BiomniRuntimeAdapter:
                             "custom_instructions",
                             "selected_skill_ids",
                             "recalled_memories",
+                            "model_profile_id",
+                            "model_profile_model",
                         }
                     },
                     ensure_ascii=False,
@@ -464,6 +480,8 @@ class BiomniRuntimeAdapter:
                 self.a1.run_id = self.run_id
                 self.a1.delegate_execution = True
                 self.a1.timeout_seconds = self.executor_timeout_seconds
+            # Apply per-run model profile selection against server allowlist
+            self._apply_run_model_profile(task_context)
             # Apply per-run skill filtering BEFORE formatting the prompt note so
             # disabled built-in skills stay out of non-retriever system prompts
             # and selected/custom SKILL.md bodies are reliably injected.
@@ -709,6 +727,43 @@ class BiomniRuntimeAdapter:
                     run_id=self.run_id,
                     metadata=done_metadata,
                 )
+
+    def _apply_run_model_profile(self, task_context: dict[str, Any] | None) -> None:
+        from biomni.model_profiles import resolve_model_profile
+
+        raw_pid = (task_context or {}).get("model_profile_id")
+        pid = str(raw_pid).strip() if raw_pid else None
+        if not hasattr(self, "_profile_llms"):
+            self._profile_llms: dict[str, Any] = {}
+        if hasattr(self.a1, "llm") and not hasattr(self, "_default_a1_llm"):
+            self._default_a1_llm = self.a1.llm
+
+        if not pid:
+            self.a1.active_model_profile_id = None
+            if hasattr(self, "_default_a1_llm") and hasattr(self.a1, "llm"):
+                self.a1.llm = self._default_a1_llm
+            return
+
+        profile = resolve_model_profile(pid)
+        self.a1.active_model_profile_id = profile.id
+        if not hasattr(self.a1, "llm"):
+            return
+        if profile.default and pid == "default" and hasattr(self, "_default_a1_llm"):
+            self.a1.llm = self._default_a1_llm
+            return
+        cached = self._profile_llms.get(profile.id)
+        if cached is None:
+            from biomni.llm import get_llm
+
+            cached = get_llm(
+                model=profile.model,
+                temperature=profile.temperature if profile.temperature is not None else 0.7,
+                source=profile.source,
+                base_url=profile.base_url,
+                api_key=profile.api_key or "EMPTY",
+            )
+            self._profile_llms[profile.id] = cached
+        self.a1.llm = cached
 
     def _format_user_preferences_note(
         self,
