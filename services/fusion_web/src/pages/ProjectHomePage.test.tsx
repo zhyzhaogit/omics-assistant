@@ -236,8 +236,12 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     );
 
     const notesSection = await screen.findByTestId('inspector-notes-section');
+    await waitFor(() => {
+      const el = notesSection.querySelector('textarea');
+      expect(el).not.toBeNull();
+      expect(el!.value).toBe('Initial note');
+    });
     const textarea = notesSection.querySelector('textarea')!;
-    await waitFor(() => expect(textarea.value).toBe('Initial note'));
 
     fireEvent.change(textarea, { target: { value: 'Unsaved critical note before reload' } });
     act(() => {

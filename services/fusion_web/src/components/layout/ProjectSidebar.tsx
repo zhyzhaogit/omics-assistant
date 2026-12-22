@@ -870,7 +870,12 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
       </div>
 
       {/* Drive Section */}
-      <div className="flex max-h-[38%] min-h-[180px] flex-col border-t border-border/20">
+      <div
+        className={cn(
+          'flex flex-col border-t border-border/20',
+          driveOpen ? 'max-h-[38%] min-h-[180px]' : 'shrink-0',
+        )}
+      >
         <div className="flex items-center justify-between px-3 py-2 oa-section-underline">
           <button
             type="button"

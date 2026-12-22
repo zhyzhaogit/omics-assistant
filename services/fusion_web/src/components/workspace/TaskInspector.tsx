@@ -159,7 +159,7 @@ export function TaskInspector({
   const [inputsExpanded, setInputsExpanded] = useState(false);
   const [driveExpanded, setDriveExpanded] = useState(false);
   const [driveRefreshKey, setDriveRefreshKey] = useState(0);
-  const [notesExpanded, setNotesExpanded] = useState(true);
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const [memoriesExpanded, setMemoriesExpanded] = useState(false);
   const [computeExpanded, setComputeExpanded] = useState(true);
   const [packagesExpanded, setPackagesExpanded] = useState(false);
@@ -205,6 +205,7 @@ export function TaskInspector({
     };
 
     setNoteContent('');
+    setNotesExpanded(false);
     setNoteStatus('idle');
     noteLoadedSessionRef.current = null;
     if (!activeSessionId) {
@@ -216,7 +217,11 @@ export function TaskInspector({
       .then((res) => {
         if (cancelled) return;
         noteLoadedSessionRef.current = activeSessionId;
-        setNoteContent(res.content ?? '');
+        const content = res.content ?? '';
+        setNoteContent(content);
+        if (content.trim().length > 0) {
+          setNotesExpanded(true);
+        }
         setNoteStatus('idle');
       })
       .catch(() => {
@@ -804,7 +809,7 @@ export function TaskInspector({
         aria-label={t('taskDetailInspectorAria')}
         style={isMobileDrawer ? undefined : { width: rightInspectorWidth }}
         className={cn(
-          'flex h-full min-w-0 flex-col overflow-hidden bg-background',
+          'flex h-full min-w-0 flex-col overflow-y-auto overflow-x-hidden bg-background',
           isMobileDrawer ? 'w-full' : 'shrink-0',
         )}
       >
@@ -939,8 +944,14 @@ export function TaskInspector({
 
             {/* 2. Results Section */}
             {layoutConfig.results ? (
-              <section id="artifact-tree" className="flex min-h-0 flex-1 flex-col border-b border-border/30">
-                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+              <section
+                id="artifact-tree"
+                className={cn(
+                  'border-b border-border/30',
+                  resultsExpanded ? 'flex min-h-[260px] flex-1 flex-col' : 'shrink-0',
+                )}
+              >
+                <div className="oa-section-underline flex shrink-0 items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setResultsExpanded((v) => !v)}
@@ -1098,18 +1109,18 @@ export function TaskInspector({
                 </div>
 
                 {resultsExpanded ? (
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 p-2">
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
                     {governance?.signoff ? (
                       <div
                         data-testid="inspector-signoff-lock-badge"
                         title={t('inspectorArtifactProtected')}
-                        className="oa-seal-badge flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium"
+                        className="oa-seal-badge flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium"
                       >
                         <Lock className="h-3 w-3 shrink-0" />
                         <span className="truncate">{t('inspectorSignoffLockedBadge')}</span>
                       </div>
                     ) : null}
-                    <div className="relative">
+                    <div className="relative shrink-0">
                       <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                       <input
                         value={resultFilter}
@@ -1120,14 +1131,14 @@ export function TaskInspector({
                     </div>
 
                     {zipBusyLabel ? (
-                      <div className="flex items-center gap-1.5 rounded-md border border-border/25 bg-muted px-2 py-1 text-[11px] font-mono text-muted-foreground">
+                      <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/25 bg-muted px-2 py-1 text-[11px] font-mono text-muted-foreground">
                         <Loader2 className="h-3 w-3 animate-spin" />
                         <span>{zipBusyLabel}</span>
                       </div>
                     ) : null}
 
                     {selectedIds.length > 0 ? (
-                      <div className="flex items-center justify-between gap-1 rounded-lg border border-primary bg-accent/65 px-2 py-1 text-[11.5px]">
+                      <div className="flex shrink-0 items-center justify-between gap-1 rounded-lg border border-primary bg-accent/65 px-2 py-1 text-[11.5px]">
                         <span className="truncate font-medium text-foreground">
                           {t('inspectorSelectedCount', { count: selectedIds.length })}
                         </span>
@@ -1157,7 +1168,7 @@ export function TaskInspector({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between px-0.5 text-[11px] text-muted-foreground">
+                      <div className="flex shrink-0 items-center justify-between px-0.5 text-[11px] text-muted-foreground">
                         <span>{t('inspectorDeliverablesHeading')}</span>
                         <span className="font-mono">{t('inspectorFileCount', { count: artifacts.length })}</span>
                       </div>
@@ -1439,7 +1450,7 @@ export function TaskInspector({
             {/* 3. Compute Section */}
             {layoutConfig.compute ? (
               <section className="flex max-h-[270px] shrink-0 flex-col overflow-hidden">
-                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
+                <div className="oa-section-underline flex shrink-0 items-center justify-between gap-1 px-2.5 py-2">
                   <button
                     type="button"
                     onClick={() => setComputeExpanded((v) => !v)}
@@ -1463,7 +1474,7 @@ export function TaskInspector({
                 </div>
 
                 {computeExpanded ? (
-                  <div className="space-y-2 overflow-y-auto p-2.5 text-[11.5px]">
+                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5 text-[11.5px]">
                     {/* Live Executor Compute Telemetry */}
                     {computeMetrics?.available ? (
                       <div
