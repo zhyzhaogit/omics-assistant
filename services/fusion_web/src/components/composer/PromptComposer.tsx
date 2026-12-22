@@ -37,6 +37,7 @@ import {
   type PromptTemplate,
   useOmicsStore,
 } from '../../store/useOmicsStore';
+import { fusionClient, type ApiSkillItem } from '../../api/fusionClient';
 import { useUiStore } from '../../store/uiStore';
 import { getEffectiveContextTokens } from '../../store/storeHelpers';
 import { useI18n } from '../../i18n';
@@ -176,6 +177,28 @@ export function PromptComposer({
   const uiPrefill = useUiStore((state) => state.composerPrefill);
   const clearUiPrefill = useUiStore((state) => state.clearComposerPrefill);
   const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
+  const selectedSkills = useUiStore((state) => state.selectedSkills);
+  const toggleSelectedSkill = useUiStore((state) => state.toggleSelectedSkill);
+
+  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const [availableSkills, setAvailableSkills] = useState<ApiSkillItem[]>([]);
+  const [loadingSkills, setLoadingSkills] = useState(false);
+
+  const loadEnabledSkills = async () => {
+    setLoadingSkills(true);
+    try {
+      const res = await fusionClient.listSkills();
+      const builtins = res.builtin_skills.filter((item) => item.enabled);
+      const custom = res.user_skills
+        .filter((item) => item.enabled)
+        .map((item) => ({ ...item, id: `custom:${item.slug}` }));
+      setAvailableSkills([...custom, ...builtins]);
+    } catch {
+      setAvailableSkills([]);
+    } finally {
+      setLoadingSkills(false);
+    }
+  };
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [cursorPos, setCursorPos] = useState<number>(draft.length);
@@ -1072,6 +1095,39 @@ export function PromptComposer({
           aria-label={t('uploadMessageAttachmentsAria')}
         />
 
+        {/* Selected skills chips */}
+        {selectedSkills.length > 0 ? (
+          <div
+            data-testid="selected-skills-bar"
+            className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
+          >
+            <span className="select-none font-medium text-muted-foreground">
+              {t('composerSelectedSkillsLabel')}
+            </span>
+            {selectedSkills.map((skillId) => {
+              const found = availableSkills.find((item) => item.id === skillId);
+              const label = found?.name ?? skillId.replace(/^custom:/, '');
+              return (
+                <span
+                  key={skillId}
+                  className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 py-0.5 pl-2 pr-1 text-[11px] font-medium text-emerald-900 dark:text-emerald-200"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{label}</span>
+                  <button
+                    type="button"
+                    aria-label={t('close')}
+                    onClick={() => toggleSelectedSkill(skillId)}
+                    className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
+
         {/* Artifact & task anchor chips */}
         {artifactAnchors.length > 0 ? (
           <div
@@ -1250,6 +1306,50 @@ export function PromptComposer({
                     <Package className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <span>{t('composerManagePackages')}</span>
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSkillPickerOpen((prev) => {
+                        const next = !prev;
+                        if (next && availableSkills.length === 0) void loadEnabledSkills();
+                        return next;
+                      });
+                    }}
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-sidebar-accent"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Sparkles className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                      <span>{t('composerPickSkill')}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {selectedSkills.length > 0 ? selectedSkills.length : '+'}
+                    </span>
+                  </button>
+                  {skillPickerOpen ? (
+                    <div className="max-h-44 overflow-y-auto border-y border-border/15 bg-sidebar/40 py-1">
+                      {loadingSkills ? (
+                        <div className="px-3 py-2 text-[11.5px] text-muted-foreground">{t('commonLoading')}</div>
+                      ) : availableSkills.length === 0 ? (
+                        <div className="px-3 py-2 text-[11.5px] text-muted-foreground">{t('composerNoEnabledSkills')}</div>
+                      ) : (
+                        availableSkills.map((skill) => {
+                          const picked = selectedSkills.includes(skill.id);
+                          return (
+                            <button
+                              key={skill.id}
+                              type="button"
+                              onClick={() => toggleSelectedSkill(skill.id)}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-sidebar-accent"
+                            >
+                              <span className="truncate">{skill.name}</span>
+                              {picked ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" /> : null}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  ) : null}
                   <div className="my-1 border-t border-border/15" />
                   <button
                     type="button"

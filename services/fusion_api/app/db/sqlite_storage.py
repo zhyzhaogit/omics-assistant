@@ -11,11 +11,13 @@ from services.fusion_api.app.db.governance_repo import GovernanceRepoMixin
 from services.fusion_api.app.db.migrations import apply_migrations_to_connection
 from services.fusion_api.app.db.run_repo import RunRepoMixin
 from services.fusion_api.app.db.schema import create_schema_v2
+from services.fusion_api.app.db.workbench_repo import WorkbenchRepoMixin
 from services.fusion_api.app.db.workspace_repo import WorkspaceRepoMixin
 
 
 class SQLiteFusionStorage(
     WorkspaceRepoMixin,
+    WorkbenchRepoMixin,
     RunRepoMixin,
     AuthRepoMixin,
     GovernanceRepoMixin,

@@ -17,6 +17,7 @@ import { SkillsPage } from "./pages/SkillsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { useOmicsStore } from "./store/useOmicsStore";
 import { applyThemeToHtml, useUiStore } from "./store/uiStore";
+import { fusionClient } from "./api/fusionClient";
 
 function WorkbenchRoutes() {
   const location = useLocation();
@@ -37,6 +38,16 @@ function WorkbenchRoutes() {
     const refreshed = useUiStore.getState();
     applyThemeToHtml(refreshed.themeMode, refreshed.colorScheme);
     void hydrateFromApi();
+    void fusionClient
+      .getPreferences()
+      .then(({ preferences }) => {
+        if (!preferences.updated_at) return;
+        const currentUi = useUiStore.getState();
+        currentUi.setThemeMode(preferences.theme_mode);
+        currentUi.setColorScheme(preferences.color_scheme);
+        useOmicsStore.getState().setLocale(preferences.ui_locale);
+      })
+      .catch(() => {});
   }, [hydrateFromApi, user?.id]);
 
   // Global Cmd/Ctrl+. toggles Focus Mode. Cmd/Ctrl+K is owned by SearchCommandModal

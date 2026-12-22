@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Download,
+  GitFork,
   Loader2,
   Package,
   PanelRight,
@@ -15,6 +16,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
   Upload,
   X,
 } from 'lucide-react';
@@ -25,7 +28,7 @@ import {
   selectLatestRun,
 } from '../store/storeHelpers';
 import { useUiStore } from '../store/uiStore';
-import { fusionClient } from '../api/fusionClient';
+import { fusionClient, type ApiFollowUpSuggestion, type ApiMessageFeedback } from '../api/fusionClient';
 import { computeDurationMs, formatDurationMs } from '../store/reducers/traceReducer';
 import { PromptComposer } from '../components/composer/PromptComposer';
 import { PlanApprovalCard } from '../components/approval/PlanApprovalCard';
@@ -206,7 +209,7 @@ function buildTurns(
 export function TaskDetailPage() {
   const { projectId, taskId } = useParams<{ projectId?: string; taskId?: string }>();
   const navigate = useNavigate();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const projects = useOmicsStore((state) => state.projects);
   const sessions = useOmicsStore((state) => state.sessions);
@@ -253,6 +256,164 @@ export function TaskDetailPage() {
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [editingTitle, setEditingTitle] = useState(false);
+  const [feedbackMap, setFeedbackMap] = useState<Record<number, ApiMessageFeedback>>({});
+  const [feedbackDraftIdx, setFeedbackDraftIdx] = useState<number | null>(null);
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [followUps, setFollowUps] = useState<ApiFollowUpSuggestion[]>([]);
+  const [parentSessionId, setParentSessionId] = useState<string | null>(null);
+  const [forkingIdx, setForkingIdx] = useState<number | null>(null);
+  const [duplicating, setDuplicating] = useState(false);
+
+  const persistedMessageIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    let idx = 0;
+    for (const msg of messages) {
+      if (msg.isPending && !msg.content.trim()) continue;
+      if (msg.role === 'user' || msg.role === 'assistant') {
+        map.set(msg.id, idx);
+        idx += 1;
+      }
+    }
+    return map;
+  }, [messages]);
+
+  useEffect(() => {
+    if (!activeSessionId || isStreaming) {
+      if (!activeSessionId) {
+        setFeedbackMap({});
+        setFollowUps([]);
+        setParentSessionId(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    void fusionClient
+      .getProjection(activeSessionId)
+      .then((proj) => {
+        if (cancelled) return;
+        const rawFb = proj.feedback ?? {};
+        const nextFb: Record<number, ApiMessageFeedback> = {};
+        for (const [key, val] of Object.entries(rawFb)) {
+          const idx = Number(key);
+          if (Number.isInteger(idx) && val) nextFb[idx] = val;
+        }
+        setFeedbackMap(nextFb);
+        setParentSessionId(proj.session?.parent_session_id ?? null);
+      })
+      .catch(() => {});
+    void fusionClient
+      .getFollowUps(activeSessionId, locale === 'en' ? 'en' : 'zh')
+      .then((items) => {
+        if (!cancelled) setFollowUps(items);
+      })
+      .catch(() => {
+        if (!cancelled) setFollowUps([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, isStreaming, messages.length, locale]);
+
+  const handleForkFromMessage = async (messageIndex: number) => {
+    if (!activeSessionId || isStreaming || forkingIdx !== null) return;
+    setForkingIdx(messageIndex);
+    try {
+      const forked = await fusionClient.forkSession(activeSessionId, messageIndex);
+      pushToast(t('taskForkSuccess'), 'success');
+      const targetProj = forked.project_id || activeProjectId;
+      useOmicsStore.setState((state) => ({
+        sessions: [
+          {
+            id: forked.id,
+            title: forked.title || forked.id,
+            project_id: targetProj,
+            updated_at: forked.updated_at,
+            created_at: forked.created_at,
+          },
+          ...state.sessions.filter((item) => item.id !== forked.id),
+        ],
+      }));
+      navigate(`/app/projects/${targetProj}/tasks/${forked.id}`);
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    } finally {
+      setForkingIdx(null);
+    }
+  };
+
+  const handleDuplicateTask = async () => {
+    if (!activeSessionId || duplicating) return;
+    setDuplicating(true);
+    try {
+      const copy = await fusionClient.duplicateSession(activeSessionId);
+      pushToast(t('taskDuplicateSuccess'), 'success');
+      const targetProj = copy.project_id || activeProjectId;
+      useOmicsStore.setState((state) => ({
+        sessions: [
+          {
+            id: copy.id,
+            title: copy.title || copy.id,
+            project_id: targetProj,
+            updated_at: copy.updated_at,
+            created_at: copy.created_at,
+          },
+          ...state.sessions.filter((item) => item.id !== copy.id),
+        ],
+      }));
+      navigate(`/app/projects/${targetProj}/tasks/${copy.id}`);
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
+  const handleToggleFeedback = async (messageIndex: number, rating: 'up' | 'down') => {
+    if (!activeSessionId) return;
+    const existing = feedbackMap[messageIndex];
+    try {
+      if (existing && existing.rating === rating && rating === 'up') {
+        await fusionClient.deleteMessageFeedback(activeSessionId, messageIndex);
+        setFeedbackMap((prev) => {
+          const next = { ...prev };
+          delete next[messageIndex];
+          return next;
+        });
+        pushToast(t('feedbackCleared'), 'info');
+        return;
+      }
+      if (rating === 'down' && !(existing && existing.rating === 'down' && feedbackDraftIdx === null)) {
+        setFeedbackDraftIdx(messageIndex);
+        setFeedbackComment(existing?.comment ?? '');
+      }
+      const saved = await fusionClient.submitMessageFeedback(activeSessionId, messageIndex, rating);
+      setFeedbackMap((prev) => ({ ...prev, [messageIndex]: saved }));
+      if (rating === 'up') {
+        setFeedbackDraftIdx(null);
+        pushToast(t('feedbackSaved'), 'success');
+      }
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    }
+  };
+
+  const handleSubmitFeedbackComment = async (messageIndex: number) => {
+    if (!activeSessionId) return;
+    try {
+      const saved = await fusionClient.submitMessageFeedback(
+        activeSessionId,
+        messageIndex,
+        'down',
+        feedbackComment,
+      );
+      setFeedbackMap((prev) => ({ ...prev, [messageIndex]: saved }));
+      setFeedbackDraftIdx(null);
+      setFeedbackComment('');
+      pushToast(t('feedbackSaved'), 'success');
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    }
+  };
   const [titleDraft, setTitleDraft] = useState('');
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -682,6 +843,28 @@ export function TaskDetailPage() {
           )}
 
           <div className="ml-1 hidden shrink-0 items-center gap-0.5 sm:flex">
+            {parentSessionId ? (
+              <button
+                type="button"
+                onClick={() => navigate(`/app/projects/${activeProjectId}/tasks/${parentSessionId}`)}
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-border/25 bg-sidebar px-2 font-mono text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+                title={parentSessionId}
+              >
+                <GitFork className="h-3 w-3" />
+                <span>{t('taskForkedFromBadge')}</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              disabled={!activeSessionId || duplicating}
+              title={t('taskDuplicate')}
+              onClick={() => void handleDuplicateTask()}
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-foreground/85 hover:bg-sidebar-accent disabled:opacity-45 cursor-pointer"
+            >
+              {duplicating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
+            </button>
+
             <button
               type="button"
               disabled={!activeSessionId}
@@ -712,6 +895,7 @@ export function TaskDetailPage() {
                     [
                       ['todo', t('inspectorPanelTodo')],
                       ['results', t('inspectorPanelResults')],
+                      ['notes', t('inspectorLayoutNotes')],
                       ['compute', t('inspectorPanelCompute')],
                     ] as const
                   ).map(([key, label]) => (
@@ -1031,8 +1215,87 @@ export function TaskDetailPage() {
                                     <Download className="h-3.5 w-3.5" />
                                     <span className="hidden sm:inline">{t('taskDetailExportMarkdown')}</span>
                                   </button>
+
+                                  {(() => {
+                                    const msgIdx = persistedMessageIndexById.get(msg.id);
+                                    if (msgIdx === undefined) return null;
+                                    const fb = feedbackMap[msgIdx];
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          aria-label={t('feedbackUpAria')}
+                                          title={t('feedbackUpAria')}
+                                          onClick={() => void handleToggleFeedback(msgIdx, 'up')}
+                                          className={cn(
+                                            'inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer',
+                                            fb?.rating === 'up'
+                                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                              : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+                                          )}
+                                        >
+                                          <ThumbsUp className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={t('feedbackDownAria')}
+                                          title={t('feedbackDownAria')}
+                                          onClick={() => void handleToggleFeedback(msgIdx, 'down')}
+                                          className={cn(
+                                            'inline-flex h-7 w-7 items-center justify-center rounded-md cursor-pointer',
+                                            fb?.rating === 'down'
+                                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                              : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+                                          )}
+                                        >
+                                          <ThumbsDown className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isStreaming || forkingIdx !== null}
+                                          aria-label={t('taskForkFromHere')}
+                                          title={t('taskForkFromHere')}
+                                          onClick={() => void handleForkFromMessage(msgIdx)}
+                                          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-45 cursor-pointer"
+                                        >
+                                          <GitFork className="h-3.5 w-3.5" />
+                                          <span className="hidden md:inline">{t('taskForkFromHere')}</span>
+                                        </button>
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                               ) : null}
+
+                              {(() => {
+                                const msgIdx = persistedMessageIndexById.get(msg.id);
+                                if (msgIdx === undefined || feedbackDraftIdx !== msgIdx) return null;
+                                return (
+                                  <div className="mt-1 flex max-w-[460px] items-center gap-1.5 rounded-lg border border-border/25 bg-sidebar/50 p-1.5">
+                                    <input
+                                      value={feedbackComment}
+                                      onChange={(e) => setFeedbackComment(e.target.value)}
+                                      placeholder={t('feedbackCommentPlaceholder')}
+                                      className="h-7 flex-1 rounded bg-background px-2 text-[12px] text-foreground outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleSubmitFeedbackComment(msgIdx)}
+                                      className="h-7 shrink-0 rounded bg-primary px-2.5 text-[11.5px] font-medium text-primary-foreground cursor-pointer"
+                                    >
+                                      {t('feedbackSubmit')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setFeedbackDraftIdx(null)}
+                                      className="h-7 w-7 shrink-0 rounded text-muted-foreground hover:bg-sidebar-accent cursor-pointer"
+                                      aria-label={t('cancel')}
+                                    >
+                                      <X className="mx-auto h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -1040,6 +1303,30 @@ export function TaskDetailPage() {
                     );
                   })
                 )}
+
+                {!isStreaming && followUps.length > 0 ? (
+                  <div
+                    data-testid="follow-up-suggestions"
+                    className="space-y-2 border-t border-border/15 pt-4"
+                  >
+                    <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground">
+                      <Sparkles className="h-3 w-3" />
+                      <span>{t('followUpsHeading')}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {followUps.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => prefillComposer(item.prompt)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border/25 bg-card px-3 py-1.5 text-[12.5px] text-foreground transition hover:border-border hover:bg-accent/40 cursor-pointer"
+                        >
+                          <span>{item.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </div>
 

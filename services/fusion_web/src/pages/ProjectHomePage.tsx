@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { PromptComposer } from '../components/composer/PromptComposer';
+import { ProjectDrivePanel } from '../components/workspace/ProjectDrivePanel';
 import { WORKFLOW_PRESETS } from '../components/modals/AllCapabilitiesModal';
 import { useAuth } from '../components/auth/AuthProvider';
 import { useOmicsStore } from '../store/useOmicsStore';
@@ -401,6 +402,11 @@ export function ProjectHomePage() {
               </div>
             </>
           ) : null}
+        </section>
+
+        {/* Project-Scoped Shared Drive */}
+        <section className="mx-auto mt-10 w-full max-w-[920px] pb-12">
+          <ProjectDrivePanel projectId={activeProjectId} />
         </section>
       </div>
     </div>

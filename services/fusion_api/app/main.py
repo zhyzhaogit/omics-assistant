@@ -78,6 +78,7 @@ from services.fusion_api.app.routers.governance import build_governance_router
 from services.fusion_api.app.routers.projects import build_projects_router
 from services.fusion_api.app.routers.runs import build_runs_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
+from services.fusion_api.app.routers.workbench import build_workbench_router
 from services.fusion_api.app.run_evidence import (
     latest_analysis_run,
 )
@@ -463,6 +464,15 @@ def create_app(
             decide_active_runtime_plan_approval=decide_active_runtime_plan_approval,
             settle_requested_cancellations=settle_requested_cancellations,
             request_interrupted_run_cancellation=request_interrupted_run_cancellation,
+            main_helpers=main_helpers,
+        )
+    )
+    app.include_router(
+        build_workbench_router(
+            storage=storage,
+            artifact_workspace_root=artifact_workspace_root,
+            upload_limit_bytes=upload_limit_bytes,
+            make_runtime_client=make_runtime_client,
             main_helpers=main_helpers,
         )
     )
@@ -1004,6 +1014,8 @@ def _session_summary(session: ChatSession, *, latest_run_status: str | None = No
         "project_id": session.project_id,
         "workspace_path": session.workspace_path,
         "title": session.title or session.id,
+        "parent_session_id": session.parent_session_id,
+        "forked_from_message_index": session.forked_from_message_index,
         "message_count": len(session.messages),
         "file_count": len(session.files),
         "artifact_count": len(session.artifacts),

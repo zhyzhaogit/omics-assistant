@@ -16,12 +16,117 @@ export interface SessionSummary {
   project_id?: string;
   workspace_path?: string | null;
   title?: string | null;
+  parent_session_id?: string | null;
+  forked_from_message_index?: number | null;
   message_count?: number;
   file_count?: number;
   artifact_count?: number;
   latest_run_status?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ApiSessionNote {
+  session_id: string;
+  content: string;
+  updated_at: string | null;
+}
+
+export interface ApiMessageFeedback {
+  id: string;
+  session_id: string;
+  message_index: number;
+  rating: 'up' | 'down';
+  comment: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiFollowUpSuggestion {
+  id: string;
+  kind: string;
+  label: string;
+  prompt: string;
+}
+
+export interface ApiProjectFile {
+  id: string;
+  project_id: string;
+  category: 'uploads' | 'results';
+  name: string;
+  path: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  source_session_id: string | null;
+  source_file_id: string | null;
+  source_kind: string | null;
+  created_at: string;
+}
+
+export interface ApiSearchResult {
+  key: string;
+  scope: 'task' | 'file' | 'project';
+  id: string;
+  title: string;
+  subtitle: string;
+  project_id: string;
+  session_id: string | null;
+  file_id?: string | null;
+  file_kind?: string | null;
+  project_file_id?: string | null;
+  path?: string | null;
+  updated_at?: string | null;
+  match_snippet?: string | null;
+}
+
+export interface ApiUserPreferences {
+  preferred_language: 'auto' | 'python' | 'r';
+  plot_format: 'png' | 'svg' | 'pdf';
+  theme_mode: 'classic' | 'modern';
+  color_scheme: 'light' | 'dark';
+  ui_locale: 'zh' | 'en';
+  updated_at: string | null;
+}
+
+export interface ApiCustomInstruction {
+  id: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  order_index: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ApiSkillItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  enabled: boolean;
+  source: 'builtin' | 'custom';
+  content?: string;
+  sha256?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ApiScientificMemory {
+  memory_id: string;
+  project_id?: string | null;
+  session_id?: string | null;
+  memory_type: string;
+  scope: string;
+  organism?: string | null;
+  assay?: string | null;
+  condition?: string | null;
+  generalizable?: boolean;
+  confidence?: string;
+  approved_by?: string | null;
+  statement: string;
+  created_at?: string;
 }
 
 export interface ApiProject {
@@ -194,6 +299,9 @@ export interface ApiEventSummary {
 export interface ApiSessionProjection {
   session: SessionDetail;
   messages?: ApiMessage[];
+  notes?: ApiSessionNote;
+  feedback?: Record<string, ApiMessageFeedback>;
+  follow_ups?: ApiFollowUpSuggestion[];
   runs?: ApiRun[];
   active_run?: ApiRun | null;
   events?: ApiEventSummary;
@@ -966,6 +1074,7 @@ export class FusionClient {
     signal?: AbortSignal,
     designContext?: StudyDesignContext,
     executionMode?: ExecutionMode,
+    selectedSkills?: string[],
   ): Promise<void> {
     const controller = signal ? null : new AbortController();
     const streamSignal = signal ?? controller?.signal;
@@ -982,6 +1091,7 @@ export class FusionClient {
           files,
           ...(designContext ? { design_context: designContext } : {}),
           ...(executionMode ? { execution_mode: executionMode } : {}),
+          ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
         }),
         signal: streamSignal,
       }),
@@ -992,6 +1102,394 @@ export class FusionClient {
     } finally {
       if (controller && activeStreamController === controller) activeStreamController = null;
     }
+  }
+
+  // --- Step 2 Workbench APIs ---
+
+  async getSessionNote(sessionId: string): Promise<ApiSessionNote> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/notes`)),
+      'Session note load',
+    );
+    return (await readJson(response)) as unknown as ApiSessionNote;
+  }
+
+  async saveSessionNote(sessionId: string, content: string): Promise<ApiSessionNote> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/notes`), {
+        method: 'PUT',
+        headers: jsonHeaders,
+        body: JSON.stringify({ content }),
+      }),
+      'Session note save',
+    );
+    return (await readJson(response)) as unknown as ApiSessionNote;
+  }
+
+  async forkSession(sessionId: string, messageIndex: number, title?: string): Promise<SessionDetail> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/fork`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ message_index: messageIndex, ...(title ? { title } : {}) }),
+      }),
+      'Session fork',
+    );
+    return (await readJson(response)) as unknown as SessionDetail;
+  }
+
+  async duplicateSession(sessionId: string, title?: string): Promise<SessionDetail> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/duplicate`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(title ? { title } : {}),
+      }),
+      'Session duplicate',
+    );
+    return (await readJson(response)) as unknown as SessionDetail;
+  }
+
+  async submitMessageFeedback(
+    sessionId: string,
+    messageIndex: number,
+    rating: 'up' | 'down',
+    comment?: string,
+  ): Promise<ApiMessageFeedback> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/messages/${messageIndex}/feedback`),
+        {
+          method: 'PUT',
+          headers: jsonHeaders,
+          body: JSON.stringify({ rating, ...(comment?.trim() ? { comment: comment.trim() } : {}) }),
+        },
+      ),
+      'Message feedback save',
+    );
+    return (await readJson(response)) as unknown as ApiMessageFeedback;
+  }
+
+  async deleteMessageFeedback(sessionId: string, messageIndex: number): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/messages/${messageIndex}/feedback`),
+        { method: 'DELETE' },
+      ),
+      'Message feedback clear',
+    );
+  }
+
+  async getFollowUps(sessionId: string, lang: 'zh' | 'en' = 'zh'): Promise<ApiFollowUpSuggestion[]> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/follow-ups?lang=${encodeURIComponent(lang)}`),
+      ),
+      'Follow-ups load',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.follow_ups) ? (data.follow_ups as ApiFollowUpSuggestion[]) : [];
+  }
+
+  async deleteArtifact(sessionId: string, artifactId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/artifacts/${encodePathPart(artifactId)}`),
+        { method: 'DELETE' },
+      ),
+      'Artifact delete',
+    );
+  }
+
+  async listProjectFiles(projectId: string, category?: 'uploads' | 'results'): Promise<ApiProjectFile[]> {
+    const query = category ? `?category=${encodeURIComponent(category)}` : '';
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/files${query}`)),
+      'Project files load',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.files) ? (data.files as ApiProjectFile[]) : [];
+  }
+
+  async uploadProjectFile(
+    projectId: string,
+    file: File,
+    category: 'uploads' | 'results' = 'uploads',
+    overwrite = false,
+  ): Promise<ApiProjectFile> {
+    const params = new URLSearchParams({
+      filename: file.name,
+      category,
+      overwrite: String(overwrite),
+    });
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/files/upload?${params.toString()}`),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        },
+      ),
+      'Project file upload',
+    );
+    return (await readJson(response)) as unknown as ApiProjectFile;
+  }
+
+  async saveSessionItemToProject(
+    projectId: string,
+    payload: {
+      session_id: string;
+      item_id: string;
+      source_kind: 'file' | 'artifact';
+      category?: 'uploads' | 'results';
+      overwrite?: boolean;
+    },
+  ): Promise<ApiProjectFile> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/files/save-from-session`),
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(payload),
+        },
+      ),
+      'Save to project',
+    );
+    return (await readJson(response)) as unknown as ApiProjectFile;
+  }
+
+  async importProjectFileToSession(
+    sessionId: string,
+    projectFileId: string,
+    overwrite = false,
+  ): Promise<ApiFile> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/files/import-from-project`),
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify({ project_file_id: projectFileId, overwrite }),
+        },
+      ),
+      'Import from project',
+    );
+    return (await readJson(response)) as unknown as ApiFile;
+  }
+
+  async deleteProjectFile(projectId: string, fileId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/files/${encodePathPart(fileId)}`),
+        { method: 'DELETE' },
+      ),
+      'Project file delete',
+    );
+  }
+
+  projectFileContentUrl(projectId: string, fileId: string, inline = false): string {
+    return this.url(
+      `/api/v1/projects/${encodePathPart(projectId)}/files/${encodePathPart(fileId)}/content${inline ? '?inline=true' : ''}`,
+    );
+  }
+
+  async search(query: string, scope: 'all' | 'task' | 'file' | 'project' = 'all', limit = 30): Promise<ApiSearchResult[]> {
+    const params = new URLSearchParams({ q: query, scope, limit: String(limit) });
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/search?${params.toString()}`)),
+      'Global search',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.results) ? (data.results as ApiSearchResult[]) : [];
+  }
+
+  async getPreferences(): Promise<{ preferences: ApiUserPreferences; instructions: ApiCustomInstruction[] }> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/preferences')),
+      'Preferences load',
+    );
+    return (await readJson(response)) as unknown as {
+      preferences: ApiUserPreferences;
+      instructions: ApiCustomInstruction[];
+    };
+  }
+
+  async updatePreferences(patch: Partial<Omit<ApiUserPreferences, 'updated_at'>>): Promise<ApiUserPreferences> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/preferences'), {
+        method: 'PUT',
+        headers: jsonHeaders,
+        body: JSON.stringify(patch),
+      }),
+      'Preferences save',
+    );
+    return ((await readJson(response)).preferences) as ApiUserPreferences;
+  }
+
+  async createInstruction(payload: { title: string; content: string; enabled?: boolean }): Promise<ApiCustomInstruction> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/instructions'), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Instruction create',
+    );
+    return ((await readJson(response)).instruction) as ApiCustomInstruction;
+  }
+
+  async updateInstruction(
+    instructionId: string,
+    patch: Partial<{ title: string; content: string; enabled: boolean; order_index: number }>,
+  ): Promise<ApiCustomInstruction> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/instructions/${encodePathPart(instructionId)}`), {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify(patch),
+      }),
+      'Instruction update',
+    );
+    return ((await readJson(response)).instruction) as ApiCustomInstruction;
+  }
+
+  async deleteInstruction(instructionId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/instructions/${encodePathPart(instructionId)}`), {
+        method: 'DELETE',
+      }),
+      'Instruction delete',
+    );
+  }
+
+  async listSkills(): Promise<{ builtin_skills: ApiSkillItem[]; user_skills: ApiSkillItem[] }> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/skills')),
+      'Skills load',
+    );
+    return (await readJson(response)) as unknown as {
+      builtin_skills: ApiSkillItem[];
+      user_skills: ApiSkillItem[];
+    };
+  }
+
+  async getBuiltinSkill(skillId: string): Promise<ApiSkillItem> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/skills/builtin/${encodePathPart(skillId)}`)),
+      'Built-in skill load',
+    );
+    return ((await readJson(response)).skill) as ApiSkillItem;
+  }
+
+  async toggleBuiltinSkill(skillId: string, enabled: boolean): Promise<{ id: string; enabled: boolean }> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/skills/builtin/${encodePathPart(skillId)}`), {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify({ enabled }),
+      }),
+      'Built-in skill toggle',
+    );
+    return (await readJson(response)) as unknown as { id: string; enabled: boolean };
+  }
+
+  async createSkill(payload: {
+    slug?: string;
+    name: string;
+    description?: string;
+    category?: string;
+    content: string;
+    enabled?: boolean;
+  }): Promise<ApiSkillItem> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url('/api/v1/skills'), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Skill create',
+    );
+    return ((await readJson(response)).skill) as ApiSkillItem;
+  }
+
+  async updateSkill(
+    skillId: string,
+    patch: Partial<{ slug: string; name: string; description: string; category: string; content: string; enabled: boolean }>,
+  ): Promise<ApiSkillItem> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/skills/${encodePathPart(skillId)}`), {
+        method: 'PATCH',
+        headers: jsonHeaders,
+        body: JSON.stringify(patch),
+      }),
+      'Skill update',
+    );
+    return ((await readJson(response)).skill) as ApiSkillItem;
+  }
+
+  async deleteSkill(skillId: string): Promise<void> {
+    await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/skills/${encodePathPart(skillId)}`), {
+        method: 'DELETE',
+      }),
+      'Skill delete',
+    );
+  }
+
+  async listProjectMemories(projectId: string, includeGlobal = true): Promise<ApiScientificMemory[]> {
+    const response = await requireOk(
+      await authenticatedFetch(
+        this.url(`/api/v1/projects/${encodePathPart(projectId)}/memories?include_global=${String(includeGlobal)}`),
+      ),
+      'Project memories load',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.memories) ? (data.memories as ApiScientificMemory[]) : [];
+  }
+
+  async listSessionMemories(sessionId: string): Promise<ApiScientificMemory[]> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/sessions/${encodePathPart(sessionId)}/memories`)),
+      'Session memories load',
+    );
+    const data = await readJson(response);
+    return Array.isArray(data.memories) ? (data.memories as ApiScientificMemory[]) : [];
+  }
+
+  async createProjectMemory(
+    projectId: string,
+    payload: {
+      statement: string;
+      memory_type?: 'semantic' | 'procedural' | 'episodic';
+      source?: string;
+      organism?: string;
+      assay?: string;
+      condition?: string;
+    },
+  ): Promise<ApiScientificMemory> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/projects/${encodePathPart(projectId)}/memories`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+      }),
+      'Memory create',
+    );
+    return ((await readJson(response)).memory) as ApiScientificMemory;
+  }
+
+  async approveMemory(memoryId: string, generalizable = false): Promise<ApiScientificMemory> {
+    const response = await requireOk(
+      await authenticatedFetch(this.url(`/api/v1/memories/${encodePathPart(memoryId)}/approve`), {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ generalizable }),
+      }),
+      'Memory approve',
+    );
+    return ((await readJson(response)).memory) as ApiScientificMemory;
   }
 
   async streamRunEvents(

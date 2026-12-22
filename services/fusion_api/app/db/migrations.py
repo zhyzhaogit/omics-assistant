@@ -18,6 +18,7 @@ from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.schema import (
     apply_schema_v3,
     apply_schema_v4,
+    apply_schema_v5,
     create_schema_v2,
     validate_schema_identity,
 )
@@ -70,6 +71,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         to_version=4,
         name="v4_plan_approval_metadata",
         apply=apply_schema_v4,
+    ),
+    Migration(
+        from_version=4,
+        to_version=5,
+        name="v5_step2_workbench_features",
+        apply=apply_schema_v5,
     ),
 )
 

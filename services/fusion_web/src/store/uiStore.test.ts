@@ -26,7 +26,7 @@ describe('useUiStore Step 1 preferences, tabs, and layout contracts', () => {
       sidebarCollapsed: false,
       leftSidebarCollapsed: false,
       rightSidebarCollapsed: false,
-      layoutConfig: { todo: true, results: true, compute: true },
+      layoutConfig: { todo: true, results: true, notes: true, compute: true },
       rightInspectorWidth: 280,
       isFocusMode: false,
       rightTab: 'files',

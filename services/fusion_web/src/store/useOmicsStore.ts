@@ -1708,16 +1708,31 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
                 .catch(() => {});
             }, 7500)
           : null;
+      const selectedSkills = useUiStore.getState().selectedSkills;
+      useUiStore.getState().clearSelectedSkills();
       try {
-        await fusionClient.streamMessage(
-          sessionId,
-          outgoingMessage,
-          messageFiles,
-          onEvent,
-          undefined,
-          designContext,
-          executionMode,
-        );
+        if (selectedSkills.length > 0) {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+            selectedSkills,
+          );
+        } else {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+          );
+        }
       } finally {
         onEvent.flush();
         if (titleRefreshTimer !== null && typeof window !== 'undefined') {

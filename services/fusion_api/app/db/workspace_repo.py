@@ -149,9 +149,16 @@ class WorkspaceRepoMixin:
                 raise ValueError("project does not exist")
             conn.execute(
                 """
-                INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, owner_user_id=excluded.owner_user_id, workspace_path=excluded.workspace_path, title=COALESCE(excluded.title, sessions.title), updated_at=excluded.updated_at
+                INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, parent_session_id, forked_from_message_index, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    project_id=excluded.project_id,
+                    owner_user_id=excluded.owner_user_id,
+                    workspace_path=excluded.workspace_path,
+                    title=COALESCE(excluded.title, sessions.title),
+                    parent_session_id=COALESCE(excluded.parent_session_id, sessions.parent_session_id),
+                    forked_from_message_index=COALESCE(excluded.forked_from_message_index, sessions.forked_from_message_index),
+                    updated_at=excluded.updated_at
                 """,
                 (
                     session.id,
@@ -159,6 +166,8 @@ class WorkspaceRepoMixin:
                     session.owner_user_id,
                     session.workspace_path,
                     session.title,
+                    session.parent_session_id,
+                    session.forked_from_message_index,
                     session.created_at,
                     session.updated_at,
                 ),
@@ -343,6 +352,7 @@ class WorkspaceRepoMixin:
             ):
                 raise ValueError("Session has an active run; wait for it to finish or cancel it before compacting.")
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM message_feedback WHERE session_id = ?", (session_id,))
             for message in messages:
                 conn.execute(
                     "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
@@ -539,6 +549,8 @@ class WorkspaceRepoMixin:
                     raise ValueError("Session has an active run; stop it before deleting.")
                 for table in (
                     "messages",
+                    "message_feedback",
+                    "session_notes",
                     "traces",
                     "files",
                     "plan_steps",

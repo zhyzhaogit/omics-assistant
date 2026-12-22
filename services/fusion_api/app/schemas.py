@@ -46,6 +46,7 @@ class ChatMessageRequest(BaseModel):
     tool_loop: bool = False
     mode: str | None = None
     execution_mode: Literal["run", "plan"] = "run"
+    selected_skills: list[str] = Field(default_factory=list, max_length=20)
 
 
 class FileMetadataRequest(BaseModel):
@@ -107,6 +108,80 @@ class ProjectPackageInstallRequest(BaseModel):
             if not isinstance(spec, str) or not pattern.fullmatch(spec):
                 raise ValueError(f"Invalid {self.ecosystem} package specification: {spec!r}")
         return self
+
+
+class SessionNoteUpdateRequest(BaseModel):
+    content: str = Field(default="", max_length=100_000)
+
+
+class ForkSessionRequest(BaseModel):
+    message_index: int = Field(ge=0)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class DuplicateSessionRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+
+
+class MessageFeedbackRequest(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class SaveProjectFileFromSessionRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    item_id: str = Field(min_length=1, max_length=128)
+    source_kind: Literal["file", "artifact"]
+    category: Literal["uploads", "results"] | None = None
+    overwrite: bool = False
+
+
+class ImportProjectFileRequest(BaseModel):
+    project_file_id: str = Field(min_length=1, max_length=128)
+    overwrite: bool = False
+
+
+class UserPreferencesUpdateRequest(BaseModel):
+    preferred_language: Literal["auto", "python", "r"] | None = None
+    plot_format: Literal["png", "svg", "pdf"] | None = None
+    theme_mode: Literal["classic", "modern"] | None = None
+    color_scheme: Literal["light", "dark"] | None = None
+    ui_locale: Literal["zh", "en"] | None = None
+
+
+class CustomInstructionCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=8000)
+    enabled: bool = True
+
+
+class CustomInstructionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    content: str | None = Field(default=None, min_length=1, max_length=8000)
+    enabled: bool | None = None
+    order_index: int | None = Field(default=None, ge=0, le=1000)
+
+
+class UserSkillCreateRequest(BaseModel):
+    slug: str | None = Field(default=None, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    category: str = Field(default="Custom", max_length=80)
+    content: str = Field(min_length=1, max_length=65_536)
+    enabled: bool = True
+
+
+class UserSkillUpdateRequest(BaseModel):
+    slug: str | None = Field(default=None, max_length=80)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    category: str | None = Field(default=None, max_length=80)
+    content: str | None = Field(default=None, min_length=1, max_length=65_536)
+    enabled: bool | None = None
+
+
+class BuiltinSkillToggleRequest(BaseModel):
+    enabled: bool
 
 
 RuntimeClientFactory = Callable[[], Any]

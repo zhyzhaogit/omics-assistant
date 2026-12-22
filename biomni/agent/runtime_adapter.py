@@ -408,7 +408,15 @@ class BiomniRuntimeAdapter:
                     f"{a1_message}"
                 )
             if task_context:
-                context_json = json.dumps(task_context, ensure_ascii=False, sort_keys=True)
+                context_json = json.dumps(
+                    {
+                        k: v
+                        for k, v in task_context.items()
+                        if k not in {"custom_skills", "disabled_builtin_skill_ids", "user_preferences", "custom_instructions", "selected_skill_ids"}
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
                 a1_message = (
                     "[已记录任务上下文]\n"
                     f"{context_json}\n"
@@ -419,6 +427,9 @@ class BiomniRuntimeAdapter:
                     "不要套用 RNA 分析流程。\n\n"
                     f"{a1_message}"
                 )
+                prefs_note = self._format_user_preferences_note(task_context)
+                if prefs_note:
+                    a1_message = f"{prefs_note}\n\n{a1_message}"
             if normalized_execution_mode == "plan":
                 a1_message = f"{format_plan_mode_instruction()}\n{a1_message}"
             raw_env_id = (task_context or {}).get("env_id") or (task_context or {}).get("project_id")
@@ -449,6 +460,7 @@ class BiomniRuntimeAdapter:
                 self.a1.run_id = self.run_id
                 self.a1.delegate_execution = True
                 self.a1.timeout_seconds = self.executor_timeout_seconds
+            self._apply_run_skill_filter(task_context)
             a1_steps = iter(self._stream_a1_steps(a1_message, history=history))
             while True:
                 self._raise_if_cancelled()
@@ -665,6 +677,7 @@ class BiomniRuntimeAdapter:
                         },
                     )
         finally:
+            self._restore_know_how_docs()
             if sys.exc_info()[0] is not GeneratorExit:
                 for artifact_event in self._discover_workspace_artifacts(workspace_before, emitted_artifact_paths):
                     yield artifact_event
@@ -682,6 +695,93 @@ class BiomniRuntimeAdapter:
                     run_id=self.run_id,
                     metadata=done_metadata,
                 )
+
+    def _format_user_preferences_note(self, task_context: dict[str, Any]) -> str:
+        lines: list[str] = []
+        prefs = task_context.get("user_preferences")
+        if isinstance(prefs, dict):
+            lang = str(prefs.get("preferred_language") or "auto").strip().lower()
+            if lang in {"python", "r"}:
+                lines.append(f"- Preferred analysis language (when scientifically appropriate): {lang.upper()}")
+            plot_fmt = str(prefs.get("plot_format") or "png").strip().lower()
+            if plot_fmt in {"svg", "pdf"}:
+                lines.append(f"- Preferred figure output format: {plot_fmt.upper()}")
+        instructions = task_context.get("custom_instructions")
+        if isinstance(instructions, list):
+            for item in instructions:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                content = str(item.get("content") or "").strip()
+                if content:
+                    lines.append(f"- {title}: {content}" if title else f"- {content}")
+        selected_skills = task_context.get("selected_skill_ids")
+        if isinstance(selected_skills, list):
+            cleaned = [str(s).strip() for s in selected_skills if str(s).strip()]
+            if cleaned:
+                lines.append(f"- User-selected skills for this run: {', '.join(cleaned)}")
+        if not lines:
+            return ""
+        return (
+            "[用户偏好与自定义指令]\n"
+            + "\n".join(lines)
+            + "\n(Note: Scientific validity, input verification, and governance checks take priority over preferences.)"
+        )
+
+    def _apply_run_skill_filter(self, task_context: dict[str, Any] | None) -> None:
+        if not task_context:
+            return
+        loader = getattr(self.a1, "know_how_loader", None)
+        if loader is None or not isinstance(getattr(loader, "documents", None), dict):
+            return
+        disabled = {
+            str(item).strip()
+            for item in (task_context.get("disabled_builtin_skill_ids") or [])
+            if str(item).strip()
+        }
+        custom_skills = [
+            item
+            for item in (task_context.get("custom_skills") or [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip() and str(item.get("content") or "").strip()
+        ]
+        selected = {
+            str(item).strip()
+            for item in (task_context.get("selected_skill_ids") or [])
+            if str(item).strip()
+        }
+        if not disabled and not custom_skills and not selected:
+            return
+        if not hasattr(self, "_base_know_how_docs"):
+            self._base_know_how_docs: dict[str, dict[str, Any]] = dict(loader.documents)
+        filtered = {
+            doc_id: doc
+            for doc_id, doc in self._base_know_how_docs.items()
+            if doc_id not in disabled
+        }
+        for skill in custom_skills:
+            sid = str(skill["id"]).strip()
+            name = str(skill.get("name") or sid).strip()
+            desc = str(skill.get("description") or "").strip()
+            content = str(skill["content"])
+            filtered[sid] = {
+                "id": sid,
+                "name": name,
+                "description": desc,
+                "content": content,
+                "content_without_metadata": content,
+                "filepath": None,
+                "metadata": {"source": "custom"},
+            }
+        if selected:
+            filtered = {doc_id: doc for doc_id, doc in filtered.items() if doc_id in selected}
+        loader.documents = filtered
+
+    def _restore_know_how_docs(self) -> None:
+        if not hasattr(self, "_base_know_how_docs"):
+            return
+        loader = getattr(self.a1, "know_how_loader", None)
+        if loader is not None and isinstance(getattr(loader, "documents", None), dict):
+            loader.documents = dict(self._base_know_how_docs)
 
     def _stream_a1_steps(self, message: str, history: list[dict[str, str]] | None = None) -> Iterator[Any]:
         event_stream = getattr(self.a1, "go_stream_events", None)

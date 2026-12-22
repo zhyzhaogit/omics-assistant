@@ -80,7 +80,12 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
     return detectPublicDataSources([...userTexts, ...traceTexts]);
   }, [userTexts, traces]);
 
-  const requestedFiles = useMemo(() => extractRequestedFilenames(userTexts), [userTexts]);
+  const requestedFiles = useMemo(() => {
+    const inputNames = new Set(cloudFiles.map((file) => file.filename.toLowerCase()));
+    return extractRequestedFilenames(userTexts).filter(
+      (name) => !inputNames.has(name.toLowerCase()),
+    );
+  }, [userTexts, cloudFiles]);
 
   const currentRun = useMemo(() => {
     if (isStreaming && activeRunId) {

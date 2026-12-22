@@ -398,14 +398,28 @@ Request JSON (body optional):
 ```
 When the session has no eligible older turns to compact, returns `compacted: false`, `summary: ""`, `compacted_message_count: 0`, and unchanged token counts.
 
+## Step 2 Workbench Extensions (Schema v5)
+
+- **Session lineage**: `session` objects returned by `/api/v1/sessions*` and `/projection` include nullable `parent_session_id` and `forked_from_message_index` for forked/duplicated tasks.
+- **Session projection additions**: `GET /api/v1/sessions/{session_id}/projection` additionally returns:
+  - `notes`: `{ "session_id": "...", "content": "...", "updated_at": "..." | null }`
+  - `feedback`: map of stringified 0-based `message_index` to `{ "id", "session_id", "message_index", "rating": "up"|"down", "comment", "created_at", "updated_at" }` (cleared when `POST .../compact` replaces message indices)
+  - `follow_ups`: array of deterministic, session-grounded `{ "id", "kind", "label", "prompt" }` suggestions (empty when no assistant turn exists or a run is active)
+- **Chat message request & `task_context` additions**:
+  - `ChatMessageRequest` accepts optional `selected_skills: string[]` (up to 20 skill IDs; custom skills use `"custom:<slug>"`).
+  - `fusion_api` injects `user_preferences` (`preferred_language`, `plot_format`), enabled `custom_instructions`, `disabled_builtin_skill_ids`, enabled `custom_skills`, and validated `selected_skill_ids` into the runtime `task_context`. The `runtime_started` event record stores only `{ id, name }` summaries for `custom_skills` to avoid bloating persisted event rows.
+  - `biomni/agent/runtime_adapter.py` applies per-run skill filtering non-destructively (restoring the original `know_how_loader.documents` snapshot in `finally`) and appends a `[用户偏好与自定义指令]` block only when non-default preferences, enabled instructions, or selected skills are present.
+- **Governance integrity on artifact deletion**: `DELETE /api/v1/sessions/{session_id}/artifacts/{artifact_id}` returns `409 Conflict` if the session has an active run or if the artifact is protected by a signed `ScientistSignoff` attestation.
+
 ## REST / SSE API v1 Namespace & Unified Error Envelope
 
 All control-plane API endpoints are served under `/api/v1/`:
 
 - Auth: `/api/v1/auth/{config,me,session,csrf,login,register,logout,logout-all}`
-- Capabilities: `/api/v1/capabilities`
-- Projects & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/memories`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
-- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/compact`, `/load-example`, `/files`, `/files/upload`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
+- Capabilities & Search: `/api/v1/capabilities`, `/api/v1/search`
+- Preferences & Skills Hub: `/api/v1/preferences`, `/api/v1/instructions`, `/api/v1/instructions/{instruction_id}`, `/api/v1/skills`, `/api/v1/skills/builtin/{skill_id}`, `/api/v1/skills/{skill_id}`
+- Projects, Shared Drive & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/packages{,/stream}`, `/api/v1/projects/{project_id}/memories`, `/api/v1/projects/{project_id}/files{,/upload,/save-from-session,/{file_id}/{preview,content},/{file_id}}`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
+- Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/notes`, `/fork`, `/duplicate`, `/follow-ups`, `/messages/{message_index}/feedback`, `/compact`, `/load-example`, `/files`, `/files/upload`, `/files/import-from-project`, `/files/{file_id}/{preview,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE)
 - Governance & Replay: `/api/v1/sessions/{session_id}/{contract,governance/finalize,bio/validation-primers,scientific-report,export-dossier,signoff,memories,replay}` (`POST .../replay` returns authoritative `view_url: "/replay/{share_id}/view"`), `/api/v1/memories/{memory_id}/approve`, `/api/v1/replays/{share_id}`
 - Health & SPA Shell (unversioned): `/health`, `/`, `/app`, `/app/{path:path}`, `/login`, `/login/{path:path}`, `/replay/{share_id}/view`, `/favicon.ico`
 

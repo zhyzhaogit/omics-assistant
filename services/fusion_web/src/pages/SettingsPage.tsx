@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Brain,
   Cpu,
   Folder,
   Lock,
@@ -14,22 +15,30 @@ import {
   RefreshCw,
   Settings2,
   Sun,
+  Trash2,
   User,
 } from 'lucide-react';
 import { useAuth } from '../components/auth/AuthProvider';
 import { logoutAllRequest } from '../auth/authClient';
 import { clearSensitiveUserScopedStorage } from '../auth/browserState';
-import { disconnectActiveFusionStream, fusionClient } from '../api/fusionClient';
+import {
+  disconnectActiveFusionStream,
+  fusionClient,
+  type ApiCustomInstruction,
+  type ApiUserPreferences,
+} from '../api/fusionClient';
+import { MemoriesPanel } from '../components/governance/MemoriesPanel';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';
 import { useI18n, type Locale } from '../i18n';
 import { cn } from '../lib/utils';
 
-type TabKey = 'profile' | 'personalization' | 'projects' | 'compute' | 'connectors';
+type TabKey = 'profile' | 'personalization' | 'memories' | 'projects' | 'compute' | 'connectors';
 
 const VALID_TABS: readonly TabKey[] = [
   'profile',
   'personalization',
+  'memories',
   'projects',
   'compute',
   'connectors',
@@ -65,6 +74,103 @@ export function SettingsPage() {
 
   const [activeTab, setActiveTab] = useState<TabKey>(() => parseTab(searchParams.get('tab')));
   const [refreshingCaps, setRefreshingCaps] = useState(false);
+  const [prefs, setPrefs] = useState<ApiUserPreferences | null>(null);
+  const [instructions, setInstructions] = useState<ApiCustomInstruction[]>([]);
+  const [newInstTitle, setNewInstTitle] = useState('');
+  const [newInstContent, setNewInstContent] = useState('');
+  const [savingInst, setSavingInst] = useState(false);
+  const [memoryProjectId, setMemoryProjectId] = useState(activeProjectId);
+
+  useEffect(() => {
+    setMemoryProjectId(activeProjectId);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fusionClient
+      .getPreferences()
+      .then((res) => {
+        if (cancelled) return;
+        setPrefs(res.preferences);
+        setInstructions(res.instructions);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistPrefsPatch = (patch: Partial<Omit<ApiUserPreferences, 'updated_at'>>) => {
+    setPrefs((prev) =>
+      prev
+        ? { ...prev, ...patch }
+        : {
+            preferred_language: 'auto',
+            plot_format: 'png',
+            theme_mode: themeMode,
+            color_scheme: colorScheme,
+            ui_locale: locale,
+            updated_at: null,
+            ...patch,
+          },
+    );
+    void fusionClient
+      .updatePreferences(patch)
+      .then((saved) => {
+        setPrefs(saved);
+        pushToast(t('settingsPrefsSaved'), 'success');
+      })
+      .catch(() => {});
+  };
+
+  const handleCreateInstruction = async () => {
+    if (!newInstTitle.trim() || !newInstContent.trim() || savingInst) return;
+    setSavingInst(true);
+    try {
+      const created = await fusionClient.createInstruction({
+        title: newInstTitle.trim(),
+        content: newInstContent.trim(),
+        enabled: true,
+      });
+      setInstructions((prev) => [...prev, created]);
+      setNewInstTitle('');
+      setNewInstContent('');
+      pushToast(t('settingsPrefsSaved'), 'success');
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    } finally {
+      setSavingInst(false);
+    }
+  };
+
+  const handleToggleInstruction = async (item: ApiCustomInstruction) => {
+    try {
+      const updated = await fusionClient.updateInstruction(item.id, { enabled: !item.enabled });
+      setInstructions((prev) => prev.map((entry) => (entry.id === item.id ? updated : entry)));
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    }
+  };
+
+  const handleDeleteInstruction = (item: ApiCustomInstruction) => {
+    openDialog({
+      kind: 'confirm',
+      title: t('commonDelete'),
+      message: t('settingsInstructionDeleteConfirm', { title: item.title }),
+      confirmLabel: t('commonDelete'),
+      destructive: true,
+      onConfirm: () => {
+        void (async () => {
+          try {
+            await fusionClient.deleteInstruction(item.id);
+            setInstructions((prev) => prev.filter((entry) => entry.id !== item.id));
+          } catch (err) {
+            pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+          }
+        })();
+      },
+    });
+  };
 
   useEffect(() => {
     setActiveTab(parseTab(searchParams.get('tab')));
@@ -152,6 +258,7 @@ export function SettingsPage() {
       title: t('settingsGroupWorkspace'),
       items: [
         { key: 'personalization', label: t('settingsTabPersonalization'), icon: Palette },
+        { key: 'memories', label: t('settingsMemoriesTab'), icon: Brain },
         { key: 'projects', label: t('settingsTabProjects'), icon: Folder },
       ],
     },
@@ -255,7 +362,7 @@ export function SettingsPage() {
                       {t('email')}
                     </div>
                     <div className="mt-0.5 truncate text-[13px] text-foreground">
-                      {user?.email || '—'}
+                      {user?.email || t('settingsEmailUnset')}
                     </div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
@@ -327,7 +434,10 @@ export function SettingsPage() {
                       <button
                         key={mode}
                         type="button"
-                        onClick={() => setThemeMode(mode)}
+                        onClick={() => {
+                          setThemeMode(mode);
+                          persistPrefsPatch({ theme_mode: mode });
+                        }}
                         className={cn(
                           'rounded-xl border p-4 text-left transition-all',
                           themeMode === mode
@@ -353,7 +463,10 @@ export function SettingsPage() {
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setColorScheme('light')}
+                      onClick={() => {
+                        setColorScheme('light');
+                        persistPrefsPatch({ color_scheme: 'light' });
+                      }}
                       className={cn(
                         'inline-flex h-9 items-center gap-1.5 rounded-lg border px-4 text-[13px] transition',
                         colorScheme === 'light'
@@ -366,7 +479,10 @@ export function SettingsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setColorScheme('dark')}
+                      onClick={() => {
+                        setColorScheme('dark');
+                        persistPrefsPatch({ color_scheme: 'dark' });
+                      }}
                       className={cn(
                         'inline-flex h-9 items-center gap-1.5 rounded-lg border px-4 text-[13px] transition',
                         colorScheme === 'dark'
@@ -394,7 +510,11 @@ export function SettingsPage() {
                   <select
                     id="settings-language-select"
                     value={locale}
-                    onChange={(event) => setLocale(event.target.value as Locale)}
+                    onChange={(event) => {
+                      const nextLocale = event.target.value as Locale;
+                      setLocale(nextLocale);
+                      persistPrefsPatch({ ui_locale: nextLocale });
+                    }}
                     className="h-9 w-full max-w-[220px] rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
                   >
                     <option value="zh">{t('switchToChinese')}</option>
@@ -415,6 +535,7 @@ export function SettingsPage() {
                       [
                         ['todo', t('inspectorPanelTodo')],
                         ['results', t('inspectorPanelResults')],
+                        ['notes', t('inspectorLayoutNotes')],
                         ['compute', t('inspectorPanelCompute')],
                       ] as const
                     ).map(([key, label]) => (
@@ -434,6 +555,160 @@ export function SettingsPage() {
                     ))}
                   </div>
                 </div>
+
+                {/* Analysis Runtime Preferences */}
+                <div className="grid grid-cols-1 gap-4 border-t border-border/15 pt-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="settings-pref-lang"
+                      className="block text-[13.5px] font-medium text-foreground"
+                    >
+                      {t('settingsPreferredLangLabel')}
+                    </label>
+                    <select
+                      id="settings-pref-lang"
+                      value={prefs?.preferred_language ?? 'auto'}
+                      onChange={(e) =>
+                        persistPrefsPatch({
+                          preferred_language: e.target.value as 'auto' | 'python' | 'r',
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
+                    >
+                      <option value="auto">{t('settingsPreferredLangAuto')}</option>
+                      <option value="python">{t('settingsPreferredLangPython')}</option>
+                      <option value="r">{t('settingsPreferredLangR')}</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="settings-plot-format"
+                      className="block text-[13.5px] font-medium text-foreground"
+                    >
+                      {t('settingsPlotFormatLabel')}
+                    </label>
+                    <select
+                      id="settings-plot-format"
+                      value={prefs?.plot_format ?? 'png'}
+                      onChange={(e) =>
+                        persistPrefsPatch({
+                          plot_format: e.target.value as 'png' | 'svg' | 'pdf',
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
+                    >
+                      <option value="png">PNG</option>
+                      <option value="svg">SVG</option>
+                      <option value="pdf">PDF</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Custom Instructions CRUD */}
+                <div className="space-y-3 border-t border-border/15 pt-4">
+                  <div>
+                    <div className="text-[13.5px] font-medium text-foreground">
+                      {t('settingsInstructionsTitle')}
+                    </div>
+                    <p className="text-[12.5px] text-muted-foreground">
+                      {t('settingsInstructionsSubtitle')}
+                    </p>
+                  </div>
+
+                  {instructions.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-border/25 py-4 text-center text-[12.5px] text-muted-foreground">
+                      {t('settingsInstructionEmpty')}
+                    </div>
+                  ) : (
+                    <ul className="space-y-2">
+                      {instructions.map((item) => (
+                        <li
+                          key={item.id}
+                          className="rounded-xl border border-border/20 bg-sidebar/40 p-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-semibold text-foreground">{item.title}</div>
+                              <p className="mt-0.5 whitespace-pre-wrap text-[12px] text-muted-foreground">
+                                {item.content}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleInstruction(item)}
+                                className={cn(
+                                  'rounded-full px-2.5 py-0.5 text-[11px] font-medium transition',
+                                  item.enabled
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-sidebar text-muted-foreground',
+                                )}
+                              >
+                                {item.enabled ? t('skillsEnabledLabel') : t('skillsDisabledLabel')}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={t('commonDelete')}
+                                onClick={() => handleDeleteInstruction(item)}
+                                className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="space-y-2 rounded-xl border border-border/20 bg-background p-3">
+                    <input
+                      value={newInstTitle}
+                      onChange={(e) => setNewInstTitle(e.target.value)}
+                      placeholder={t('settingsInstructionTitleLabel')}
+                      className="h-8 w-full rounded-lg border border-border/30 bg-card px-2.5 text-[12.5px] text-foreground outline-none focus:border-border"
+                    />
+                    <textarea
+                      value={newInstContent}
+                      onChange={(e) => setNewInstContent(e.target.value)}
+                      rows={2}
+                      placeholder={t('settingsInstructionContentLabel')}
+                      className="w-full resize-y rounded-lg border border-border/30 bg-card px-2.5 py-1.5 text-[12.5px] text-foreground outline-none focus:border-border"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={!newInstTitle.trim() || !newInstContent.trim() || savingInst}
+                        onClick={() => void handleCreateInstruction()}
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-primary px-3.5 text-[12px] font-medium text-primary-foreground transition hover:brightness-95 disabled:opacity-50"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{t('settingsInstructionAddBtn')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {activeTab === 'memories' ? (
+              <div className="space-y-4">
+                {projects.length > 1 ? (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={memoryProjectId}
+                      onChange={(e) => setMemoryProjectId(e.target.value)}
+                      className="h-9 rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
+                    >
+                      {projects.map((project) => (
+                        <option key={project.id} value={project.id}>
+                          {project.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+                <MemoriesPanel projectId={memoryProjectId} />
               </div>
             ) : null}
 

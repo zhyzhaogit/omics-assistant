@@ -183,7 +183,7 @@ def install_auth_routes(app: FastAPI) -> None:
             _clear_login_failures(app, payload.username)
             user_dict = {
                 "id": db_user["id"],
-                "email": db_user.get("email", ""),
+                "email": db_user.get("email") or None,
                 "username": db_user["username"],
                 "display_name": db_user.get("display_name", db_user["username"]),
             }
@@ -223,7 +223,7 @@ def install_auth_routes(app: FastAPI) -> None:
         created = storage.create_user(
             user_id=user_id,
             username=payload.username,
-            email=f"{payload.username}@biomni.local",
+            email=None,
             display_name=payload.display_name,
             password_hash=password_hash,
         )
@@ -237,7 +237,7 @@ def install_auth_routes(app: FastAPI) -> None:
 
         user_dict = {
             "id": user_id,
-            "email": f"{payload.username}@biomni.local",
+            "email": None,
             "username": payload.username,
             "display_name": payload.display_name,
         }
@@ -335,7 +335,7 @@ def _authenticated_user(app: FastAPI, request: Request) -> dict[str, str] | None
     if db_user is not None:
         return {
             "id": db_user["id"],
-            "email": db_user.get("email", ""),
+            "email": db_user.get("email") or None,
             "username": db_user.get("username", ""),
             "display_name": db_user.get("display_name", "") or db_user.get("username", ""),
         }

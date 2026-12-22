@@ -1,9 +1,10 @@
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpRight,
   BookOpen,
-  Lock,
+  Edit3,
+  Loader2,
   Plus,
   Search,
   Sparkles,
@@ -11,23 +12,28 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../components/common/BrandLogo';
+import { fusionClient, type ApiSkillItem } from '../api/fusionClient';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';
 import { useI18n } from '../i18n';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import { cn } from '../lib/utils';
 
-type SkillSource = 'all' | 'loaded' | 'builtin' | 'custom';
+type SkillSource = 'all' | 'builtin_skill' | 'custom_skill' | 'template';
 
 interface HubItem {
   id: string;
   rawId: string;
   source: Exclude<SkillSource, 'all'>;
   name: string;
+  slug?: string;
   category: string;
   description: string;
+  content?: string;
   prompt?: string;
+  enabled: boolean;
   readOnly: boolean;
+  isBuiltinTemplate?: boolean;
 }
 
 export function SkillsPage() {
@@ -35,7 +41,6 @@ export function SkillsPage() {
   const navigate = useNavigate();
 
   const activeProjectId = useOmicsStore((state) => state.activeProjectId);
-  const capabilities = useOmicsStore((state) => state.capabilities);
   const templates = useOmicsStore((state) => state.templates);
   const loadTemplates = useOmicsStore((state) => state.loadTemplates);
   const createCustomTemplate = useOmicsStore((state) => state.createCustomTemplate);
@@ -47,58 +52,99 @@ export function SkillsPage() {
   const openDialog = useUiStore((state) => state.openDialog);
   const pushToast = useUiStore((state) => state.pushToast);
 
+  const [builtinSkills, setBuiltinSkills] = useState<ApiSkillItem[]>([]);
+  const [userSkills, setUserSkills] = useState<ApiSkillItem[]>([]);
+  const [loadingSkills, setLoadingSkills] = useState(false);
+
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<SkillSource>('all');
   const [category, setCategory] = useState('__all__');
   const [selectedItem, setSelectedItem] = useState<HubItem | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
   const [createOpen, setCreateOpen] = useState(false);
+  const [createKind, setCreateKind] = useState<'skill' | 'template'>('skill');
+  const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
+  const [newSlug, setNewSlug] = useState('');
   const [newCategory, setNewCategory] = useState('');
   const [newDesc, setNewDesc] = useState('');
-  const [newPrompt, setNewPrompt] = useState('');
-  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [newBody, setNewBody] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEscapeKey(Boolean(selectedItem), () => setSelectedItem(null));
   useEscapeKey(createOpen, () => setCreateOpen(false));
 
+  const fetchSkills = useCallback(async () => {
+    setLoadingSkills(true);
+    try {
+      const res = await fusionClient.listSkills();
+      setBuiltinSkills(res.builtin_skills);
+      setUserSkills(res.user_skills);
+    } catch {
+      // Keep UI usable when offline in tests
+    } finally {
+      setLoadingSkills(false);
+    }
+  }, []);
+
   useEffect(() => {
+    void fetchSkills();
     if (templates.length === 0) {
       void loadTemplates();
     }
-  }, [templates.length, loadTemplates]);
+  }, [fetchSkills, templates.length, loadTemplates]);
 
   const hubItems = useMemo<HubItem[]>(() => {
-    const loadedSkills: HubItem[] = (capabilities?.skills?.items ?? []).map((skill) => ({
-      id: `skill:${skill.name}`,
-      rawId: skill.name,
-      source: 'loaded',
+    const builtins: HubItem[] = builtinSkills.map((skill) => ({
+      id: `builtin:${skill.id}`,
+      rawId: skill.id,
+      source: 'builtin_skill',
       name: skill.name,
-      category: t('skillsTabLoaded'),
-      description: skill.description?.trim() || skill.name,
+      slug: skill.slug,
+      category: skill.category || t('skillsTabBuiltin'),
+      description: skill.description || skill.name,
+      content: skill.content,
+      enabled: skill.enabled,
       readOnly: true,
+    }));
+
+    const customs: HubItem[] = userSkills.map((skill) => ({
+      id: `custom:${skill.id}`,
+      rawId: skill.id,
+      source: 'custom_skill',
+      name: skill.name,
+      slug: skill.slug,
+      category: skill.category || t('skillsCustomBadge'),
+      description: skill.description || skill.name,
+      content: skill.content,
+      enabled: skill.enabled,
+      readOnly: false,
     }));
 
     const templateItems: HubItem[] = templates.map((tpl) => ({
       id: `tpl:${tpl.id}`,
       rawId: tpl.id,
-      source: tpl.isBuiltin ? 'builtin' : 'custom',
+      source: 'template',
       name: tpl.title,
       category: tpl.category || t('skillsCategoryGeneral'),
       description: tpl.description || tpl.prompt,
       prompt: tpl.prompt,
+      enabled: true,
       readOnly: tpl.isBuiltin,
+      isBuiltinTemplate: tpl.isBuiltin,
     }));
 
-    return [...loadedSkills, ...templateItems];
-  }, [capabilities?.skills?.items, templates, t]);
+    return [...customs, ...builtins, ...templateItems];
+  }, [builtinSkills, userSkills, templates, t]);
 
   const counts = useMemo(
     () => ({
       all: hubItems.length,
-      loaded: hubItems.filter((item) => item.source === 'loaded').length,
-      builtin: hubItems.filter((item) => item.source === 'builtin').length,
-      custom: hubItems.filter((item) => item.source === 'custom').length,
+      builtin_skill: hubItems.filter((item) => item.source === 'builtin_skill').length,
+      custom_skill: hubItems.filter((item) => item.source === 'custom_skill').length,
+      template: hubItems.filter((item) => item.source === 'template').length,
     }),
     [hubItems],
   );
@@ -121,91 +167,214 @@ export function SkillsPage() {
         item.name.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q) ||
+        (item.content ?? '').toLowerCase().includes(q) ||
         (item.prompt ?? '').toLowerCase().includes(q)
       );
     });
   }, [hubItems, source, category, query]);
+
+  const handleOpenDetail = async (item: HubItem) => {
+    setSelectedItem(item);
+    if (item.source === 'builtin_skill' && !item.content) {
+      setLoadingDetail(true);
+      try {
+        const full = await fusionClient.getBuiltinSkill(item.rawId);
+        setSelectedItem((prev) =>
+          prev && prev.id === item.id ? { ...prev, content: full.content } : prev,
+        );
+      } catch {
+        // Ignore detail load failure
+      } finally {
+        setLoadingDetail(false);
+      }
+    }
+  };
+
+  const handleToggleEnabled = async (item: HubItem) => {
+    const nextEnabled = !item.enabled;
+    try {
+      if (item.source === 'builtin_skill') {
+        await fusionClient.toggleBuiltinSkill(item.rawId, nextEnabled);
+        setBuiltinSkills((prev) =>
+          prev.map((entry) => (entry.id === item.rawId ? { ...entry, enabled: nextEnabled } : entry)),
+        );
+      } else if (item.source === 'custom_skill') {
+        const updated = await fusionClient.updateSkill(item.rawId, { enabled: nextEnabled });
+        setUserSkills((prev) => prev.map((entry) => (entry.id === item.rawId ? updated : entry)));
+      }
+      setSelectedItem((prev) => (prev && prev.id === item.id ? { ...prev, enabled: nextEnabled } : prev));
+      pushToast(t('skillsToggleSaved'), 'success');
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+    }
+  };
 
   const handleTryItem = (item: HubItem) => {
     const prompt = item.prompt?.trim() || `${item.name}: ${item.description}`;
     startNewSession();
     setComposerPrefill(prompt);
     prefillComposer(prompt);
+    if (item.source === 'builtin_skill' && item.enabled) {
+      useUiStore.getState().toggleSelectedSkill(item.rawId);
+    } else if (item.source === 'custom_skill' && item.enabled && item.slug) {
+      useUiStore.getState().toggleSelectedSkill(`custom:${item.slug}`);
+    }
     setSelectedItem(null);
     pushToast(t('skillsPrefillToast', { title: item.name }), 'success');
     navigate(`/app/projects/${activeProjectId}`);
   };
 
-  const handleDeleteTemplate = (item: HubItem) => {
+  const openCreateSkillModal = () => {
+    setCreateKind('skill');
+    setEditingSkillId(null);
+    setNewName('');
+    setNewSlug('');
+    setNewCategory('');
+    setNewDesc('');
+    setNewBody('# Skill Title\n\nDescribe the analysis protocol, QC checks, and expected outputs.\n');
+    setCreateOpen(true);
+  };
+
+  const openEditSkillModal = (item: HubItem) => {
+    setSelectedItem(null);
+    setCreateKind('skill');
+    setEditingSkillId(item.rawId);
+    setNewName(item.name);
+    setNewSlug(item.slug ?? '');
+    setNewCategory(item.category);
+    setNewDesc(item.description);
+    setNewBody(item.content ?? '');
+    setCreateOpen(true);
+  };
+
+  const openCreateTemplateModal = () => {
+    setCreateKind('template');
+    setEditingSkillId(null);
+    setNewName('');
+    setNewSlug('');
+    setNewCategory('');
+    setNewDesc('');
+    setNewBody('');
+    setCreateOpen(true);
+  };
+
+  const handleDeleteItem = (item: HubItem) => {
+    const isSkill = item.source === 'custom_skill';
     openDialog({
       kind: 'confirm',
-      title: t('skillsDeleteTemplateBtn'),
-      message: t('skillsDeleteTemplateConfirm', { title: item.name }),
+      title: isSkill ? t('commonDelete') : t('skillsDeleteTemplateBtn'),
+      message: isSkill
+        ? t('skillsDeleteSkillConfirm', { name: item.name })
+        : t('skillsDeleteTemplateConfirm', { title: item.name }),
       confirmLabel: t('commonDelete'),
       destructive: true,
       onConfirm: () => {
         void (async () => {
-          const ok = await deleteCustomTemplate(item.rawId);
-          if (ok && selectedItem?.id === item.id) {
-            setSelectedItem(null);
+          try {
+            if (isSkill) {
+              await fusionClient.deleteSkill(item.rawId);
+              setUserSkills((prev) => prev.filter((entry) => entry.id !== item.rawId));
+              pushToast(t('skillsSkillDeleted'), 'success');
+            } else {
+              await deleteCustomTemplate(item.rawId);
+            }
+            if (selectedItem?.id === item.id) setSelectedItem(null);
+          } catch (err) {
+            pushToast(
+              t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+              'error',
+            );
           }
         })();
       },
     });
   };
 
-  const handleCreateTemplate = async (event: FormEvent) => {
+  const handleSubmitModal = async (event: FormEvent) => {
     event.preventDefault();
-    if (!newName.trim() || !newPrompt.trim() || savingTemplate) return;
-    setSavingTemplate(true);
+    if (!newName.trim() || !newBody.trim() || saving) return;
+    setSaving(true);
     try {
-      const created = await createCustomTemplate({
-        title: newName.trim(),
-        description: newDesc.trim(),
-        category: newCategory.trim() || undefined,
-        prompt: newPrompt.trim(),
-      });
-      if (created) {
-        setNewName('');
-        setNewCategory('');
-        setNewDesc('');
-        setNewPrompt('');
+      if (createKind === 'skill') {
+        if (editingSkillId) {
+          const updated = await fusionClient.updateSkill(editingSkillId, {
+            ...(newSlug.trim() ? { slug: newSlug.trim() } : {}),
+            name: newName.trim(),
+            category: newCategory.trim() || 'Custom',
+            description: newDesc.trim(),
+            content: newBody.trim(),
+          });
+          setUserSkills((prev) =>
+            prev.map((entry) => (entry.id === editingSkillId ? updated : entry)),
+          );
+        } else {
+          const created = await fusionClient.createSkill({
+            ...(newSlug.trim() ? { slug: newSlug.trim() } : {}),
+            name: newName.trim(),
+            category: newCategory.trim() || 'Custom',
+            description: newDesc.trim(),
+            content: newBody.trim(),
+            enabled: true,
+          });
+          setUserSkills((prev) => [created, ...prev]);
+        }
+        pushToast(t('skillsSkillSaved'), 'success');
         setCreateOpen(false);
+      } else {
+        const created = await createCustomTemplate({
+          title: newName.trim(),
+          description: newDesc.trim(),
+          category: newCategory.trim() || undefined,
+          prompt: newBody.trim(),
+        });
+        if (created) setCreateOpen(false);
       }
+    } catch (err) {
+      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     } finally {
-      setSavingTemplate(false);
+      setSaving(false);
     }
   };
 
   const sourcePills: Array<[SkillSource, string, number]> = [
     ['all', t('skillsSourceAll'), counts.all],
-    ['loaded', t('skillsTabLoaded'), counts.loaded],
-    ['builtin', t('skillsBuiltinBadge'), counts.builtin],
-    ['custom', t('skillsCustomBadge'), counts.custom],
+    ['builtin_skill', t('skillsTabBuiltin'), counts.builtin_skill],
+    ['custom_skill', t('skillsTabCustomSkills'), counts.custom_skill],
+    ['template', t('skillsTabTemplates'), counts.template],
   ];
 
   return (
     <div className="h-full overflow-y-auto bg-background">
       <div className="mx-auto max-w-[1240px] space-y-6 px-6 py-7 sm:px-8">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground">
-              {t('skillsTabLoaded')} · {t('skillsTabTemplates')}
+              {t('skillsTabBuiltin')} · {t('skillsTabCustomSkills')} · {t('skillsTabTemplates')}
             </div>
             <h1 className="mt-0.5 font-serif text-[32px] leading-tight text-foreground">
               {t('skillsTitle')}
             </h1>
             <p className="mt-1 text-[13.5px] text-muted-foreground">{t('skillsSubtitle')}</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-primary px-4 text-[13px] font-medium text-primary-foreground transition hover:brightness-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t('skillsNewTemplateBtn')}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateTemplateModal}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border/35 bg-card px-4 text-[13px] font-medium text-foreground transition hover:border-border"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('skillsNewTemplateBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreateSkillModal}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-border bg-primary px-4 text-[13px] font-medium text-primary-foreground transition hover:brightness-95"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('skillsNewSkillBtn')}</span>
+            </button>
+          </div>
         </div>
 
         {/* Search */}
@@ -264,6 +433,7 @@ export function SkillsPage() {
           <span className="font-mono text-[12px] text-muted-foreground">
             {t('skillsCountSummary', { count: filtered.length })}
           </span>
+          {loadingSkills ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" /> : null}
         </div>
 
         {/* 3-Column Card Grid */}
@@ -271,8 +441,11 @@ export function SkillsPage() {
           {filtered.map((item) => (
             <div
               key={item.id}
-              onClick={() => setSelectedItem(item)}
-              className="group flex min-h-[208px] cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-border/20 bg-card p-5 transition-all hover:border-border"
+              onClick={() => void handleOpenDetail(item)}
+              className={cn(
+                'group flex min-h-[208px] cursor-pointer flex-col justify-between gap-4 rounded-2xl border bg-card p-5 transition-all hover:border-border',
+                item.enabled ? 'border-border/20' : 'border-dashed border-border/30 opacity-70',
+              )}
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
@@ -284,14 +457,25 @@ export function SkillsPage() {
                       {item.category}
                     </div>
                   </div>
-                  {item.readOnly ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/20 bg-sidebar px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                      <Lock className="h-2.5 w-2.5" />
-                      {t('readOnlyBadge')}
-                    </span>
+                  {item.source === 'builtin_skill' || item.source === 'custom_skill' ? (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleToggleEnabled(item);
+                      }}
+                      className={cn(
+                        'shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition',
+                        item.enabled
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-sidebar text-muted-foreground',
+                      )}
+                    >
+                      {item.enabled ? t('skillsEnabledLabel') : t('skillsDisabledLabel')}
+                    </button>
                   ) : (
                     <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-medium text-foreground">
-                      {t('skillsCustomBadge')}
+                      {item.isBuiltinTemplate ? t('skillsBuiltinBadge') : t('skillsCustomBadge')}
                     </span>
                   )}
                 </div>
@@ -302,17 +486,17 @@ export function SkillsPage() {
 
               <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                  {item.source === 'loaded' ? (
+                  {item.source === 'builtin_skill' ? (
                     <BookOpen className="h-3.5 w-3.5" />
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
                   <span>
-                    {item.source === 'loaded'
-                      ? t('skillsTabLoaded')
-                      : item.source === 'builtin'
-                        ? t('skillsBuiltinBadge')
-                        : t('skillsCustomBadge')}
+                    {item.source === 'builtin_skill'
+                      ? t('skillsTabBuiltin')
+                      : item.source === 'custom_skill'
+                        ? t('skillsTabCustomSkills')
+                        : t('skillsTabTemplates')}
                   </span>
                 </span>
                 <button
@@ -333,7 +517,7 @@ export function SkillsPage() {
 
         {filtered.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border/30 py-14 text-center text-[13.5px] text-muted-foreground">
-            {source === 'loaded' ? t('skillsEmptySkills') : t('skillsEmptyTemplates')}
+            {source === 'builtin_skill' ? t('skillsEmptySkills') : t('skillsEmptyTemplates')}
           </div>
         ) : null}
       </div>
@@ -349,18 +533,13 @@ export function SkillsPage() {
             aria-modal="true"
             aria-labelledby="skill-detail-title"
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-[600px] space-y-4 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl"
+            className="w-full max-w-[680px] space-y-4 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-wider text-muted-foreground">
                   <span>{selectedItem.category}</span>
-                  {selectedItem.readOnly ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-border/20 bg-sidebar px-2 py-0.5 text-[10px] normal-case">
-                      <Lock className="h-2.5 w-2.5" />
-                      {t('readOnlyBadge')}
-                    </span>
-                  ) : null}
+                  {selectedItem.slug ? <span>· {selectedItem.slug}</span> : null}
                 </div>
                 <h2
                   id="skill-detail-title"
@@ -383,29 +562,42 @@ export function SkillsPage() {
               {selectedItem.description}
             </p>
 
-            {selectedItem.source === 'loaded' ? (
-              <div className="rounded-xl border border-border/20 bg-sidebar/70 px-3.5 py-2.5 text-[12.5px] text-muted-foreground">
-                {t('skillsReadOnlyNote')}
+            {loadingDetail ? (
+              <div className="flex items-center gap-2 py-6 text-[13px] text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>{t('commonLoading')}</span>
               </div>
+            ) : selectedItem.content || selectedItem.prompt ? (
+              <pre className="max-h-[300px] overflow-y-auto whitespace-pre-wrap rounded-xl border border-border/20 bg-sidebar p-4 font-mono text-[12px] text-foreground">
+                {selectedItem.content || selectedItem.prompt}
+              </pre>
             ) : null}
 
-            {selectedItem.prompt ? (
-              <div>
-                <div className="mb-1.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-                  {t('skillsPromptHeading')}
-                </div>
-                <pre className="max-h-[240px] overflow-y-auto whitespace-pre-wrap rounded-xl border border-border/20 bg-sidebar p-4 font-mono text-[12.5px] text-foreground">
-                  {selectedItem.prompt}
-                </pre>
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between gap-2 pt-2">
-              <div>
-                {!selectedItem.readOnly ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex items-center gap-2">
+                {selectedItem.source === 'custom_skill' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openEditSkillModal(selectedItem)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border/35 px-3.5 text-[12.5px] font-medium text-foreground hover:bg-sidebar-accent"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>{t('skillsEditSkillBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteItem(selectedItem)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-destructive/35 px-3.5 text-[12.5px] font-medium text-destructive transition hover:bg-destructive hover:text-destructive-foreground"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{t('commonDelete')}</span>
+                    </button>
+                  </>
+                ) : selectedItem.source === 'template' && !selectedItem.readOnly ? (
                   <button
                     type="button"
-                    onClick={() => handleDeleteTemplate(selectedItem)}
+                    onClick={() => handleDeleteItem(selectedItem)}
                     className="inline-flex h-9 items-center gap-1.5 rounded-full border border-destructive/35 px-3.5 text-[12.5px] font-medium text-destructive transition hover:bg-destructive hover:text-destructive-foreground"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -414,13 +606,15 @@ export function SkillsPage() {
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedItem(null)}
-                  className="h-9 rounded-full border border-border/30 px-4 text-[13px] text-foreground transition hover:bg-sidebar-accent"
-                >
-                  {t('close')}
-                </button>
+                {selectedItem.source === 'builtin_skill' || selectedItem.source === 'custom_skill' ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleEnabled(selectedItem)}
+                    className="h-9 rounded-full border border-border/30 px-4 text-[13px] text-foreground transition hover:bg-sidebar-accent"
+                  >
+                    {selectedItem.enabled ? t('skillsDisabledLabel') : t('skillsEnabledLabel')}
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => handleTryItem(selectedItem)}
@@ -436,7 +630,7 @@ export function SkillsPage() {
         </div>
       ) : null}
 
-      {/* Create Prompt Template Modal */}
+      {/* Create / Edit Modal */}
       {createOpen ? (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]"
@@ -445,14 +639,18 @@ export function SkillsPage() {
           <form
             role="dialog"
             aria-modal="true"
-            aria-labelledby="create-template-title"
-            onSubmit={(event) => void handleCreateTemplate(event)}
+            aria-labelledby="create-skill-title"
+            onSubmit={(event) => void handleSubmitModal(event)}
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-[520px] space-y-4 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl"
+            className="w-full max-w-[580px] space-y-4 rounded-2xl border border-border bg-popover p-6 text-popover-foreground shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
-              <h2 id="create-template-title" className="font-serif text-[22px] text-foreground">
-                {t('skillsModalTitle')}
+              <h2 id="create-skill-title" className="font-serif text-[22px] text-foreground">
+                {createKind === 'skill'
+                  ? editingSkillId
+                    ? t('skillsEditSkillBtn')
+                    : t('skillsNewSkillBtn')
+                  : t('skillsModalTitle')}
               </h2>
               <button
                 type="button"
@@ -465,50 +663,66 @@ export function SkillsPage() {
             </div>
             <div className="space-y-3">
               <div>
-                <label htmlFor="tpl-name" className="mb-1 block text-[12.5px] font-medium text-foreground">
+                <label htmlFor="hub-name" className="mb-1 block text-[12.5px] font-medium text-foreground">
                   {t('skillsModalNameLabel')}
                 </label>
                 <input
-                  id="tpl-name"
+                  id="hub-name"
                   autoFocus
                   value={newName}
                   onChange={(event) => setNewName(event.target.value)}
                   className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13.5px] text-foreground outline-none focus:border-border"
                 />
               </div>
-              <div>
-                <label htmlFor="tpl-cat" className="mb-1 block text-[12.5px] font-medium text-foreground">
-                  {t('skillsModalCategoryLabel')}
-                </label>
-                <input
-                  id="tpl-cat"
-                  value={newCategory}
-                  onChange={(event) => setNewCategory(event.target.value)}
-                  placeholder={t('skillsCategoryGeneral')}
-                  className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground placeholder:text-muted-foreground outline-none focus:border-border"
-                />
+              {createKind === 'skill' ? (
+                <div>
+                  <label htmlFor="hub-slug" className="mb-1 block text-[12.5px] font-medium text-foreground">
+                    {t('skillsSkillSlugLabel')}
+                  </label>
+                  <input
+                    id="hub-slug"
+                    value={newSlug}
+                    onChange={(event) => setNewSlug(event.target.value)}
+                    placeholder="my-custom-skill"
+                    className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 font-mono text-[12.5px] text-foreground outline-none focus:border-border"
+                  />
+                </div>
+              ) : null}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="hub-cat" className="mb-1 block text-[12.5px] font-medium text-foreground">
+                    {t('skillsModalCategoryLabel')}
+                  </label>
+                  <input
+                    id="hub-cat"
+                    value={newCategory}
+                    onChange={(event) => setNewCategory(event.target.value)}
+                    placeholder={t('skillsCategoryGeneral')}
+                    className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hub-desc" className="mb-1 block text-[12.5px] font-medium text-foreground">
+                    {t('skillsModalDescLabel')}
+                  </label>
+                  <input
+                    id="hub-desc"
+                    value={newDesc}
+                    onChange={(event) => setNewDesc(event.target.value)}
+                    className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
+                  />
+                </div>
               </div>
               <div>
-                <label htmlFor="tpl-desc" className="mb-1 block text-[12.5px] font-medium text-foreground">
-                  {t('skillsModalDescLabel')}
-                </label>
-                <input
-                  id="tpl-desc"
-                  value={newDesc}
-                  onChange={(event) => setNewDesc(event.target.value)}
-                  className="h-9 w-full rounded-lg border border-border/35 bg-background px-3 text-[13px] text-foreground outline-none focus:border-border"
-                />
-              </div>
-              <div>
-                <label htmlFor="tpl-prompt" className="mb-1 block text-[12.5px] font-medium text-foreground">
-                  {t('skillsModalPromptLabel')}
+                <label htmlFor="hub-body" className="mb-1 block text-[12.5px] font-medium text-foreground">
+                  {createKind === 'skill' ? t('skillsSkillContentLabel') : t('skillsModalPromptLabel')}
                 </label>
                 <textarea
-                  id="tpl-prompt"
-                  value={newPrompt}
-                  onChange={(event) => setNewPrompt(event.target.value)}
-                  rows={5}
-                  className="w-full resize-none rounded-lg border border-border/35 bg-background p-2.5 font-mono text-[12.5px] text-foreground outline-none focus:border-border"
+                  id="hub-body"
+                  value={newBody}
+                  onChange={(event) => setNewBody(event.target.value)}
+                  rows={8}
+                  className="w-full resize-y rounded-lg border border-border/35 bg-background p-2.5 font-mono text-[12.5px] text-foreground outline-none focus:border-border"
                 />
               </div>
             </div>
@@ -522,7 +736,7 @@ export function SkillsPage() {
               </button>
               <button
                 type="submit"
-                disabled={!newName.trim() || !newPrompt.trim() || savingTemplate}
+                disabled={!newName.trim() || !newBody.trim() || saving}
                 className="rounded-lg border border-border bg-primary px-4 py-1.5 text-[13px] font-medium text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {t('skillsModalSaveBtn')}

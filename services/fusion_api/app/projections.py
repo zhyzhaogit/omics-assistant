@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from biomni.memory import GovernedMemoryService, MemoryRecallQuery
 
+from services.fusion_api.app.follow_ups import build_follow_up_suggestions
 from services.fusion_api.app.governance_pipeline import current_session_contract
 from services.fusion_api.app.run_evidence import latest_analysis_run, report_for_run
 
@@ -31,9 +32,15 @@ def build_session_projection(
             signoff = report_for_run(analysis_run).get("signoff")
         except ValueError as exc:
             warnings.append(str(exc))
+    note = storage.get_session_note_for_user(session.id, session.owner_user_id)
+    feedback_map = storage.list_message_feedback_for_user(session.id, session.owner_user_id)
+    follow_ups = build_follow_up_suggestions(storage, session)
     return {
         "session": session.to_dict(),
         "messages": [message.to_dict() for message in session.messages],
+        "notes": note or {"session_id": session.id, "content": "", "updated_at": None},
+        "feedback": {str(idx): val for idx, val in feedback_map.items()},
+        "follow_ups": follow_ups,
         "runs": [run.to_dict() for run in runs],
         "active_run": _active_run(runs),
         "events": {"latest_sequence_by_run": latest_sequence_by_run, "count": event_count},

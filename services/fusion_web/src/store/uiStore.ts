@@ -28,6 +28,7 @@ export type ColorScheme = 'light' | 'dark';
 export interface LayoutConfig {
   todo: boolean;
   results: boolean;
+  notes: boolean;
   compute: boolean;
 }
 
@@ -46,7 +47,7 @@ interface PersistedUiPrefs {
 }
 
 const UI_PREFS_STORAGE_KEY = 'uiPrefs';
-const DEFAULT_LAYOUT_CONFIG: LayoutConfig = { todo: true, results: true, compute: true };
+const DEFAULT_LAYOUT_CONFIG: LayoutConfig = { todo: true, results: true, notes: true, compute: true };
 const DEFAULT_INSPECTOR_WIDTH = 280;
 const MIN_INSPECTOR_WIDTH = 255;
 const MAX_INSPECTOR_WIDTH = 520;
@@ -90,6 +91,7 @@ function readPersistedUiPrefs(userId?: string | null): PersistedUiPrefs {
     const layoutConfig: LayoutConfig = {
       todo: typeof lc?.todo === 'boolean' ? lc.todo : true,
       results: typeof lc?.results === 'boolean' ? lc.results : true,
+      notes: typeof lc?.notes === 'boolean' ? lc.notes : true,
       compute: typeof lc?.compute === 'boolean' ? lc.compute : true,
     };
     const rightInspectorWidth =
@@ -148,6 +150,7 @@ interface UiStoreState {
 
   // Composer prefill (e.g. SkillsPage -> ProjectHomePage)
   composerPrefill: string;
+  selectedSkills: string[];
 
   // Notifications & dialogs
   toasts: ToastItem[];
@@ -193,6 +196,8 @@ interface UiStoreState {
   // Composer prefill actions
   setComposerPrefill: (text: string) => void;
   clearComposerPrefill: () => void;
+  toggleSelectedSkill: (skillId: string) => void;
+  clearSelectedSkills: () => void;
 
   // Toast & dialog actions
   pushToast: (message: string, variant?: ToastVariant) => void;
@@ -245,6 +250,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
   allCapabilitiesOpen: false,
 
   composerPrefill: '',
+  selectedSkills: [],
 
   toasts: [],
   dialog: null,
@@ -427,6 +433,13 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
 
   setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
   clearComposerPrefill: () => set({ composerPrefill: '' }),
+  toggleSelectedSkill: (skillId) =>
+    set((state) => ({
+      selectedSkills: state.selectedSkills.includes(skillId)
+        ? state.selectedSkills.filter((id) => id !== skillId)
+        : [...state.selectedSkills, skillId].slice(0, 20),
+    })),
+  clearSelectedSkills: () => set({ selectedSkills: [] }),
 
   pushToast: (message, variant = 'info') => {
     const id = `toast-${Date.now()}-${++toastSeq}`;
