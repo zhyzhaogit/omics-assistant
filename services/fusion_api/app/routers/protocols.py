@@ -23,6 +23,8 @@ from services.fusion_api.app.artifact_helpers import (
     _workspace_file_snapshot,
 )
 from services.fusion_api.app.governance_pipeline import (
+    _discover_result_artifact,
+    _parse_de_result,
     compute_file_sha256,
     ensure_session_contract,
     finalize_session_governance,
@@ -1382,6 +1384,11 @@ def build_protocols_router(
                         run_id=run_id,
                     )
                     if evidence is not None:
+                        post_sess = storage.get_session(session_id)
+                        proto_arts = list(post_sess.artifacts) if post_sess else []
+                        proto_inputs = {f.path for f in (post_sess.files if post_sess else [])}
+                        target_res = _discover_result_artifact(proto_arts, workspace, excluded_paths=proto_inputs)
+                        proto_de_df, _eff, _genes, _err = _parse_de_result(target_res, workspace)
                         report = (
                             ScientificReportGenerator()
                             .generate(
@@ -1392,6 +1399,7 @@ def build_protocols_router(
                                 claims=evidence["claims"],
                                 consensus_metrics=evidence.get("consensus_metrics"),
                                 critic_review=evidence.get("critic_review"),
+                                de_results=proto_de_df,
                             )
                             .to_dict()
                         )

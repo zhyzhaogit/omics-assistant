@@ -58,8 +58,53 @@ export function GuidedStudyLaunchpad({
   const [batchCol, setBatchCol] = useState('');
 
   const [preflight, setPreflight] = useState<ApiStudyPreflightResponse | null>(null);
+  const [validatedDesignKey, setValidatedDesignKey] = useState('');
   const [runningPreflight, setRunningPreflight] = useState(false);
   const [launching, setLaunching] = useState(false);
+
+  const allowSingleFile = modality === 'clinical_survival';
+  const hasValidFilePair = Boolean(
+    matrixFileId && metadataFileId && (matrixFileId !== metadataFileId || allowSingleFile),
+  );
+
+  const buildDesignKey = useCallback(
+    (
+      mod: StudyModality,
+      matId: string,
+      metaId: string,
+      cond: string,
+      tLvl: string,
+      rLvl: string,
+      subj: string,
+      batch: string,
+    ) => JSON.stringify([mod, matId, metaId, cond.trim(), tLvl, rLvl, subj.trim(), batch.trim()]),
+    [],
+  );
+
+  const currentDesignKey = useMemo(
+    () =>
+      buildDesignKey(
+        modality,
+        matrixFileId,
+        metadataFileId,
+        conditionCol,
+        testLevel,
+        refLevel,
+        subjectCol,
+        batchCol,
+      ),
+    [
+      buildDesignKey,
+      modality,
+      matrixFileId,
+      metadataFileId,
+      conditionCol,
+      testLevel,
+      refLevel,
+      subjectCol,
+      batchCol,
+    ],
+  );
 
   const tabularFiles = useMemo(
     () =>
@@ -89,6 +134,12 @@ export function GuidedStudyLaunchpad({
 
   // Auto-select obvious matrix + metadata files if present and unselected
   useEffect(() => {
+    if (tabularFiles.length === 0) return;
+    if (tabularFiles.length === 1 && allowSingleFile) {
+      if (!matrixFileId) setMatrixFileId(tabularFiles[0].id);
+      if (!metadataFileId) setMetadataFileId(tabularFiles[0].id);
+      return;
+    }
     if (tabularFiles.length < 2) return;
     if (!matrixFileId) {
       const candidateMatrix =
@@ -101,7 +152,7 @@ export function GuidedStudyLaunchpad({
         tabularFiles.find((f) => f.id !== matrixFileId);
       if (candidateMeta) setMetadataFileId(candidateMeta.id);
     }
-  }, [tabularFiles, matrixFileId, metadataFileId]);
+  }, [tabularFiles, matrixFileId, metadataFileId, allowSingleFile]);
 
   const handleUploadTabular = async (event: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.target.files ?? []);
@@ -124,7 +175,14 @@ export function GuidedStudyLaunchpad({
 
   const executePreflight = useCallback(
     async (opts?: { overrideCondition?: string; overrideContrast?: [string, string] | null }) => {
-      if (!projectId || !matrixFileId || !metadataFileId || matrixFileId === metadataFileId) return;
+      if (
+        !projectId ||
+        !matrixFileId ||
+        !metadataFileId ||
+        (matrixFileId === metadataFileId && modality !== 'clinical_survival')
+      ) {
+        return;
+      }
       setRunningPreflight(true);
       try {
         const effCondition = (opts?.overrideCondition ?? conditionCol).trim() || null;
@@ -152,6 +210,18 @@ export function GuidedStudyLaunchpad({
           min_replicates: 2,
         });
         setPreflight(res);
+        setValidatedDesignKey(
+          buildDesignKey(
+            modality,
+            matrixFileId,
+            metadataFileId,
+            effCondition ?? '',
+            effContrast?.[0] ?? '',
+            effContrast?.[1] ?? '',
+            subjectCol,
+            batchCol,
+          ),
+        );
         // Auto-populate condition & contrast levels on initial column discovery
         if (!effCondition && res.suggested_condition_col) {
           const suggestedCol = res.suggested_condition_col;
@@ -177,6 +247,18 @@ export function GuidedStudyLaunchpad({
               min_replicates: 2,
             });
             setPreflight(followUp);
+            setValidatedDesignKey(
+              buildDesignKey(
+                modality,
+                matrixFileId,
+                metadataFileId,
+                suggestedCol,
+                nextTest,
+                nextRef,
+                subjectCol,
+                batchCol,
+              ),
+            );
           }
         }
       } catch (err) {
@@ -198,6 +280,7 @@ export function GuidedStudyLaunchpad({
       organism,
       question,
       studyType,
+      buildDesignKey,
       pushToast,
       t,
     ],
@@ -205,19 +288,46 @@ export function GuidedStudyLaunchpad({
 
   // Automatically inspect columns when matrix & metadata pair changes
   useEffect(() => {
-    if (
-      matrixFileId &&
-      metadataFileId &&
-      (matrixFileId !== metadataFileId || modality === 'clinical_survival')
-    ) {
+    if (hasValidFilePair) {
       setPreflight(null);
+      setValidatedDesignKey('');
       setConditionCol('');
       setTestLevel('');
       setRefLevel('');
       void executePreflight({ overrideCondition: '', overrideContrast: null });
+    } else {
+      setPreflight(null);
+      setValidatedDesignKey('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matrixFileId, metadataFileId, modality]);
+
+  // Re-run deterministic pre-flight automatically whenever design factors change after discovery
+  useEffect(() => {
+    if (
+      !preflight ||
+      runningPreflight ||
+      !hasValidFilePair ||
+      !conditionCol ||
+      !testLevel ||
+      !refLevel ||
+      testLevel === refLevel ||
+      currentDesignKey === validatedDesignKey
+    ) {
+      return;
+    }
+    void executePreflight();
+  }, [
+    preflight,
+    runningPreflight,
+    hasValidFilePair,
+    conditionCol,
+    testLevel,
+    refLevel,
+    currentDesignKey,
+    validatedDesignKey,
+    executePreflight,
+  ]);
 
   const availableConditionLevels = useMemo(() => {
     if (!preflight || !conditionCol) return [] as string[];
@@ -240,6 +350,8 @@ export function GuidedStudyLaunchpad({
     preflight &&
       preflight.ready_to_launch &&
       !preflight.has_hard_fail &&
+      currentDesignKey === validatedDesignKey &&
+      !runningPreflight &&
       conditionCol &&
       testLevel &&
       refLevel &&
@@ -253,10 +365,15 @@ export function GuidedStudyLaunchpad({
     setLaunching(true);
     try {
       const session = await fusionClient.createSession(projectId);
-      const [matrixStored, metadataStored] = await Promise.all([
-        fusionClient.importProjectFileToSession(session.id, matrixFileId, true),
-        fusionClient.importProjectFileToSession(session.id, metadataFileId, true),
-      ]);
+      const matrixStored = await fusionClient.importProjectFileToSession(
+        session.id,
+        matrixFileId,
+        true,
+      );
+      const metadataStored =
+        metadataFileId === matrixFileId
+          ? matrixStored
+          : await fusionClient.importProjectFileToSession(session.id, metadataFileId, true);
 
       const cleanQuestion =
         question.trim() || `${modality} (${testLevel} vs ${refLevel})`;
@@ -292,7 +409,9 @@ export function GuidedStudyLaunchpad({
         covariates,
       };
 
-      const mappedFiles = [matrixStored, metadataStored].map(mapFileToArtifact);
+      const uniqueStored =
+        metadataStored.id === matrixStored.id ? [matrixStored] : [matrixStored, metadataStored];
+      const mappedFiles = uniqueStored.map(mapFileToArtifact);
       persistActiveSessionId(session.id);
       persistActiveProjectId(projectId);
       useOmicsStore.setState((state) => ({
@@ -307,7 +426,7 @@ export function GuidedStudyLaunchpad({
         planSteps: [],
         artifacts: [],
         cloudFiles: mappedFiles,
-        pendingMessageFiles: [matrixStored.path, metadataStored.path],
+        pendingMessageFiles: uniqueStored.map((item) => item.path),
         runs: [],
         planApproval: { status: 'idle' },
         governance: null,
@@ -682,7 +801,7 @@ export function GuidedStudyLaunchpad({
 
       {/* Footer Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-hairline pt-4">
-        {!preflight && matrixFileId && metadataFileId && matrixFileId !== metadataFileId ? (
+        {!preflight && hasValidFilePair ? (
           <button
             type="button"
             disabled={runningPreflight}

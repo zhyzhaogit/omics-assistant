@@ -39,7 +39,7 @@ class StudyDesign(BaseModel):
 
     @model_validator(mode="after")
     def validate_roles(self) -> StudyDesign:
-        if self.matrix_file_id == self.metadata_file_id:
+        if self.matrix_file_id == self.metadata_file_id and self.modality != "clinical_survival":
             raise ValueError("Matrix and metadata must be different inputs.")
         if self.contrast[0] == self.contrast[1]:
             raise ValueError("Test and reference levels must differ.")

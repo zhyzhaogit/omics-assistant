@@ -68,10 +68,11 @@ def test_compose_network_segmentation_readonly_datalake_and_resource_limits():
         assert (
             services["fusion-api"]["environment"]["BIOMNI_EXECUTOR_URL"] == "http://biomni-runtime:8001/executor-proxy"
         )
+        assert services["biomni-runtime"]["environment"]["BIOMNI_WORKSPACE_ROOT"] == "/app/workspace"
 
     # Production standalone docker-compose.yml mounts omics-data strictly read-only.
     prod_raw = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
-    for svc_name in ("executor", "biomni-runtime"):
+    for svc_name in ("executor", "executor-r-base", "biomni-runtime"):
         vols = prod_raw["services"][svc_name]["volumes"]
         assert "omics-data:/app/data:ro" in vols
         assert "omics-data:/app/data" not in vols
@@ -248,3 +249,65 @@ def test_runtime_executor_proxy_enforces_strict_path_allowlist(monkeypatch):
 
         ok_pkgs = client.get("/executor-proxy/envs/proj-alpha_1/packages")
         assert ok_pkgs.status_code == 200
+
+
+def test_runtime_executor_proxy_runs_off_event_loop_and_forwards_stream_http_errors(monkeypatch):
+    import asyncio
+    import io
+    import time
+    from urllib import error as urllib_error
+
+    import httpx
+
+    monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
+    app = create_runtime_app()
+
+    class SlowResponse:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            time.sleep(0.45)
+            return b'{"ok":true}'
+
+    async def _exercise_concurrency():
+        fake_opener = MagicMock()
+        fake_opener.open.return_value = SlowResponse()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://runtime") as aclient:
+            with patch("services.biomni_runtime.app.main.urllib_request.build_opener", return_value=fake_opener):
+                t0 = time.perf_counter()
+                proxy_task = asyncio.create_task(aclient.post("/executor-proxy/execute", json={"code": "1+1"}))
+                await asyncio.sleep(0.02)
+                health_resp = await aclient.get("/health")
+                health_elapsed = time.perf_counter() - t0
+                proxy_resp = await proxy_task
+                assert health_resp.status_code == 200
+                assert proxy_resp.status_code == 200
+                assert health_elapsed < 0.25, f"Event loop blocked for {health_elapsed:.3f}s during /executor-proxy"
+
+    asyncio.run(_exercise_concurrency())
+
+    err_opener = MagicMock()
+    err_opener.open.side_effect = urllib_error.HTTPError(
+        url="http://executor:8010/envs/proj-1/packages/stream",
+        code=409,
+        msg="Conflict",
+        hdrs={"Content-Type": "application/json"},  # type: ignore[arg-type]
+        fp=io.BytesIO(b'{"detail":"Overlay busy"}'),
+    )
+    client = TestClient(app)
+    with patch("services.biomni_runtime.app.main.urllib_request.build_opener", return_value=err_opener):
+        stream_err = client.post(
+            "/executor-proxy/envs/proj-1/packages/stream",
+            json={"ecosystem": "python", "packages": ["scipy"]},
+            headers={"Accept": "text/event-stream"},
+        )
+        assert stream_err.status_code == 409
+        assert "Overlay busy" in stream_err.text

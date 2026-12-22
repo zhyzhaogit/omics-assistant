@@ -288,4 +288,130 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     expect(screen.getByText(/课题共享库 · 肺癌多组学队列/)).toBeInTheDocument();
     expect(screen.getByText(/任务工作区 · DEG Run/)).toBeInTheDocument();
   });
+
+  it('supports single-file clinical survival preflight and re-validates when batch factor changes', async () => {
+    vi.spyOn(fusionClient, 'getProjectOverview').mockResolvedValue({
+      project_id: 'proj-omics',
+      shared_files_count: 1,
+      upload_files_count: 1,
+      result_files_count: 0,
+      tasks_count: 0,
+      governed_runs_count: 0,
+      signed_reports_count: 0,
+      approved_memories_count: 0,
+      total_memories_count: 0,
+      python_packages_count: 0,
+      r_packages_count: 0,
+      locked_packages_count: 0,
+    });
+    vi.spyOn(fusionClient, 'listProjectFiles').mockResolvedValue([
+      {
+        id: 'pf-cohort',
+        project_id: 'proj-omics',
+        category: 'uploads',
+        name: 'clinical_cohort.tsv',
+        path: 'uploads/clinical_cohort.tsv',
+        mime_type: 'text/tab-separated-values',
+        size_bytes: 512,
+        sha256: 'ccc',
+        source_session_id: null,
+        source_file_id: null,
+        source_kind: 'upload',
+        created_at: '2026-12-22T00:00:00Z',
+      },
+    ]);
+    const preflightSpy = vi
+      .spyOn(fusionClient, 'runStudyPreflight')
+      .mockResolvedValueOnce({
+        ready_to_launch: false,
+        has_hard_fail: false,
+        warning_count: 0,
+        feature_count: 5,
+        sample_count: 24,
+        matched_samples: 24,
+        metadata_columns: ['arm', 'center_batch'],
+        column_levels: {
+          arm: { Combo: 12, Mono: 12 },
+          center_batch: { C1: 12, C2: 12 },
+        },
+        suggested_condition_col: 'arm',
+        groups: {},
+        checks: [],
+        contract_preview: {},
+      })
+      .mockResolvedValueOnce({
+        ready_to_launch: true,
+        has_hard_fail: false,
+        warning_count: 0,
+        feature_count: 5,
+        sample_count: 24,
+        matched_samples: 24,
+        metadata_columns: ['arm', 'center_batch'],
+        column_levels: {
+          arm: { Combo: 12, Mono: 12 },
+          center_batch: { C1: 12, C2: 12 },
+        },
+        suggested_condition_col: 'arm',
+        groups: { Combo: 12, Mono: 12 },
+        checks: [
+          {
+            gate_type: 'statistical',
+            check_name: 'survival_time_event_integrity',
+            passed: true,
+            severity: 'INFO',
+            message: '24 subjects verified.',
+          },
+        ],
+        contract_preview: {},
+      })
+      .mockResolvedValueOnce({
+        ready_to_launch: false,
+        has_hard_fail: true,
+        warning_count: 0,
+        feature_count: 5,
+        sample_count: 24,
+        matched_samples: 24,
+        metadata_columns: ['arm', 'center_batch'],
+        column_levels: {
+          arm: { Combo: 12, Mono: 12 },
+          center_batch: { C1: 12, C2: 12 },
+        },
+        suggested_condition_col: 'arm',
+        groups: { Combo: 12, Mono: 12 },
+        checks: [
+          {
+            gate_type: 'statistical',
+            check_name: 'survival_covariate_adjustment',
+            passed: false,
+            severity: 'HARD_FAIL',
+            message: 'Collinear survival predictors.',
+          },
+        ],
+        contract_preview: {},
+      });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-omics']}>
+        <Routes>
+          <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByTestId('study-hub-tab-guided'));
+    await user.selectOptions(screen.getByTestId('launchpad-modality-select'), 'clinical_survival');
+
+    const launchBtn = await screen.findByTestId('launchpad-launch-btn');
+    await waitFor(() => expect(launchBtn).not.toBeDisabled());
+    expect(preflightSpy).toHaveBeenCalledTimes(2);
+
+    // Selecting a collinear batch/covariate automatically re-runs preflight and blocks launch
+    const selects = screen.getAllByRole('combobox');
+    const batchSelect = selects[selects.length - 1];
+    await user.selectOptions(batchSelect, 'center_batch');
+
+    await waitFor(() => expect(preflightSpy).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(launchBtn).toBeDisabled());
+  });
 });

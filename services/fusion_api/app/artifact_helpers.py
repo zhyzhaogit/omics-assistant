@@ -336,18 +336,43 @@ def _query_tabular_slice(
             "q": q,
         }
 
-    df = pd.read_csv(
-        path,
-        sep=delimiter,
-        dtype=str,
-        keep_default_na=False,
-        on_bad_lines="skip",
-    )
-    # Normalize unnamed first index column cleanly
+    try:
+        df = pd.read_csv(
+            path,
+            sep=delimiter,
+            dtype=str,
+            keep_default_na=False,
+            on_bad_lines="skip",
+            encoding_errors="replace",
+        )
+    except pd.errors.EmptyDataError:
+        return {
+            "name": name,
+            "columns": [],
+            "numeric_columns": [],
+            "rows": [],
+            "total_rows": 0,
+            "filtered_rows": 0,
+            "offset": max(0, int(offset)),
+            "limit": max(1, min(1000, int(limit))),
+            "sort_by": None,
+            "sort_dir": "asc" if sort_dir.strip().lower() != "desc" else "desc",
+            "q": q,
+        }
+
+    # Normalize unnamed columns and guarantee unique 1D column names
     raw_cols = [str(c) for c in df.columns]
     if raw_cols and (not raw_cols[0].strip() or raw_cols[0].startswith("Unnamed:")):
         raw_cols[0] = "feature_id"
-        df.columns = raw_cols
+    unique_cols: list[str] = []
+    seen_cols: dict[str, int] = {}
+    for idx, col_name in enumerate(raw_cols):
+        base = col_name.strip() or f"column_{idx + 1}"
+        count = seen_cols.get(base, 0) + 1
+        seen_cols[base] = count
+        unique_cols.append(base if count == 1 else f"{base}_{count}")
+    raw_cols = unique_cols
+    df.columns = raw_cols
 
     total_rows = int(len(df))
     numeric_cols: list[str] = []

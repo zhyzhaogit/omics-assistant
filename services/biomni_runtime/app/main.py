@@ -15,6 +15,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 from uuid import uuid4
 
+import anyio
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
@@ -872,16 +873,25 @@ def create_app(
             headers["Accept"] = accept_hdr
         direct_opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
 
-        if is_stream:
+        upstream_req = urllib_request.Request(
+            target_url,
+            data=body_bytes if body_bytes else None,
+            headers=headers,
+            method=request.method,
+        )
 
-            def _iter_upstream():
-                upstream_req = urllib_request.Request(
-                    target_url,
-                    data=body_bytes if body_bytes else None,
-                    headers=headers,
-                    method=request.method,
-                )
-                with direct_opener.open(upstream_req, timeout=600) as upstream_resp:
+        if is_stream:
+            try:
+                raw_resp = await anyio.to_thread.run_sync(lambda: direct_opener.open(upstream_req, timeout=600))
+            except urllib_error.HTTPError as exc:
+                err_body = await anyio.to_thread.run_sync(exc.read)
+                ct = exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json"
+                return Response(content=err_body, status_code=exc.code, media_type=ct)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Executor bridge transport error: {exc}") from exc
+
+            def _iter_upstream() -> Iterator[bytes]:
+                with raw_resp as upstream_resp:
                     while True:
                         chunk = upstream_resp.read(4096)
                         if not chunk:
@@ -894,21 +904,20 @@ def create_app(
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 
-        upstream_req = urllib_request.Request(
-            target_url,
-            data=body_bytes if body_bytes else None,
-            headers=headers,
-            method=request.method,
-        )
+        def _sync_proxy_call() -> tuple[int, bytes, str]:
+            try:
+                with direct_opener.open(upstream_req, timeout=330) as upstream_resp:
+                    resp_body = upstream_resp.read()
+                    ct = upstream_resp.headers.get("Content-Type", "application/json")
+                    return int(upstream_resp.status), resp_body, ct
+            except urllib_error.HTTPError as exc:
+                err_body = exc.read()
+                ct = exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json"
+                return int(exc.code), err_body, ct
+
         try:
-            with direct_opener.open(upstream_req, timeout=330) as upstream_resp:
-                resp_body = upstream_resp.read()
-                ct = upstream_resp.headers.get("Content-Type", "application/json")
-                return Response(content=resp_body, status_code=upstream_resp.status, media_type=ct)
-        except urllib_error.HTTPError as exc:
-            err_body = exc.read()
-            ct = exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json"
-            return Response(content=err_body, status_code=exc.code, media_type=ct)
+            status_code, resp_body, ct = await anyio.to_thread.run_sync(_sync_proxy_call)
+            return Response(content=resp_body, status_code=status_code, media_type=ct)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Executor bridge transport error: {exc}") from exc
 

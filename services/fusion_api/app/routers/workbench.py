@@ -246,13 +246,23 @@ def _clone_session_record(
 def _read_tabular_frame(path: Path, *, literal_columns: tuple[str | None, ...] = ()) -> Any:
     import pandas as pd
 
+    if path.stat().st_size > 50 * 1024 * 1024:
+        raise ValueError("Tabular file exceeds 50 MB interactive pre-flight limit.")
     sep = "\t" if path.suffix.lower() == ".tsv" else ","
-    header_cols = pd.read_csv(path, sep=sep, nrows=0).columns
+    header_cols = pd.read_csv(path, sep=sep, nrows=0, encoding_errors="replace").columns
     if len(header_cols) == 0:
         raise ValueError("Tabular file has no columns.")
     first_col = str(header_cols[0])
     dtypes = {col: str for col in (first_col, *literal_columns) if col}
-    return pd.read_csv(path, sep=sep, index_col=0, dtype=dtypes, keep_default_na=False, na_values=[""])
+    return pd.read_csv(
+        path,
+        sep=sep,
+        index_col=0,
+        dtype=dtypes,
+        keep_default_na=False,
+        na_values=[""],
+        encoding_errors="replace",
+    )
 
 
 def _run_multiomics_preflight_checks(

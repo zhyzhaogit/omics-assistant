@@ -229,21 +229,6 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
         total = _add_with_budget(files, name, data, total)
         included.append(item)
 
-    markdown = str(report.get("markdown_content") or "")
-    report_bytes = markdown.encode("utf-8")
-    html_bytes = _brand_dossier_shell(
-        markdown_to_academic_html(
-            title=str(report.get("title") or f"Scientific Investigation Report ({run.session_id})"),
-            markdown_content=markdown,
-            session_id=run.session_id,
-            signoff=report.get("signoff"),
-            included_files=included,
-        )
-    ).encode("utf-8")
-    for name, data in (("REPORT.md", report_bytes), ("REPORT.html", html_bytes)):
-        total = _add_with_budget(files, name, data, total)
-        included.append({"path": name, "size_bytes": len(data), "sha256": sha256(data).hexdigest()})
-
     env_lock_bytes = json.dumps(_build_environment_lock(run), indent=2, ensure_ascii=False).encode("utf-8")
     total = _add_with_budget(files, "environment_lock.json", env_lock_bytes, total)
     included.append(
@@ -253,6 +238,23 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
             "sha256": sha256(env_lock_bytes).hexdigest(),
         }
     )
+
+    markdown = str(report.get("markdown_content") or "")
+    report_bytes = markdown.encode("utf-8")
+    total = _add_with_budget(files, "REPORT.md", report_bytes, total)
+    included.append({"path": "REPORT.md", "size_bytes": len(report_bytes), "sha256": sha256(report_bytes).hexdigest()})
+
+    html_bytes = _brand_dossier_shell(
+        markdown_to_academic_html(
+            title=str(report.get("title") or f"Scientific Investigation Report ({run.session_id})"),
+            markdown_content=markdown,
+            session_id=run.session_id,
+            signoff=report.get("signoff"),
+            included_files=included,
+        )
+    ).encode("utf-8")
+    total = _add_with_budget(files, "REPORT.html", html_bytes, total)
+    included.append({"path": "REPORT.html", "size_bytes": len(html_bytes), "sha256": sha256(html_bytes).hexdigest()})
 
     metadata = {
         "dossier_version": "2.0",

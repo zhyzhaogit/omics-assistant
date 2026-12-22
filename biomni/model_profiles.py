@@ -9,6 +9,7 @@ values are never accepted.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from typing import Any
 
 from biomni.llm_config import ALLOWED_SOURCES, SourceType, detect_llm_source
 
+_logger = logging.getLogger("biomni.model_profiles")
 _PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -96,15 +98,19 @@ def load_model_profiles() -> list[ModelProfile]:
         seen_ids.add(pid)
         label = str(entry.get("label") or pid).strip()
         desc = str(entry.get("description") or "").strip()
+        base_url_env_name = str(entry.get("base_url_env") or "").strip()
+        env_base_url = os.getenv(base_url_env_name) if base_url_env_name else None
         entry_base_url = (
             str(entry["base_url"]).strip()
             if isinstance(entry.get("base_url"), str) and entry["base_url"].strip()
-            else fallback_base_url
+            else (env_base_url.strip() if env_base_url and env_base_url.strip() else fallback_base_url)
         )
+        api_key_env_name = str(entry.get("api_key_env") or "").strip()
+        env_api_key = os.getenv(api_key_env_name) if api_key_env_name else None
         entry_api_key = (
             str(entry["api_key"]).strip()
             if isinstance(entry.get("api_key"), str) and entry["api_key"].strip()
-            else fallback_api_key
+            else (env_api_key.strip() if env_api_key and env_api_key.strip() else fallback_api_key)
         )
         raw_src = str(entry.get("source") or entry.get("provider") or fallback_source).strip()
         if raw_src in ALLOWED_SOURCES:
@@ -156,12 +162,22 @@ def load_model_profiles() -> list[ModelProfile]:
 
 
 def public_model_profiles() -> list[dict[str, Any]]:
-    return [profile.public_dict() for profile in load_model_profiles()]
+    try:
+        return [profile.public_dict() for profile in load_model_profiles()]
+    except ValueError as exc:
+        _logger.warning("Invalid BIOMNI_MODEL_PROFILES_JSON (%s); falling back to default profile.", exc)
+        return [_env_default_profile().public_dict()]
 
 
 def resolve_model_profile(profile_id: str | None) -> ModelProfile:
     """Resolve ``profile_id`` strictly against the server allowlist."""
-    profiles = load_model_profiles()
+    try:
+        profiles = load_model_profiles()
+    except ValueError as exc:
+        if profile_id is None or str(profile_id).strip() in {"", "default"}:
+            _logger.warning("Invalid BIOMNI_MODEL_PROFILES_JSON (%s); using env default profile.", exc)
+            return _env_default_profile()
+        raise
     if profile_id is None or not str(profile_id).strip():
         return next((p for p in profiles if p.default), profiles[0])
     clean = str(profile_id).strip()
