@@ -182,8 +182,11 @@ export function SkillsPage() {
         setSelectedItem((prev) =>
           prev && prev.id === item.id ? { ...prev, content: full.content } : prev,
         );
-      } catch {
-        // Ignore detail load failure
+      } catch (err) {
+        pushToast(
+          t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+          'error',
+        );
       } finally {
         setLoadingDetail(false);
       }
@@ -215,9 +218,9 @@ export function SkillsPage() {
     setComposerPrefill(prompt);
     prefillComposer(prompt);
     if (item.source === 'builtin_skill' && item.enabled) {
-      useUiStore.getState().toggleSelectedSkill(item.rawId);
+      useUiStore.getState().addSelectedSkill(item.rawId);
     } else if (item.source === 'custom_skill' && item.enabled && item.slug) {
-      useUiStore.getState().toggleSelectedSkill(`custom:${item.slug}`);
+      useUiStore.getState().addSelectedSkill(`custom:${item.slug}`);
     }
     setSelectedItem(null);
     pushToast(t('skillsPrefillToast', { title: item.name }), 'success');

@@ -324,7 +324,7 @@ def _start_auth_session(
     )
 
 
-def _authenticated_user(app: FastAPI, request: Request) -> dict[str, str] | None:
+def _authenticated_user(app: FastAPI, request: Request) -> dict[str, str | None] | None:
     raw_session_token = request.cookies.get(SESSION_COOKIE_NAME)
     if not raw_session_token:
         return None

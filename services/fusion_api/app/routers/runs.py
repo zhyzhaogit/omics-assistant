@@ -619,15 +619,17 @@ def build_runs_router(
                     for item in all_user_skills
                     if item.get("enabled")
                 ]
-                valid_selected_ids = [
-                    sid
-                    for sid in requested_skill_ids
-                    if sid not in disabled_builtin_skill_ids
-                    and (
-                        not sid.startswith("custom:")
-                        or any(c["id"] == sid for c in enabled_custom_skills)
+                valid_selected_ids = list(
+                    dict.fromkeys(
+                        sid
+                        for sid in requested_skill_ids
+                        if sid not in disabled_builtin_skill_ids
+                        and (
+                            not sid.startswith("custom:")
+                            or any(c["id"] == sid for c in enabled_custom_skills)
+                        )
                     )
-                ]
+                )
                 task_context = {
                     "project_id": session.project_id,
                     "env_id": session.project_id,

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { fusionClient, type ApiProjectFile } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
+import { mapFileToArtifact } from '../../store/storeHelpers';
 import { useUiStore } from '../../store/uiStore';
 import { useI18n } from '../../i18n';
 import { cn, formatBytes } from '../../lib/utils';
@@ -17,13 +18,13 @@ import { cn, formatBytes } from '../../lib/utils';
 interface ProjectDrivePanelProps {
   projectId: string;
   activeSessionId?: string | null;
+  compact?: boolean;
 }
 
-export function ProjectDrivePanel({ projectId, activeSessionId }: ProjectDrivePanelProps) {
+export function ProjectDrivePanel({ projectId, activeSessionId, compact = false }: ProjectDrivePanelProps) {
   const { t } = useI18n();
   const pushToast = useUiStore((state) => state.pushToast);
   const openDialog = useUiStore((state) => state.openDialog);
-  const refreshSession = useOmicsStore((state) => state.switchSession);
 
   const [category, setCategory] = useState<'all' | 'uploads' | 'results'>('all');
   const [files, setFiles] = useState<ApiProjectFile[]>([]);
@@ -73,9 +74,17 @@ export function ProjectDrivePanel({ projectId, activeSessionId }: ProjectDrivePa
     if (!activeSessionId) return;
     setBusyId(file.id);
     try {
-      await fusionClient.importProjectFileToSession(activeSessionId, file.id, true);
+      const imported = await fusionClient.importProjectFileToSession(activeSessionId, file.id, true);
+      if (useOmicsStore.getState().activeSessionId === activeSessionId) {
+        const mapped = mapFileToArtifact(imported);
+        useOmicsStore.setState((state) => ({
+          cloudFiles: [
+            mapped,
+            ...state.cloudFiles.filter((item) => item.id !== mapped.id && item.path !== mapped.path),
+          ],
+        }));
+      }
       pushToast(t('driveAttachSuccess', { name: file.name }), 'success');
-      await refreshSession(activeSessionId);
     } catch (err) {
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
     } finally {
@@ -110,16 +119,40 @@ export function ProjectDrivePanel({ projectId, activeSessionId }: ProjectDrivePa
   return (
     <section
       data-testid="project-drive-panel"
-      className="rounded-2xl border border-border/20 bg-card p-5 space-y-4"
+      className={cn(
+        compact
+          ? 'space-y-2.5 text-[12px]'
+          : 'rounded-2xl border border-border/20 bg-card p-5 space-y-4',
+      )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-          <div>
-            <h2 className="font-serif text-[20px] leading-snug text-foreground">{t('driveTitle')}</h2>
-            <p className="text-[12.5px] text-muted-foreground">{t('driveSubtitle')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        {!compact ? (
+          <div className="flex items-start gap-2.5">
+            <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <div>
+              <h2 className="font-serif text-[20px] leading-snug text-foreground">{t('driveTitle')}</h2>
+              <p className="text-[12.5px] text-muted-foreground">{t('driveSubtitle')}</p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-center gap-1">
+            {(['all', 'uploads', 'results'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setCategory(tab)}
+                className={cn(
+                  'rounded-full px-2 py-0.5 text-[11px] transition-colors',
+                  category === tab
+                    ? 'bg-accent font-medium text-foreground'
+                    : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+                )}
+              >
+                {tab === 'all' ? t('driveTabAll') : tab === 'uploads' ? t('driveTabUploads') : t('driveTabResults')}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <input
             ref={fileInputRef}
@@ -131,31 +164,36 @@ export function ProjectDrivePanel({ projectId, activeSessionId }: ProjectDrivePa
             type="button"
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-primary px-3.5 text-[12px] font-medium text-primary-foreground transition hover:brightness-95 disabled:opacity-50"
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border border-border bg-primary font-medium text-primary-foreground transition hover:brightness-95 disabled:opacity-50',
+              compact ? 'h-6 px-2.5 text-[11px]' : 'h-8 px-3.5 text-[12px]',
+            )}
           >
-            {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+            {uploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
             <span>{t('driveUploadBtn')}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5">
-        {(['all', 'uploads', 'results'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setCategory(tab)}
-            className={cn(
-              'rounded-full px-3 py-1 text-[12px] transition-colors',
-              category === tab
-                ? 'bg-accent font-medium text-foreground'
-                : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
-            )}
-          >
-            {tab === 'all' ? t('driveTabAll') : tab === 'uploads' ? t('driveTabUploads') : t('driveTabResults')}
-          </button>
-        ))}
-      </div>
+      {!compact ? (
+        <div className="flex items-center gap-1.5">
+          {(['all', 'uploads', 'results'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setCategory(tab)}
+              className={cn(
+                'rounded-full px-3 py-1 text-[12px] transition-colors',
+                category === tab
+                  ? 'bg-accent font-medium text-foreground'
+                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+              )}
+            >
+              {tab === 'all' ? t('driveTabAll') : tab === 'uploads' ? t('driveTabUploads') : t('driveTabResults')}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {loading ? (
         <div className="flex items-center gap-2 py-6 text-[12.5px] text-muted-foreground">

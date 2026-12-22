@@ -378,11 +378,39 @@ def build_files_router(
             path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
             if path.is_file():
                 path.unlink()
-        except HTTPException:
-            pass
+        except (HTTPException, OSError):
+            logging.getLogger("biomni.fusion").warning(
+                "Failed to unlink deleted artifact %s (%s) from workspace",
+                removed.id,
+                removed.path,
+                exc_info=True,
+            )
         return Response(status_code=204)
 
     return router
+
+
+def _metadata_references_artifact(value: Any, *, art_path: str, art_sha: str, art_name: str) -> bool:
+    if isinstance(value, str):
+        if art_path and value == art_path:
+            return True
+        if art_sha and value == art_sha:
+            return True
+        if art_name and (value == art_name or value.endswith(f"/{art_name}")):
+            return True
+        return False
+    if isinstance(value, dict):
+        return any(
+            _metadata_references_artifact(k, art_path=art_path, art_sha=art_sha, art_name=art_name)
+            or _metadata_references_artifact(v, art_path=art_path, art_sha=art_sha, art_name=art_name)
+            for k, v in value.items()
+        )
+    if isinstance(value, (list, tuple, set)):
+        return any(
+            _metadata_references_artifact(item, art_path=art_path, art_sha=art_sha, art_name=art_name)
+            for item in value
+        )
+    return False
 
 
 def _is_artifact_protected_by_signoff(
@@ -402,21 +430,14 @@ def _is_artifact_protected_by_signoff(
     art_name = artifact.name
     art_sha = artifact.sha256
     for run in signed_runs:
-        meta_text = json.dumps(
-            {
-                "governance": run.metadata.get("governance"),
-                "provenance": run.metadata.get("provenance"),
-                "signoff": run.metadata.get("signoff"),
-                "workspace_snapshot": run.metadata.get("workspace_snapshot"),
-            },
-            ensure_ascii=False,
-        )
-        if art_path and art_path in meta_text:
-            return True
-        if art_sha and art_sha in meta_text:
-            return True
         if f"/{run.id}/" in art_path:
             return True
-        if art_name and art_name in meta_text:
+        scoped_meta = {
+            "governance": run.metadata.get("governance"),
+            "provenance": run.metadata.get("provenance"),
+            "signoff": run.metadata.get("signoff"),
+            "workspace_snapshot": run.metadata.get("workspace_snapshot"),
+        }
+        if _metadata_references_artifact(scoped_meta, art_path=art_path, art_sha=art_sha, art_name=art_name):
             return True
     return False

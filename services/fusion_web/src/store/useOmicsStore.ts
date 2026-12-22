@@ -1628,6 +1628,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     const executionMode = get().executionMode;
     const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
     let sessionId = get().activeSessionId;
+    const selectedSkills = useUiStore.getState().selectedSkills;
     const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -1708,7 +1709,6 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
                 .catch(() => {});
             }, 7500)
           : null;
-      const selectedSkills = useUiStore.getState().selectedSkills;
       useUiStore.getState().clearSelectedSkills();
       try {
         if (selectedSkills.length > 0) {
@@ -1745,6 +1745,9 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       if (streamGeneration !== activeStreamGeneration || (sessionId && get().activeSessionId !== sessionId)) return;
       const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
       if (rejectedDesign) {
+        if (selectedSkills.length > 0) {
+          useUiStore.setState({ selectedSkills });
+        }
         set({
           messages: previousMessages,
           sessions: previousSessions,
@@ -1807,6 +1810,9 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
       }
       const authExpired = error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
       const rateLimited = error instanceof ApiStatusError && error.status === 429;
+      if (selectedSkills.length > 0) {
+        useUiStore.setState({ selectedSkills });
+      }
       set((state) => ({
         traces: [...state.traces, { id: `error-${Date.now()}`, title: 'Connection needs attention', status: 'failed', duration: 'live', details: error instanceof Error ? error.message : String(error) }],
         isStreaming: false,

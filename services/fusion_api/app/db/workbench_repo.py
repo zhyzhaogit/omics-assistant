@@ -34,6 +34,32 @@ def _snippet(text: str, query: str, radius: int = 48) -> str:
     return f"{prefix}{compact[start:end]}{suffix}"
 
 
+def _balance_search_results(
+    task_results: list[dict[str, Any]],
+    file_results: list[dict[str, Any]],
+    project_results: list[dict[str, Any]],
+    *,
+    scope: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    if scope != "all":
+        merged = task_results + file_results + project_results
+        return merged[:limit]
+    buckets = [bucket for bucket in (task_results, file_results, project_results) if bucket]
+    if not buckets:
+        return []
+    # Reserve fair shares across non-empty scopes so high-volume tasks cannot starve files or projects.
+    base_share = max(1, limit // len(buckets))
+    chosen: list[dict[str, Any]] = []
+    leftovers: list[dict[str, Any]] = []
+    for bucket in buckets:
+        chosen.extend(bucket[:base_share])
+        leftovers.extend(bucket[base_share:])
+    if len(chosen) < limit and leftovers:
+        chosen.extend(leftovers[: limit - len(chosen)])
+    return chosen[:limit]
+
+
 class WorkbenchRepoMixin:
     """SQLite persistence for Step 2 workbench features (notes, feedback, shared drive, search, prefs, skills)."""
 
@@ -631,7 +657,9 @@ class WorkbenchRepoMixin:
         clean_q = query.strip()
         pattern = f"%{_escape_like(clean_q)}%"
         capped = max(1, min(limit, 100))
-        results: list[dict[str, Any]] = []
+        task_results: list[dict[str, Any]] = []
+        file_results: list[dict[str, Any]] = []
+        project_results: list[dict[str, Any]] = []
         seen_sessions: set[str] = set()
 
         with self._connection_context() as conn:
@@ -661,7 +689,7 @@ class WorkbenchRepoMixin:
                     ).fetchall()
                 for row in rows:
                     seen_sessions.add(row["id"])
-                    results.append(
+                    task_results.append(
                         {
                             "key": f"task_{row['id']}",
                             "scope": "task",
@@ -674,7 +702,7 @@ class WorkbenchRepoMixin:
                             "match_snippet": None,
                         }
                     )
-                if clean_q and len(results) < capped:
+                if clean_q and len(task_results) < capped:
                     msg_rows = conn.execute(
                         """
                         SELECT s.id, s.project_id, s.title, s.updated_at, m.content
@@ -691,7 +719,7 @@ class WorkbenchRepoMixin:
                         if row["id"] in seen_sessions:
                             continue
                         seen_sessions.add(row["id"])
-                        results.append(
+                        task_results.append(
                             {
                                 "key": f"task_{row['id']}",
                                 "scope": "task",
@@ -704,9 +732,9 @@ class WorkbenchRepoMixin:
                                 "match_snippet": _snippet(row["content"], clean_q),
                             }
                         )
-                        if len(results) >= capped:
+                        if len(task_results) >= capped:
                             break
-                if clean_q and len(results) < capped:
+                if clean_q and len(task_results) < capped:
                     note_rows = conn.execute(
                         """
                         SELECT s.id, s.project_id, s.title, s.updated_at, n.content
@@ -723,7 +751,7 @@ class WorkbenchRepoMixin:
                         if row["id"] in seen_sessions:
                             continue
                         seen_sessions.add(row["id"])
-                        results.append(
+                        task_results.append(
                             {
                                 "key": f"task_{row['id']}",
                                 "scope": "task",
@@ -736,7 +764,7 @@ class WorkbenchRepoMixin:
                                 "match_snippet": _snippet(row["content"], clean_q),
                             }
                         )
-                        if len(results) >= capped:
+                        if len(task_results) >= capped:
                             break
 
             if scope in {"all", "file"}:
@@ -787,7 +815,7 @@ class WorkbenchRepoMixin:
                         (owner_user_id, capped),
                     ).fetchall()
                 for row in file_rows:
-                    results.append(
+                    file_results.append(
                         {
                             "key": f"{row['kind']}_{row['id']}",
                             "scope": "file",
@@ -805,7 +833,7 @@ class WorkbenchRepoMixin:
                         }
                     )
                 for row in pf_rows:
-                    results.append(
+                    file_results.append(
                         {
                             "key": f"pfile_{row['id']}",
                             "scope": "file",
@@ -822,6 +850,7 @@ class WorkbenchRepoMixin:
                             "match_snippet": None,
                         }
                     )
+                file_results.sort(key=lambda item: item["updated_at"] or "", reverse=True)
 
             if scope in {"all", "project"}:
                 if clean_q:
@@ -848,7 +877,7 @@ class WorkbenchRepoMixin:
                         (owner_user_id, capped),
                     ).fetchall()
                 for row in proj_rows:
-                    results.append(
+                    project_results.append(
                         {
                             "key": f"project_{row['id']}",
                             "scope": "project",
@@ -862,4 +891,4 @@ class WorkbenchRepoMixin:
                         }
                     )
 
-        return results[:capped]
+        return _balance_search_results(task_results, file_results, project_results, scope=scope, limit=capped)

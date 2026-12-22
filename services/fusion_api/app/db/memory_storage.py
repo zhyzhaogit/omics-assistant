@@ -1223,13 +1223,15 @@ class MemoryFusionStorage(FusionStorage):
         scope: str = "all",
         limit: int = 30,
     ) -> list[dict[str, Any]]:
-        from services.fusion_api.app.db.workbench_repo import _snippet
+        from services.fusion_api.app.db.workbench_repo import _balance_search_results, _snippet
 
         owner_user_id = _user_id_from_scope(user_scope)
         clean_q = query.strip()
         q = clean_q.lower()
         capped = max(1, min(limit, 100))
-        results: list[dict[str, Any]] = []
+        task_results: list[dict[str, Any]] = []
+        file_results: list[dict[str, Any]] = []
+        project_results: list[dict[str, Any]] = []
 
         if scope in {"all", "task"}:
             sessions = sorted(
@@ -1241,7 +1243,7 @@ class MemoryFusionStorage(FusionStorage):
             for s in sessions:
                 title = s.title or s.id
                 if not q or q in title.lower() or q in s.id.lower():
-                    results.append(
+                    task_results.append(
                         {
                             "key": f"task_{s.id}",
                             "scope": "task",
@@ -1257,7 +1259,7 @@ class MemoryFusionStorage(FusionStorage):
                     continue
                 msg_match = next((m.content for m in reversed(s.messages) if q in m.content.lower()), None)
                 if msg_match is not None:
-                    results.append(
+                    task_results.append(
                         {
                             "key": f"task_{s.id}",
                             "scope": "task",
@@ -1273,7 +1275,7 @@ class MemoryFusionStorage(FusionStorage):
                     continue
                 note_content = (notes.get(s.id) or {}).get("content", "")
                 if note_content and q in note_content.lower():
-                    results.append(
+                    task_results.append(
                         {
                             "key": f"task_{s.id}",
                             "scope": "task",
@@ -1294,7 +1296,7 @@ class MemoryFusionStorage(FusionStorage):
                 for kind, items in (("file", s.files), ("artifact", s.artifacts)):
                     for item in items:
                         if not q or q in item.name.lower() or q in item.path.lower():
-                            results.append(
+                            file_results.append(
                                 {
                                     "key": f"{kind}_{item.id}",
                                     "scope": "file",
@@ -1315,7 +1317,7 @@ class MemoryFusionStorage(FusionStorage):
                 if pf["owner_user_id"] != owner_user_id:
                     continue
                 if not q or q in pf["name"].lower() or q in pf["path"].lower():
-                    results.append(
+                    file_results.append(
                         {
                             "key": f"pfile_{pf['id']}",
                             "scope": "file",
@@ -1332,6 +1334,7 @@ class MemoryFusionStorage(FusionStorage):
                             "match_snippet": None,
                         }
                     )
+            file_results.sort(key=lambda item: item["updated_at"] or "", reverse=True)
 
         if scope in {"all", "project"}:
             projects = sorted(
@@ -1341,7 +1344,7 @@ class MemoryFusionStorage(FusionStorage):
             )
             for p in projects:
                 if not q or q in p.title.lower() or q in (p.description or "").lower() or q in p.id.lower():
-                    results.append(
+                    project_results.append(
                         {
                             "key": f"project_{p.id}",
                             "scope": "project",
@@ -1355,7 +1358,7 @@ class MemoryFusionStorage(FusionStorage):
                         }
                     )
 
-        return results[:capped]
+        return _balance_search_results(task_results, file_results, project_results, scope=scope, limit=capped)
 
 
 
