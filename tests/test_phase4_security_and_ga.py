@@ -117,8 +117,8 @@ class BlockHeavyImports:
 sys.meta_path.insert(0, BlockHeavyImports())
 from services.fusion_api.app.main import create_app
 app = create_app()
-assert app.version == "2.0.0"
-assert len(app.routes) >= 80
+assert app.version == "2.0.0", app.version
+assert len(app.openapi()["paths"]) >= 80, len(app.openapi()["paths"])
 """
     proc = subprocess.run(
         [sys.executable, "-c", script],
