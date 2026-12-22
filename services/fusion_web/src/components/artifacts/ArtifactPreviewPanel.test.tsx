@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ArtifactPreviewPanel } from './ArtifactTree';
+import { ArtifactPreviewPanel, classifyArtifactTier } from './ArtifactPreviewContent';
 import { useOmicsStore } from '../../store/useOmicsStore';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -266,5 +266,29 @@ describe('ArtifactPreviewPanel', () => {
     expect(screen.getByText('QC Summary')).toBeInTheDocument();
     expect(screen.getByTestId('notebook-exec-count')).toHaveTextContent('In [1]:');
     expect(screen.getByTestId('notebook-output-text')).toHaveTextContent('hello');
+  });
+
+  it('classifies deliverables vs intermediates reliably', () => {
+    expect(classifyArtifactTier({ filename: 'volcano.png', path: 'results/volcano.png' })).toBe('deliverable');
+    expect(classifyArtifactTier({ filename: 'de_genes.csv', path: `.artifacts/run-1/${'d'.repeat(64)}/results/de_genes.csv` })).toBe('deliverable');
+    expect(classifyArtifactTier({ filename: 'deseq2.log', path: 'logs/deseq2.log' })).toBe('intermediate');
+    expect(classifyArtifactTier({ filename: 'tmp_counts.csv', path: 'tmp/tmp_counts.csv' })).toBe('intermediate');
+  });
+
+  it('keeps a clear partial-preview warning in volcano mode', () => {
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'table',
+          name: 'de.csv',
+          columns: ['gene', 'log2FoldChange', 'padj'],
+          rows: [['GENE1', '2.0', '0.01']],
+          truncated: true,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
+    expect(screen.getByTestId('chart-preview-truncated-warning')).toHaveTextContent('仅基于当前预览');
+    expect(screen.getByTestId('chart-preview-truncated-warning')).toHaveTextContent('不能代表完整结果');
   });
 });

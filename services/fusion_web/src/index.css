@@ -2,37 +2,215 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: light;
-  --bg-app: #F8F7F4;
-  --bg-sidebar: #F4F3EE;
-  --bg-panel: #FFFFFF;
-  --bg-trace: #F3F2EC;
-  --border-subtle: #E6E4DD;
-  --text-primary: #14171A;
-  --text-secondary: #4B5563;
-  --text-tertiary: #64748B;
-  --accent-brand: #0F766E;
-  --accent-emerald: #059669;
-  --state-success: #166534;
-  --state-error: #991B1B;
-  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+@layer base {
+  :root,
+  .theme-classic.light {
+    color-scheme: light;
+    --composer-selection: 213 100% 62%/0.38;
+    --background: 48 24% 96%;
+    --foreground: 30 10% 15%;
+    --sidebar-background: 48 20% 92%;
+    --sidebar-foreground: 30 10% 20%;
+    --sidebar-primary: 62 74% 67%;
+    --sidebar-primary-foreground: 30 10% 15%;
+    --sidebar-accent: 48 18% 88%;
+    --sidebar-accent-foreground: 30 10% 20%;
+    --sidebar-border: 48 15% 82%;
+    --sidebar-ring: 62 74% 60%;
+    --rail-background: 44 19% 92%;
+    --primary: 62 74% 67%;
+    --primary-foreground: 0 0% 0%;
+    --primary-text: 55 65% 38%;
+    --link: 55 65% 38%;
+    --link-hover: 55 65% 30%;
+    --accent: 62 50% 88%;
+    --accent-foreground: 30 10% 20%;
+    --ring: 62 74% 55%;
+    --muted: 48 15% 93%;
+    --muted-foreground: 30 10% 35%;
+    --card: 48 24% 96%;
+    --card-foreground: 30 10% 15%;
+    --popover: 48 24% 96%;
+    --popover-foreground: 30 10% 15%;
+    --border: 0 0% 0%;
+    --input: 48 15% 88%;
+    --secondary: 48 12% 94%;
+    --secondary-foreground: 30 10% 20%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+    --chart-1: 62 74% 67%;
+    --chart-2: 48 40% 70%;
+    --chart-3: 30 30% 60%;
+    --chart-4: 180 25% 50%;
+    --chart-5: 220 30% 55%;
+    --radius: 0.5rem;
+
+    /* Semantic aliases for legacy markdown/chart rules */
+    --bg-app: hsl(var(--background));
+    --bg-sidebar: hsl(var(--sidebar-background));
+    --bg-panel: hsl(var(--card));
+    --bg-trace: hsl(var(--muted));
+    --border-subtle: hsl(var(--border) / 0.16);
+    --text-primary: hsl(var(--foreground));
+    --text-secondary: hsl(var(--muted-foreground));
+    --text-tertiary: hsl(var(--muted-foreground) / 0.78);
+    --accent-brand: hsl(var(--primary-text));
+    --accent-emerald: #059669;
+    --state-success: #166534;
+    --state-error: hsl(var(--destructive));
+  }
+
+  .dark,
+  .theme-classic.dark {
+    color-scheme: dark;
+    --composer-selection: 213 100% 62%/0.35;
+    --background: 30 8% 10%;
+    --foreground: 48 20% 92%;
+    --sidebar-background: 30 8% 13%;
+    --sidebar-foreground: 48 18% 88%;
+    --sidebar-primary: 62 74% 62%;
+    --sidebar-primary-foreground: 0 0% 5%;
+    --sidebar-accent: 30 8% 18%;
+    --sidebar-accent-foreground: 48 18% 92%;
+    --sidebar-border: 30 8% 24%;
+    --rail-background: 30 8% 11%;
+    --primary: 62 74% 62%;
+    --primary-foreground: 0 0% 0%;
+    --primary-text: 62 65% 70%;
+    --link: 62 65% 70%;
+    --link-hover: 62 74% 78%;
+    --accent: 62 30% 22%;
+    --accent-foreground: 48 20% 92%;
+    --muted: 30 8% 17%;
+    --muted-foreground: 48 10% 64%;
+    --card: 30 8% 12%;
+    --card-foreground: 48 20% 92%;
+    --popover: 30 8% 13%;
+    --popover-foreground: 48 20% 92%;
+    --border: 48 12% 35%;
+    --input: 30 8% 20%;
+    --secondary: 30 8% 16%;
+    --secondary-foreground: 48 18% 88%;
+    --destructive: 0 72% 55%;
+    --destructive-foreground: 0 0% 98%;
+    --accent-emerald: #34d399;
+    --state-success: #4ade80;
+    --state-error: hsl(var(--destructive));
+  }
+
+  .theme-modern.light {
+    color-scheme: light;
+    --border: 35 10% 76%;
+    --sidebar-border: 38 12% 84%;
+    --card: 48 20% 98%;
+    --popover: 48 20% 99%;
+  }
+
+  .theme-modern.dark {
+    color-scheme: dark;
+    --border: 35 8% 28%;
+    --sidebar-border: 30 8% 22%;
+  }
+
+  .theme-modern .biomni-box {
+    border: 1px solid hsl(var(--border));
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  }
+
+  .theme-modern.dark .biomni-box {
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  }
+
+  .theme-modern .biomni-border-r {
+    border-right: 1px solid hsl(var(--border));
+  }
+
+  .theme-modern .biomni-border-l {
+    border-left: 1px solid hsl(var(--border));
+  }
+
+  .theme-modern .biomni-border-b {
+    border-bottom: 1px solid hsl(var(--border));
+  }
+
+  .theme-modern .biomni-border-t {
+    border-top: 1px solid hsl(var(--border));
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: hsl(var(--border) / 0.14);
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    overflow: hidden;
+  }
+
+  body {
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
+/* Signature crisp structural borders */
+.biomni-border-r {
+  border-right: 1px solid hsl(var(--border));
+}
+
+.biomni-border-l {
+  border-left: 1px solid hsl(var(--border));
+}
+
+.biomni-border-b {
+  border-bottom: 1px solid hsl(var(--border));
+}
+
+.biomni-border-t {
+  border-top: 1px solid hsl(var(--border));
+}
+
+.biomni-box {
+  border: 1px solid hsl(var(--border));
+  background-color: hsl(var(--card));
+}
+
+.biomni-section-underline {
+  border-bottom: 2px solid hsl(var(--primary));
+}
+
+.biomni-dashed-link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: hsl(var(--muted-foreground) / 0.65);
+}
+
+/* Clean scrollbars */
 * {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
 
 *:hover {
-  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+  scrollbar-color: hsl(var(--foreground) / 0.2) transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 *::-webkit-scrollbar-track {
@@ -41,103 +219,110 @@
 
 *::-webkit-scrollbar-thumb {
   background-color: transparent;
-  border-radius: 999px;
+  border-radius: 9999px;
 }
 
 *:hover::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.42);
+  background-color: hsl(var(--foreground) / 0.16);
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(100, 116, 139, 0.65);
+  background-color: hsl(var(--foreground) / 0.28);
 }
 
-html,
-body,
-#root {
-  min-height: 100%;
-  height: 100%;
-  margin: 0;
-  background: var(--bg-app);
-  color: var(--text-primary);
-  overflow: hidden;
-}
-
-body {
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.prose-omics :where(code, pre),
-.omics-markdown :where(code, pre, table) {
-  font-family: "Fira Code", "JetBrains Mono", "Geist Mono", ui-monospace, monospace;
-}
-
+/* Editorial prose + KaTeX + table styling using semantic HSL tokens */
+.biomni-prose,
 .omics-markdown {
-  color: var(--text-primary);
   font-size: 14px;
-  line-height: 1.52;
+  line-height: 1.62;
+  color: hsl(var(--foreground));
 }
 
 .omics-markdown-compact {
   font-size: 13px;
-  line-height: 1.46;
+  line-height: 1.48;
 }
 
 .omics-markdown-preview {
   font-size: 14px;
 }
 
-.omics-markdown :where(p) {
-  margin: 0 0 0.45rem;
+.prose-omics :where(code, pre),
+.omics-markdown :where(code, pre, table),
+.biomni-prose :where(code, pre) {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.omics-markdown :where(p:last-child) {
-  margin-bottom: 0;
-}
-
-.omics-markdown :where(h1, h2, h3, h4) {
-  margin: 1rem 0 0.4rem;
-  color: #0F172A;
-  font-weight: 650;
+.biomni-prose h1,
+.omics-markdown :where(h1) {
+  font-family: "Newsreader", "Noto Serif SC", Georgia, serif;
+  font-size: 1.4rem;
+  font-weight: 500;
   line-height: 1.3;
   letter-spacing: -0.01em;
+  color: hsl(var(--foreground));
+  margin: 1.1rem 0 0.6rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid hsl(var(--border) / 0.14);
+}
+
+.biomni-prose h2,
+.omics-markdown :where(h2) {
+  font-family: "Newsreader", "Noto Serif SC", Georgia, serif;
+  font-size: 1.18rem;
+  font-weight: 500;
+  line-height: 1.32;
+  color: hsl(var(--foreground));
+  margin: 1.15rem 0 0.5rem;
+  padding-bottom: 0.2rem;
+  border-bottom: 1px solid hsl(var(--border) / 0.12);
+}
+
+.biomni-prose h3,
+.omics-markdown :where(h3) {
+  font-size: 1rem;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+  margin: 0.95rem 0 0.35rem;
+}
+
+.biomni-prose h4,
+.omics-markdown :where(h4) {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+  margin: 0.85rem 0 0.3rem;
 }
 
 .omics-markdown :where(h1:first-child, h2:first-child, h3:first-child, h4:first-child) {
   margin-top: 0;
 }
 
-.omics-markdown :where(h1) {
-  font-size: 17px;
-  border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: 4px;
+.biomni-prose p,
+.omics-markdown :where(p) {
+  margin: 0 0 0.5rem;
 }
 
-.omics-markdown :where(h2) {
-  font-size: 15px;
+.omics-markdown :where(p:last-child) {
+  margin-bottom: 0;
 }
 
-.omics-markdown :where(h3) {
-  font-size: 14px;
-}
-
-.omics-markdown :where(h4) {
-  font-size: 13.5px;
-}
-
+.biomni-prose strong,
 .omics-markdown :where(strong) {
-  color: var(--text-primary);
-  font-weight: 650;
+  color: hsl(var(--foreground));
+  font-weight: 600;
 }
 
+.biomni-prose ul,
+.biomni-prose ol,
 .omics-markdown :where(ul, ol) {
-  margin: 0.35rem 0 0.55rem;
-  padding-left: 1.25rem;
+  margin: 0.4rem 0 0.6rem;
+  padding-left: 1.35rem;
 }
 
+.biomni-prose li,
 .omics-markdown :where(li) {
-  margin: 0.15rem 0;
+  margin: 0.2rem 0;
 }
 
 .omics-markdown :where(li > p) {
@@ -149,97 +334,117 @@ body {
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: #FFFFFF;
+  border-radius: 8px;
+  border: 1px solid hsl(var(--border) / 0.18);
+  background-color: hsl(var(--card));
 }
 
+.biomni-prose table,
 .omics-markdown :where(table) {
   width: auto;
   min-width: min(100%, 280px);
   border-collapse: collapse;
   font-size: 12.5px;
   line-height: 1.5;
+  color: hsl(var(--foreground));
 }
 
+.biomni-prose th,
+.biomni-prose td,
 .omics-markdown :where(th, td) {
-  padding: 7px 14px;
+  padding: 6px 12px;
   text-align: left;
   vertical-align: middle;
   font-variant-numeric: tabular-nums;
 }
 
+.biomni-prose th,
 .omics-markdown :where(th) {
-  border-bottom: 1px solid var(--border-subtle);
-  background: #FAF9F6;
-  color: #334155;
+  border-bottom: 1px solid hsl(var(--border) / 0.28);
+  background-color: hsl(var(--sidebar-background));
+  color: hsl(var(--foreground));
   font-weight: 600;
   font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
+.biomni-prose td,
 .omics-markdown :where(td) {
-  color: #334155;
-  border-bottom: 1px solid #F3F2EC;
+  color: hsl(var(--foreground));
+  border-bottom: 1px solid hsl(var(--border) / 0.1);
 }
 
 .omics-markdown :where(tbody tr:hover) {
-  background-color: #FAF9F6;
+  background-color: hsl(var(--muted) / 0.65);
 }
 
 .omics-markdown :where(tr:last-child td) {
   border-bottom: 0;
 }
 
+.biomni-prose pre,
 .omics-markdown :where(pre) {
-  margin: 0.5rem 0 0.65rem;
+  margin: 0.65rem 0;
   overflow-x: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-trace);
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 1.45;
+  border: 1px solid hsl(var(--border) / 0.16);
+  border-radius: 8px;
+  background-color: hsl(var(--muted));
+  color: hsl(var(--foreground));
+  padding: 0.75rem 0.9rem;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
+.biomni-prose pre code,
 .omics-markdown :where(pre code) {
   background: transparent;
   border: 0;
   padding: 0;
+  color: inherit;
+  font-size: inherit;
 }
 
+.biomni-prose :not(pre) > code,
 .omics-markdown :where(:not(pre) > code) {
-  border: 1px solid var(--border-subtle);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  border: 1px solid hsl(var(--border) / 0.14);
   border-radius: 4px;
-  background: var(--bg-trace);
-  padding: 1px 4px;
-  color: #334155;
-  font-size: 12px;
+  background-color: hsl(var(--sidebar-background));
+  color: hsl(var(--foreground));
+  padding: 0.1em 0.35em;
 }
 
+.biomni-prose blockquote,
 .omics-markdown :where(blockquote) {
-  margin: 0.5rem 0 0.65rem;
-  border-left: 2px solid #94A3B8;
-  background: #F8FAFC;
-  padding: 4px 8px;
-  color: var(--text-secondary);
+  margin: 0.65rem 0;
+  border-left: 3px solid hsl(var(--primary));
+  background-color: hsl(var(--muted) / 0.45);
+  padding: 0.4rem 0.85rem;
+  color: hsl(var(--muted-foreground));
 }
 
+.biomni-prose a,
 .omics-markdown :where(a) {
-  color: #1D4ED8;
+  color: hsl(var(--link));
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.biomni-prose a:hover,
+.omics-markdown :where(a:hover) {
+  color: hsl(var(--link-hover));
 }
 
 .omics-markdown :where(hr) {
   margin: 0.75rem 0;
   border: 0;
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid hsl(var(--border) / 0.16);
 }
 
-/* KaTeX Scientific Formula Styling */
+/* KaTeX scientific formula styling */
+.biomni-prose .katex-display,
 .omics-markdown .katex-display {
   margin: 0.75rem 0;
   overflow-x: auto;
@@ -247,9 +452,51 @@ body {
   padding: 0.25rem 0;
 }
 
+.biomni-prose .katex,
 .omics-markdown .katex {
   font-size: 1.05em;
   text-rendering: auto;
+}
+
+/* Dark mode readable syntax tokens overriding highlight.js github.css */
+.dark .hljs {
+  color: hsl(var(--foreground));
+  background: transparent;
+}
+.dark .hljs-comment,
+.dark .hljs-quote {
+  color: hsl(48 10% 56%);
+}
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-type {
+  color: #f472b6;
+}
+.dark .hljs-string,
+.dark .hljs-attr,
+.dark .hljs-addition {
+  color: #a3e635;
+}
+.dark .hljs-number,
+.dark .hljs-literal,
+.dark .hljs-variable,
+.dark .hljs-template-variable {
+  color: #fbbf24;
+}
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-name,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class {
+  color: #60a5fa;
+}
+.dark .hljs-built_in,
+.dark .hljs-symbol,
+.dark .hljs-bullet {
+  color: #2dd4bf;
+}
+.dark .hljs-deletion {
+  color: #f87171;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -262,4 +509,3 @@ body {
     scroll-behavior: auto !important;
   }
 }
-

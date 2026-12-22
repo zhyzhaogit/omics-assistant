@@ -11,7 +11,6 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { Button } from '../ui/button';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 
@@ -44,21 +43,21 @@ export function PlanApprovalCard() {
     return (
       <section
         data-testid="plan-approval-approved-banner"
-        className="border-b border-emerald-200/80 bg-emerald-50/60 px-4 py-2 text-[13px] text-emerald-800"
+        className="border-b border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-[13px] text-emerald-900 dark:text-emerald-200"
         aria-label={isEdited ? t('planEditedAndResumed') : t('planApproved')}
       >
         <div className="flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-300" />
           <span className="font-medium">
             {isEdited ? t('planEditedAndResumed') : t('planApproved')}
           </span>
-          <span className="font-mono text-[11px] text-slate-500">
+          <span className="font-mono text-[11px] text-muted-foreground">
             {planApproval.runId}
           </span>
         </div>
         {planApproval.feedback ? (
-          <p className="mt-1 pl-6 text-[12px] text-slate-700">
-            <span className="font-medium text-emerald-900">{t('planApprovalFeedbackApplied')}</span>{' '}
+          <p className="mt-1 pl-6 text-[12px] text-foreground/85">
+            <span className="font-medium">{t('planApprovalFeedbackApplied')}</span>{' '}
             {planApproval.feedback}
           </p>
         ) : null}
@@ -71,17 +70,17 @@ export function PlanApprovalCard() {
     return (
       <section
         data-testid="plan-approval-rejected-banner"
-        className="border-b border-rose-200/80 bg-rose-50/50 px-4 py-2 text-[13px] text-rose-800"
+        className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-[13px] text-destructive"
         aria-label={t('planRejected')}
       >
         <div className="flex items-center gap-2">
-          <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
+          <XCircle className="h-4 w-4 shrink-0" />
           <span className="font-medium">{t('planRejected')}</span>
-          <span className="font-mono text-[11px] text-slate-500">
+          <span className="font-mono text-[11px] text-muted-foreground">
             {planApproval.runId}
           </span>
         </div>
-        {note ? <p className="mt-1 pl-6 text-[12px] text-slate-600">{note}</p> : null}
+        {note ? <p className="mt-1 pl-6 text-[12px] text-foreground/80">{note}</p> : null}
       </section>
     );
   }
@@ -94,18 +93,18 @@ export function PlanApprovalCard() {
     return (
       <section
         data-testid={`plan-approval-${planApproval.status}-banner`}
-        className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-[13px] text-slate-700"
+        className="border-b border-border/20 bg-muted px-4 py-2 text-[13px] text-foreground"
         aria-label={label}
       >
         <div className="flex items-center gap-2">
-          <Clock className="h-4 w-4 shrink-0 text-slate-500" />
+          <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="font-medium">{label}</span>
-          <span className="font-mono text-[11px] text-slate-500">
+          <span className="font-mono text-[11px] text-muted-foreground">
             {planApproval.runId}
           </span>
         </div>
         {planApproval.reason ? (
-          <p className="mt-1 pl-6 text-[12px] text-slate-600">{planApproval.reason}</p>
+          <p className="mt-1 pl-6 text-[12px] text-muted-foreground">{planApproval.reason}</p>
         ) : null}
       </section>
     );
@@ -166,21 +165,24 @@ export function PlanApprovalCard() {
     return (
       <section
         data-testid="package-install-approval-card"
-        className="mx-5 mt-3 rounded-xl border border-amber-300/80 bg-white shadow-xs text-[13px] text-slate-700 overflow-hidden"
+        className="biomni-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
         aria-label={t('pkgInstallApprovalPendingAria')}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-amber-200/70 bg-amber-50/60 px-4 py-2.5">
+        <div className="flex items-start justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
-              <PackagePlus className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-              <h3 className="font-semibold text-slate-900">{t('pkgInstallApprovalTitle')}</h3>
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+              <PackagePlus
+                className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300"
+                aria-hidden="true"
+              />
+              <h3 className="font-semibold text-foreground">{t('pkgInstallApprovalTitle')}</h3>
               <span
                 data-testid="pkg-install-ecosystem-badge"
                 className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
                   pkgReq?.ecosystem === 'r'
-                    ? 'border-sky-200 bg-sky-50 text-sky-800'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    ? 'border-sky-500/35 bg-sky-500/10 text-sky-900 dark:text-sky-200'
+                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
                 }`}
               >
                 {ecosystemLabel}
@@ -188,15 +190,17 @@ export function PlanApprovalCard() {
               {sourceLabel ? (
                 <span
                   data-testid="pkg-install-source-badge"
-                  className="rounded-full border border-[#E6E4DD] bg-[#FAF9F6] px-2 py-0.5 text-[10.5px] font-medium text-slate-700"
+                  className="rounded-full border border-border/25 bg-card px-2 py-0.5 text-[10.5px] font-medium text-foreground"
                 >
                   {sourceLabel}
                 </span>
               ) : null}
             </div>
-            <p className="mt-0.5 text-[12px] text-slate-600">{t('pkgInstallApprovalSubtitle')}</p>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">
+              {t('pkgInstallApprovalSubtitle')}
+            </p>
           </div>
-          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
             {planApproval.runId}
           </span>
         </div>
@@ -204,14 +208,14 @@ export function PlanApprovalCard() {
         <div className="space-y-3 px-4 py-3">
           {requestedPackages.length > 0 ? (
             <div>
-              <div className="mb-1.5 text-[11.5px] font-medium text-slate-700">
+              <div className="mb-1.5 text-[11.5px] font-medium text-foreground">
                 {t('pkgInstallRequestedPackages')}
               </div>
               <div data-testid="pkg-install-packages-list" className="flex flex-wrap gap-1.5">
                 {requestedPackages.map((pkg) => (
                   <span
                     key={pkg}
-                    className="rounded-md border border-[#E6E4DD] bg-[#FAF9F6] px-2 py-1 font-mono text-[12px] font-medium text-slate-900"
+                    className="rounded-md border border-border/25 bg-muted px-2 py-1 font-mono text-[12px] font-medium text-foreground"
                   >
                     {pkg}
                   </span>
@@ -223,15 +227,22 @@ export function PlanApprovalCard() {
           {reasonText ? (
             <div
               data-testid="pkg-install-reason"
-              className="rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-[12px] text-slate-700"
+              className="rounded-lg border border-border/20 bg-muted px-3 py-2 text-[12px] text-foreground"
             >
-              <div className="mb-0.5 font-medium text-slate-800">{t('pkgInstallReasonLabel')}</div>
-              <p className="whitespace-pre-wrap leading-relaxed text-slate-600">{reasonText}</p>
+              <div className="mb-0.5 font-medium text-foreground">
+                {t('pkgInstallReasonLabel')}
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed text-muted-foreground">
+                {reasonText}
+              </p>
             </div>
           ) : null}
 
-          <div className="flex items-start gap-2 rounded-lg border border-emerald-200/70 bg-emerald-50/40 px-3 py-2 text-[12px] text-emerald-900">
-            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-900 dark:text-emerald-200">
+            <ShieldCheck
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-300"
+              aria-hidden="true"
+            />
             <span>{t('pkgInstallScopeNotice')}</span>
           </div>
 
@@ -242,32 +253,32 @@ export function PlanApprovalCard() {
             onChange={(event) => setFeedback(event.target.value)}
             placeholder={t('pkgInstallRejectReasonPlaceholder')}
             disabled={isSubmitting}
-            className="h-8 w-full rounded-lg border border-[#E6E4DD] bg-white px-2.5 text-[12px] text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
+            className="h-8 w-full rounded-lg border border-border/30 bg-background px-2.5 text-[12px] text-foreground placeholder:text-muted-foreground focus:border-border focus:outline-none focus:ring-1 focus:ring-ring"
           />
 
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <Button
+            <button
               type="button"
               data-testid="pkg-install-approve-btn"
               disabled={isSubmitting}
-              className="h-8 rounded-lg !border-emerald-700 !bg-emerald-700 px-3.5 text-xs !text-white hover:!bg-emerald-800"
+              className="inline-flex h-8 items-center justify-center rounded-lg border border-border bg-primary px-3.5 text-xs font-medium text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => void handleApprove()}
             >
               <PackagePlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="ml-1.5">
                 {isSubmitting ? t('pkgInstallApproving') : t('pkgInstallApproveBtn')}
               </span>
-            </Button>
-            <Button
+            </button>
+            <button
               type="button"
               data-testid="pkg-install-reject-btn"
               disabled={isSubmitting}
-              className="h-8 rounded-lg border border-rose-200 bg-white px-3 text-xs text-rose-700 hover:bg-rose-50"
+              className="inline-flex h-8 items-center justify-center rounded-lg border border-destructive/40 bg-card px-3 text-xs font-medium text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => void handleReject()}
             >
               <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="ml-1.5">{t('reject')}</span>
-            </Button>
+            </button>
           </div>
         </div>
       </section>
@@ -277,23 +288,23 @@ export function PlanApprovalCard() {
   return (
     <section
       data-testid="plan-approval-card"
-      className="mx-5 mt-3 rounded-xl border border-amber-300/80 bg-white shadow-xs text-[13px] text-slate-700 overflow-hidden"
+      className="biomni-box mx-5 mt-3 overflow-hidden rounded-xl text-[13px] text-foreground shadow-xs"
       aria-label={t('planApprovalPendingAria')}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-amber-200/70 bg-amber-50/60 px-4 py-2.5">
+      <div className="flex items-start justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
-            <h3 className="font-semibold text-slate-900">{t('planApproval')}</h3>
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+            <h3 className="font-semibold text-foreground">{t('planApproval')}</h3>
             {planApproval.executionMode === 'plan' ? (
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-800">
+              <span className="rounded-full border border-border/25 bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-foreground">
                 {t('executionModePlan')}
               </span>
             ) : null}
           </div>
-          <p className="mt-0.5 text-[12px] text-slate-600">{t('planApprovalSubtitle')}</p>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">{t('planApprovalSubtitle')}</p>
         </div>
-        <span className="font-mono text-[11px] text-slate-400 shrink-0">
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
           {planApproval.runId}
         </span>
       </div>
@@ -302,32 +313,32 @@ export function PlanApprovalCard() {
         {planApproval.inspectionSummary ? (
           <div
             data-testid="plan-approval-inspected-context"
-            className="rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] px-3 py-2 text-[12px] text-slate-700"
+            className="rounded-lg border border-border/20 bg-muted px-3 py-2 text-[12px] text-foreground"
           >
-            <div className="mb-1 flex items-center gap-1.5 font-medium text-slate-800">
-              <FileSearch className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+            <div className="mb-1 flex items-center gap-1.5 font-medium text-foreground">
+              <FileSearch className="h-3.5 w-3.5 text-primary-text" aria-hidden="true" />
               <span>{t('planApprovalInspectedContext')}</span>
             </div>
-            <p className="whitespace-pre-wrap leading-relaxed text-slate-600">
+            <p className="whitespace-pre-wrap leading-relaxed text-muted-foreground">
               {planApproval.inspectionSummary}
             </p>
           </div>
         ) : null}
 
-        <p className="whitespace-pre-wrap leading-relaxed text-slate-800">
+        <p className="whitespace-pre-wrap leading-relaxed text-foreground">
           {planApproval.summary}
         </p>
 
         {planApproval.steps.length > 0 ? (
           <div
             data-testid="plan-approval-steps"
-            className="rounded-lg border border-slate-200/80 bg-slate-50/60 px-3 py-2"
+            className="rounded-lg border border-border/20 bg-sidebar/50 px-3 py-2"
           >
-            <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-slate-700">
-              <ListChecks className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-foreground">
+              <ListChecks className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               <span>{t('planApprovalStepsHeading')}</span>
             </div>
-            <ol className="list-decimal space-y-1 pl-4 text-[12px] text-slate-700">
+            <ol className="list-decimal space-y-1 pl-4 text-[12px] text-foreground/90">
               {planApproval.steps.map((step) => (
                 <li key={step.id} className="leading-snug">
                   {step.description}
@@ -340,11 +351,11 @@ export function PlanApprovalCard() {
         {isEditing ? (
           <div
             data-testid="plan-approval-edit-panel"
-            className="space-y-2 rounded-lg border border-emerald-200/80 bg-emerald-50/30 p-3"
+            className="space-y-2 rounded-lg border border-border/25 bg-accent/40 p-3"
           >
             <label
               htmlFor="plan-approval-feedback"
-              className="block text-[12px] font-medium text-slate-800"
+              className="block text-[12px] font-medium text-foreground"
             >
               {t('planApprovalFeedbackLabel')}
             </label>
@@ -359,64 +370,61 @@ export function PlanApprovalCard() {
               placeholder={t('planApprovalFeedbackPlaceholder')}
               rows={3}
               disabled={isSubmitting}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
+              className="w-full rounded-lg border border-border/30 bg-background px-3 py-2 text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-border focus:outline-none focus:ring-1 focus:ring-ring"
             />
             {validationError ? (
-              <p
-                role="alert"
-                className="flex items-center gap-1 text-[12px] text-rose-600"
-              >
+              <p role="alert" className="flex items-center gap-1 text-[12px] text-destructive">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{validationError}</span>
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
-              <Button
+              <button
                 type="button"
                 data-testid="plan-approval-submit-edit-btn"
                 disabled={isSubmitting}
-                className="h-8 rounded-lg !border-emerald-700 !bg-emerald-700 px-3.5 text-xs !text-white hover:!bg-emerald-800"
+                className="inline-flex h-8 items-center justify-center rounded-lg border border-border bg-primary px-3.5 text-xs font-medium text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => void handleSubmitEdit()}
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="ml-1.5">
                   {isSubmitting ? t('planApprovalSubmitting') : t('planApprovalSubmitEdit')}
                 </span>
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
                 data-testid="plan-approval-cancel-edit-btn"
                 disabled={isSubmitting}
-                className="h-8 rounded-lg px-3 text-xs"
+                className="inline-flex h-8 items-center justify-center rounded-lg border border-border/30 bg-card px-3 text-xs font-medium text-foreground transition hover:bg-sidebar-accent disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => {
                   setIsEditing(false);
                   setValidationError(null);
                 }}
               >
                 {t('cancel')}
-              </Button>
+              </button>
             </div>
           </div>
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <Button
+          <button
             type="button"
             data-testid="plan-approval-approve-btn"
             disabled={isSubmitting}
-            className="h-8 rounded-lg !border-emerald-700 !bg-emerald-700 px-3.5 text-xs !text-white hover:!bg-emerald-800"
+            className="inline-flex h-8 items-center justify-center rounded-lg border border-border bg-primary px-3.5 text-xs font-medium text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
             onClick={() => void handleApprove()}
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="ml-1.5">
               {isSubmitting ? t('planApprovalSubmitting') : t('planApprovalApproveResume')}
             </span>
-          </Button>
-          <Button
+          </button>
+          <button
             type="button"
             data-testid="plan-approval-edit-toggle-btn"
             disabled={isSubmitting}
-            className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 hover:bg-slate-50"
+            className="inline-flex h-8 items-center justify-center rounded-lg border border-border/30 bg-card px-3 text-xs font-medium text-foreground transition hover:bg-sidebar-accent disabled:cursor-not-allowed disabled:opacity-50"
             onClick={() => {
               setIsEditing((prev) => !prev);
               setValidationError(null);
@@ -424,17 +432,17 @@ export function PlanApprovalCard() {
           >
             <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="ml-1.5">{t('planApprovalEditResume')}</span>
-          </Button>
-          <Button
+          </button>
+          <button
             type="button"
             data-testid="plan-approval-reject-btn"
             disabled={isSubmitting}
-            className="h-8 rounded-lg border border-rose-200 bg-white px-3 text-xs text-rose-700 hover:bg-rose-50"
+            className="inline-flex h-8 items-center justify-center rounded-lg border border-destructive/40 bg-card px-3 text-xs font-medium text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
             onClick={() => void handleReject()}
           >
             <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="ml-1.5">{t('reject')}</span>
-          </Button>
+          </button>
         </div>
       </div>
     </section>

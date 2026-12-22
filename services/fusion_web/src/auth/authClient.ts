@@ -222,3 +222,14 @@ export async function logoutRequest(): Promise<void> {
   csrfToken = null;
   csrfTokenRequest = null;
 }
+
+export async function logoutAllRequest(): Promise<void> {
+  const response = await authenticatedFetch('/api/v1/auth/logout-all', {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    throw new Error(`Logout all failed: ${response.status}`);
+  }
+  csrfToken = null;
+  csrfTokenRequest = null;
+}

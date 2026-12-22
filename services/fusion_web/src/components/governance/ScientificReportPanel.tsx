@@ -22,6 +22,8 @@ import type {
   ValidationResultState,
 } from "../../domain/agentEvents";
 import { useOmicsStore } from "../../store/useOmicsStore";
+import { useUiStore } from "../../store/uiStore";
+import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
 import { useI18n } from "../../i18n";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
 import { extractGovernanceCaveats } from "./GovernanceCaveatBanner";
@@ -210,12 +212,12 @@ export function hasScientificReportEvidence(
 function verdictBadgeTone(verdict: string): string {
   const normalized = verdict.trim().toUpperCase();
   if (normalized === "APPROVED") {
-    return "border-emerald-200 bg-emerald-50 text-emerald-800";
+    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
   }
   if (normalized === "REVISE_REQUIRED" || normalized === "MANDATORY_HUMAN_CHECKPOINT") {
-    return "border-rose-200 bg-rose-50 text-rose-800";
+    return "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300";
   }
-  return "border-amber-200 bg-amber-50 text-amber-900";
+  return "border-amber-500/30 bg-amber-500/15 text-amber-800 dark:text-amber-300";
 }
 
 function formatTimestamp(value?: string | null): string {
@@ -243,6 +245,33 @@ export function ScientificReportPanel({
   const exportDossier = useOmicsStore((state) => state.exportDossier);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
+  const artifacts = useOmicsStore((state) => state.artifacts);
+  const openDockedTab = useUiStore((state) => state.openDockedTab);
+
+  const handleOpenArtifactByName = async (filename: string) => {
+    const found = await previewArtifactByName(filename);
+    if (!found) return;
+    const reference = filename.trim().replace(/^(\.\/)+/, "");
+    const matches = artifacts.filter((item) => {
+      const path = item.path || item.filename;
+      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
+      return (
+        path === reference ||
+        sourcePath === reference ||
+        (!reference.includes("/") && sourcePath.split("/").pop() === reference)
+      );
+    });
+    if (matches.length === 1) {
+      const art = matches[0];
+      openDockedTab({
+        id: `artifact:${art.id}`,
+        kind: "artifact",
+        artifactId: art.id,
+        title: art.filename,
+        path: art.path || art.filename,
+      });
+    }
+  };
 
   const effectiveRunId = runIdProp ?? governance?.analysis_run_id ?? undefined;
 
@@ -307,23 +336,23 @@ export function ScientificReportPanel({
   return (
     <section
       data-testid="scientific-report-panel"
-      className="flex h-full min-h-0 flex-col bg-white text-[13px] text-slate-700"
+      className="flex h-full min-h-0 flex-col bg-background text-[13px] text-foreground"
     >
       {/* Sticky Editorial Header */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E6E4DD] bg-[#FAF9F6] px-4 py-2.5">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/20 bg-sidebar/70 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             data-testid="scientific-report-back-button"
             onClick={onBack}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2.5 py-1 text-[12px] font-medium text-slate-700 shadow-2xs transition hover:bg-[#F4F3EE] hover:text-slate-950 cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/25 bg-card px-2.5 py-1 text-[12px] font-medium text-foreground transition hover:bg-sidebar-accent cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>{isZh ? "返回列表" : "Back"}</span>
           </button>
           <div className="flex min-w-0 items-center gap-1.5">
-            <FileCheck2 className="h-4 w-4 shrink-0 text-emerald-700" />
-            <h2 className="truncate text-[13.5px] font-semibold text-slate-900">
+            <FileCheck2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <h2 className="truncate text-[13.5px] font-semibold text-foreground">
               {isZh ? "分析报告与溯源" : "Analysis Report & Provenance"}
             </h2>
           </div>
@@ -333,7 +362,7 @@ export function ScientificReportPanel({
           {resolvedRunId ? (
             <span
               title={resolvedRunId}
-              className="hidden sm:inline-block rounded-md border border-[#E6E4DD] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-slate-500"
+              className="hidden sm:inline-block rounded-md border border-border/20 bg-card px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
             >
               #{resolvedRunId.slice(-8)}
             </span>
@@ -346,7 +375,7 @@ export function ScientificReportPanel({
               title={isZh ? "刷新分析报告" : "Refresh report"}
               disabled={isLoadingReport}
               onClick={() => void loadScientificReport(effectiveRunId)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E6E4DD] bg-white text-slate-600 transition hover:bg-[#F4F3EE] hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/25 bg-card text-muted-foreground transition hover:bg-sidebar-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isLoadingReport ? "animate-spin" : ""}`} />
             </button>
@@ -358,7 +387,7 @@ export function ScientificReportPanel({
               disabled={isExportingDossier}
               onClick={() => void exportDossier()}
               title={isZh ? "导出可复现研究卷宗 ZIP" : "Export research dossier ZIP"}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#E6E4DD] bg-white px-2.5 py-1 text-[12px] font-medium text-slate-700 transition hover:bg-[#F4F3EE] hover:text-slate-950 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-border/25 bg-card px-2.5 py-1 text-[12px] font-medium text-foreground transition hover:bg-sidebar-accent disabled:opacity-50 cursor-pointer"
             >
               {isExportingDossier ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -377,22 +406,22 @@ export function ScientificReportPanel({
         {(contract || manifestSummary) ? (
           <div
             data-testid="report-methods-card"
-            className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] p-4"
+            className="rounded-xl border border-border/20 bg-sidebar/40 p-4"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
-                <FlaskConical className="h-4 w-4 text-emerald-700" />
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
+                <FlaskConical className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>{isZh ? "分析概览与实验设计" : "Analysis Overview & Design"}</span>
               </div>
               {report?.generated_at ? (
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-muted-foreground">
                   {formatTimestamp(report.generated_at)}
                 </span>
               ) : null}
             </div>
 
             {primaryQuestion ? (
-              <p className="mb-3 text-[13px] leading-relaxed text-slate-800">
+              <p className="mb-3 text-[13px] leading-relaxed text-foreground">
                 {primaryQuestion}
               </p>
             ) : null}
@@ -401,29 +430,29 @@ export function ScientificReportPanel({
             {hasDatasetMetrics && manifestSummary ? (
               <div
                 data-testid="report-dataset-summary"
-                className="mb-3 flex flex-wrap items-center gap-2 border-t border-[#EAE7DF] pt-3"
+                className="mb-3 flex flex-wrap items-center gap-2 border-t border-border/15 pt-3"
               >
-                <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-slate-500 mr-1">
-                  <Database className="h-3.5 w-3.5 text-slate-400" />
+                <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground mr-1">
+                  <Database className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{isZh ? "数据维度" : "Dataset"}</span>
                 </div>
                 {manifestSummary.sampleCount !== null ? (
-                  <span className="rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[12px] text-slate-700">
+                  <span className="rounded-md border border-border/20 bg-card px-2 py-0.5 text-[12px] text-muted-foreground">
                     {isZh ? "样本" : "Samples"}{" "}
-                    <strong className="font-mono text-slate-900">{manifestSummary.sampleCount}</strong>
+                    <strong className="font-mono text-foreground">{manifestSummary.sampleCount}</strong>
                   </span>
                 ) : null}
                 {manifestSummary.featureCount !== null ? (
-                  <span className="rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[12px] text-slate-700">
+                  <span className="rounded-md border border-border/20 bg-card px-2 py-0.5 text-[12px] text-muted-foreground">
                     {isZh ? "特征" : "Features"}{" "}
-                    <strong className="font-mono text-slate-900">{manifestSummary.featureCount}</strong>
+                    <strong className="font-mono text-foreground">{manifestSummary.featureCount}</strong>
                   </span>
                 ) : null}
                 {manifestSummary.groups.length > 0 ? (
-                  <span className="rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 text-[12px] text-slate-700">
+                  <span className="rounded-md border border-border/20 bg-card px-2 py-0.5 text-[12px] text-muted-foreground">
                     {isZh ? "分组：" : "Groups: "}
                     {manifestSummary.groups.map((group, idx) => (
-                      <span key={group.name} className="font-mono text-slate-900">
+                      <span key={group.name} className="font-mono text-foreground">
                         {idx > 0 ? " · " : ""}
                         {group.name} ({group.count})
                       </span>
@@ -435,29 +464,29 @@ export function ScientificReportPanel({
 
             {/* Only display non-unspecified contract metadata */}
             {(resolvedModality || resolvedInference || resolvedComparison || resolvedExperimentalUnit) ? (
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-[#EAE7DF] pt-3 text-[12px]">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-border/15 pt-3 text-[12px]">
                 {resolvedModality ? (
                   <div>
-                    <dt className="text-[11px] text-slate-400">{isZh ? "组学模态" : "Modality"}</dt>
-                    <dd className="font-medium text-slate-800">{formatModality(resolvedModality, isZh)}</dd>
+                    <dt className="text-[11px] text-muted-foreground">{isZh ? "组学模态" : "Modality"}</dt>
+                    <dd className="font-medium text-foreground">{formatModality(resolvedModality, isZh)}</dd>
                   </div>
                 ) : null}
                 {resolvedInference ? (
                   <div>
-                    <dt className="text-[11px] text-slate-400">{isZh ? "推断边界" : "Inference Level"}</dt>
-                    <dd className="font-medium text-slate-800">{formatInferenceLevel(resolvedInference, isZh)}</dd>
+                    <dt className="text-[11px] text-muted-foreground">{isZh ? "推断边界" : "Inference Level"}</dt>
+                    <dd className="font-medium text-foreground">{formatInferenceLevel(resolvedInference, isZh)}</dd>
                   </div>
                 ) : null}
                 {resolvedComparison ? (
                   <div>
-                    <dt className="text-[11px] text-slate-400">{isZh ? "对比设计" : "Comparison"}</dt>
-                    <dd className="font-mono text-slate-800">{resolvedComparison}</dd>
+                    <dt className="text-[11px] text-muted-foreground">{isZh ? "对比设计" : "Comparison"}</dt>
+                    <dd className="font-mono text-foreground">{resolvedComparison}</dd>
                   </div>
                 ) : null}
                 {resolvedExperimentalUnit ? (
                   <div>
-                    <dt className="text-[11px] text-slate-400">{isZh ? "实验单元" : "Experimental Unit"}</dt>
-                    <dd className="font-mono text-slate-800">{resolvedExperimentalUnit}</dd>
+                    <dt className="text-[11px] text-muted-foreground">{isZh ? "实验单元" : "Experimental Unit"}</dt>
+                    <dd className="font-mono text-foreground">{resolvedExperimentalUnit}</dd>
                   </div>
                 ) : null}
               </dl>
@@ -469,11 +498,11 @@ export function ScientificReportPanel({
         {criticReview || caveats.hasCaveats ? (
           <div
             data-testid="report-caveats-section"
-            className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-4"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4"
           >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
-                <ShieldAlert className="h-4 w-4 text-amber-700" />
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
+                <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 <span>{isZh ? "统计假设审查与局限" : "Statistical Review & Caveats"}</span>
               </div>
               {criticReview?.verdict ? (
@@ -487,7 +516,7 @@ export function ScientificReportPanel({
               ) : null}
             </div>
             {criticReview?.summary ? (
-              <p className="mb-2.5 text-[12.5px] leading-relaxed text-slate-700">
+              <p className="mb-2.5 text-[12.5px] leading-relaxed text-foreground/85">
                 {criticReview.summary}
               </p>
             ) : null}
@@ -496,19 +525,19 @@ export function ScientificReportPanel({
                 {criticReview.findings.map((finding, idx) => (
                   <li
                     key={finding.finding_id || idx}
-                    className="rounded-lg border border-[#E6E4DD] bg-white px-3 py-2.5 text-[12px]"
+                    className="rounded-lg border border-border/20 bg-card px-3 py-2.5 text-[12px]"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-amber-300">
                         {finding.severity}
                       </span>
-                      <span className="font-medium text-slate-800">
+                      <span className="font-medium text-foreground">
                         {finding.target_gene_or_claim || finding.category}
                       </span>
                     </div>
-                    <p className="mt-1 text-[12px] text-slate-600">{finding.description}</p>
+                    <p className="mt-1 text-[12px] text-muted-foreground">{finding.description}</p>
                     {finding.recommendation ? (
-                      <p className="mt-1 text-[12px] text-emerald-800">
+                      <p className="mt-1 text-[12px] text-emerald-700 dark:text-emerald-300">
                         {isZh ? "建议：" : "Recommendation: "}
                         {finding.recommendation}
                       </p>
@@ -524,18 +553,18 @@ export function ScientificReportPanel({
         {(executedValidations.length > 0 || notRunValidations.length > 0) ? (
           <div
             data-testid="report-quality-gates"
-            className="rounded-xl border border-[#E6E4DD] bg-white p-4 shadow-2xs"
+            className="rounded-xl border border-border/20 bg-card p-4"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-semibold text-slate-900">
+              <span className="text-[12.5px] font-semibold text-foreground">
                 {isZh ? "确定性质控核验" : "Deterministic Quality Checks"}
               </span>
               {executedValidations.length > 0 ? (
-                <span className="rounded-full bg-[#F4F3EE] px-2 py-0.5 font-mono text-[11px] text-slate-600">
+                <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                   {passedCount}/{executedValidations.length} {isZh ? "通过" : "passed"}
                 </span>
               ) : (
-                <span className="rounded-full bg-[#F4F3EE] px-2 py-0.5 text-[11px] text-slate-500">
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                   {isZh ? "常规模式" : "Standard mode"}
                 </span>
               )}
@@ -550,30 +579,30 @@ export function ScientificReportPanel({
                   return (
                     <li
                       key={`${check.gate_type}-${check.check_name}-${index}`}
-                      className="flex items-start gap-2.5 rounded-lg border border-[#EFECE5] bg-[#FAF9F6]/70 px-3 py-2.5 text-[12px]"
+                      className="flex items-start gap-2.5 rounded-lg border border-border/15 bg-sidebar/35 px-3 py-2.5 text-[12px]"
                     >
                       {isFail ? (
-                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                       ) : isWarn ? (
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                       ) : (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-slate-800">
+                          <span className="font-medium text-foreground">
                             {formatCheckName(check.check_name, isZh)}
                           </span>
-                          <span className="rounded bg-[#EFECE5] px-1.5 py-0.5 text-[10.5px] text-slate-500">
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
                             {formatGateType(check.gate_type, isZh)}
                           </span>
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
                               isFail
-                                ? "bg-rose-100 text-rose-800"
+                                ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                                 : isWarn
-                                  ? "bg-amber-100 text-amber-900"
-                                  : "bg-emerald-100 text-emerald-800"
+                                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                  : "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
                             }`}
                           >
                             {isFail
@@ -584,7 +613,7 @@ export function ScientificReportPanel({
                           </span>
                         </div>
                         {check.message ? (
-                          <p className="mt-1 text-[12px] leading-relaxed text-slate-600">
+                          <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
                             {check.message}
                           </p>
                         ) : null}
@@ -594,7 +623,7 @@ export function ScientificReportPanel({
                 })}
               </ul>
             ) : (
-              <p className="text-[12px] leading-relaxed text-slate-500">
+              <p className="text-[12px] leading-relaxed text-muted-foreground">
                 {isZh
                   ? "本次分析以自由对话方式执行，未触发专项双引擎强制门禁；数据输入与生成产物已通过 SHA-256 指纹归档。"
                   : "This run executed in standard conversational mode without strict multi-engine gates; input and output files are archived with SHA-256 fingerprints."}
@@ -602,13 +631,13 @@ export function ScientificReportPanel({
             )}
 
             {notRunValidations.length > 0 ? (
-              <div className="mt-2.5 border-t border-[#F1EFE9] pt-2">
+              <div className="mt-2.5 border-t border-border/15 pt-2">
                 <button
                   type="button"
                   data-testid="toggle-not-run-checks"
                   aria-expanded={showNotRunChecks}
                   onClick={() => setShowNotRunChecks((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11.5px] text-slate-500 transition hover:text-slate-800 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground transition hover:text-foreground cursor-pointer"
                 >
                   {showNotRunChecks ? (
                     <ChevronDown className="h-3.5 w-3.5" />
@@ -626,18 +655,18 @@ export function ScientificReportPanel({
                     {notRunValidations.map((check, index) => (
                       <li
                         key={`notrun-${check.check_name}-${index}`}
-                        className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6]/60 px-3 py-2 text-[11.5px] text-slate-500"
+                        className="rounded-lg border border-border/15 bg-sidebar/30 px-3 py-2 text-[11.5px] text-muted-foreground"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-medium text-slate-700">
+                          <span className="font-medium text-foreground/85">
                             {formatCheckName(check.check_name, isZh)}
                           </span>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                             {isZh ? "未触发" : "Not run"}
                           </span>
                         </div>
                         {check.message ? (
-                          <p className="mt-0.5 text-slate-500">{check.message}</p>
+                          <p className="mt-0.5 text-muted-foreground">{check.message}</p>
                         ) : null}
                       </li>
                     ))}
@@ -652,9 +681,9 @@ export function ScientificReportPanel({
         {claims.length > 0 ? (
           <div
             data-testid="report-claims-section"
-            className="rounded-xl border border-[#E6E4DD] bg-white p-4 shadow-2xs"
+            className="rounded-xl border border-border/20 bg-card p-4"
           >
-            <div className="mb-2.5 text-[12.5px] font-semibold text-slate-900">
+            <div className="mb-2.5 text-[12.5px] font-semibold text-foreground">
               {isZh ? "科研结论与证据链" : "Scientific Claims & Evidence"}
             </div>
             <div className="space-y-2.5">
@@ -667,28 +696,28 @@ export function ScientificReportPanel({
                 return (
                   <div
                     key={claim.claim_id || idx}
-                    className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6]/70 p-3"
+                    className="rounded-lg border border-border/15 bg-sidebar/35 p-3"
                   >
                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
-                      <span className="rounded bg-[#EFECE5] px-1.5 py-0.5 text-slate-600">
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
                         {claim.claim_type}
                       </span>
                       {claim.status ? (
-                        <span className="rounded bg-amber-100/80 px-1.5 py-0.5 text-amber-900">
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
                           {claim.status}
                         </span>
                       ) : null}
                       {claim.confidence ? (
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
                           {isZh ? "置信度" : "confidence"}: {claim.confidence}
                         </span>
                       ) : null}
                     </div>
-                    <p className="text-[12.5px] leading-relaxed text-slate-800">
+                    <p className="text-[12.5px] leading-relaxed text-foreground">
                       {claim.statement}
                     </p>
                     {claim.limitations && claim.limitations.length > 0 ? (
-                      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11.5px] text-amber-900/90">
+                      <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11.5px] text-amber-800 dark:text-amber-300">
                         {claim.limitations.map((lim, limIdx) => (
                           <li key={limIdx}>{lim}</li>
                         ))}
@@ -696,15 +725,15 @@ export function ScientificReportPanel({
                     ) : null}
                     {artifactList.length > 0 ? (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] text-muted-foreground">
                           {isZh ? "证据产物：" : "Artifacts:"}
                         </span>
                         {artifactList.map((filename) => (
                           <button
                             key={filename}
                             type="button"
-                            onClick={() => void previewArtifactByName(filename)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#E6E4DD] bg-white px-2 py-0.5 font-mono text-[11px] text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-50/50 cursor-pointer"
+                            onClick={() => void handleOpenArtifactByName(filename)}
+                            className="inline-flex items-center gap-1 rounded-md border border-border/20 bg-card px-2 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300 transition hover:border-emerald-500/40 hover:bg-emerald-500/10 cursor-pointer"
                           >
                             <FileText className="h-3 w-3" />
                             <span>{filename}</span>
@@ -723,18 +752,18 @@ export function ScientificReportPanel({
         {manifestSummary && manifestSummary.fileHashes.length > 0 ? (
           <div
             data-testid="report-provenance-section"
-            className="rounded-xl border border-[#E6E4DD] bg-white p-4 shadow-2xs"
+            className="rounded-xl border border-border/20 bg-card p-4"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-900">
-                <Fingerprint className="h-4 w-4 text-emerald-700" />
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
+                <Fingerprint className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>{isZh ? "文件指纹与溯源清单" : "File SHA-256 Provenance"}</span>
               </div>
-              <span className="font-mono text-[11px] text-slate-400">
+              <span className="font-mono text-[11px] text-muted-foreground">
                 {manifestSummary.fileHashes.length} {isZh ? "个文件" : "files"}
               </span>
             </div>
-            <ul className="divide-y divide-[#F1EFE9]">
+            <ul className="divide-y divide-border/15">
               {manifestSummary.fileHashes.map(({ filename, sha256 }) => (
                 <li
                   key={filename}
@@ -742,15 +771,15 @@ export function ScientificReportPanel({
                 >
                   <button
                     type="button"
-                    onClick={() => void previewArtifactByName(filename)}
-                    className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-slate-800 transition hover:text-emerald-700 cursor-pointer"
+                    onClick={() => void handleOpenArtifactByName(filename)}
+                    className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-foreground transition hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
                   >
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate">{filename}</span>
                   </button>
                   <span
                     title={sha256}
-                    className="shrink-0 rounded bg-[#F4F3EE] px-2 py-0.5 font-mono text-[10.5px] text-slate-500"
+                    className="shrink-0 rounded bg-muted px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground"
                   >
                     sha256:{sha256.slice(0, 10)}
                   </span>
@@ -763,20 +792,20 @@ export function ScientificReportPanel({
         {/* 6. Archived Markdown Report (Collapsed when structured cards already render the data) */}
         <div
           data-testid="report-document-section"
-          className="rounded-xl border border-[#E6E4DD] bg-white p-4 shadow-2xs"
+          className="rounded-xl border border-border/20 bg-card p-4"
         >
           {isLoadingReport ? (
             <div
               data-testid="scientific-report-loading"
-              className="flex items-center gap-2 py-4 text-[12px] text-slate-500"
+              className="flex items-center gap-2 py-4 text-[12px] text-muted-foreground"
             >
-              <Loader2 className="h-4 w-4 animate-spin text-emerald-700" />
+              <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span>{isZh ? "正在加载归档报告…" : "Loading archived report…"}</span>
             </div>
           ) : report ? (
             <div className="space-y-3">
               {report.abstract && !hasStructuredContent ? (
-                <p className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6] px-3 py-2.5 text-[12.5px] leading-relaxed text-slate-700">
+                <p className="rounded-lg border border-border/15 bg-sidebar/40 px-3 py-2.5 text-[12.5px] leading-relaxed text-foreground/90">
                   {report.abstract}
                 </p>
               ) : null}
@@ -788,7 +817,7 @@ export function ScientificReportPanel({
                     data-testid="toggle-raw-report-markdown"
                     aria-expanded={showRawMarkdown}
                     onClick={() => setShowRawMarkdown((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-600 transition hover:text-slate-900 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground transition hover:text-foreground cursor-pointer"
                   >
                     {showRawMarkdown ? (
                       <ChevronDown className="h-3.5 w-3.5" />
@@ -800,9 +829,9 @@ export function ScientificReportPanel({
                     </span>
                   </button>
                   {showRawMarkdown ? (
-                    <div className="mt-3 space-y-3 overflow-x-auto border-t border-[#F1EFE9] pt-3 text-[13px] leading-relaxed text-slate-800">
+                    <div className="mt-3 space-y-3 overflow-x-auto border-t border-border/15 pt-3 text-[13px] leading-relaxed text-foreground">
                       {report.abstract ? (
-                        <p className="rounded-lg border border-[#EFECE5] bg-[#FAF9F6] px-3 py-2 text-[12px] leading-relaxed text-slate-600">
+                        <p className="rounded-lg border border-border/15 bg-sidebar/40 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground">
                           {report.abstract}
                         </p>
                       ) : null}
@@ -811,7 +840,7 @@ export function ScientificReportPanel({
                   ) : null}
                 </div>
               ) : (
-                <div className="overflow-x-auto text-[13px] leading-relaxed text-slate-800">
+                <div className="overflow-x-auto text-[13px] leading-relaxed text-foreground">
                   <MarkdownRenderer content={report.markdown_content} density="preview" />
                 </div>
               )}
@@ -819,7 +848,7 @@ export function ScientificReportPanel({
           ) : (
             <div
               data-testid="scientific-report-unavailable"
-              className="rounded-lg border border-dashed border-[#E6E4DD] bg-[#FAF9F6] px-3 py-3 text-[12px] text-slate-500"
+              className="rounded-lg border border-dashed border-border/25 bg-sidebar/30 px-3 py-3 text-[12px] text-muted-foreground"
             >
               <p>
                 {isZh

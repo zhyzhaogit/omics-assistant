@@ -1,0 +1,103 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { ProjectSidebar } from './ProjectSidebar';
+import { useOmicsStore } from '../../store/useOmicsStore';
+import { useUiStore } from '../../store/uiStore';
+
+describe('ProjectSidebar', () => {
+  const originalStartNew = useOmicsStore.getState().startNewSession;
+  const originalRename = useOmicsStore.getState().renameSession;
+  const originalDelete = useOmicsStore.getState().deleteSession;
+
+  beforeEach(() => {
+    useUiStore.setState({
+      sidebarCollapsed: false,
+      leftSidebarCollapsed: false,
+      searchOpen: false,
+      createProjectOpen: false,
+      projectSettingsId: null,
+      dockedTabs: [],
+      activeDockedTabId: null,
+      dialog: null,
+      toasts: [],
+    });
+    useOmicsStore.setState({
+      locale: 'zh',
+      activeProjectId: 'proj-1',
+      activeSessionId: 'sess-1',
+      projects: [
+        { id: 'proj-1', title: 'Cancer Spatial', description: '' },
+        { id: 'proj-2', title: 'Proteomics', description: '' },
+      ],
+      sessions: [
+        { id: 'sess-1', title: 'LUAD Survival', project_id: 'proj-1', latest_run_status: 'completed' },
+        { id: 'sess-2', title: 'Running DEG', project_id: 'proj-1', latest_run_status: 'running' },
+      ],
+      cloudFiles: [
+        {
+          id: 'file-1',
+          filename: 'matrix.csv',
+          path: 'uploads/matrix.csv',
+          size: '2 KB',
+          type: 'data',
+          generatedAt: '10:00',
+        },
+      ],
+      artifacts: [],
+      startNewSession: vi.fn(),
+      renameSession: vi.fn().mockResolvedValue(undefined),
+      deleteSession: vi.fn().mockResolvedValue(undefined),
+    });
+  });
+
+  afterEach(() => {
+    useOmicsStore.setState({
+      startNewSession: originalStartNew,
+      renameSession: originalRename,
+      deleteSession: originalDelete,
+    });
+  });
+
+  it('lists project tasks with status dots, switches projects, and opens Drive files in DockedFileViewer', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-1']}>
+        <ProjectSidebar />
+      </MemoryRouter>,
+    );
+
+    expect(document.getElementById('session-list')).toHaveTextContent('LUAD Survival');
+    expect(document.getElementById('session-list')).toHaveTextContent('Running DEG');
+    expect(screen.getAllByTestId('session-status-dot')).toHaveLength(1);
+    expect(screen.getByTestId('session-status-dot')).toHaveAttribute('data-status', 'running');
+    expect(document.getElementById('file-upload-input')).not.toBeNull();
+
+    // Clicking an uploaded Drive file opens a docked tab
+    await user.click(screen.getByText('matrix.csv'));
+    expect(useUiStore.getState().dockedTabs).toEqual([
+      expect.objectContaining({ id: 'file:file-1', kind: 'file', title: 'matrix.csv' }),
+    ]);
+
+    // Project switcher opens and shows Create project trigger
+    await user.click(screen.getByTestId('workspace-switcher-trigger'));
+    expect(screen.getByTestId('workspace-switcher-menu')).toHaveTextContent('Proteomics');
+    await user.click(screen.getByRole('button', { name: /新建项目|New project/i }));
+    expect(useUiStore.getState().createProjectOpen).toBe(true);
+  });
+
+  it('renders compact collapsed rail when sidebarCollapsed is true and expands on click', async () => {
+    useUiStore.setState({ sidebarCollapsed: true });
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-1']}>
+        <ProjectSidebar />
+      </MemoryRouter>,
+    );
+
+    expect(document.getElementById('session-list')).toBeNull();
+    const expandBtn = screen.getByRole('button', { name: /展开|Expand/i });
+    await userEvent.setup().click(expandBtn);
+    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+  });
+});

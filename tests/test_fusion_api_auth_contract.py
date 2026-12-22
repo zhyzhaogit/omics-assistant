@@ -116,11 +116,7 @@ def test_login_route_is_served_by_react_shell_for_production_auth_refreshes(tmp_
     dist.mkdir()
     (dist / "index.html").write_text("<!doctype html><title>Omics Assistant Login Shell</title>", encoding="utf-8")
     app = create_app(fusion_web_dist_path=str(dist))
-    paths = {
-        route.path
-        for route in app.routes
-        if isinstance(route, APIRoute) and "GET" in (route.methods or set())
-    }
+    paths = {route.path for route in app.routes if isinstance(route, APIRoute) and "GET" in (route.methods or set())}
 
     assert "/login" in paths
     assert "/login/{path:path}" in paths
@@ -141,15 +137,15 @@ def test_frontend_auth_contract_references_mode_csrf_credentials_and_no_localsto
         assert token in source
 
     assert "localStorage.setItem('auth" not in source
-    assert "localStorage.setItem(\"auth" not in source
+    assert 'localStorage.setItem("auth' not in source
 
 
 def test_authenticated_frontend_does_not_surface_running_demo_as_real_work():
-    left_navigation = (FRONTEND_SRC / "components/sidebar/LeftNavigation.tsx").read_text(encoding="utf-8")
+    project_sidebar = (FRONTEND_SRC / "components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
     store = (FRONTEND_SRC / "store/useOmicsStore.ts").read_text(encoding="utf-8")
 
-    assert "fusion-deseq2-demo" not in left_navigation
-    assert "DESeq2 reproducibility demo" not in left_navigation
+    assert "fusion-deseq2-demo" not in project_sidebar
+    assert "DESeq2 reproducibility demo" not in project_sidebar
     assert "messages: []" in store
     assert "traces: []" in store
     assert "planSteps: []" in store

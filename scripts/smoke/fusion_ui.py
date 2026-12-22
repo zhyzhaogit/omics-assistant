@@ -156,9 +156,7 @@ def _validate_result(result: FusionUiSmokeResult, *, include_artifact: bool, rou
     if result.console_errors:
         raise FusionUiSmokeFailure(f"browser console errors: {result.console_errors}")
     expected_title = (
-        "组学助手 Omics Assistant Scientific Workbench"
-        if _is_react_route(route_path)
-        else "Omics Assistant 组学助手"
+        "组学助手 Omics Assistant Scientific Workbench" if _is_react_route(route_path) else "Omics Assistant 组学助手"
     )
     if result.page_title != expected_title:
         raise FusionUiSmokeFailure(f"unexpected page title: {result.page_title}")
@@ -201,7 +199,6 @@ def _playwright_browser_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeResu
     artifact_preview_visible = False
     message_event_visible = False
     replay_visible = False
-    refresh_restored = True
 
     if _is_react_route(config.route_path):
         return _playwright_react_app_driver(config)
@@ -209,7 +206,9 @@ def _playwright_browser_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeResu
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
-        page.on("console", lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None)
+        page.on(
+            "console", lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None
+        )
         try:
             page.goto(f"{config.base_url}{config.route_path}", wait_until="networkidle", timeout=config.timeout_ms)
             page.get_by_role("heading", name="Cancer spatial multi-omics dashboard").wait_for(timeout=config.timeout_ms)
@@ -296,7 +295,7 @@ def _artifact_preview_button_locator(page: Any) -> Any:
         '[data-testid="artifact-preview-button"], '
         'button[aria-label^="预览"], '
         'button[aria-label^="Preview"], '
-        '.artifact-preview-button'
+        ".artifact-preview-button"
     )
 
 
@@ -311,42 +310,41 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
     artifact_visible = False
     artifact_preview_visible = False
     message_event_visible = False
+    replay_visible = False
     refresh_restored = True
+    responsive_layouts: dict[str, bool] = {}
+    viewport_integrity: dict[str, bool] = {}
+    task_route = f"/app/projects/biomni-general-biology/tasks/{config.session_id}"
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.on(
             "console",
-            lambda msg: console_errors.append(f"{msg.type}: {msg.text}")
-            if msg.type in {"error", "warning"}
-            else None,
+            lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type in {"error", "warning"} else None,
         )
         try:
-            page.goto(f"{config.base_url}{config.route_path}", wait_until="networkidle", timeout=config.timeout_ms)
-            page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
-            page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
-            page.evaluate(
-                """([sessionId, projectId]) => {
-                    localStorage.setItem('biomni.fusion.activeSessionId', sessionId);
-                    localStorage.setItem('biomni.fusion.activeProjectId', projectId);
-                }""",
-                [config.session_id, "biomni-general-biology"],
-            )
-            page.reload(wait_until="networkidle", timeout=config.timeout_ms)
-            page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
-            page.get_by_role("button", name="发送", exact=True).wait_for(timeout=config.timeout_ms)
+            page.goto(f"{config.base_url}{task_route}", wait_until="networkidle", timeout=config.timeout_ms)
+            page.get_by_role("img", name="组学助手").first.wait_for(timeout=config.timeout_ms)
+            page.locator("#center-pane").wait_for(timeout=config.timeout_ms)
+            page.locator("#right-pane").wait_for(timeout=config.timeout_ms)
+            page.locator("#message-input").wait_for(timeout=config.timeout_ms)
+            page.locator("#send-button").wait_for(timeout=config.timeout_ms)
 
             page.locator("#file-upload-input").set_input_files(str(config.upload_path))
             page.get_by_text(config.upload_path.name).first.wait_for(timeout=config.timeout_ms)
 
-            page.get_by_test_id("right-pane").get_by_role("button", name="复现").click()
-            page.get_by_text("/replay/").first.wait_for(timeout=config.timeout_ms)
-            replay_visible = True
+            page.get_by_role("button", name="分享").click()
+            page.locator("#create-replay-button").wait_for(timeout=config.timeout_ms)
+            page.locator("#create-replay-button").click()
+            page.locator("#replay-link").wait_for(timeout=config.timeout_ms)
+            replay_href = page.locator("#replay-link").get_attribute("href") or ""
+            replay_visible = "/replay/" in replay_href and replay_href.endswith("/view")
+            page.keyboard.press("Escape")
 
-            page.get_by_label("组学助手指令输入框").fill(config.message)
-            page.get_by_role("button", name="发送").click()
-            page.get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
+            page.locator("#message-input").fill(config.message)
+            page.locator("#send-button").click()
+            page.locator("#center-pane").get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
             message_event_visible = True
 
             if config.include_artifact:
@@ -361,20 +359,23 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
                     )
                 artifact_preview_visible = True
                 page.reload(wait_until="networkidle", timeout=config.timeout_ms)
-                page.get_by_role("heading", name="组学助手", exact=True).wait_for(timeout=config.timeout_ms)
-                page.get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
+                page.locator("#center-pane").get_by_text(config.message).first.wait_for(timeout=config.timeout_ms)
                 _artifact_preview_button_locator(page).first.wait_for(timeout=config.timeout_ms)
                 refresh_restored = True
+
+            responsive_layouts = _check_react_responsive_layouts(page)
+            viewport_integrity = _check_react_viewport_integrity(page)
         except PlaywrightTimeoutError as exc:
             raise FusionUiSmokeFailure(f"Timed out waiting for Fusion React UI smoke state: {exc}") from exc
         finally:
             title = page.title()
-            cockpit_visible = page.get_by_role("heading", name="组学助手", exact=True).count() > 0
-            upload_visible = page.get_by_text(config.upload_path.name).count() > 0
-            composer_action_visible = (
-                page.get_by_role("button", name="发送", exact=True).count() > 0
-                or page.get_by_label("停止当前运行").count() > 0
+            cockpit_visible = (
+                page.get_by_role("img", name="组学助手").count() > 0
+                and page.locator("#center-pane").count() > 0
+                and page.locator("#right-pane").count() > 0
             )
+            upload_visible = page.get_by_text(config.upload_path.name).count() > 0
+            composer_action_visible = page.locator("#send-button").count() > 0
             browser.close()
 
     return FusionUiSmokeResult(
@@ -389,7 +390,80 @@ def _playwright_react_app_driver(config: FusionUiSmokeConfig) -> FusionUiSmokeRe
         composer_action_visible=composer_action_visible,
         refresh_restored=refresh_restored,
         console_errors=console_errors,
+        responsive_layouts=responsive_layouts,
+        viewport_integrity=viewport_integrity,
     )
+
+
+def _check_react_responsive_layouts(page: Any) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.wait_for_timeout(120)
+    center_box = page.locator("#center-pane").bounding_box()
+    right_box = page.locator("#right-pane").bounding_box()
+    checks["desktop"] = bool(
+        center_box
+        and right_box
+        and right_box["x"] > center_box["x"]
+        and not page.get_by_test_id("mobile-nav-open-btn").is_visible()
+    )
+
+    page.set_viewport_size({"width": 1024, "height": 768})
+    page.wait_for_timeout(160)
+    nav_btn = page.get_by_test_id("mobile-nav-open-btn")
+    tablet_closed = nav_btn.is_visible() and nav_btn.get_attribute("aria-expanded") == "false"
+    nav_btn.click()
+    page.wait_for_timeout(80)
+    drawer_open = page.get_by_test_id("mobile-nav-drawer").is_visible()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(80)
+    checks["tablet"] = bool(tablet_closed and drawer_open and nav_btn.get_attribute("aria-expanded") == "false")
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(160)
+    center_box = page.locator("#center-pane").bounding_box()
+    checks["mobile"] = bool(
+        center_box and center_box["width"] >= 320 and page.get_by_test_id("mobile-nav-open-btn").is_visible()
+    )
+    return checks
+
+
+def _check_react_viewport_integrity(page: Any) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    composer_ok = True
+    for width, height in [(1440, 900), (1024, 768), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(120)
+        composer_ok = composer_ok and bool(
+            page.evaluate(
+                """() => {
+                  const input = document.querySelector("#message-input");
+                  const send = document.querySelector("#send-button");
+                  if (!input || !send) return false;
+                  const vh = window.innerHeight;
+                  const vw = window.innerWidth;
+                  return [input, send].every((el) => {
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.left >= 0
+                      && rect.bottom <= vh + 1 && rect.right <= vw + 1;
+                  });
+                }"""
+            )
+        )
+    checks["composer_visible"] = composer_ok
+    checks["document_scroll_locked"] = bool(
+        page.evaluate(
+            """() => {
+              const html = document.documentElement;
+              const body = document.body;
+              return getComputedStyle(html).overflowY === "hidden"
+                && getComputedStyle(body).overflowY === "hidden"
+                && window.scrollY === 0;
+            }"""
+        )
+    )
+    return checks
 
 
 def _check_responsive_layouts(page: Any) -> dict[str, bool]:

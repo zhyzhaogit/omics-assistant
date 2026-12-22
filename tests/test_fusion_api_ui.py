@@ -51,35 +51,37 @@ def test_fusion_api_serves_favicon_without_browser_console_404():
     assert "Omics Assistant 组学助手" in response.text
 
 
-def test_fusion_react_smoke_scopes_replay_button_to_right_pane():
+def test_fusion_react_smoke_creates_replay_via_share_modal():
     smoke = Path("scripts/smoke/fusion_ui.py").read_text(encoding="utf-8")
 
-    assert 'page.get_by_test_id("right-pane").get_by_role("button", name="复现").click()' in smoke
-    assert 'page.get_by_role("button", name="复现").click()' not in smoke
+    assert "#create-replay-button" in smoke
+    assert "#replay-link" in smoke
+    assert '"/replay/" in replay_href and replay_href.endswith("/view")' in smoke
 
 
 def test_design_contract_documents_cancer_spatial_multiomics_cockpit_direction():
-    design = Path("DESIGN.md").read_text()
+    design = Path("DESIGN.md").read_text(encoding="utf-8")
 
     assert "Cancer" in design or "cancer" in design
     assert "spatial multi-omics" in design
     assert "professional scientific dashboard" in design
-    assert "#F8FAFC" in design
-    assert "#FFFFFF" in design
-    assert "#F1F5F9" in design
-    assert "#E2E8F0" in design
+    assert ".theme-classic.light" in design
+    assert ".theme-classic.dark" in design
+    assert ".theme-modern.light" in design
+    assert ".theme-modern.dark" in design
+    assert "@fontsource" in design
     assert "Build Omics Assistant around the upstream Biomni A1/Python runtime" in design
 
 
 def test_react_app_displays_executor_profiles_from_capabilities():
-    source = Path("services/fusion_web/src/components/capabilities/ExecutorCapabilities.tsx").read_text()
-    types = Path("services/fusion_web/src/api/fusionClient.ts").read_text()
+    settings = Path("services/fusion_web/src/pages/SettingsPage.tsx").read_text(encoding="utf-8")
+    inspector = Path("services/fusion_web/src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
+    types = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
 
     assert "profiles?: ExecutorProfileCapability[]" in types
-    assert "Execution environments" in source
-    assert "capabilities?.executor?.profiles" in source
-    assert "profile.packages" in source
-    assert "r-base" in source
+    assert "capabilities?.executor?.profiles" in settings
+    assert "capabilities?.executor?.profiles" in inspector
+    assert "profile.packages" in settings
 
 
 def _read_store_sources() -> str:
@@ -95,12 +97,12 @@ def _read_store_sources() -> str:
 
 
 def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
-    source = Path("services/fusion_web/src/components/workspace/ChatStream.tsx").read_text()
+    source = Path("services/fusion_web/src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
     store = _read_store_sources()
-    trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text()
+    trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 
-    assert "function buildConversationTurns" in source
-    assert "compactToolInvocationTraces" in source
+    assert "function buildTurns" in source
+    assert "compactTraceInvocations" in source
     assert "turn.traces" in source
     assert "visibleInTimeline !== false" in source
     assert "TimelineItem" not in source
@@ -117,7 +119,7 @@ def test_react_live_assistant_messages_include_timestamps_for_chronological_sort
 
 
 def test_react_composer_supports_arrow_key_prompt_history():
-    source = Path("services/fusion_web/src/components/workspace/InputConsole.tsx").read_text()
+    source = Path("services/fusion_web/src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
     store = _read_store_sources()
 
     assert "composerHistory" in store
