@@ -93,7 +93,7 @@ exclude = ["test*", "tutorials*"]
 [tool.ruff]
 src = ["src"]
 line-length = 120
-extend-exclude = ["CLAUDE.md", ".playwright-mcp"]
+extend-exclude = ["CLAUDE.md", ".playwright-mcp", "biomni/know_how/library"]
 
 [tool.ruff.format]
 docstring-code-format = true

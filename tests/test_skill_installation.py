@@ -200,3 +200,59 @@ def test_dot_relative_missing_reference_is_checked(tmp_path):
     with pytest.raises(ValueError, match="Missing"):
         install(source, target, strict_references=True)
     assert not target.exists()
+
+
+def test_directory_bundle_skills_expose_scripts_and_references(tmp_path):
+    from biomni.agent.prompt_resources import build_configure_know_how_docs, format_know_how_documents
+    from biomni.know_how.loader import KnowHowLoader
+    from services.skill_catalog import audit_catalog
+
+    (tmp_path / "root_guide.md").write_text("# Root Guide\nStandalone doc.\n", encoding="utf-8")
+    bundle = tmp_path / "library" / "genomics" / "cell-chat"
+    (bundle / "scripts").mkdir(parents=True)
+    (bundle / "references").mkdir(parents=True)
+    (bundle / "assets").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text(
+        "# Cell Chat\nRun `scripts/run.R` and read [ref](references/guide.md).\n",
+        encoding="utf-8",
+    )
+    (bundle / "scripts" / "run.R").write_text("cat('ok\\n')\n", encoding="utf-8")
+    (bundle / "references" / "guide.md").write_text("# Ref\n", encoding="utf-8")
+    (bundle / "assets" / "panel.csv").write_text("gene\nTP53\n", encoding="utf-8")
+
+    audit = audit_catalog(tmp_path)
+    assert audit["installation_mode"] == "bundles_and_documents"
+    by_id = {doc["id"]: doc for doc in audit["documents"]}
+    assert set(by_id) == {"root_guide", "cell-chat"}
+    cc = by_id["cell-chat"]
+    assert cc["category"] == "Genomics"
+    assert cc["scripts"] == ["scripts/run.R"]
+    assert cc["references_files"] == ["references/guide.md"]
+    assert cc["assets"] == ["assets/panel.csv"]
+    ref_map = {item["path"]: item["installed_present"] for item in cc["references"]}
+    assert ref_map["scripts/run.R"] is True
+    assert ref_map["references/guide.md"] is True
+
+    loader = KnowHowLoader(str(tmp_path))
+    assert set(loader.documents) == {"root_guide", "cell-chat"}
+    doc = loader.documents["cell-chat"]
+    assert doc["skill_dir"] == str(bundle.resolve())
+    assert str(bundle.resolve()) in doc["content_without_metadata"]
+    configured = build_configure_know_how_docs(loader.documents)
+    formatted = format_know_how_documents(configured)
+    assert any(str(bundle.resolve()) in block for block in formatted)
+
+
+def test_repo_bundled_skill_library_loads_all_92_skills():
+    from biomni.know_how.loader import KnowHowLoader
+    from services.skill_catalog import audit_catalog
+
+    root = Path(__file__).resolve().parents[1] / "biomni" / "know_how"
+    audit = audit_catalog(root)
+    assert len(audit["documents"]) == 92
+    by_id = {doc["id"]: doc for doc in audit["documents"]}
+    assert "bulk-rnaseq-counts-to-de-deseq2" in by_id
+    assert by_id["bulk-rnaseq-counts-to-de-deseq2"]["category"] == "Genomics"
+    assert len(by_id["cell-cell-communication"]["scripts"]) >= 1
+    loader = KnowHowLoader(str(root))
+    assert len(loader.documents) == 92

@@ -40,16 +40,44 @@ def declared_license(content: str) -> dict:
     return {"status": "declared" if declaration else "unknown", "declaration": declaration}
 
 
-def document_record(root: Path, relative: str, *, source_root: Path | None = None, data: bytes | None = None) -> dict:
+def _format_category_label(raw: str) -> str:
+    return " ".join(part.capitalize() for part in raw.replace("_", "-").split("-") if part)
+
+
+def _list_bundle_subfiles(bundle_root: Path, subdir: str) -> list[str]:
+    target = bundle_root / subdir
+    if not target.is_dir() or target.is_symlink():
+        return []
+    files: list[str] = []
+    for item in sorted(target.rglob("*")):
+        if item.is_symlink() or not item.is_file():
+            continue
+        rel = item.relative_to(bundle_root)
+        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+            continue
+        files.append(rel.as_posix())
+    return files
+
+
+def document_record(
+    root: Path,
+    relative: str,
+    *,
+    source_root: Path | None = None,
+    data: bytes | None = None,
+    doc_id: str | None = None,
+    bundle_root: Path | None = None,
+) -> dict:
     path = safe_file(root, relative)
     data = path.read_bytes() if data is None else data
-    content = data.decode("utf-8")
+    content = data.decode("utf-8", errors="replace")
+    ref_root = bundle_root if bundle_root is not None else root
     references = []
     for reference in sorted(
         {unquote(item.rstrip(".,;:#").split("#", 1)[0]).removeprefix("./") for item in _REFERENCE.findall(content)}
     ):
         try:
-            installed = safe_file(root, reference).is_file()
+            installed = safe_file(ref_root, reference).is_file()
         except ValueError:
             installed = False
             if source_root is not None:
@@ -59,19 +87,19 @@ def document_record(root: Path, relative: str, *, source_root: Path | None = Non
             source_present = safe_file(source_root, reference).is_file()
         references.append({"path": reference, "source_present": source_present, "installed_present": installed})
     return {
-        "id": path.stem,
+        "id": doc_id or path.stem,
         "path": relative,
         "sha256": hashlib.sha256(data).hexdigest(),
         "source": None,
         "license": declared_license(content),
-        "status": "readable_only",
+        "status": "bundle_readonly" if bundle_root is not None else "readable_only",
         "provenance_status": "unrecorded",
         "references": references,
     }
 
 
 def audit_catalog(directory: Path) -> dict:
-    """Read actual bytes; stale metadata cannot attest changed documents."""
+    """Read actual bytes across standalone *.md files and directory-bundle skills (**/SKILL.md)."""
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Skill library must be a real directory")
@@ -86,6 +114,8 @@ def audit_catalog(directory: Path) -> dict:
                 raise ValueError("Invalid or duplicate skill catalog record")
             stored[record["id"]] = record
     documents = []
+    seen_ids: set[str] = set()
+
     for path in sorted(directory.glob("*.md")):
         if path.stem.isupper():
             continue
@@ -102,8 +132,40 @@ def audit_catalog(directory: Path) -> dict:
                     reference["source_present"] = source_refs.get(reference["path"], "unknown")
             else:
                 record["provenance_status"] = "content_changed"
+        seen_ids.add(record["id"])
         documents.append(record)
-    return {"schema_version": 1, "installation_mode": "documents_only", "documents": documents}
+
+    has_bundles = False
+    for skill_md in sorted(directory.rglob("SKILL.md")):
+        if skill_md.is_symlink() or not skill_md.is_file():
+            continue
+        rel_skill = skill_md.relative_to(directory)
+        if any(part.startswith(".") or part == "__pycache__" for part in rel_skill.parts):
+            continue
+        bundle_root = skill_md.parent
+        skill_id = bundle_root.name
+        if not skill_id or skill_id in seen_ids:
+            continue
+        rel_bundle = bundle_root.relative_to(directory)
+        record = document_record(
+            directory,
+            rel_skill.as_posix(),
+            doc_id=skill_id,
+            bundle_root=bundle_root,
+        )
+        record["bundle_dir"] = rel_bundle.as_posix()
+        record["category"] = (
+            _format_category_label(rel_bundle.parts[-2]) if len(rel_bundle.parts) >= 2 else "Built-in Know-How"
+        )
+        record["scripts"] = _list_bundle_subfiles(bundle_root, "scripts")
+        record["references_files"] = _list_bundle_subfiles(bundle_root, "references")
+        record["assets"] = _list_bundle_subfiles(bundle_root, "assets")
+        has_bundles = True
+        seen_ids.add(skill_id)
+        documents.append(record)
+
+    mode = "bundles_and_documents" if has_bundles else "documents_only"
+    return {"schema_version": 1, "installation_mode": mode, "documents": documents}
 
 
 def _extract_skill_summary(doc_id: str, content: str) -> dict[str, str]:

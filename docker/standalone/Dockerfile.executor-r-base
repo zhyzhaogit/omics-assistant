@@ -50,6 +50,7 @@ RUN Rscript -e 'install.packages("BiocManager", repos = "https://packagemanager.
 
 RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.32,<1.0" "pydantic>=2.10,<3.0"
 
+COPY biomni/know_how ./biomni/know_how
 COPY services ./services
 
 RUN mkdir -p /app/workspace /app/envs /var/lib/biomni-executor && chown 1000:1000 /app/envs
