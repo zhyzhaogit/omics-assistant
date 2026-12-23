@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -29,11 +29,20 @@ import { useOmicsStore } from '../../store/useOmicsStore';
 import { fusionClient } from '../../api/fusionClient';
 import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { formatLanguageBadge, highlightCode, isCodeFilename } from '../../utils/codeHighlight';
-import { ArtifactPreviewPanel } from '../artifacts/ArtifactPreviewContent';
-import { ScientificReportPanel } from '../governance/ScientificReportPanel';
 import { formatTraceDisplayTitle, type TraceAccordionRecord } from './TraceAccordion';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../i18n';
+
+const ArtifactPreviewPanel = lazy(() =>
+  import('../artifacts/ArtifactPreviewContent').then((m) => ({
+    default: m.ArtifactPreviewPanel,
+  })),
+);
+const ScientificReportPanel = lazy(() =>
+  import('../governance/ScientificReportPanel').then((m) => ({
+    default: m.ScientificReportPanel,
+  })),
+);
 
 function TabFileIcon({ title, path, kind }: { title: string; path: string; kind: 'artifact' | 'file' }) {
   const lower = (path || title).toLowerCase();
@@ -414,10 +423,19 @@ export function DockedFileViewer({
       {/* Active Tab Body */}
       {activeTab.kind === 'report' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
-          <ScientificReportPanel
-            runId={activeTab.runId}
-            onBack={() => closeDockedTab(activeTab.id)}
-          />
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center gap-2 py-12 text-[12.5px] text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
+                <span>{t('viewerLoading')}</span>
+              </div>
+            }
+          >
+            <ScientificReportPanel
+              runId={activeTab.runId}
+              onBack={() => closeDockedTab(activeTab.id)}
+            />
+          </Suspense>
         </div>
       ) : activeTab.kind === 'trace' ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
@@ -674,7 +692,16 @@ export function DockedFileViewer({
 
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             {isTargetPreviewLoaded ? (
-              <ArtifactPreviewPanel preview={artifactPreview} expanded />
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center gap-2 py-12 text-[12.5px] text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
+                    <span>{t('viewerLoading')}</span>
+                  </div>
+                }
+              >
+                <ArtifactPreviewPanel preview={artifactPreview} expanded />
+              </Suspense>
             ) : (
               <div className="flex items-center justify-center gap-2 py-12 text-[12.5px] text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />

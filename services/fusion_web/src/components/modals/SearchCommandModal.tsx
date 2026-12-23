@@ -26,18 +26,16 @@ export function SearchCommandModal() {
   const requestSeqRef = useRef(0);
 
   useEffect(() => {
+    if (!searchOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setSearchOpen(!useUiStore.getState().searchOpen);
-      } else if (event.key === 'Escape' && useUiStore.getState().searchOpen) {
+      if (event.key === 'Escape') {
         event.stopPropagation();
         setSearchOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [setSearchOpen]);
+  }, [searchOpen, setSearchOpen]);
 
   useEffect(() => {
     if (searchOpen) {

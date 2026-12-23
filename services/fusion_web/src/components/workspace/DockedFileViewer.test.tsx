@@ -114,7 +114,7 @@ describe('DockedFileViewer', () => {
     render(<DockedFileViewer traces={[trace]} />);
 
     expect(screen.getByTestId('docked-file-viewer')).toBeInTheDocument();
-    expect(screen.getByText('Artifact summary body')).toBeInTheDocument();
+    expect(await screen.findByText('Artifact summary body', {}, { timeout: 5000 })).toBeInTheDocument();
 
     await user.click(screen.getByTestId('viewer-ask-about-button'));
     expect(addAnchorMock).toHaveBeenCalledWith(

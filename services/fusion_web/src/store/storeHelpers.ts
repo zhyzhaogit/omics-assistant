@@ -47,7 +47,7 @@ import {
   detectLanguageFromFilename,
   isCodeFilename,
   normalizeCodeLanguage,
-} from '../utils/codeHighlight';
+} from '../utils/codeLanguage';
 
 export type { ArtifactAnchor };
 

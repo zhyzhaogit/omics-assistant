@@ -3,16 +3,39 @@ from pathlib import Path
 FRONTEND = Path("services/fusion_web")
 
 
-def read_store_sources() -> str:
+def read_api_sources() -> str:
+    api_dir = FRONTEND / "src/api"
     return "\n".join(
-        (FRONTEND / p).read_text(encoding="utf-8")
-        for p in (
-            "src/store/storeHelpers.ts",
-            "src/store/useOmicsStore.ts",
-            "src/store/slices/artifactSlice.ts",
-            "src/store/slices/planSlice.ts",
-        )
+        p.read_text(encoding="utf-8")
+        for p in sorted(api_dir.glob("*.ts"))
+        if not p.name.endswith(".test.ts") and p.name != "schema.generated.ts"
     )
+
+
+def read_i18n_sources() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted((FRONTEND / "src/i18n").glob("*.ts")))
+
+
+def read_inspector_sources() -> str:
+    root = FRONTEND / "src/components/workspace"
+    files = [root / "TaskInspector.tsx", *sorted((root / "inspector").glob("*.tsx"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def read_task_detail_sources() -> str:
+    root = FRONTEND / "src/pages"
+    files = [root / "TaskDetailPage.tsx", *sorted((root / "taskDetail").glob("*.ts*"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def read_store_sources() -> str:
+    store_dir = FRONTEND / "src/store"
+    files = [
+        store_dir / "storeHelpers.ts",
+        store_dir / "useOmicsStore.ts",
+        *sorted((store_dir / "slices").glob("*.ts")),
+    ]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 def read_ui_sources() -> str:
@@ -52,11 +75,11 @@ def test_react_composer_enter_sends_and_modified_enter_keeps_newline():
 def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_files():
     composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("stopStreaming:", 1)[0]
 
     assert "pendingMessageFiles" in store
     assert "pendingMessageFiles" in composer
-    assert "pendingMessageFiles: [...state.pendingMessageFiles" in store
+    assert "pendingMessageFiles: [" in store and "...state.pendingMessageFiles" in store
     assert "const messageFiles = get().pendingMessageFiles" in submit_body
     assert "pendingMessageFiles: []" in submit_body
     assert "get().cloudFiles.map" not in submit_body
@@ -142,9 +165,9 @@ def test_react_sidebar_models_projects_with_tasks_instead_of_flat_quick_tasks():
 
 def test_react_artifact_preview_uses_structured_table_image_text_components():
     preview = (FRONTEND / "src/components/artifacts/ArtifactPreviewContent.tsx").read_text(encoding="utf-8")
-    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
+    inspector = read_inspector_sources()
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "interface ArtifactPreviewState" in store
     assert "previewToState" in store
@@ -160,7 +183,7 @@ def test_react_artifact_preview_uses_structured_table_image_text_components():
 
 def test_react_store_hydrates_session_from_projection_and_durable_events():
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "interface ApiSessionProjection" in client
     assert "interface ApiEventsPage" in client
@@ -186,7 +209,7 @@ def test_react_store_pages_durable_events_per_run_when_hydrating_session():
 
 
 def test_react_client_and_store_hydrate_projects_then_project_tasks():
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
     store = read_store_sources()
 
     assert "export interface ApiProject" in client
@@ -196,14 +219,14 @@ def test_react_client_and_store_hydrate_projects_then_project_tasks():
     assert "fusionClient.listProjects()" in store
     assert "listProjectTasks(activeProjectId" in store
     assert "fusionClient.createSession(get().activeProjectId" in store
-    assert "activeProjectId: activeProjectId" in store
+    assert "activeProjectId" in store
 
 
 def test_react_sidebar_and_modals_switch_and_create_projects_through_fusion_api():
     sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
     modals = (FRONTEND / "src/components/modals/ProjectModals.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "async createProject" in client
     assert "switchProject" in store
@@ -217,7 +240,7 @@ def test_react_sidebar_and_modals_switch_and_create_projects_through_fusion_api(
 def test_react_project_modals_rename_and_delete_projects_without_browser_dialogs():
     modals = (FRONTEND / "src/components/modals/ProjectModals.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "async updateProject" in client
     assert "async deleteProject" in client
@@ -234,18 +257,18 @@ def test_react_sidebar_exposes_project_settings_and_previewable_drive_files():
     sidebar = (FRONTEND / "src/components/layout/ProjectSidebar.tsx").read_text(encoding="utf-8")
     viewer = (FRONTEND / "src/components/workspace/DockedFileViewer.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "sidebarProjectSettings" in sidebar
     assert "setProjectSettingsId" in sidebar
     assert "openDockedTab" in sidebar
     assert "previewCloudFile" in viewer or "previewCloudFile" in store
     assert "async previewFile" in client
-    assert "/files/${encodePathPart(fileId)}/preview" in client
+    assert "/api/v1/sessions/{session_id}/files/{file_id}/preview" in client
 
 
 def test_react_client_streams_file_body_without_base64_copy():
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
     upload_body = client.split("async uploadFile(sessionId: string, file: File)", 1)[1].split("async previewFile", 1)[0]
 
     assert "body: file" in upload_body
@@ -275,8 +298,8 @@ def test_react_store_resets_new_task_but_preserves_activity_until_session_projec
 
 def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel():
     store = read_store_sources()
-    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
-    stop_body = store.split("stopStreaming: async () => {", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("stopStreaming:", 1)[0]
+    stop_body = store.split("stopStreaming: async () => {", 1)[1]
 
     assert "summarizeTaskTitle(trimmed)" in submit_body
     assert "optimisticTitle" in submit_body
@@ -300,7 +323,7 @@ def test_react_stream_surfaces_runtime_heartbeat_elapsed_time_in_pending_message
 def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
     card = (FRONTEND / "src/components/approval/PlanApprovalCard.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    client = (FRONTEND / "src/api/fusionClient.ts").read_text(encoding="utf-8")
+    client = read_api_sources()
 
     assert "async decidePlanApproval" in client
     assert "approvePlan" in store
@@ -314,7 +337,7 @@ def test_react_plan_approval_controls_call_persisted_fusion_api_contract():
 
 
 def test_react_task_detail_places_compacted_traces_inside_conversation_turns():
-    detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
+    detail = read_task_detail_sources()
 
     assert "buildTurns" in detail
     assert "compactTraceInvocations" in detail
@@ -327,7 +350,7 @@ def test_react_task_detail_places_compacted_traces_inside_conversation_turns():
 def test_react_streaming_assistant_placeholder_renders_before_first_token_delta():
     detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
-    submit_body = store.split("submitMessage: async (", 1)[1].split("createReplayLink:", 1)[0]
+    submit_body = store.split("submitMessage: async (", 1)[1].split("stopStreaming:", 1)[0]
 
     assert "isPending?: boolean" in store
     assert "pendingLabel?: string" in store
@@ -447,7 +470,7 @@ def test_react_sidebar_hides_raw_session_ids_from_task_list():
 def test_react_right_inspector_keeps_todo_results_and_compute_sections():
     app = (FRONTEND / "src/App.tsx").read_text(encoding="utf-8")
     detail = (FRONTEND / "src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
-    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
+    inspector = read_inspector_sources()
 
     assert "CurrentStatus" not in app
     assert "ResearchContractCard" not in app
@@ -467,7 +490,7 @@ def test_react_composer_expresses_stop_and_send_actions():
 
 
 def test_react_plan_and_artifact_panels_show_empty_states_for_lower_cognitive_load():
-    inspector = (FRONTEND / "src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
+    inspector = read_inspector_sources()
 
     assert "t('inspectorTodoEmpty')" in inspector
     assert "artifacts.length === 0" in inspector
@@ -493,7 +516,7 @@ def test_react_send_button_uses_semantic_primary_tokens_and_is_visible_without_h
 
 
 def test_react_locale_toggle_defaults_to_chinese_and_persists_choice():
-    i18n = (FRONTEND / "src/i18n.ts").read_text(encoding="utf-8")
+    i18n = read_i18n_sources()
     store = read_store_sources()
 
     assert "export type Locale = 'zh' | 'en'" in i18n

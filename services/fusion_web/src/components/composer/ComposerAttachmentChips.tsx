@@ -1,0 +1,137 @@
+import { FileText, Sparkles, X } from 'lucide-react';
+import type { ApiSkillItem } from '../../api/fusionClient';
+import type { ArtifactAnchor } from '../../store/useOmicsStore';
+import { useI18n } from '../../i18n';
+import { cn } from '../../lib/utils';
+
+export interface ComposerAttachmentChipsProps {
+  selectedSkills: string[];
+  availableSkills: ApiSkillItem[];
+  onToggleSkill: (skillId: string) => void;
+  artifactAnchors: ArtifactAnchor[];
+  onRemoveArtifactAnchor: (path: string) => void;
+  onClearArtifactAnchors: () => void;
+  pendingAttachments: string[];
+  onRemovePendingAttachment: (path: string) => void;
+}
+
+export function ComposerAttachmentChips({
+  selectedSkills,
+  availableSkills,
+  onToggleSkill,
+  artifactAnchors,
+  onRemoveArtifactAnchor,
+  onClearArtifactAnchors,
+  pendingAttachments,
+  onRemovePendingAttachment,
+}: ComposerAttachmentChipsProps) {
+  const { t } = useI18n();
+
+  return (
+    <>
+      {selectedSkills.length > 0 ? (
+        <div
+          data-testid="selected-skills-bar"
+          className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
+        >
+          <span className="select-none font-medium text-muted-foreground">
+            {t('composerSelectedSkillsLabel')}
+          </span>
+          {selectedSkills.map((skillId) => {
+            const found = availableSkills.find((item) => item.id === skillId);
+            const label = found?.name ?? skillId.replace(/^custom:/, '');
+            return (
+              <span
+                key={skillId}
+                className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 py-0.5 pl-2 pr-1 text-[11px] font-medium text-emerald-900 dark:text-emerald-200"
+              >
+                <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{label}</span>
+                <button
+                  type="button"
+                  aria-label={t('close')}
+                  onClick={() => onToggleSkill(skillId)}
+                  className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {artifactAnchors.length > 0 ? (
+        <div
+          data-testid="artifact-anchors-bar"
+          className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
+        >
+          <span className="select-none font-medium text-muted-foreground">
+            {t('artifactAnchorsLabel')}
+          </span>
+          {artifactAnchors.map((anchor) => (
+            <span
+              key={anchor.path}
+              data-testid="artifact-anchor-chip"
+              title={anchor.path}
+              className={cn(
+                'inline-flex max-w-[260px] items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-medium',
+                anchor.kind === 'task'
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                  : 'border-border/25 bg-accent text-accent-foreground',
+              )}
+            >
+              <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate font-mono">{anchor.name}</span>
+              <button
+                type="button"
+                data-testid="remove-artifact-anchor"
+                aria-label={t('removeArtifactAnchorAria', { name: anchor.name })}
+                title={t('removeArtifactAnchorAria', { name: anchor.name })}
+                onClick={() => onRemoveArtifactAnchor(anchor.path)}
+                className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+          {artifactAnchors.length > 1 ? (
+            <button
+              type="button"
+              data-testid="clear-artifact-anchors"
+              onClick={onClearArtifactAnchors}
+              className="cursor-pointer text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              {t('clearArtifactAnchors')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {pendingAttachments.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 text-[12px] text-muted-foreground">
+          <span className="font-medium text-foreground">{t('pendingAttachments')}</span>
+          {pendingAttachments.map((attachment) => (
+            <span
+              key={attachment}
+              title={attachment}
+              className="inline-flex max-w-[240px] items-center gap-1 rounded-md border border-border/25 bg-muted py-0.5 pl-2 pr-1 font-mono text-[11px] text-foreground"
+            >
+              <span className="truncate">{attachment}</span>
+              <button
+                type="button"
+                data-testid="remove-pending-attachment"
+                aria-label={t('removeAttachmentAria', { name: attachment })}
+                title={t('removeAttachmentAria', { name: attachment })}
+                onClick={() => onRemovePendingAttachment(attachment)}
+                className="cursor-pointer rounded p-0.5 text-muted-foreground transition hover:bg-sidebar-accent hover:text-foreground"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}

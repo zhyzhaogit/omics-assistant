@@ -240,7 +240,7 @@ describe('ArtifactPreviewPanel', () => {
     expect(preview.querySelector('.hljs-keyword')).not.toBeNull();
   });
 
-  it('renders read-only notebook preview for .ipynb artifacts', () => {
+  it('renders read-only notebook preview for .ipynb artifacts', async () => {
     render(
       <ArtifactPreviewPanel
         preview={{
@@ -262,7 +262,7 @@ describe('ArtifactPreviewPanel', () => {
       />,
     );
 
-    expect(screen.getByTestId('notebook-preview')).toBeInTheDocument();
+    expect(await screen.findByTestId('notebook-preview', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText('QC Summary')).toBeInTheDocument();
     expect(screen.getByTestId('notebook-exec-count')).toHaveTextContent('In [1]:');
     expect(screen.getByTestId('notebook-output-text')).toHaveTextContent('hello');

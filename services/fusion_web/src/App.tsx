@@ -1,25 +1,23 @@
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthGate, AuthProvider, useAuth } from "./components/auth/AuthProvider";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { ActionDialog } from "./components/ui/ActionDialog";
 import { ToastHost } from "./components/common/ToastHost";
 import { WorkbenchLayout } from "./components/layout/WorkbenchLayout";
-import { SearchCommandModal } from "./components/modals/SearchCommandModal";
-import { ProjectModals } from "./components/modals/ProjectModals";
-import { ShareSessionModal } from "./components/modals/ShareSessionModal";
-import { AllCapabilitiesModal } from "./components/modals/AllCapabilitiesModal";
-import { MoleculeStudioModal } from "./components/modals/MoleculeStudioModal";
-import { ProjectPackagesModal } from "./components/workspace/ProjectPackagesModal";
-import { ProjectHomePage } from "./pages/ProjectHomePage";
-import { AllTasksPage } from "./pages/AllTasksPage";
-import { TaskDetailPage } from "./pages/TaskDetailPage";
-import { ProtocolsPage } from "./pages/ProtocolsPage";
-import { SkillsPage } from "./pages/SkillsPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { useOmicsStore } from "./store/useOmicsStore";
 import { applyThemeToHtml, useUiStore } from "./store/uiStore";
 import { fusionClient } from "./api/fusionClient";
+import {
+  AllTasksPage,
+  LazyModalsHost,
+  ProjectHomePage,
+  ProtocolsPage,
+  RouteLoadingFallback,
+  SettingsPage,
+  SkillsPage,
+  TaskDetailPage,
+} from "./lazyViews";
 
 function WorkbenchRoutes() {
   const location = useLocation();
@@ -30,8 +28,7 @@ function WorkbenchRoutes() {
   const projects = useOmicsStore((state) => state.projects);
   const isFocusMode = useUiStore((state) => state.isFocusMode);
   const toggleFocusMode = useUiStore((state) => state.toggleFocusMode);
-  const packagesModalOpen = useUiStore((state) => state.packagesModalOpen);
-  const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
+  const setSearchOpen = useUiStore((state) => state.setSearchOpen);
 
   useEffect(() => {
     if (!user) return;
@@ -56,18 +53,21 @@ function WorkbenchRoutes() {
     };
   }, [hydrateFromApi, user?.id]);
 
-  // Global Cmd/Ctrl+. toggles Focus Mode. Cmd/Ctrl+K is owned by SearchCommandModal
-  // so pressing it never double-toggles searchOpen.
+  // Global shortcuts: Cmd/Ctrl+. toggles Focus Mode; Cmd/Ctrl+K toggles SearchCommandModal
+  // (lifted here so SearchCommandModal stays lazy-loaded until opened).
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ".") {
         event.preventDefault();
         toggleFocusMode();
+      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen(!useUiStore.getState().searchOpen);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleFocusMode]);
+  }, [setSearchOpen, toggleFocusMode]);
 
   const isSkillsOrSettings =
     location.pathname.startsWith("/app/skills") ||
@@ -80,33 +80,27 @@ function WorkbenchRoutes() {
     <>
       <WorkbenchLayout hideProjectSidebar={isSkillsOrSettings || isFocusMode}>
         <ErrorBoundary>
-          <Routes>
-            <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
-            <Route path="/app/projects/:projectId/tasks" element={<AllTasksPage />} />
-            <Route path="/app/projects/:projectId/tasks/:taskId" element={<TaskDetailPage />} />
-            <Route path="/app/protocols" element={<ProtocolsPage />} />
-            <Route path="/app/skills" element={<SkillsPage />} />
-            <Route path="/app/settings" element={<SettingsPage />} />
-            <Route path="/app" element={<Navigate to={defaultProjectUrl} replace />} />
-            <Route path="/" element={<Navigate to={defaultProjectUrl} replace />} />
-            <Route path="/login" element={<Navigate to={defaultProjectUrl} replace />} />
-            <Route path="/login/*" element={<Navigate to={defaultProjectUrl} replace />} />
-            <Route path="*" element={<Navigate to={defaultProjectUrl} replace />} />
-          </Routes>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
+              <Route path="/app/projects/:projectId/tasks" element={<AllTasksPage />} />
+              <Route path="/app/projects/:projectId/tasks/:taskId" element={<TaskDetailPage />} />
+              <Route path="/app/protocols" element={<ProtocolsPage />} />
+              <Route path="/app/skills" element={<SkillsPage />} />
+              <Route path="/app/settings" element={<SettingsPage />} />
+              <Route path="/app" element={<Navigate to={defaultProjectUrl} replace />} />
+              <Route path="/" element={<Navigate to={defaultProjectUrl} replace />} />
+              <Route path="/login" element={<Navigate to={defaultProjectUrl} replace />} />
+              <Route path="/login/*" element={<Navigate to={defaultProjectUrl} replace />} />
+              <Route path="*" element={<Navigate to={defaultProjectUrl} replace />} />
+            </Routes>
+          </Suspense>
         </ErrorBoundary>
       </WorkbenchLayout>
 
       <ToastHost />
       <ActionDialog />
-      <SearchCommandModal />
-      <ProjectModals />
-      <ShareSessionModal />
-      <ProjectPackagesModal
-        open={packagesModalOpen}
-        onClose={() => setPackagesModalOpen(false)}
-      />
-      <AllCapabilitiesModal />
-      <MoleculeStudioModal />
+      <LazyModalsHost />
     </>
   );
 }

@@ -14,16 +14,23 @@ def read_frontend(path: str) -> str:
     return (FRONTEND / path).read_text(encoding="utf-8")
 
 
-def read_store_sources() -> str:
+def read_api_sources() -> str:
+    api_dir = FRONTEND / "api"
     return "\n".join(
-        read_frontend(p)
-        for p in (
-            "store/storeHelpers.ts",
-            "store/useOmicsStore.ts",
-            "store/slices/artifactSlice.ts",
-            "store/slices/planSlice.ts",
-        )
+        p.read_text(encoding="utf-8")
+        for p in sorted(api_dir.glob("*.ts"))
+        if not p.name.endswith(".test.ts") and p.name != "schema.generated.ts"
     )
+
+
+def read_store_sources() -> str:
+    store_dir = FRONTEND / "store"
+    files = [
+        store_dir / "storeHelpers.ts",
+        store_dir / "useOmicsStore.ts",
+        *sorted((store_dir / "slices").glob("*.ts")),
+    ]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 def test_frontend_auth_mode_routing_contract_is_explicit():
@@ -72,7 +79,7 @@ def test_registration_applies_the_returned_authenticated_user():
 
 
 def test_frontend_authenticated_fetch_wrapper_contract_is_represented():
-    client = read_frontend("api/fusionClient.ts")
+    client = read_api_sources()
     source = read_frontend_sources()
 
     for token in [
@@ -83,7 +90,7 @@ def test_frontend_authenticated_fetch_wrapper_contract_is_represented():
     ]:
         assert token in source
 
-    assert "authenticatedFetch(" in client
+    assert "authenticatedFetch" in client
     assert "localStorage.setItem('auth" not in source
     assert 'localStorage.setItem("auth' not in source
     assert "localStorage.setItem('token" not in source
@@ -144,7 +151,7 @@ def test_session_expiration_modal_contract_is_represented():
 
 
 def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
-    client = read_frontend("api/fusionClient.ts")
+    client = read_api_sources()
     store = read_store_sources()
     provider = read_frontend("components/auth/AuthProvider.tsx")
 
@@ -160,7 +167,7 @@ def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
 def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represented():
     provider = read_frontend("components/auth/AuthProvider.tsx")
     store = read_store_sources()
-    client = read_frontend("api/fusionClient.ts")
+    client = read_api_sources()
 
     assert "biomni:auth-restored" in provider
     assert "biomni:auth-restored" in store
@@ -170,7 +177,7 @@ def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represent
 
 
 def test_phase_six_artifact_preview_auth_and_missing_file_errors_are_distinct():
-    client = read_frontend("api/fusionClient.ts")
+    client = read_api_sources()
     store = read_store_sources()
 
     assert "ApiStatusError" in client

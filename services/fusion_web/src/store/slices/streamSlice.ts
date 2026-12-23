@@ -1,0 +1,1080 @@
+import type { StateCreator } from 'zustand';
+import { ApiStatusError, fusionClient, type ApiAgentEvent, type ApiRun } from '../../api/fusionClient';
+import { AuthExpiredError } from '../../auth/authClient';
+import type { AgentEvent } from '../../domain/agentEvents';
+import { routeAgentEvent } from '../../services/agentEventRouter';
+import { summarizeTaskTitle } from '../../utils/taskTitler';
+import { dedupeArtifactsByPath, handleArtifactCreated } from '../reducers/artifactReducer';
+import { handlePlanStepEvent } from '../reducers/planReducer';
+import { extractStopProofFromAgentEvent, handleTraceUpdate } from '../reducers/traceReducer';
+import {
+  appendTrace,
+  type ChatMessage,
+  extractEventSequence,
+  extractRunTelemetryFromMetadata,
+  isTerminalRunStatus,
+  mapFileToArtifact,
+  mapMessage,
+  mapPlanStep,
+  mapRun,
+  mergeRunSnapshots,
+  mergeRunTelemetry,
+  persistActiveProjectId,
+  persistActiveSessionId,
+  persistHasSeenOnboarding,
+  refreshCancelledSession,
+  restoredRunActivity,
+  type StopProofReceipt,
+} from '../storeHelpers';
+import { useUiStore } from '../uiStore';
+import {
+  normalizePlanApprovalFromApi,
+  normalizePlanApprovalFromDecisionEvent,
+  normalizePlanApprovalFromEvent,
+} from './planSlice';
+import {
+  buildMessageWithArtifactAnchors,
+  finalizeStreamingAssistant,
+  isAbortError,
+  isAwaitingStopConfirmation,
+  mergeLatestSequences,
+  STOP_CONFIRMATION_STATUS_TEXT,
+  storeRuntime,
+  type OmicsStoreState,
+  type StoreGet,
+  type StoreSet,
+  uploadsForContext,
+  waitForUploads,
+} from './runtimeContext';
+
+type StreamEventHandler = ((event: ApiAgentEvent) => void) & {
+  flush: () => void;
+  cancel: () => void;
+};
+
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000] as const;
+
+function defaultReconnectDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+let reconnectDelayOverride: ((ms: number) => Promise<void>) | null = null;
+
+export function __setReconnectDelayForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  reconnectDelayOverride = fn;
+}
+
+function isNonRetryableStreamError(error: unknown): boolean {
+  if (isAbortError(error)) return true;
+  if (
+    error instanceof AuthExpiredError ||
+    (error instanceof Error && error.name === 'AuthExpiredError')
+  ) {
+    return true;
+  }
+  if (
+    error instanceof ApiStatusError &&
+    (error.status === 401 || error.status === 403 || error.status === 404)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function createStreamEventHandler(
+  sessionId: string,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+  onAccepted?: () => void,
+): StreamEventHandler {
+  let assistantContent = '';
+  let lastDeltaCreatedAt = '';
+  let accepted = false;
+  let hasPendingDelta = false;
+  let rafId: number | null = null;
+  let pendingActiveRunId: string | null = null;
+  const localWatermark = new Map<string, number>();
+  const dirtySequences = new Map<string, number>();
+
+  const cancelFrame = () => {
+    if (
+      rafId !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+  };
+
+  const applyMetaPatch = (
+    state: OmicsStoreState,
+    updates: Partial<OmicsStoreState>,
+  ): Partial<OmicsStoreState> => {
+    if (dirtySequences.size > 0) {
+      let nextSeqs: Record<string, number> | null = null;
+      for (const [runId, seq] of dirtySequences) {
+        const currentSeq = nextSeqs ? (nextSeqs[runId] ?? 0) : (state.lastSequenceByRun[runId] ?? 0);
+        if (seq > currentSeq) {
+          if (!nextSeqs) nextSeqs = { ...state.lastSequenceByRun };
+          nextSeqs[runId] = seq;
+        }
+      }
+      if (nextSeqs) {
+        updates.lastSequenceByRun = nextSeqs;
+      }
+      dirtySequences.clear();
+    }
+    if (pendingActiveRunId && state.activeRunId !== pendingActiveRunId) {
+      updates.activeRunId = pendingActiveRunId;
+    }
+    pendingActiveRunId = null;
+    return updates;
+  };
+
+  const applyStreamingDeltaMessages = (messages: ChatMessage[], createdAt: string): ChatMessage[] => {
+    const next = [...messages];
+    const last = next[next.length - 1];
+    if (last?.id === 'streaming-assistant') {
+      next[next.length - 1] = {
+        ...last,
+        content: assistantContent,
+        createdAt: last.createdAt ?? createdAt,
+        isPending: false,
+        pendingLabel: undefined,
+      };
+    } else {
+      next.push({
+        id: 'streaming-assistant',
+        role: 'assistant',
+        content: assistantContent,
+        createdAt,
+        isPending: false,
+      });
+    }
+    return next;
+  };
+
+  const flushPendingDelta = () => {
+    if (
+      streamGeneration !== storeRuntime.activeStreamGeneration ||
+      get().activeSessionId !== sessionId
+    ) {
+      hasPendingDelta = false;
+      dirtySequences.clear();
+      pendingActiveRunId = null;
+      return;
+    }
+    if (!hasPendingDelta && dirtySequences.size === 0 && !pendingActiveRunId) return;
+    const includeDelta = hasPendingDelta;
+    const deltaCreatedAt = lastDeltaCreatedAt || new Date().toISOString();
+    hasPendingDelta = false;
+    set((state) => {
+      const updates: Partial<OmicsStoreState> = includeDelta
+        ? { messages: applyStreamingDeltaMessages(state.messages, deltaCreatedAt) }
+        : {};
+      return applyMetaPatch(state, updates);
+    });
+  };
+
+  const scheduleFrameGate = () => {
+    if (
+      rafId !== null ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        hasPendingDelta = false;
+        dirtySequences.clear();
+        pendingActiveRunId = null;
+        return;
+      }
+      if (hasPendingDelta || dirtySequences.size > 0 || pendingActiveRunId) {
+        flushPendingDelta();
+      }
+    });
+  };
+
+  const handler = ((event: ApiAgentEvent) => {
+    if (
+      streamGeneration !== storeRuntime.activeStreamGeneration ||
+      get().activeSessionId !== sessionId
+    ) {
+      return;
+    }
+    const eventRunId = event.run_id ?? get().activeRunId ?? undefined;
+    const eventSeq = extractEventSequence(event);
+    if (eventRunId && eventSeq !== null) {
+      const currentLast = Math.max(
+        get().lastSequenceByRun[eventRunId] ?? 0,
+        localWatermark.get(eventRunId) ?? 0,
+      );
+      if (eventSeq <= currentLast) return;
+      localWatermark.set(eventRunId, eventSeq);
+      dirtySequences.set(eventRunId, Math.max(dirtySequences.get(eventRunId) ?? 0, eventSeq));
+    }
+    if (!accepted) {
+      accepted = true;
+      onAccepted?.();
+    }
+    if (event.run_id) {
+      pendingActiveRunId = event.run_id;
+      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
+        storeRuntime.activeStreamTarget = {
+          ...storeRuntime.activeStreamTarget,
+          runId: event.run_id,
+        };
+      }
+    }
+
+    if (event.type === 'assistant_delta') {
+      const agentEvent = event as AgentEvent;
+      assistantContent += agentEvent.content ?? '';
+      lastDeltaCreatedAt = agentEvent.timestamp ?? new Date().toISOString();
+      hasPendingDelta = true;
+      if (rafId !== null) {
+        return;
+      }
+      flushPendingDelta();
+      scheduleFrameGate();
+      return;
+    }
+
+    cancelFrame();
+    const shouldFoldPendingDelta = hasPendingDelta;
+    const pendingDeltaCreatedAt = lastDeltaCreatedAt || new Date().toISOString();
+    hasPendingDelta = false;
+
+    const patches: Array<(state: OmicsStoreState) => Partial<OmicsStoreState>> = [];
+    routeAgentEvent(event as AgentEvent, {
+      onAssistantDelta: () => {},
+      onFinalAnswer: (content, agentEvent) => {
+        if (!content) return;
+        assistantContent = content;
+        patches.push((state) => ({
+          messages: [
+            ...state.messages.filter((candidate) => candidate.id !== 'streaming-assistant'),
+            {
+              id: `assistant-${Date.now()}`,
+              role: 'assistant',
+              content,
+              createdAt: agentEvent.timestamp ?? new Date().toISOString(),
+            },
+          ],
+        }));
+      },
+      onArtifactCreated: (agentEvent) => {
+        patches.push((state) => ({ artifacts: handleArtifactCreated(state.artifacts, agentEvent) }));
+      },
+      onPlanEvent: (agentEvent) => {
+        patches.push((state) => ({ planSteps: handlePlanStepEvent(state.planSteps, agentEvent) }));
+      },
+      onPlanApprovalPending: (agentEvent) => {
+        patches.push((state) => ({
+          planApproval: normalizePlanApprovalFromEvent(agentEvent, state.planSteps),
+          statusText: 'Awaiting approval',
+          isStoppingRun: false,
+        }));
+      },
+      onPlanApprovalExit: () => {
+        patches.push(() => ({ planApproval: { status: 'idle' } }));
+      },
+      onPlanApprovalDecision: (agentEvent) => {
+        patches.push((state) => {
+          const nextApproval = normalizePlanApprovalFromDecisionEvent(
+            agentEvent,
+            state.planApproval,
+          );
+          return {
+            planApproval: nextApproval,
+            ...(nextApproval.status === 'approved'
+              ? { statusText: 'Streaming', isStreaming: true, isStoppingRun: false }
+              : {}),
+          };
+        });
+      },
+      onTrace: (agentEvent) => {
+        patches.push((state) => {
+          const metadata = agentEvent.metadata ?? {};
+          const isHeartbeat = metadata.phase === 'runtime_heartbeat';
+          const elapsedSeconds = Number(metadata.elapsed_seconds);
+          const messages =
+            isHeartbeat && Number.isFinite(elapsedSeconds)
+              ? state.messages.map((candidate) =>
+                  candidate.id === 'streaming-assistant' && candidate.isPending
+                    ? { ...candidate, pendingLabel: `分析仍在进行 · ${Math.round(elapsedSeconds)} 秒` }
+                    : candidate,
+                )
+              : state.messages;
+          const resetId = `namespace-reset-${agentEvent.run_id}`;
+          const showReset =
+            metadata.namespace_reset === true &&
+            !messages.some((message) => message.id === resetId);
+          let telemetryUpdate: Partial<OmicsStoreState> = {};
+          if (agentEvent.type === 'done') {
+            const runKey =
+              agentEvent.run_id ??
+              state.activeRunId ??
+              `run-${Object.keys(state.telemetryByRun).length + 1}`;
+            const parsedUsage = extractRunTelemetryFromMetadata(
+              metadata,
+              agentEvent.run_id ?? state.activeRunId ?? undefined,
+            );
+            if (parsedUsage) {
+              telemetryUpdate = mergeRunTelemetry(state.telemetryByRun, runKey, parsedUsage);
+            }
+          }
+          let hitlApprovalUpdate: Partial<OmicsStoreState> = {};
+          if (agentEvent.type === 'plan_approval_requested') {
+            hitlApprovalUpdate = {
+              planApproval: normalizePlanApprovalFromEvent(agentEvent, state.planSteps),
+              statusText: 'Awaiting approval',
+              isStoppingRun: false,
+            };
+          } else if (
+            agentEvent.type === 'plan_approval_resolved' ||
+            agentEvent.type === 'plan_resumed' ||
+            agentEvent.type === 'plan_edited' ||
+            agentEvent.type === 'plan_approval_cancelled' ||
+            agentEvent.type === 'plan_approval_expired'
+          ) {
+            const nextApproval = normalizePlanApprovalFromDecisionEvent(
+              agentEvent,
+              state.planApproval,
+            );
+            hitlApprovalUpdate = {
+              planApproval: nextApproval,
+              ...(nextApproval.status === 'approved'
+                ? { statusText: 'Streaming', isStreaming: true, isStoppingRun: false }
+                : {}),
+            };
+          }
+          const stopProof = extractStopProofFromAgentEvent(agentEvent);
+          const cancellationPatch: Partial<OmicsStoreState> =
+            metadata.phase === 'cancellation_requested'
+              ? { statusText: STOP_CONFIRMATION_STATUS_TEXT, isStoppingRun: true }
+              : metadata.phase === 'cancellation_rejected'
+                ? {
+                    isStoppingRun: false,
+                    ...(isAwaitingStopConfirmation(state) ? { statusText: 'Streaming' } : {}),
+                  }
+                : {};
+          return {
+            traces: appendTrace(state, agentEvent),
+            messages: showReset
+              ? [
+                  ...messages,
+                  {
+                    id: resetId,
+                    role: 'assistant' as const,
+                    content:
+                      'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+                  },
+                ]
+              : messages,
+            ...telemetryUpdate,
+            ...hitlApprovalUpdate,
+            ...(stopProof ? { latestStopProof: stopProof } : {}),
+            ...cancellationPatch,
+            ...(agentEvent.type === 'error'
+              ? { errorMessage: agentEvent.content ?? '运行失败，请检查执行记录。' }
+              : {}),
+          };
+        });
+      },
+    });
+
+    if (
+      patches.length === 0 &&
+      !shouldFoldPendingDelta &&
+      dirtySequences.size === 0 &&
+      !pendingActiveRunId
+    ) {
+      return;
+    }
+
+    set((state) => {
+      let draft: OmicsStoreState = state;
+      const updates: Partial<OmicsStoreState> = {};
+      if (shouldFoldPendingDelta) {
+        const deltaMessages = applyStreamingDeltaMessages(draft.messages, pendingDeltaCreatedAt);
+        updates.messages = deltaMessages;
+        draft = { ...draft, messages: deltaMessages };
+      }
+      for (const patchFn of patches) {
+        const partial = patchFn(draft);
+        Object.assign(updates, partial);
+        draft = { ...draft, ...partial };
+      }
+      return applyMetaPatch(state, updates);
+    });
+  }) as StreamEventHandler;
+
+  handler.flush = () => {
+    cancelFrame();
+    flushPendingDelta();
+  };
+
+  handler.cancel = () => {
+    cancelFrame();
+    hasPendingDelta = false;
+    dirtySequences.clear();
+    pendingActiveRunId = null;
+  };
+
+  return handler;
+}
+
+async function reconcileRunState(
+  sessionId: string,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+  options: { syncMessages?: boolean; streamError?: unknown } = {},
+): Promise<void> {
+  if (
+    streamGeneration !== storeRuntime.activeStreamGeneration ||
+    get().activeSessionId !== sessionId
+  ) {
+    return;
+  }
+  const [sessions, runRefresh, artifacts, planSteps, projection] = await Promise.all([
+    fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
+    fusionClient
+      .listRuns(sessionId)
+      .then((runs) => ({ confirmed: true, runs }))
+      .catch(() => ({ confirmed: false, runs: [] as ApiRun[] })),
+    fusionClient.listArtifacts(sessionId).catch(() => []),
+    fusionClient.listPlan(sessionId).catch(() => []),
+    fusionClient.getProjection(sessionId).catch(() => null),
+  ]);
+  if (
+    streamGeneration !== storeRuntime.activeStreamGeneration ||
+    get().activeSessionId !== sessionId
+  ) {
+    return;
+  }
+  const projectedRuns = projection
+    ? projection.active_run &&
+      !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
+      ? [projection.active_run, ...(projection.runs ?? [])]
+      : (projection.runs ?? [])
+    : [];
+  const projectionHasRunState =
+    projection !== null && (projection.runs !== undefined || projection.active_run !== undefined);
+  const runStateConfirmed = runRefresh.confirmed || projectionHasRunState;
+  const runs = runRefresh.confirmed ? mergeRunSnapshots(runRefresh.runs, projectedRuns) : projectedRuns;
+  const liveArtifacts = get().artifacts;
+  const livePlanSteps = get().planSteps;
+  const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
+  const refreshedActivity = restoredRunActivity(runs);
+  const currentRunState = get();
+  const wasStopping = isAwaitingStopConfirmation(currentRunState);
+  const cancellationStillPending =
+    refreshedActivity.isStreaming &&
+    refreshedActivity.activeRunId === currentRunState.activeRunId &&
+    wasStopping;
+  const awaitingApprovalRun = runs.find((run) => run.status === 'awaiting_approval');
+  const runActivity = runStateConfirmed
+    ? {
+        isStreaming: refreshedActivity.isStreaming,
+        activeRunId: refreshedActivity.activeRunId,
+        isStoppingRun: cancellationStillPending,
+        statusText: cancellationStillPending
+          ? STOP_CONFIRMATION_STATUS_TEXT
+          : awaitingApprovalRun
+            ? 'Awaiting approval'
+            : refreshedActivity.statusText,
+      }
+    : {
+        isStreaming: currentRunState.isStreaming,
+        activeRunId: currentRunState.activeRunId,
+        isStoppingRun: currentRunState.isStreaming && wasStopping,
+        statusText: currentRunState.isStreaming
+          ? wasStopping
+            ? currentRunState.statusText
+            : '等待运行结束确认'
+          : currentRunState.statusText,
+      };
+  const failedRun = runs.find(
+    (run) => run.id === (currentRunState.activeRunId ?? runActivity.activeRunId) && run.status === 'failed',
+  );
+  let nextMessages: ChatMessage[] | undefined;
+  if (options.syncMessages && !runActivity.isStreaming) {
+    const localCleaned = finalizeStreamingAssistant(currentRunState.messages);
+    const projectedMessages = (projection?.messages ?? [])
+      .map(mapMessage)
+      .filter((message): message is ChatMessage => message !== null);
+    if (
+      projectedMessages.length > 0 &&
+      (projectedMessages.length >= localCleaned.length ||
+        projectedMessages[projectedMessages.length - 1]?.role === 'assistant')
+    ) {
+      const localResetNotices = localCleaned.filter(
+        (message) =>
+          message.id.startsWith('namespace-reset-') &&
+          !projectedMessages.some((candidate) => candidate.content === message.content),
+      );
+      nextMessages = [...projectedMessages, ...localResetNotices];
+    } else {
+      nextMessages = localCleaned;
+    }
+  }
+  const streamErrorMessage =
+    options.streamError && runActivity.isStreaming
+      ? options.streamError instanceof Error
+        ? options.streamError.message
+        : String(options.streamError)
+      : undefined;
+  set({
+    sessions,
+    runs: runs.map(mapRun),
+    artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
+    planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
+    governance: projection?.governance ?? currentRunState.governance,
+    lastSequenceByRun: mergeLatestSequences(
+      currentRunState.lastSequenceByRun,
+      projection?.events?.latest_sequence_by_run,
+    ),
+    ...(projection?.plan_approval !== undefined
+      ? { planApproval: normalizePlanApprovalFromApi(projection.plan_approval) }
+      : {}),
+    ...runActivity,
+    ...(nextMessages ? { messages: nextMessages } : {}),
+    ...(failedRun?.error_summary
+      ? { errorMessage: failedRun.error_summary }
+      : streamErrorMessage
+        ? { errorMessage: streamErrorMessage }
+        : {}),
+  });
+}
+
+export async function attachToActiveRun(
+  sessionId: string,
+  runId: string,
+  initialAfterSequence: number,
+  streamGeneration: number,
+  get: StoreGet,
+  set: StoreSet,
+): Promise<void> {
+  const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set);
+  let afterSequence = initialAfterSequence;
+  for (let attempt = 0; attempt <= RECONNECT_BACKOFF_MS.length; attempt += 1) {
+    if (
+      streamGeneration !== storeRuntime.activeStreamGeneration ||
+      get().activeSessionId !== sessionId
+    ) {
+      return;
+    }
+    storeRuntime.activeStreamTarget = { sessionId, runId, generation: streamGeneration };
+    try {
+      await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
+        onOpen: () => {
+          if (
+            streamGeneration !== storeRuntime.activeStreamGeneration ||
+            get().activeSessionId !== sessionId
+          ) {
+            return;
+          }
+          if (!isAwaitingStopConfirmation(get()) && get().planApproval.status !== 'pending') {
+            set({ statusText: 'Streaming', isStoppingRun: false });
+          }
+        },
+        onEvent,
+      });
+      onEvent.flush();
+      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
+        storeRuntime.activeStreamTarget = null;
+      }
+      await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
+      return;
+    } catch (error) {
+      onEvent.flush();
+      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
+        storeRuntime.activeStreamTarget = null;
+      }
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      if (isAbortError(error)) return;
+      await reconcileRunState(sessionId, streamGeneration, get, set, {
+        syncMessages: true,
+        streamError: error,
+      });
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      if (
+        !get().isStreaming ||
+        isNonRetryableStreamError(error) ||
+        attempt >= RECONNECT_BACKOFF_MS.length
+      ) {
+        return;
+      }
+      set({ statusText: get().locale === 'en' ? 'Reconnecting' : '正在重连' });
+      const waitFn = reconnectDelayOverride ?? defaultReconnectDelay;
+      await waitFn(RECONNECT_BACKOFF_MS[attempt]);
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      afterSequence = Math.max(afterSequence, get().lastSequenceByRun[runId] ?? 0);
+    } finally {
+      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
+        storeRuntime.activeStreamTarget = null;
+      }
+    }
+  }
+}
+
+export type StreamSlice = Pick<
+  OmicsStoreState,
+  | 'disconnectActiveStream'
+  | 'ensureRunStreamAttached'
+  | 'retryMessage'
+  | 'submitMessage'
+  | 'stopStreaming'
+>;
+
+export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlice> = (set, get) => ({
+  disconnectActiveStream: () => {
+    storeRuntime.activeStreamGeneration += 1;
+    storeRuntime.activeStreamTarget = null;
+    fusionClient.disconnectActiveStream();
+  },
+
+  ensureRunStreamAttached: (sessionId, runId) => {
+    if (!sessionId || !runId || get().activeSessionId !== sessionId) return;
+    if (
+      storeRuntime.activeStreamTarget &&
+      storeRuntime.activeStreamTarget.sessionId === sessionId &&
+      (storeRuntime.activeStreamTarget.runId === runId ||
+        storeRuntime.activeStreamTarget.runId === null)
+    ) {
+      return;
+    }
+    const streamGeneration = ++storeRuntime.activeStreamGeneration;
+    const afterSequence = get().lastSequenceByRun[runId] ?? 0;
+    void attachToActiveRun(sessionId, runId, afterSequence, streamGeneration, get, set);
+  },
+
+  retryMessage: async (content) => {
+    const trimmed = content.trim();
+    if (!trimmed || get().isStreaming) return;
+    await get().submitMessage(trimmed);
+  },
+
+  submitMessage: async (message, designContext, onAccepted) => {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    const requestGeneration = storeRuntime.activeStreamGeneration;
+    const requestProjectId = get().activeProjectId;
+    if (uploadsForContext(requestProjectId, requestGeneration).length > 0) {
+      const uploadsSucceeded = await waitForUploads(requestProjectId, requestGeneration);
+      if (!uploadsSucceeded || requestGeneration !== storeRuntime.activeStreamGeneration) return;
+    }
+    if (get().isStreaming) return;
+    const previousMessages = get().messages;
+    const previousSessions = get().sessions;
+    const previousComposerDraft = get().composerDraft;
+    const previousComposerHistory = get().composerHistory;
+    const previousComposerHistoryCursor = get().composerHistoryCursor;
+    storeRuntime.activeHydrationGeneration += 1;
+    storeRuntime.activeSessionLoadGeneration += 1;
+    const streamGeneration = ++storeRuntime.activeStreamGeneration;
+    const messageFiles = get().pendingMessageFiles;
+    const activeAnchors = get().artifactAnchors;
+    const executionMode = get().executionMode;
+    const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
+    let sessionId = get().activeSessionId;
+    const selectedSkills = useUiStore.getState().selectedSkills;
+    const selectedModelProfileId = useUiStore.getState().selectedModelProfileId;
+    const optimisticTitle = summarizeTaskTitle(trimmed);
+    const now = Date.now();
+    const userMessage: ChatMessage = {
+      id: `local-user-${now}`,
+      role: 'user',
+      content: outgoingMessage,
+      createdAt: new Date(now).toISOString(),
+    };
+    const streamingPlaceholder: ChatMessage = {
+      id: 'streaming-assistant',
+      role: 'assistant',
+      content: '',
+      createdAt: new Date(now + 1).toISOString(),
+      isPending: true,
+      pendingLabel: '正在生成回答…',
+    };
+    persistHasSeenOnboarding(true);
+    set((state) => ({
+      hasSeenOnboarding: true,
+      composerDraft: '',
+      composerHistory:
+        state.composerHistory[state.composerHistory.length - 1] === trimmed
+          ? state.composerHistory
+          : [...state.composerHistory, trimmed].slice(-50),
+      composerHistoryCursor: null,
+      pendingMessageFiles: [],
+      artifactAnchors: [],
+      messages: [...state.messages, userMessage, streamingPlaceholder],
+      sessions: sessionId
+        ? state.sessions.map((session) =>
+            session.id === sessionId && (!session.title || session.title === session.id)
+              ? { ...session, title: optimisticTitle }
+              : session,
+          )
+        : state.sessions,
+      traces: state.traces,
+      isStreaming: true,
+      isStoppingRun: false,
+      activeRunId: null,
+      statusText: 'Streaming',
+      errorMessage: null,
+      latestStopProof: null,
+    }));
+    try {
+      if (!sessionId) {
+        const session = await fusionClient.createSession(get().activeProjectId);
+        if (streamGeneration !== storeRuntime.activeStreamGeneration) return;
+        sessionId = session.id;
+        persistActiveSessionId(session.id);
+        if (session.project_id) persistActiveProjectId(session.project_id);
+        set({
+          activeSessionId: session.id,
+          activeProjectId: session.project_id ?? get().activeProjectId,
+          sessions: [
+            { ...session, title: optimisticTitle },
+            ...get().sessions.filter((item) => item.id !== session.id),
+          ],
+          planSteps: [],
+          artifacts: [],
+          cloudFiles: [],
+          runs: [],
+          planApproval: { status: 'idle' },
+        });
+      }
+      const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
+      storeRuntime.activeStreamTarget = { sessionId, runId: null, generation: streamGeneration };
+      const titleRefreshTimer =
+        previousMessages.length === 0 && typeof window !== 'undefined'
+          ? window.setTimeout(() => {
+              const currentProjectId = get().activeProjectId;
+              const targetSessionId = sessionId;
+              void fusionClient
+                .listProjectTasks(currentProjectId)
+                .then((refreshed) => {
+                  if (get().activeProjectId !== currentProjectId) return;
+                  const updated = refreshed.find((item) => item.id === targetSessionId);
+                  if (!updated?.title) return;
+                  set((state) => ({
+                    sessions: state.sessions.map((item) =>
+                      item.id === targetSessionId ? { ...item, title: updated.title } : item,
+                    ),
+                  }));
+                })
+                .catch(() => {});
+            }, 7500)
+          : null;
+      useUiStore.getState().clearSelectedSkills();
+      try {
+        if (selectedModelProfileId) {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+            selectedSkills.length > 0 ? selectedSkills : undefined,
+            selectedModelProfileId,
+          );
+        } else if (selectedSkills.length > 0) {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+            selectedSkills,
+          );
+        } else {
+          await fusionClient.streamMessage(
+            sessionId,
+            outgoingMessage,
+            messageFiles,
+            onEvent,
+            undefined,
+            designContext,
+            executionMode,
+          );
+        }
+      } finally {
+        onEvent.flush();
+        if (titleRefreshTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(titleRefreshTimer);
+        }
+        if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
+          storeRuntime.activeStreamTarget = null;
+        }
+      }
+      await reconcileRunState(sessionId, streamGeneration, get, set);
+    } catch (error) {
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        (sessionId && get().activeSessionId !== sessionId)
+      ) {
+        return;
+      }
+      const rejectedDesign =
+        Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
+      if (rejectedDesign) {
+        if (selectedSkills.length > 0) {
+          useUiStore.setState({ selectedSkills });
+        }
+        set({
+          messages: previousMessages,
+          sessions: previousSessions,
+          pendingMessageFiles: messageFiles,
+          artifactAnchors: activeAnchors,
+          composerDraft: previousComposerDraft || trimmed,
+          composerHistory: previousComposerHistory,
+          composerHistoryCursor: previousComposerHistoryCursor,
+          isStreaming: false,
+          isStoppingRun: false,
+          activeRunId: null,
+          statusText: 'Ready',
+          errorMessage: null,
+        });
+        throw error;
+      }
+      const isAbort = isAbortError(error);
+      const unconfirmedRunId = get().activeRunId;
+      if (unconfirmedRunId) {
+        const wasStopping = isAwaitingStopConfirmation(get());
+        const unconfirmedStatus = wasStopping
+          ? STOP_CONFIRMATION_STATUS_TEXT
+          : '等待运行结束确认';
+        if (isAbort) {
+          set((state) => ({
+            messages: finalizeStreamingAssistant(state.messages),
+            isStreaming: true,
+            isStoppingRun: wasStopping,
+            activeRunId: unconfirmedRunId,
+            statusText: unconfirmedStatus,
+            errorMessage: null,
+          }));
+          return;
+        }
+        const authExpired =
+          error instanceof AuthExpiredError ||
+          (error instanceof Error && error.name === 'AuthExpiredError');
+        set((state) => ({
+          traces: [
+            ...state.traces,
+            {
+              id: `error-${Date.now()}`,
+              title: 'Connection needs attention',
+              status: 'failed',
+              duration: 'live',
+              details: error instanceof Error ? error.message : String(error),
+            },
+          ],
+          isStreaming: true,
+          isStoppingRun: wasStopping,
+          activeRunId: unconfirmedRunId,
+          statusText: unconfirmedStatus,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }));
+        if (!authExpired && sessionId && !isNonRetryableStreamError(error)) {
+          const afterSequence = get().lastSequenceByRun[unconfirmedRunId] ?? 0;
+          void attachToActiveRun(sessionId, unconfirmedRunId, afterSequence, streamGeneration, get, set);
+        }
+        return;
+      }
+      if (isAbort) {
+        set((state) => ({
+          messages: finalizeStreamingAssistant(state.messages),
+          isStreaming: false,
+          isStoppingRun: false,
+          activeRunId: null,
+          statusText: 'Ready',
+          errorMessage: null,
+        }));
+        return;
+      }
+      const authExpired =
+        error instanceof AuthExpiredError ||
+        (error instanceof Error && error.name === 'AuthExpiredError');
+      const rateLimited = error instanceof ApiStatusError && error.status === 429;
+      if (selectedSkills.length > 0) {
+        useUiStore.setState({ selectedSkills });
+      }
+      set((state) => ({
+        traces: [
+          ...state.traces,
+          {
+            id: `error-${Date.now()}`,
+            title: 'Connection needs attention',
+            status: 'failed',
+            duration: 'live',
+            details: error instanceof Error ? error.message : String(error),
+          },
+        ],
+        isStreaming: false,
+        isStoppingRun: false,
+        activeRunId: null,
+        composerDraft: authExpired ? trimmed : state.composerDraft,
+        statusText: rateLimited ? 'Retry later' : 'Connection needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }));
+    }
+  },
+
+  stopStreaming: async () => {
+    const state = get();
+    if (!state.isStreaming) return;
+    const sessionId = state.activeSessionId;
+    let runId = state.activeRunId;
+    const projectId = state.activeProjectId;
+    const streamGeneration = storeRuntime.activeStreamGeneration;
+    let namespaceReset = false;
+    try {
+      if (sessionId && !runId) {
+        runId =
+          (await fusionClient.listRuns(sessionId)).find((run) => !isTerminalRunStatus(run.status))
+            ?.id ?? null;
+      }
+      if (!sessionId || !runId) {
+        set({
+          statusText: '等待运行标识',
+          errorMessage: '尚未获取运行标识，请稍后重试停止。',
+        });
+        return;
+      }
+      set({ statusText: STOP_CONFIRMATION_STATUS_TEXT, isStoppingRun: true, errorMessage: null });
+      const cancellation = await fusionClient.cancelRun(sessionId, runId);
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      if (!cancellation.terminated) {
+        set({ statusText: STOP_CONFIRMATION_STATUS_TEXT, isStoppingRun: true, errorMessage: null });
+        return;
+      }
+      namespaceReset = cancellation.namespace_reset;
+    } catch (error) {
+      if (
+        streamGeneration !== storeRuntime.activeStreamGeneration ||
+        get().activeSessionId !== sessionId
+      ) {
+        return;
+      }
+      set({
+        statusText: '停止未确认',
+        isStoppingRun: false,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    get().disconnectActiveStream();
+
+    set((curr) => {
+      const messages = finalizeStreamingAssistant(curr.messages);
+      const resetId = `namespace-reset-${runId}`;
+      const showReset = namespaceReset && !messages.some((message) => message.id === resetId);
+      const stopTimestamp = new Date().toISOString();
+      const stopProof: StopProofReceipt = {
+        runId: runId ?? '',
+        cancelledBy: 'user',
+        accepted: true,
+        terminated: true,
+        namespaceReset,
+        summary: namespaceReset
+          ? '执行已安全终止，Python 会话变量已重置；磁盘文件保留。'
+          : '执行已安全终止。',
+        timestamp: stopTimestamp,
+      };
+      const hasStopTrace = curr.traces.some(
+        (trace) => trace.eventType === 'run_cancelled' && trace.runId === runId,
+      );
+      const nextTraces = hasStopTrace
+        ? curr.traces
+        : [
+            ...curr.traces,
+            handleTraceUpdate(
+              {
+                type: 'run_cancelled',
+                session_id: sessionId,
+                run_id: runId ?? undefined,
+                content: stopProof.summary,
+                timestamp: stopTimestamp,
+                metadata: {
+                  cancelled_by: 'user',
+                  accepted: true,
+                  terminated: true,
+                  namespace_reset: namespaceReset,
+                },
+              },
+              curr.traces.length,
+              stopTimestamp,
+            ),
+          ];
+      return {
+        messages: showReset
+          ? [
+              ...messages,
+              {
+                id: resetId,
+                role: 'assistant' as const,
+                content:
+                  '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+              },
+            ]
+          : messages,
+        traces: nextTraces,
+        latestStopProof: stopProof,
+        isStreaming: false,
+        isStoppingRun: false,
+        activeRunId: null,
+        statusText: 'Ready',
+        errorMessage: null,
+      };
+    });
+    if (!sessionId) return;
+    try {
+      const refreshed = await refreshCancelledSession(sessionId, projectId);
+      if (get().activeSessionId !== sessionId) return;
+      set({
+        sessions: refreshed.sessions,
+        runs: refreshed.runs.map(mapRun),
+        artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
+        planSteps: refreshed.planSteps.map(mapPlanStep),
+      });
+    } catch {
+      // The stopped stream is already cleared locally; refresh is best-effort.
+    }
+  },
+});

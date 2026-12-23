@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Compare two domain evaluation JSON scorecards (current vs baseline).
+
+Usage:
+    python3 scripts/eval_compare.py current.json baseline.json
+    python3 scripts/eval_compare.py current.json baseline.json --fail-on-regression
+    python3 scripts/eval_compare.py current.json baseline.json --json-out diff.json
+
+Exit codes:
+    0 = comparison succeeded (and no regressions when --fail-on-regression is set)
+    1 = regressions detected under --fail-on-regression
+    2 = invalid arguments or unreadable scorecard files
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def load_scorecard(path: str | Path) -> dict[str, Any]:
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Scorecard file not found: {file_path}")
+    data = json.loads(file_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise ValueError(f"Invalid scorecard JSON (missing 'results' list): {file_path}")
+    return data
+
+
+def _index_results(scorecard: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    indexed: dict[str, dict[str, Any]] = {}
+    for entry in scorecard.get("results", []):
+        if isinstance(entry, dict) and entry.get("task"):
+            indexed[str(entry["task"])] = entry
+    return indexed
+
+
+def _index_checks(task_entry: dict[str, Any]) -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for check in task_entry.get("checks", []):
+        if isinstance(check, dict) and check.get("name"):
+            checks[str(check["name"])] = bool(check.get("ok"))
+    return checks
+
+
+def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
+    curr_map = _index_results(current)
+    base_map = _index_results(baseline)
+
+    common_tasks = sorted(set(curr_map) & set(base_map))
+    added_tasks = sorted(set(curr_map) - set(base_map))
+    removed_tasks = sorted(set(base_map) - set(curr_map))
+
+    regressions: list[dict[str, Any]] = []
+    improvements: list[dict[str, Any]] = []
+    unchanged_pass: list[str] = []
+    unchanged_fail: list[str] = []
+    check_regressions: list[dict[str, str]] = []
+
+    for task in common_tasks:
+        curr_entry = curr_map[task]
+        base_entry = base_map[task]
+        curr_passed = bool(curr_entry.get("passed"))
+        base_passed = bool(base_entry.get("passed"))
+
+        if base_passed and not curr_passed:
+            failed_checks = [
+                str(c.get("name")) for c in curr_entry.get("checks", []) if isinstance(c, dict) and not c.get("ok")
+            ]
+            regressions.append(
+                {
+                    "task": task,
+                    "category": str(curr_entry.get("category", base_entry.get("category", "core"))),
+                    "failed_checks": failed_checks,
+                }
+            )
+        elif not base_passed and curr_passed:
+            improvements.append(
+                {
+                    "task": task,
+                    "category": str(curr_entry.get("category", base_entry.get("category", "core"))),
+                }
+            )
+        elif curr_passed:
+            unchanged_pass.append(task)
+        else:
+            unchanged_fail.append(task)
+
+        curr_checks = _index_checks(curr_entry)
+        base_checks = _index_checks(base_entry)
+        for check_name in sorted(set(curr_checks) & set(base_checks)):
+            if base_checks[check_name] and not curr_checks[check_name]:
+                check_regressions.append({"task": task, "check": check_name})
+
+    def _num(d: dict[str, Any], key: str) -> float:
+        value = d.get(key, 0)
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    common_total = len(common_tasks)
+    base_common_passed = len(unchanged_pass) + len(regressions)
+    curr_common_passed = len(unchanged_pass) + len(improvements)
+    common_rate_delta = round((curr_common_passed - base_common_passed) / common_total, 4) if common_total else 0.0
+
+    deltas = {
+        "tasks_passed": int(_num(current, "tasks_passed") - _num(baseline, "tasks_passed")),
+        "tasks_total": int(_num(current, "tasks_total") - _num(baseline, "tasks_total")),
+        "completion_rate": round(_num(current, "completion_rate") - _num(baseline, "completion_rate"), 4),
+        "common_completion_rate": common_rate_delta,
+        "checks_passed": int(_num(current, "checks_passed") - _num(baseline, "checks_passed")),
+        "checks_total": int(_num(current, "checks_total") - _num(baseline, "checks_total")),
+        "avg_duration_s": round(_num(current, "avg_duration_s") - _num(baseline, "avg_duration_s"), 2),
+        "total_tokens": int(_num(current, "total_tokens") - _num(baseline, "total_tokens")),
+    }
+
+    return {
+        "has_regression": bool(regressions or check_regressions),
+        "common_tasks": len(common_tasks),
+        "added_tasks": added_tasks,
+        "removed_tasks": removed_tasks,
+        "regressions": regressions,
+        "improvements": improvements,
+        "check_regressions": check_regressions,
+        "unchanged_pass": unchanged_pass,
+        "unchanged_fail": unchanged_fail,
+        "current_summary": {
+            "tasks_passed": int(_num(current, "tasks_passed")),
+            "tasks_total": int(_num(current, "tasks_total")),
+            "completion_rate": _num(current, "completion_rate"),
+            "checks_passed": int(_num(current, "checks_passed")),
+            "checks_total": int(_num(current, "checks_total")),
+            "avg_duration_s": _num(current, "avg_duration_s"),
+            "total_tokens": int(_num(current, "total_tokens")),
+        },
+        "baseline_summary": {
+            "tasks_passed": int(_num(baseline, "tasks_passed")),
+            "tasks_total": int(_num(baseline, "tasks_total")),
+            "completion_rate": _num(baseline, "completion_rate"),
+            "checks_passed": int(_num(baseline, "checks_passed")),
+            "checks_total": int(_num(baseline, "checks_total")),
+            "avg_duration_s": _num(baseline, "avg_duration_s"),
+            "total_tokens": int(_num(baseline, "total_tokens")),
+        },
+        "deltas": deltas,
+    }
+
+
+def format_comparison_report(diff: dict[str, Any]) -> str:
+    curr = diff["current_summary"]
+    base = diff["baseline_summary"]
+    deltas = diff["deltas"]
+
+    def sign(n: int | float) -> str:
+        return f"+{n}" if n > 0 else str(n)
+
+    rate_delta_pct = round(deltas["completion_rate"] * 100, 1)
+    rate_delta_str = f"+{rate_delta_pct:.1f}%" if rate_delta_pct > 0 else f"{rate_delta_pct:.1f}%"
+
+    lines = [
+        "== baseline comparison ==",
+        (
+            f"  tasks:      {curr['tasks_passed']}/{curr['tasks_total']} "
+            f"(baseline {base['tasks_passed']}/{base['tasks_total']}, "
+            f"delta {sign(deltas['tasks_passed'])}, rate {rate_delta_str})"
+        ),
+        (
+            f"  checks:     {curr['checks_passed']}/{curr['checks_total']} "
+            f"(baseline {base['checks_passed']}/{base['checks_total']}, "
+            f"delta {sign(deltas['checks_passed'])})"
+        ),
+        (
+            f"  latency:    avg {curr['avg_duration_s']:.1f}s "
+            f"(baseline {base['avg_duration_s']:.1f}s, delta {sign(deltas['avg_duration_s'])}s)"
+        ),
+        (
+            f"  tokens:     {curr['total_tokens']} "
+            f"(baseline {base['total_tokens']}, delta {sign(deltas['total_tokens'])})"
+        ),
+    ]
+
+    if diff["regressions"]:
+        lines.append(f"  REGRESSIONS ({len(diff['regressions'])}):")
+        for item in diff["regressions"]:
+            failed = ", ".join(item["failed_checks"]) if item["failed_checks"] else "failed"
+            lines.append(f"    - [PASS -> FAIL] {item['task']} [{item['category']}]: {failed}")
+    else:
+        lines.append("  REGRESSIONS: none")
+
+    if diff["improvements"]:
+        lines.append(f"  IMPROVEMENTS ({len(diff['improvements'])}):")
+        for item in diff["improvements"]:
+            lines.append(f"    + [FAIL -> PASS] {item['task']} [{item['category']}]")
+
+    if diff["check_regressions"]:
+        lines.append(f"  CHECK REGRESSIONS ({len(diff['check_regressions'])}):")
+        for item in diff["check_regressions"]:
+            lines.append(f"    - {item['task']}: {item['check']}")
+
+    if diff["added_tasks"]:
+        lines.append(f"  ADDED TASKS: {', '.join(diff['added_tasks'])}")
+    if diff["removed_tasks"]:
+        lines.append(f"  REMOVED TASKS: {', '.join(diff['removed_tasks'])}")
+
+    return "\n".join(lines)
+
+
+def exceeds_regression_budget(diff: dict[str, Any], max_regression: float = 0.0) -> bool:
+    """Return True when comparison violates the tolerated regression budget.
+
+    At the strict default ``max_regression == 0.0``, any task/check regression
+    or drop in overall/common completion rate triggers failure. When a positive
+    budget is configured (e.g. ``0.05`` for 5 percentage points), failure occurs
+    when either overall or common-task completion rate drops by more than
+    ``max_regression``.
+    """
+    if max_regression < 0:
+        raise ValueError(f"max_regression must be >= 0, got {max_regression}")
+    deltas = diff.get("deltas") or {}
+    overall_drop = -float(deltas.get("completion_rate", 0.0))
+    common_drop = -float(deltas.get("common_completion_rate", 0.0))
+    if max_regression == 0.0:
+        return bool(diff.get("has_regression") or overall_drop > 1e-9 or common_drop > 1e-9)
+    return bool(overall_drop > max_regression + 1e-9 or common_drop > max_regression + 1e-9)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("current", help="Path to current evaluation JSON scorecard")
+    parser.add_argument("baseline", help="Path to baseline evaluation JSON scorecard")
+    parser.add_argument("--json-out", help="Optional path to write structured comparison JSON")
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Return exit code 1 if comparison exceeds --max-regression vs baseline",
+    )
+    parser.add_argument(
+        "--max-regression",
+        type=float,
+        default=0.0,
+        help="Maximum tolerated completion-rate drop (0.0 = strict zero-regression, default 0.0)",
+    )
+    args = parser.parse_args(argv)
+
+    if args.max_regression < 0:
+        print("error: --max-regression must be >= 0", file=sys.stderr)
+        return 2
+
+    try:
+        current = load_scorecard(args.current)
+        baseline = load_scorecard(args.baseline)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    diff = compare_scorecards(current, baseline)
+    diff["max_regression"] = args.max_regression
+    diff["regression_failed"] = exceeds_regression_budget(diff, args.max_regression)
+    print(format_comparison_report(diff))
+
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(diff, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"  wrote comparison JSON to {args.json_out}")
+
+    if args.fail_on_regression and diff["regression_failed"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,8 +44,15 @@ def test_agent_event_router_declares_all_phase_two_event_routes():
 
 
 def test_store_and_client_delegate_sse_parsing_and_event_routing():
-    client = read("api/fusionClient.ts")
-    store = read("store/useOmicsStore.ts")
+    client = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted((ROOT / "api").glob("*.ts"))
+        if not p.name.endswith(".test.ts") and p.name != "schema.generated.ts"
+    )
+    store = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [ROOT / "store/useOmicsStore.ts", *sorted((ROOT / "store/slices").glob("*.ts"))]
+    )
 
     assert "streamSseResponse" in client
     assert "parseSseChunk" not in client

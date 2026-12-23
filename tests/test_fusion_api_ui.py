@@ -73,10 +73,31 @@ def test_design_contract_documents_cancer_spatial_multiomics_cockpit_direction()
     assert "Build Omics Assistant around the upstream Biomni A1/Python runtime" in design
 
 
+def _read_api_sources() -> str:
+    api_dir = Path("services/fusion_web/src/api")
+    return "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted(api_dir.glob("*.ts"))
+        if not p.name.endswith(".test.ts") and p.name != "schema.generated.ts"
+    )
+
+
+def _read_inspector_sources() -> str:
+    root = Path("services/fusion_web/src/components/workspace")
+    files = [root / "TaskInspector.tsx", *sorted((root / "inspector").glob("*.tsx"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def _read_task_detail_sources() -> str:
+    root = Path("services/fusion_web/src/pages")
+    files = [root / "TaskDetailPage.tsx", *sorted((root / "taskDetail").glob("*.ts*"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
 def test_react_app_displays_executor_profiles_from_capabilities():
     settings = Path("services/fusion_web/src/pages/SettingsPage.tsx").read_text(encoding="utf-8")
-    inspector = Path("services/fusion_web/src/components/workspace/TaskInspector.tsx").read_text(encoding="utf-8")
-    types = Path("services/fusion_web/src/api/fusionClient.ts").read_text(encoding="utf-8")
+    inspector = _read_inspector_sources()
+    types = _read_api_sources()
 
     assert "profiles?: ExecutorProfileCapability[]" in types
     assert "capabilities?.executor?.profiles" in settings
@@ -85,19 +106,17 @@ def test_react_app_displays_executor_profiles_from_capabilities():
 
 
 def _read_store_sources() -> str:
-    return "\n".join(
-        Path(p).read_text(encoding="utf-8")
-        for p in (
-            "services/fusion_web/src/store/storeHelpers.ts",
-            "services/fusion_web/src/store/useOmicsStore.ts",
-            "services/fusion_web/src/store/slices/artifactSlice.ts",
-            "services/fusion_web/src/store/slices/planSlice.ts",
-        )
-    )
+    store_dir = Path("services/fusion_web/src/store")
+    files = [
+        store_dir / "storeHelpers.ts",
+        store_dir / "useOmicsStore.ts",
+        *sorted((store_dir / "slices").glob("*.ts")),
+    ]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
 
 
 def test_react_chat_stream_interleaves_messages_and_traces_chronologically():
-    source = Path("services/fusion_web/src/pages/TaskDetailPage.tsx").read_text(encoding="utf-8")
+    source = _read_task_detail_sources()
     store = _read_store_sources()
     trace_reducer = Path("services/fusion_web/src/store/reducers/traceReducer.ts").read_text(encoding="utf-8")
 

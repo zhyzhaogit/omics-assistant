@@ -27,8 +27,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.cookiejar import CookieJar
+from typing import TYPE_CHECKING
 from urllib import error as urllib_error
 from urllib import request as urllib_request
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DEFAULT_BASE_URL = "http://127.0.0.1:18002"
 DEFAULT_CHAT_TIMEOUT_SECONDS = 90
@@ -102,7 +106,14 @@ class FusionClient:
         except (urllib_error.URLError, OSError) as exc:
             raise StackUnavailable(f"{method} {path} failed: {exc}") from exc
 
-    def stream_sse(self, path: str, body: dict, csrf: str | None = None) -> list[dict]:
+    def stream_sse(
+        self,
+        path: str,
+        body: dict,
+        csrf: str | None = None,
+        *,
+        on_event: Callable[[dict], None] | None = None,
+    ) -> list[dict]:
         """POST and collect every SSE `data:` payload until the stream ends."""
         req = urllib_request.Request(self.base_url + path, data=json.dumps(body).encode("utf-8"), method="POST")
         req.add_header("Content-Type", "application/json")
@@ -118,9 +129,12 @@ class FusionClient:
                     line = raw_line.decode("utf-8").strip()
                     if line.startswith("data:"):
                         try:
-                            events.append(json.loads(line[len("data:") :].strip()))
+                            payload = json.loads(line[len("data:") :].strip())
                         except json.JSONDecodeError:
                             continue
+                        events.append(payload)
+                        if on_event is not None:
+                            on_event(payload)
         except urllib_error.HTTPError as exc:
             return [{"type": "http_error", "content": f"HTTP {exc.code}: {exc.read()[:200]!r}"}]
         except (urllib_error.URLError, OSError) as exc:
