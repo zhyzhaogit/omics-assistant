@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the domain evaluation once and archive the scorecard.
+# Run the domain evaluation once and archive both log and JSON scorecard.
 #
 # Usage: scripts/eval_history.sh        (called by the daily reliability cron
 # or by hand). Scorecards accumulate under the ignored .runtime/eval-history/
@@ -11,13 +11,25 @@ mkdir -p .runtime/eval-history
 STAMP=$(date +%Y%m%dT%H%M%S)
 MODEL=$(grep '^BIOMNI_LLM_MODEL=' .env 2>/dev/null | cut -d= -f2- || true)
 MODEL=${MODEL:-unknown}
-LOG=".runtime/eval-history/${STAMP}-${MODEL}.log"
+SAFE_MODEL=$(printf '%s' "$MODEL" | tr '/: ' '---')
+BASE=".runtime/eval-history/${STAMP}-${SAFE_MODEL}"
+LOG="${BASE}.log"
+JSON_OUT="${BASE}.json"
+
+PREV_JSON=$(ls -1t .runtime/eval-history/*.json 2>/dev/null | head -n 1 || true)
+EXTRA_ARGS=()
+if [ -n "$PREV_JSON" ] && [ -f "$PREV_JSON" ]; then
+    EXTRA_ARGS+=(--baseline "$PREV_JSON")
+fi
 
 {
-    echo "# model=${MODEL} date=$(date --iso-8601=seconds)"
-    python3 scripts/eval_domain.py --runs 1
+    echo "# model=${MODEL} date=$(date --iso-8601=seconds) json=${JSON_OUT}"
+    python3 scripts/eval_domain.py --runs 1 --json-out "$JSON_OUT" "${EXTRA_ARGS[@]}" "$@"
 } | tee "$LOG"
 
 EXIT=${PIPESTATUS[1]}
 echo "scorecard archived: $LOG"
+if [ -f "$JSON_OUT" ]; then
+    echo "json scorecard archived: $JSON_OUT"
+fi
 exit "$EXIT"

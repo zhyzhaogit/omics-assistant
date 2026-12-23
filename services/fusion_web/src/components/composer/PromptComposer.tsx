@@ -11,27 +11,21 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AtSign,
   Check,
   Compass,
-  FileOutput,
   FileSearch,
   FileText,
   FlaskConical,
-  FolderInput,
   Loader2,
   Minimize2,
   Package,
   Play,
   Plus,
   Send,
-  Slash,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Trash2,
   Upload,
-  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -48,6 +42,15 @@ import {
   OMICS_CHIP_MIME,
   type DraggedOmicsChip,
 } from '../layout/ProjectSidebar';
+import {
+  detectMentionTrigger,
+  formatCompactCount,
+  fuzzyScore,
+  type MentionCandidate,
+} from './composerUtils';
+import { MentionPopover } from './MentionPopover';
+import { TemplateCommandPopover } from './TemplateCommandPopover';
+import { ComposerAttachmentChips } from './ComposerAttachmentChips';
 
 export interface PromptComposerProps {
   variant?: 'home' | 'thread';
@@ -55,64 +58,6 @@ export interface PromptComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
   className?: string;
-}
-
-interface MentionTrigger {
-  query: string;
-  start: number;
-  end: number;
-}
-
-interface MentionCandidate {
-  id: string;
-  name: string;
-  path: string;
-  kind?: string;
-  group: 'input' | 'artifact';
-}
-
-function detectMentionTrigger(text: string, cursor: number): MentionTrigger | null {
-  const safeCursor = Math.max(0, Math.min(cursor, text.length));
-  const beforeCursor = text.slice(0, safeCursor);
-  const match = /(^|\s)@([^\s@]*)$/.exec(beforeCursor);
-  if (!match) return null;
-  const query = match[2] ?? '';
-  const start = safeCursor - query.length - 1;
-  return { query, start, end: safeCursor };
-}
-
-function fuzzyScore(rawQuery: string, rawTarget: string): number {
-  const query = rawQuery.trim().toLowerCase();
-  if (!query) return 100;
-  const target = rawTarget.toLowerCase();
-  if (!target) return 0;
-  const substringIndex = target.indexOf(query);
-  if (substringIndex !== -1) {
-    return 200 - substringIndex;
-  }
-  let qIndex = 0;
-  let gaps = 0;
-  let prevMatch = -1;
-  for (let i = 0; i < target.length && qIndex < query.length; i += 1) {
-    if (target[i] === query[qIndex]) {
-      if (prevMatch !== -1 && i > prevMatch + 1) {
-        gaps += i - prevMatch - 1;
-      }
-      prevMatch = i;
-      qIndex += 1;
-    }
-  }
-  if (qIndex === query.length) {
-    return Math.max(1, 50 - gaps);
-  }
-  return 0;
-}
-
-function formatCompactCount(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens < 1000) return String(Math.round(tokens));
-  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1)}k`;
-  return `${(tokens / 1_000_000).toFixed(2)}M`;
 }
 
 export function PromptComposer({
@@ -874,246 +819,35 @@ export function PromptComposer({
 
         {/* @ File / Artifact Fuzzy Mention Popover */}
         {mentionTrigger ? (
-          <div
-            data-testid="mention-popover"
-            role="listbox"
-            aria-label={t('mentionPopoverTitle')}
-            className={cn(
-              'oa-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
-              popoverVert,
-            )}
-          >
-            <div className="flex items-center justify-between border-b border-border/15 bg-sidebar/70 px-3 py-1.5 text-[11px]">
-              <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <AtSign className="h-3.5 w-3.5 text-primary-text" aria-hidden="true" />
-                {t('mentionPopoverTitle')}
-              </span>
-              <span className="text-muted-foreground">{t('mentionHint')}</span>
-            </div>
-            <div className="max-h-56 overflow-y-auto py-1">
-              {allMentionCandidates.length === 0 ? (
-                <div className="px-3 py-3 text-center text-[12px] text-muted-foreground">
-                  {t('mentionEmptySession')}
-                </div>
-              ) : filteredMentions.length === 0 ? (
-                <div className="px-3 py-3 text-center text-[12px] text-muted-foreground">
-                  {t('mentionNoMatch')}
-                </div>
-              ) : (
-                filteredMentions.map((item, idx) => {
-                  const isActive = idx === activeIndex;
-                  const GroupIcon = item.group === 'input' ? FolderInput : FileOutput;
-                  return (
-                    <button
-                      key={item.path}
-                      type="button"
-                      role="option"
-                      aria-selected={isActive}
-                      data-testid="mention-option"
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        handleSelectMention(item);
-                      }}
-                      className={cn(
-                        'flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[12.5px] transition',
-                        isActive
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-foreground hover:bg-sidebar-accent',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <GroupIcon
-                          className={cn(
-                            'h-3.5 w-3.5 shrink-0',
-                            item.group === 'input' ? 'text-muted-foreground' : 'text-primary-text',
-                          )}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate font-mono text-[12px] font-medium">
-                            {item.name}
-                          </div>
-                          {item.path !== item.name ? (
-                            <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                              {item.path}
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
-                      <span
-                        className={cn(
-                          'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
-                          item.group === 'input'
-                            ? 'bg-muted text-muted-foreground'
-                            : 'bg-primary/35 text-foreground',
-                        )}
-                      >
-                        {item.group === 'input'
-                          ? t('mentionInputGroup')
-                          : t('mentionArtifactGroup')}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
+          <MentionPopover
+            popoverVert={popoverVert}
+            allMentionCandidates={allMentionCandidates}
+            filteredMentions={filteredMentions}
+            activeIndex={activeIndex}
+            setActiveIndex={setActiveIndex}
+            onSelectMention={handleSelectMention}
+          />
         ) : null}
 
         {/* / Template Command Popover */}
         {isSlashOpen ? (
-          <div
-            data-testid="slash-template-popover"
-            role="listbox"
-            aria-label={t('slashPopoverTitle')}
-            className={cn(
-              'oa-box absolute left-0 right-0 z-40 overflow-hidden rounded-xl bg-popover shadow-xl',
-              popoverVert,
-            )}
-          >
-            <div className="flex items-center justify-between border-b border-border/15 bg-sidebar/70 px-3 py-1.5 text-[11px]">
-              <span className="flex items-center gap-1.5 font-medium text-foreground">
-                <Slash className="h-3.5 w-3.5 text-primary-text" aria-hidden="true" />
-                {t('slashPopoverTitle')}
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="hidden text-muted-foreground sm:inline">{t('slashHint')}</span>
-                <button
-                  type="button"
-                  data-testid="template-create-toggle"
-                  onClick={() => setIsCreatingTemplate((prev) => !prev)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/25 bg-card px-2 py-0.5 text-[11px] font-medium text-foreground transition hover:bg-sidebar-accent"
-                >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                  <span>
-                    {isCreatingTemplate ? t('slashCancelCreate') : t('slashNewTemplate')}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {isCreatingTemplate ? (
-              <div
-                data-testid="template-create-form"
-                className="space-y-2 border-b border-border/15 bg-muted/50 p-3"
-              >
-                <input
-                  type="text"
-                  data-testid="template-title-input"
-                  value={newTemplateTitle}
-                  onChange={(event) => setNewTemplateTitle(event.target.value)}
-                  placeholder={t('slashTitlePlaceholder')}
-                  className="w-full rounded-md border border-border/30 bg-background px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-muted-foreground outline-none focus:border-border"
-                />
-                <textarea
-                  data-testid="template-prompt-input"
-                  rows={2}
-                  value={newTemplatePrompt}
-                  onChange={(event) => setNewTemplatePrompt(event.target.value)}
-                  placeholder={t('slashPromptPlaceholder')}
-                  className="w-full resize-none rounded-md border border-border/30 bg-background px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-muted-foreground outline-none focus:border-border"
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsCreatingTemplate(false)}
-                    className="cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-                  >
-                    {t('slashCancelCreate')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="template-save-submit"
-                    disabled={
-                      isSavingTemplate ||
-                      !newTemplateTitle.trim() ||
-                      !newTemplatePrompt.trim()
-                    }
-                    onClick={() => void handleSaveNewTemplate()}
-                    className="cursor-pointer rounded-md border border-border bg-primary px-3 py-1 text-[11.5px] font-medium text-primary-foreground transition hover:brightness-95 disabled:opacity-50"
-                  >
-                    {t('slashSaveSubmit')}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="max-h-60 overflow-y-auto py-1">
-              {isLoadingTemplates && filteredTemplates.length === 0 ? (
-                <div className="px-3 py-3 text-center text-[12px] text-muted-foreground">
-                  {t('slashLoading')}
-                </div>
-              ) : filteredTemplates.length === 0 ? (
-                <div className="px-3 py-3 text-center text-[12px] text-muted-foreground">
-                  {t('slashNoMatch')}
-                </div>
-              ) : (
-                filteredTemplates.map((template, idx) => {
-                  const isActive = idx === activeIndex;
-                  return (
-                    <div
-                      key={template.id}
-                      role="option"
-                      aria-selected={isActive}
-                      data-testid="slash-template-option"
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onMouseDown={(event) => {
-                        if ((event.target as HTMLElement).closest('button[data-delete-template]')) {
-                          return;
-                        }
-                        event.preventDefault();
-                        handleSelectTemplate(template);
-                      }}
-                      className={cn(
-                        'flex w-full cursor-pointer items-start justify-between gap-2 px-3 py-2 text-left transition',
-                        isActive
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-foreground hover:bg-sidebar-accent',
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[12.5px] font-medium text-foreground">
-                            {template.title}
-                          </span>
-                          <span
-                            className={cn(
-                              'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
-                              template.isBuiltin
-                                ? 'bg-muted text-muted-foreground'
-                                : 'bg-primary/35 text-foreground',
-                            )}
-                          >
-                            {template.isBuiltin ? t('slashBuiltinBadge') : t('slashCustomBadge')}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
-                          {template.description || template.prompt}
-                        </p>
-                      </div>
-                      {!template.isBuiltin ? (
-                        <button
-                          type="button"
-                          data-delete-template="true"
-                          data-testid="template-delete-btn"
-                          aria-label={t('slashDeleteTemplateAria', { title: template.title })}
-                          title={t('slashDeleteTemplateAria', { title: template.title })}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void deleteCustomTemplate(template.id);
-                          }}
-                          className="mt-0.5 shrink-0 cursor-pointer rounded p-1 text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      ) : null}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
+          <TemplateCommandPopover
+            popoverVert={popoverVert}
+            isCreatingTemplate={isCreatingTemplate}
+            setIsCreatingTemplate={setIsCreatingTemplate}
+            newTemplateTitle={newTemplateTitle}
+            setNewTemplateTitle={setNewTemplateTitle}
+            newTemplatePrompt={newTemplatePrompt}
+            setNewTemplatePrompt={setNewTemplatePrompt}
+            isSavingTemplate={isSavingTemplate}
+            onSaveNewTemplate={() => void handleSaveNewTemplate()}
+            isLoadingTemplates={isLoadingTemplates}
+            filteredTemplates={filteredTemplates}
+            activeIndex={activeIndex}
+            setActiveIndex={setActiveIndex}
+            onSelectTemplate={handleSelectTemplate}
+            onDeleteTemplate={(templateId) => void deleteCustomTemplate(templateId)}
+          />
         ) : null}
 
         <input
@@ -1125,112 +859,16 @@ export function PromptComposer({
           aria-label={t('uploadMessageAttachmentsAria')}
         />
 
-        {/* Selected skills chips */}
-        {selectedSkills.length > 0 ? (
-          <div
-            data-testid="selected-skills-bar"
-            className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
-          >
-            <span className="select-none font-medium text-muted-foreground">
-              {t('composerSelectedSkillsLabel')}
-            </span>
-            {selectedSkills.map((skillId) => {
-              const found = availableSkills.find((item) => item.id === skillId);
-              const label = found?.name ?? skillId.replace(/^custom:/, '');
-              return (
-                <span
-                  key={skillId}
-                  className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 py-0.5 pl-2 pr-1 text-[11px] font-medium text-emerald-900 dark:text-emerald-200"
-                >
-                  <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{label}</span>
-                  <button
-                    type="button"
-                    aria-label={t('close')}
-                    onClick={() => toggleSelectedSkill(skillId)}
-                    className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {/* Artifact & task anchor chips */}
-        {artifactAnchors.length > 0 ? (
-          <div
-            data-testid="artifact-anchors-bar"
-            className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
-          >
-            <span className="select-none font-medium text-muted-foreground">
-              {t('artifactAnchorsLabel')}
-            </span>
-            {artifactAnchors.map((anchor) => (
-              <span
-                key={anchor.path}
-                data-testid="artifact-anchor-chip"
-                title={anchor.path}
-                className={cn(
-                  'inline-flex max-w-[260px] items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-medium',
-                  anchor.kind === 'task'
-                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
-                    : 'border-border/25 bg-accent text-accent-foreground',
-                )}
-              >
-                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate font-mono">{anchor.name}</span>
-                <button
-                  type="button"
-                  data-testid="remove-artifact-anchor"
-                  aria-label={t('removeArtifactAnchorAria', { name: anchor.name })}
-                  title={t('removeArtifactAnchorAria', { name: anchor.name })}
-                  onClick={() => removeArtifactAnchor(anchor.path)}
-                  className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-            {artifactAnchors.length > 1 ? (
-              <button
-                type="button"
-                data-testid="clear-artifact-anchors"
-                onClick={clearArtifactAnchors}
-                className="cursor-pointer text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              >
-                {t('clearArtifactAnchors')}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Isolated pending message file chips */}
-        {pendingAttachments.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2.5 text-[12px] text-muted-foreground">
-            <span className="font-medium text-foreground">{t('pendingAttachments')}</span>
-            {pendingAttachments.map((attachment) => (
-              <span
-                key={attachment}
-                title={attachment}
-                className="inline-flex max-w-[240px] items-center gap-1 rounded-md border border-border/25 bg-muted py-0.5 pl-2 pr-1 font-mono text-[11px] text-foreground"
-              >
-                <span className="truncate">{attachment}</span>
-                <button
-                  type="button"
-                  data-testid="remove-pending-attachment"
-                  aria-label={t('removeAttachmentAria', { name: attachment })}
-                  title={t('removeAttachmentAria', { name: attachment })}
-                  onClick={() => removePendingMessageFile(attachment)}
-                  className="cursor-pointer rounded p-0.5 text-muted-foreground transition hover:bg-sidebar-accent hover:text-foreground"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : null}
+        <ComposerAttachmentChips
+          selectedSkills={selectedSkills}
+          availableSkills={availableSkills}
+          onToggleSkill={toggleSelectedSkill}
+          artifactAnchors={artifactAnchors}
+          onRemoveArtifactAnchor={removeArtifactAnchor}
+          onClearArtifactAnchors={clearArtifactAnchors}
+          pendingAttachments={pendingAttachments}
+          onRemovePendingAttachment={removePendingMessageFile}
+        />
 
         {/* Textarea */}
         <textarea

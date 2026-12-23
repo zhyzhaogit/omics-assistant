@@ -43,8 +43,11 @@ def _running_fusion_app(tmp_path: Path, module_name: str, app_source: str):
     port = _free_port()
     app_file = tmp_path / f"{module_name}.py"
     app_file.write_text(textwrap.dedent(app_source), encoding="utf-8")
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir(parents=True, exist_ok=True)
     env = dict(__import__("os").environ)
     env["BIOMNI_FUSION_DB_PATH"] = ""
+    env["BIOMNI_WORKSPACE_ROOT"] = str(workspace_dir)
     env["BIOMNI_ALLOW_MEMORY_STORAGE"] = "1"
     env["BIOMNI_AUTH_MODE"] = "disabled"
     env["BIOMNI_ALLOW_REGISTER"] = ""
@@ -83,6 +86,33 @@ def _running_fusion_app(tmp_path: Path, module_name: str, app_source: str):
         proc.wait(timeout=10)
 
 
+def _attach_error_listeners(page) -> tuple[list[str], list[str]]:
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    page.on(
+        "console",
+        lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
+    )
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    return console_errors, page_errors
+
+
+def _assert_no_horizontal_overflow(page, label: str) -> None:
+    metrics = page.evaluate(
+        """() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            bodyScrollWidth: document.body ? document.body.scrollWidth : 0,
+        })"""
+    )
+    assert metrics["scrollWidth"] <= metrics["innerWidth"], (
+        f"Horizontal overflow at {label}: scrollWidth={metrics['scrollWidth']} > innerWidth={metrics['innerWidth']}"
+    )
+    assert metrics["bodyScrollWidth"] <= metrics["innerWidth"], (
+        f"Body horizontal overflow at {label}: bodyScrollWidth={metrics['bodyScrollWidth']} > innerWidth={metrics['innerWidth']}"
+    )
+
+
 def _open_clean_react_app(page, port: int) -> None:
     page.goto(f"http://127.0.0.1:{port}/app", wait_until="networkidle")
     page.evaluate("localStorage.clear()")
@@ -109,11 +139,7 @@ def test_fusion_react_app_study_hub_protocols_and_four_themes_are_console_clean(
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             expect(page.get_by_test_id("study-hub-asset-bar")).to_be_visible(timeout=5000)
@@ -139,6 +165,7 @@ def test_fusion_react_app_study_hub_protocols_and_four_themes_are_console_clean(
             expect(page.get_by_test_id("protocol-card-dual_engine_consensus_deg")).to_be_visible(timeout=5000)
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -161,12 +188,8 @@ def test_fusion_react_app_delete_session_is_guarded_by_action_dialog_and_cancel_
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
+            console_errors, page_errors = _attach_error_listeners(page)
             delete_requests: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
             page.on(
                 "request",
                 lambda req: delete_requests.append(req.url) if req.method == "DELETE" else None,
@@ -209,6 +232,7 @@ def test_fusion_react_app_delete_session_is_guarded_by_action_dialog_and_cancel_
             assert any("/api/v1/sessions/" in url for url in delete_requests)
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -231,11 +255,7 @@ def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             page.get_by_test_id("workspace-switcher-trigger").click()
@@ -285,6 +305,7 @@ def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_
             )
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -308,11 +329,7 @@ def test_fusion_react_app_replay_link_is_created_from_share_modal(tmp_path):
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             page.locator("#message-input").fill("Run React replay Playwright E2E")
@@ -333,6 +350,7 @@ def test_fusion_react_app_replay_link_is_created_from_share_modal(tmp_path):
             expect(page.get_by_text("Replay smoke complete.", exact=True)).to_be_visible(timeout=5000)
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -385,11 +403,7 @@ def test_fusion_react_app_restores_active_session_history_and_plan_trace_focus_a
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             page.locator("#message-input").fill("persist this react conversation")
@@ -418,6 +432,7 @@ def test_fusion_react_app_restores_active_session_history_and_plan_trace_focus_a
             expect(center_pane.get_by_text("QC check passed on 12 samples.")).to_be_visible(timeout=5000)
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -440,11 +455,7 @@ def test_fusion_react_app_composer_arrow_keys_and_ctrl_enter_work(tmp_path):
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             composer = page.locator("#message-input")
@@ -474,6 +485,7 @@ def test_fusion_react_app_composer_arrow_keys_and_ctrl_enter_work(tmp_path):
             expect(composer).to_have_value("", timeout=5000)
 
             assert console_errors == []
+            assert page_errors == []
             browser.close()
 
 
@@ -528,11 +540,7 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
         with sync_playwright() as p:
             browser = _launch_browser(p)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
-            console_errors: list[str] = []
-            page.on(
-                "console",
-                lambda msg: console_errors.append(f"{msg.type}: {msg.text}") if msg.type == "error" else None,
-            )
+            console_errors, page_errors = _attach_error_listeners(page)
             _open_clean_react_app(page, port)
 
             page.locator("#message-input").fill("prepare an approval-gated workflow")
@@ -551,4 +559,186 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
             )
 
             assert console_errors == []
+            assert page_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_all_lazy_routes_zero_pageerror_and_zero_overflow_at_1440_and_1024(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-lazy-routes", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content=f"Lazy route answer: {message}")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_lazy_routes_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors, page_errors = _attach_error_listeners(page)
+            _open_clean_react_app(page, port)
+
+            # Create a real task so /tasks and /tasks/:taskId render live records.
+            page.locator("#message-input").fill("Lazy route smoke analysis")
+            page.locator("#send-button").click()
+            expect(
+                page.locator("#center-pane").get_by_text("Lazy route answer: Lazy route smoke analysis")
+            ).to_be_visible(timeout=10000)
+            task_url = page.url
+            match = re.search(r"/app/projects/([^/]+)/tasks/([^/?#]+)", task_url)
+            assert match, f"Expected task detail URL, got {task_url}"
+            project_id, task_id = match.group(1), match.group(2)
+
+            routes = [
+                (
+                    f"/app/projects/{project_id}",
+                    lambda: expect(page.get_by_test_id("study-hub-asset-bar")).to_be_visible(timeout=10000),
+                ),
+                (
+                    f"/app/projects/{project_id}/tasks",
+                    lambda: expect(page.get_by_role("heading", level=1)).to_be_visible(timeout=10000),
+                ),
+                (
+                    f"/app/projects/{project_id}/tasks/{task_id}",
+                    lambda: expect(page.locator("#center-pane")).to_be_visible(timeout=10000),
+                ),
+                (
+                    "/app/protocols",
+                    lambda: expect(page.get_by_test_id("protocols-hub-page")).to_be_visible(timeout=10000),
+                ),
+                (
+                    "/app/skills",
+                    lambda: expect(page.get_by_role("heading", level=1)).to_be_visible(timeout=10000),
+                ),
+                (
+                    "/app/settings",
+                    lambda: expect(page.get_by_role("heading", level=1)).to_be_visible(timeout=10000),
+                ),
+            ]
+
+            for width, height in ((1440, 900), (1024, 768)):
+                page.set_viewport_size({"width": width, "height": height})
+                for route_path, verify_ready in routes:
+                    page.goto(f"http://127.0.0.1:{port}{route_path}", wait_until="networkidle")
+                    verify_ready()
+                    _assert_no_horizontal_overflow(page, f"{route_path}@{width}x{height}")
+
+            assert console_errors == []
+            assert page_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_cmd_k_opens_lazy_search_modal_and_searches(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-cmd-k", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Searchable transcriptomics summary.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    with _running_fusion_app(tmp_path, "fusion_cmd_k_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors, page_errors = _attach_error_listeners(page)
+            _open_clean_react_app(page, port)
+
+            # Seed one task, then reload cleanly so SearchCommandModal starts unmounted/lazy.
+            page.locator("#message-input").fill("CmdK Biomarker Cohort")
+            page.locator("#send-button").click()
+            expect(page.locator("#center-pane").get_by_text("Searchable transcriptomics summary.")).to_be_visible(
+                timeout=10000
+            )
+
+            page.reload(wait_until="networkidle")
+            expect(page.locator("#center-pane")).to_be_visible(timeout=10000)
+
+            page.keyboard.press("Control+k")
+            dialog = page.get_by_role("dialog")
+            expect(dialog).to_be_visible(timeout=10000)
+
+            search_input = dialog.locator("input")
+            search_input.fill("CmdK")
+            expect(dialog.get_by_text(re.compile("CmdK", re.I)).first).to_be_visible(timeout=5000)
+
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible(timeout=5000)
+
+            assert console_errors == []
+            assert page_errors == []
+            browser.close()
+
+
+def test_fusion_react_app_file_upload_and_docked_table_preview(tmp_path):
+    source = """
+    from biomni.agent.events import AgentEvent
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-upload-preview", "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files=None, **kwargs):
+            yield AgentEvent(type="final_answer", session_id=session_id, content="Uploaded cohort acknowledged.")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=lambda: BrowserRuntimeClient())
+    """
+    sample_csv = tmp_path / "cohort_preview.csv"
+    sample_csv.write_text("gene,log2FoldChange,padj\nBRCA1,2.45,0.0012\nTP53,-1.85,0.0041\n", encoding="utf-8")
+
+    with _running_fusion_app(tmp_path, "fusion_upload_preview_e2e_app", source) as port:
+        with sync_playwright() as p:
+            browser = _launch_browser(p)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            console_errors, page_errors = _attach_error_listeners(page)
+            _open_clean_react_app(page, port)
+
+            # Upload real CSV via composer hidden file input and submit prompt.
+            file_input = page.locator("main form input[type='file']").first
+            file_input.set_input_files(str(sample_csv))
+            expect(page.get_by_text("cohort_preview.csv").first).to_be_visible(timeout=10000)
+
+            page.locator("#message-input").fill("Inspect uploaded cohort_preview.csv")
+            page.locator("#send-button").click()
+            expect(page.locator("#center-pane").get_by_text("Uploaded cohort acknowledged.")).to_be_visible(
+                timeout=10000
+            )
+
+            # Expand Uploaded Inputs in right inspector and open the uploaded CSV in DockedFileViewer.
+            right_pane = page.locator("#right-pane")
+            expect(right_pane).to_be_visible(timeout=5000)
+            inputs_toggle = right_pane.get_by_role("button", name=re.compile("上传|输入|Uploaded|Input", re.I)).first
+            expect(inputs_toggle).to_be_visible(timeout=5000)
+            inputs_toggle.click()
+
+            uploaded_btn = right_pane.get_by_role("button", name=re.compile("cohort_preview\\.csv")).first
+            expect(uploaded_btn).to_be_visible(timeout=5000)
+            uploaded_btn.click()
+
+            viewer = page.get_by_test_id("docked-file-viewer")
+            expect(viewer).to_be_visible(timeout=10000)
+            expect(viewer.get_by_text("BRCA1")).to_be_visible(timeout=10000)
+            expect(viewer.get_by_text("TP53")).to_be_visible(timeout=5000)
+
+            _assert_no_horizontal_overflow(page, "upload-preview@1440x900")
+            page.set_viewport_size({"width": 1024, "height": 768})
+            _assert_no_horizontal_overflow(page, "upload-preview@1024x768")
+
+            assert console_errors == []
+            assert page_errors == []
             browser.close()

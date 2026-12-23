@@ -3,16 +3,16 @@ from collections import Counter
 from scripts.eval_domain import TASKS, Check, TaskResult, extract_telemetry, selftest, summarize_scorecard
 
 
-def test_eval_suite_has_22_unique_tasks_across_four_categories():
-    assert len(TASKS) == 22
+def test_eval_suite_has_25_unique_tasks_across_four_categories():
+    assert len(TASKS) == 25
     names = [task["name"] for task in TASKS]
-    assert len(set(names)) == 22
+    assert len(set(names)) == 25
     counts = Counter(task["category"] for task in TASKS)
     assert counts == {
-        "core": 9,
-        "anti_hallucination": 7,
+        "core": 10,
+        "anti_hallucination": 8,
         "self_heal": 3,
-        "cheminformatics": 3,
+        "cheminformatics": 4,
     }
 
 

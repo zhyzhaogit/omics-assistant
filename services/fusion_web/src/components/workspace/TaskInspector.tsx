@@ -1,107 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
-  Ban,
-  Brain,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Circle,
   Code2,
   Columns2,
-  Cpu,
   Download,
-  FileCode2,
-  FileImage,
-  FileSpreadsheet,
   FileText,
   Folder,
   FolderOpen,
   FolderUp,
-  GitBranch,
-  Globe,
   HardDrive,
   List,
   Loader2,
   Lock,
   MessageSquarePlus,
-  NotebookTabs,
-  Package,
   RefreshCw,
   Search,
-  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
-import { useOmicsStore, type Artifact, type PlanStep, type RunSummary } from '../../store/useOmicsStore';
+import { useOmicsStore, type Artifact } from '../../store/useOmicsStore';
 import { clampInspectorWidth, useUiStore } from '../../store/uiStore';
 import {
+  ApiStatusError,
   fusionClient,
-  type ApiComputeMetrics,
-  type ApiProjectPackages,
   type ArtifactTreeNode,
 } from '../../api/fusionClient';
-import { ApiStatusError } from '../../api/fusionClient';
-import { MemoriesPanel } from '../governance/MemoriesPanel';
 import { ProjectDrivePanel } from './ProjectDrivePanel';
 import { authenticatedFetch } from '../../auth/authClient';
 import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
-import { planStepRunId } from '../../store/reducers/planReducer';
-import { getRunLifecycleStatus } from '../../store/storeHelpers';
-import { isCodeFilename } from '../../utils/codeHighlight';
-import { formatDurationMs } from '../../store/reducers/traceReducer';
 import { downloadContent } from '../../lib/download';
 import { fetchAndDownloadArtifactsZip, type ZipArtifactTarget } from '../../lib/zip';
 import { cn, formatBytes } from '../../lib/utils';
-import { buildLogicalDisplayTree, classifyArtifactTier, type DisplayTreeNode } from '../artifacts/ArtifactPreviewContent';
+import {
+  buildLogicalDisplayTree,
+  classifyArtifactTier,
+  type DisplayTreeNode,
+} from '../../utils/artifactTree';
 import type { TraceAccordionRecord } from './TraceAccordion';
 import { useI18n } from '../../i18n';
-
-function ArtifactKindIcon({ artifact, active }: { artifact: Artifact; active?: boolean }) {
-  const lower = (artifact.filename || artifact.path || '').toLowerCase();
-  const kind = (artifact.previewKind || '').toLowerCase();
-  const baseCls = cn('h-3.5 w-3.5 shrink-0', active && 'text-emerald-700 dark:text-emerald-300');
-  if (artifact.type === 'image' || kind === 'image') {
-    return <FileImage className={cn(baseCls, !active && 'text-amber-600 dark:text-amber-400')} />;
-  }
-  if (/\.(csv|tsv|xlsx?|parquet)$/.test(lower)) {
-    return <FileSpreadsheet className={cn(baseCls, !active && 'text-emerald-600 dark:text-emerald-400')} />;
-  }
-  if (artifact.type === 'notebook' || kind === 'notebook' || lower.endsWith('.ipynb')) {
-    return <NotebookTabs className={cn(baseCls, !active && 'text-violet-600 dark:text-violet-400')} />;
-  }
-  if (kind === 'html' || lower.endsWith('.html') || lower.endsWith('.htm')) {
-    return <Globe className={cn(baseCls, !active && 'text-sky-600 dark:text-sky-400')} />;
-  }
-  if (kind === 'code' || isCodeFilename(lower)) {
-    return <FileCode2 className={cn(baseCls, !active && 'text-emerald-600 dark:text-emerald-400')} />;
-  }
-  return <FileText className={cn(baseCls, !active && 'text-muted-foreground')} />;
-}
-
-function buildExecutionTraceMarkdown(title: string, sessionId: string, traces: TraceAccordionRecord[]): string {
-  const lines = [
-    `# Execution Trace — ${title}`,
-    `Session ID: ${sessionId}`,
-    `Exported: ${new Date().toISOString()}`,
-    '',
-  ];
-  for (const tr of traces) {
-    lines.push(`## ${tr.title} (${tr.status}${tr.duration && tr.duration !== '—' ? ` · ${tr.duration}` : ''})`);
-    if (tr.code) {
-      lines.push(`\`\`\`${tr.language ?? ''}\n${tr.code}\n\`\`\``);
-    }
-    if (tr.stdout) {
-      lines.push('STDOUT:\n```text\n' + tr.stdout + '\n```');
-    }
-    if (tr.stderr) {
-      lines.push('STDERR:\n```text\n' + tr.stderr + '\n```');
-    }
-    lines.push('');
-  }
-  return lines.join('\n');
-}
+import { ArtifactKindIcon, buildExecutionTraceMarkdown } from './inspector/inspectorUtils';
+import { InspectorTodoSection } from './inspector/InspectorTodoSection';
+import { InspectorNotesSection } from './inspector/InspectorNotesSection';
+import { InspectorComputeSection } from './inspector/InspectorComputeSection';
 
 export interface TaskInspectorProps {
   sessionTitle: string;
@@ -125,20 +68,15 @@ export function TaskInspector({
   const activeProjectId = useOmicsStore((state) => state.activeProjectId);
   const projects = useOmicsStore((state) => state.projects);
   const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
-  const planSteps = useOmicsStore((state) => state.planSteps);
   const artifacts = useOmicsStore((state) => state.artifacts);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
-  const runs = useOmicsStore((state) => state.runs);
   const governance = useOmicsStore((state) => state.governance);
-  const capabilities = useOmicsStore((state) => state.capabilities);
-  const telemetryByRun = useOmicsStore((state) => state.telemetryByRun);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const exportDossier = useOmicsStore((state) => state.exportDossier);
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
   const previewCloudFile = useOmicsStore((state) => state.previewCloudFile);
   const addArtifactAnchor = useOmicsStore((state) => state.addArtifactAnchor);
   const focusStepForArtifact = useOmicsStore((state) => state.focusStepForArtifact);
-  const setFocusedStepId = useOmicsStore((state) => state.setFocusedStepId);
 
   const layoutConfig = useUiStore((state) => state.layoutConfig);
   const toggleLayoutPanel = useUiStore((state) => state.toggleLayoutPanel);
@@ -147,122 +85,14 @@ export function TaskInspector({
   const activeDockedTabId = useUiStore((state) => state.activeDockedTabId);
   const openDockedTab = useUiStore((state) => state.openDockedTab);
   const closeDockedTab = useUiStore((state) => state.closeDockedTab);
-  const packagesModalOpen = useUiStore((state) => state.packagesModalOpen);
-  const setPackagesModalOpen = useUiStore((state) => state.setPackagesModalOpen);
   const openDialog = useUiStore((state) => state.openDialog);
   const pushToast = useUiStore((state) => state.pushToast);
 
-  const [todoExpanded, setTodoExpanded] = useState(true);
-  const [historyTodosExpanded, setHistoryTodosExpanded] = useState(false);
   const [resultsExpanded, setResultsExpanded] = useState(true);
   const [intermediatesExpanded, setIntermediatesExpanded] = useState(false);
   const [inputsExpanded, setInputsExpanded] = useState(false);
   const [driveExpanded, setDriveExpanded] = useState(false);
   const [driveRefreshKey, setDriveRefreshKey] = useState(0);
-  const [notesExpanded, setNotesExpanded] = useState(false);
-  const [memoriesExpanded, setMemoriesExpanded] = useState(false);
-  const [computeExpanded, setComputeExpanded] = useState(true);
-  const [packagesExpanded, setPackagesExpanded] = useState(false);
-  const [runsExpanded, setRunsExpanded] = useState(false);
-
-  const [noteContent, setNoteContent] = useState('');
-  const [noteStatus, setNoteStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const noteSaveTimerRef = useRef<number | null>(null);
-  const noteLoadedSessionRef = useRef<string | null>(null);
-  const pendingNoteRef = useRef<{ sessionId: string; content: string } | null>(null);
-
-  useEffect(() => {
-    const flushPendingNoteKeepalive = () => {
-      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(noteSaveTimerRef.current);
-        noteSaveTimerRef.current = null;
-      }
-      const pending = pendingNoteRef.current;
-      if (pending) {
-        pendingNoteRef.current = null;
-        fusionClient.saveSessionNoteKeepalive(pending.sessionId, pending.content);
-      }
-    };
-    window.addEventListener('beforeunload', flushPendingNoteKeepalive);
-    window.addEventListener('pagehide', flushPendingNoteKeepalive);
-    return () => {
-      window.removeEventListener('beforeunload', flushPendingNoteKeepalive);
-      window.removeEventListener('pagehide', flushPendingNoteKeepalive);
-    };
-  }, []);
-
-  useEffect(() => {
-    const flushPendingNote = () => {
-      if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
-        window.clearTimeout(noteSaveTimerRef.current);
-        noteSaveTimerRef.current = null;
-      }
-      const pending = pendingNoteRef.current;
-      if (pending) {
-        pendingNoteRef.current = null;
-        void fusionClient.saveSessionNote(pending.sessionId, pending.content).catch(() => {});
-      }
-    };
-
-    setNoteContent('');
-    setNotesExpanded(false);
-    setNoteStatus('idle');
-    noteLoadedSessionRef.current = null;
-    if (!activeSessionId) {
-      return flushPendingNote;
-    }
-    let cancelled = false;
-    void fusionClient
-      .getSessionNote(activeSessionId)
-      .then((res) => {
-        if (cancelled) return;
-        noteLoadedSessionRef.current = activeSessionId;
-        const content = res.content ?? '';
-        setNoteContent(content);
-        if (content.trim().length > 0) {
-          setNotesExpanded(true);
-        }
-        setNoteStatus('idle');
-      })
-      .catch(() => {
-        if (!cancelled) noteLoadedSessionRef.current = activeSessionId;
-      });
-    return () => {
-      cancelled = true;
-      flushPendingNote();
-    };
-  }, [activeSessionId]);
-
-  const handleNoteChange = (value: string) => {
-    setNoteContent(value);
-    if (!activeSessionId || noteLoadedSessionRef.current !== activeSessionId) return;
-    setNoteStatus('saving');
-    if (noteSaveTimerRef.current !== null && typeof window !== 'undefined') {
-      window.clearTimeout(noteSaveTimerRef.current);
-    }
-    const targetSession = activeSessionId;
-    pendingNoteRef.current = { sessionId: targetSession, content: value };
-    noteSaveTimerRef.current = window.setTimeout(() => {
-      noteSaveTimerRef.current = null;
-      pendingNoteRef.current = null;
-      void fusionClient
-        .saveSessionNote(targetSession, value)
-        .then(() => {
-          if (useOmicsStore.getState().activeSessionId === targetSession) {
-            setNoteStatus('saved');
-          }
-        })
-        .catch((err) => {
-          if (useOmicsStore.getState().activeSessionId === targetSession) {
-            setNoteStatus('idle');
-            pushToast(
-              t('inspectorNotesSaveFailed', { message: err instanceof Error ? err.message : String(err) }),
-              'error',
-            );
-          }
-        });
-    }, 450);
-  };
 
   const handleSaveItemToProject = async (
     itemId: string,
@@ -342,29 +172,6 @@ export function TaskInspector({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [zipBusyLabel, setZipBusyLabel] = useState<string | null>(null);
 
-  const [projectPackages, setProjectPackages] = useState<ApiProjectPackages | null>(null);
-  const [loadingPackages, setLoadingPackages] = useState(false);
-  const [computeMetrics, setComputeMetrics] = useState<ApiComputeMetrics | null>(null);
-  const [loadingMetrics, setLoadingMetrics] = useState(false);
-
-  const refreshComputeMetrics = () => {
-    const fetchMetrics = fusionClient.getComputeMetrics?.bind(fusionClient);
-    if (typeof fetchMetrics !== 'function') return;
-    setLoadingMetrics(true);
-    void fetchMetrics()
-      .then((res) => {
-        if (res && typeof res === 'object') setComputeMetrics(res);
-      })
-      .catch(() => {})
-      .finally(() => setLoadingMetrics(false));
-  };
-
-  useEffect(() => {
-    if (!layoutConfig.compute) return;
-    refreshComputeMetrics();
-  }, [layoutConfig.compute, activeSessionId]);
-  const prevPackagesModalOpenRef = useRef(packagesModalOpen);
-
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
 
@@ -386,52 +193,6 @@ export function TaskInspector({
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, []);
-
-  const fetchPackages = async (projectId: string) => {
-    setLoadingPackages(true);
-    try {
-      const data = await fusionClient.getProjectPackages(projectId);
-      setProjectPackages(data);
-    } catch {
-      setProjectPackages(null);
-    } finally {
-      setLoadingPackages(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!packagesExpanded || !activeProjectId) return;
-    void fetchPackages(activeProjectId);
-  }, [packagesExpanded, activeProjectId]);
-
-  // Refresh packages summary when user closes the packages modal (e.g., after installing/resetting).
-  useEffect(() => {
-    if (prevPackagesModalOpenRef.current && !packagesModalOpen && packagesExpanded && activeProjectId) {
-      void fetchPackages(activeProjectId);
-    }
-    prevPackagesModalOpenRef.current = packagesModalOpen;
-  }, [packagesModalOpen, packagesExpanded, activeProjectId]);
-
-  const { currentPlanSteps, historyPlanSteps } = useMemo(() => {
-    if (planSteps.length === 0) return { currentPlanSteps: [] as PlanStep[], historyPlanSteps: [] as PlanStep[] };
-    const stepRunIds = planSteps.map((s) => planStepRunId(s.id));
-    const latestRunWithSteps = [...runs].reverse().find((r) => stepRunIds.includes(r.id))?.id;
-    const lastScoped = [...stepRunIds].reverse().find((rid) => rid !== null) ?? null;
-    const currentRunId = latestRunWithSteps ?? lastScoped;
-    if (!currentRunId || stepRunIds.every((rid) => rid === null || rid === currentRunId)) {
-      return { currentPlanSteps: planSteps, historyPlanSteps: [] as PlanStep[] };
-    }
-    const current = planSteps.filter((s) => planStepRunId(s.id) === currentRunId);
-    const history = planSteps.filter((s) => planStepRunId(s.id) !== currentRunId);
-    return current.length > 0
-      ? { currentPlanSteps: current, historyPlanSteps: history }
-      : { currentPlanSteps: planSteps, historyPlanSteps: [] as PlanStep[] };
-  }, [planSteps, runs]);
-
-  const completedTodoCount = currentPlanSteps.filter((s) => s.status === 'completed').length;
-  const todoProgressPct =
-    currentPlanSteps.length > 0 ? Math.round((completedTodoCount / currentPlanSteps.length) * 100) : 0;
-  const activeInProgressStepId = currentPlanSteps.find((s) => s.status === 'in_progress')?.id ?? null;
 
   const sortedFilteredArtifacts = useMemo(() => {
     const q = resultFilter.trim().toLowerCase();
@@ -607,12 +368,6 @@ export function TaskInspector({
         ? t('inspectorSortTime')
         : t('inspectorSortName');
 
-  const executorProfiles = capabilities?.executor?.profiles ?? [];
-  const runtimeStreaming = capabilities?.runtime?.streaming?.mode ?? null;
-  const pyPackages = projectPackages?.python?.packages ?? [];
-  const rPackages = projectPackages?.r?.packages ?? [];
-  const totalCustomPackages = pyPackages.length + rPackages.length;
-
   const renderArtifactRow = (artifact: Artifact, indent = 0) => {
     const checked = selectedIds.includes(artifact.id);
     const isActive = activeDockedTabId === `artifact:${artifact.id}`;
@@ -776,20 +531,6 @@ export function TaskInspector({
     </ul>
   );
 
-  const renderRunStatus = (run: RunSummary) => {
-    const lifecycle = getRunLifecycleStatus(run);
-    if (lifecycle === 'running' || lifecycle === 'pending') {
-      return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />;
-    }
-    if (lifecycle === 'failed') {
-      return <Ban className="h-3 w-3 shrink-0 text-rose-600 dark:text-rose-400" />;
-    }
-    if (lifecycle === 'cancelled') {
-      return <Ban className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />;
-    }
-    return <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />;
-  };
-
   return (
     <div className={cn('flex h-full shrink-0 overflow-hidden', className)}>
       {!isMobileDrawer ? (
@@ -821,125 +562,10 @@ export function TaskInspector({
           <>
             {/* 1. Todo Section */}
             {layoutConfig.todo ? (
-              <section id="plan-list" className="shrink-0 border-b border-border/30">
-                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setTodoExpanded((v) => !v)}
-                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
-                  >
-                    {todoExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate">{t('inspectorPanelTodo')}</span>
-                  </button>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {currentPlanSteps.length > 0 ? (
-                      <span className="font-mono text-[10.5px] text-muted-foreground">
-                        {completedTodoCount}/{currentPlanSteps.length}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      title={t('inspectorHidePanel')}
-                      onClick={() => toggleLayoutPanel('todo')}
-                      className="rounded p-0.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-
-                {todoExpanded ? (
-                  <div className="max-h-48 space-y-2 overflow-y-auto px-2.5 py-2">
-                    {currentPlanSteps.length > 0 ? (
-                      <>
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                          <div
-                            className="h-full bg-primary transition-all"
-                            style={{ width: `${todoProgressPct}%` }}
-                          />
-                        </div>
-                        <ul className="space-y-1">
-                          {currentPlanSteps.map((step) => {
-                            const isCurrentActive = activeInProgressStepId === step.id;
-                            return (
-                              <li key={step.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFocusedStepId(step.id);
-                                    onLocateTrace?.(step.id);
-                                    onAfterSelect?.();
-                                  }}
-                                  className={cn(
-                                    'flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left text-[12px] transition-colors cursor-pointer',
-                                    isCurrentActive
-                                      ? 'bg-accent/60 font-medium text-foreground ring-1 ring-primary/60'
-                                      : 'hover:bg-sidebar text-foreground/90',
-                                  )}
-                                >
-                                  {step.status === 'completed' ? (
-                                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                                  ) : isCurrentActive ? (
-                                    <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-                                  ) : step.status === 'failed' ? (
-                                    <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                                  ) : (
-                                    <Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
-                                  )}
-                                  <span
-                                    className={cn(
-                                      'min-w-0 flex-1 break-words leading-snug',
-                                      step.status === 'completed' && 'text-muted-foreground',
-                                    )}
-                                  >
-                                    {step.description}
-                                  </span>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </>
-                    ) : (
-                      <div className="py-2 text-center text-[11.5px] text-muted-foreground">
-                        {t('inspectorTodoEmpty')}
-                      </div>
-                    )}
-
-                    {historyPlanSteps.length > 0 ? (
-                      <div className="border-t border-border/15 pt-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setHistoryTodosExpanded((v) => !v)}
-                          className="flex w-full items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                        >
-                          {historyTodosExpanded ? (
-                            <ChevronDown className="h-3 w-3" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3" />
-                          )}
-                          <span>
-                            {t('inspectorTodoHistory')} ({historyPlanSteps.length})
-                          </span>
-                        </button>
-                        {historyTodosExpanded ? (
-                          <ul className="mt-1 space-y-1 pl-3 text-[11px] text-muted-foreground">
-                            {historyPlanSteps.map((step) => (
-                              <li key={step.id} className="truncate" title={step.description}>
-                                • {step.description}
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </section>
+              <InspectorTodoSection
+                onLocateTrace={onLocateTrace}
+                onAfterSelect={onAfterSelect}
+              />
             ) : null}
 
             {/* 2. Results Section */}
@@ -1369,357 +995,11 @@ export function TaskInspector({
               </section>
             ) : null}
 
-            {/* 2.5 Session Notes Section */}
-            {layoutConfig.notes ? (
-              <section
-                data-testid="inspector-notes-section"
-                className="flex shrink-0 flex-col border-b border-border/15"
-              >
-                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setNotesExpanded((v) => !v)}
-                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
-                  >
-                    {notesExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    <StickyNote className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{t('inspectorNotesHeading')}</span>
-                  </button>
-                  <div className="flex items-center gap-1.5">
-                    {noteStatus === 'saving' ? (
-                      <span className="font-mono text-[10px] text-muted-foreground">{t('inspectorNotesSaving')}</span>
-                    ) : noteStatus === 'saved' ? (
-                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">{t('inspectorNotesSaved')}</span>
-                    ) : null}
-                    <button
-                      type="button"
-                      title={t('inspectorHidePanel')}
-                      onClick={() => toggleLayoutPanel('notes')}
-                      className="rounded p-0.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-                {notesExpanded ? (
-                  <div className="p-2.5">
-                    <textarea
-                      aria-label={t('inspectorNotesHeading')}
-                      value={noteContent}
-                      onChange={(e) => handleNoteChange(e.target.value)}
-                      disabled={!activeSessionId}
-                      rows={4}
-                      placeholder={t('inspectorNotesPlaceholder')}
-                      className="w-full resize-y rounded-lg border border-border/20 bg-sidebar/40 px-2.5 py-1.5 text-[12px] leading-relaxed text-foreground placeholder:text-muted-foreground outline-none focus:border-border disabled:opacity-50"
-                    />
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
-
-            {/* 2.8 Scientific Memories (Collapsible) */}
-            {activeSessionId && activeProjectId ? (
-              <section className="flex shrink-0 flex-col border-b border-border/15">
-                <div className="oa-section-underline flex items-center justify-between gap-1 px-2.5 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setMemoriesExpanded((v) => !v)}
-                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
-                  >
-                    {memoriesExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    <Brain className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{t('memoriesTitle')}</span>
-                  </button>
-                </div>
-                {memoriesExpanded ? (
-                  <div className="max-h-[240px] overflow-y-auto p-2.5">
-                    <MemoriesPanel projectId={activeProjectId} sessionId={activeSessionId} compact />
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
+            {/* 2.5 Session Notes & Scientific Memories */}
+            <InspectorNotesSection />
 
             {/* 3. Compute Section */}
-            {layoutConfig.compute ? (
-              <section className="flex max-h-[270px] shrink-0 flex-col overflow-hidden">
-                <div className="oa-section-underline flex shrink-0 items-center justify-between gap-1 px-2.5 py-2">
-                  <button
-                    type="button"
-                    onClick={() => setComputeExpanded((v) => !v)}
-                    className="flex min-w-0 items-center gap-1 text-[12.5px] font-medium text-foreground cursor-pointer"
-                  >
-                    {computeExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    )}
-                    <span className="truncate">{t('inspectorPanelCompute')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    title={t('inspectorHidePanel')}
-                    onClick={() => toggleLayoutPanel('compute')}
-                    className="rounded p-0.5 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-
-                {computeExpanded ? (
-                  <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5 text-[11.5px]">
-                    {/* Live Executor Compute Telemetry */}
-                    {computeMetrics?.available ? (
-                      <div
-                        data-testid="inspector-compute-metrics"
-                        className="space-y-1.5 rounded-lg border border-border/20 bg-sidebar/40 p-2 text-[10.5px]"
-                      >
-                        <div className="flex items-center justify-between gap-1 font-semibold uppercase tracking-wider text-muted-foreground">
-                          <span>{t('computeLiveMetricsHeading')}</span>
-                          <button
-                            type="button"
-                            onClick={refreshComputeMetrics}
-                            disabled={loadingMetrics}
-                            className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                          >
-                            <RefreshCw className={cn('h-3 w-3', loadingMetrics && 'animate-spin')} />
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5 font-mono">
-                          <div className="rounded border border-border/15 bg-card px-2 py-1">
-                            <div className="text-[9.5px] text-muted-foreground">{t('computeLeasesLabel')}</div>
-                            <div className="font-semibold text-foreground">
-                              {computeMetrics.active_leases} / {computeMetrics.max_concurrent_leases}
-                            </div>
-                          </div>
-                          <div className="rounded border border-border/15 bg-card px-2 py-1">
-                            <div className="text-[9.5px] text-muted-foreground">{t('computeCpuLoadLabel')}</div>
-                            <div className="font-semibold text-foreground">
-                              {computeMetrics.load_avg_1m} ({computeMetrics.cpu_count}c)
-                            </div>
-                          </div>
-                          <div className="rounded border border-border/15 bg-card px-2 py-1">
-                            <div className="text-[9.5px] text-muted-foreground">{t('computeMemoryLabel')}</div>
-                            <div className="font-semibold text-foreground">
-                              {computeMetrics.memory_used_pct}%
-                            </div>
-                          </div>
-                          <div className="rounded border border-border/15 bg-card px-2 py-1">
-                            <div className="text-[9.5px] text-muted-foreground">{t('computeDiskFreeLabel')}</div>
-                            <div className="font-semibold text-foreground">
-                              {(computeMetrics.disk_free_bytes / (1024 ** 3)).toFixed(1)} GB
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {/* Executor Profiles */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        <span className="inline-flex items-center gap-1">
-                          <Cpu className="h-3 w-3" />
-                          <span>{t('inspectorComputeProfiles')}</span>
-                        </span>
-                        {runtimeStreaming ? (
-                          <span className="rounded bg-accent px-1.5 py-0.5 font-mono text-[9.5px] font-medium normal-case text-foreground">
-                            {t('inspectorComputeStreaming')}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {executorProfiles.length > 0 ? (
-                        <ul className="space-y-1">
-                          {executorProfiles.map((profile) => (
-                            <li
-                              key={profile.id}
-                              className="flex items-center justify-between gap-2 rounded-md border border-border/20 bg-sidebar/40 px-2 py-1"
-                            >
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  className={cn(
-                                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                                    profile.available ? 'bg-emerald-500' : 'bg-muted-foreground/50',
-                                  )}
-                                />
-                                <span className="truncate font-mono text-[11px] font-medium text-foreground">
-                                  {profile.language.toUpperCase()}
-                                </span>
-                                <span className="truncate font-mono text-[10px] text-muted-foreground">
-                                  {profile.id}
-                                </span>
-                              </div>
-                              <span
-                                className={cn(
-                                  'shrink-0 text-[10px]',
-                                  profile.available
-                                    ? 'text-emerald-700 dark:text-emerald-300'
-                                    : 'text-muted-foreground',
-                                )}
-                              >
-                                {profile.available ? t('inspectorComputeReady') : t('inspectorComputeUnavailable')}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <div className="text-[11px] text-muted-foreground">{t('inspectorComputeNoData')}</div>
-                      )}
-                    </div>
-
-                    {/* Expandable Project Packages */}
-                    <div className="border-t border-border/15 pt-2">
-                      <div className="flex items-center justify-between gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setPackagesExpanded((v) => !v)}
-                          className="flex min-w-0 items-center gap-1 text-[11.5px] font-medium text-foreground hover:text-foreground/80 cursor-pointer"
-                        >
-                          {packagesExpanded ? (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          )}
-                          <Package className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{t('inspectorComputePackages')}</span>
-                          {projectPackages ? (
-                            <span className="font-mono text-[10px] text-muted-foreground">
-                              ({totalCustomPackages})
-                            </span>
-                          ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPackagesModalOpen(true)}
-                          className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-link hover:bg-sidebar-accent hover:underline cursor-pointer"
-                        >
-                          {t('inspectorComputeManagePkgs')}
-                        </button>
-                      </div>
-
-                      {packagesExpanded ? (
-                        <div className="mt-1.5 space-y-1.5 pl-4">
-                          {loadingPackages ? (
-                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>{t('commonLoading')}</span>
-                            </div>
-                          ) : totalCustomPackages === 0 ? (
-                            <div className="text-[11px] text-muted-foreground">
-                              {t('inspectorComputePackagesEmpty')}
-                            </div>
-                          ) : (
-                            <>
-                              {pyPackages.length > 0 ? (
-                                <div className="space-y-1">
-                                  <div className="font-mono text-[10px] text-muted-foreground">
-                                    Python · {t('inspectorComputePackagesCount', { count: pyPackages.length })}
-                                  </div>
-                                  <div className="flex flex-wrap gap-1">
-                                    {pyPackages.slice(0, 12).map((pkg) => (
-                                      <span
-                                        key={`py-${pkg.name}`}
-                                        className="rounded border border-border/20 bg-card px-1.5 py-0.5 font-mono text-[10px] text-foreground"
-                                      >
-                                        {pkg.name}
-                                        {pkg.version ? `==${pkg.version}` : ''}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              ) : null}
-                              {rPackages.length > 0 ? (
-                                <div className="space-y-1">
-                                  <div className="font-mono text-[10px] text-muted-foreground">
-                                    R · {t('inspectorComputePackagesCount', { count: rPackages.length })}
-                                  </div>
-                                  <div className="flex flex-wrap gap-1">
-                                    {rPackages.slice(0, 12).map((pkg) => (
-                                      <span
-                                        key={`r-${pkg.name}`}
-                                        className="rounded border border-border/20 bg-card px-1.5 py-0.5 font-mono text-[10px] text-foreground"
-                                      >
-                                        {pkg.name}
-                                        {pkg.version ? ` ${pkg.version}` : ''}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              ) : null}
-                            </>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    {/* Collapsible Run History */}
-                    <div className="border-t border-border/15 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setRunsExpanded((v) => !v)}
-                        className="flex w-full items-center justify-between gap-1 text-[11.5px] font-medium text-foreground hover:text-foreground/80 cursor-pointer"
-                      >
-                        <span className="flex items-center gap-1">
-                          {runsExpanded ? (
-                            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          )}
-                          <GitBranch className="h-3 w-3 shrink-0 text-muted-foreground" />
-                          <span>{t('inspectorComputeRuns')}</span>
-                        </span>
-                        <span className="font-mono text-[10px] text-muted-foreground">{runs.length}</span>
-                      </button>
-
-                      {runsExpanded ? (
-                        <div className="mt-1.5 space-y-1">
-                          {runs.length === 0 ? (
-                            <div className="pl-4 text-[11px] text-muted-foreground">
-                              {t('inspectorComputeNoRuns')}
-                            </div>
-                          ) : (
-                            runs.slice(0, 12).map((run) => {
-                              const usage = telemetryByRun[run.id];
-                              const dur = formatDurationMs(
-                                run.startedAt && run.endedAt
-                                  ? Math.max(0, Date.parse(run.endedAt) - Date.parse(run.startedAt))
-                                  : null,
-                                { running: getRunLifecycleStatus(run) === 'running' },
-                              );
-                              return (
-                                <div
-                                  key={run.id}
-                                  className="flex items-center justify-between gap-2 rounded-md border border-border/15 bg-sidebar/35 px-2 py-1 font-mono text-[10.5px]"
-                                >
-                                  <span className="flex min-w-0 items-center gap-1.5">
-                                    {renderRunStatus(run)}
-                                    <span className="truncate text-foreground">#{run.id.slice(-8)}</span>
-                                  </span>
-                                  <span className="shrink-0 text-muted-foreground">
-                                    {usage && usage.totalTokens > 0
-                                      ? `${(usage.totalTokens / 1000).toFixed(1)}k`
-                                      : dur !== '—'
-                                        ? dur
-                                        : run.status}
-                                  </span>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
+            {layoutConfig.compute ? <InspectorComputeSection /> : null}
           </>
         )}
       </aside>

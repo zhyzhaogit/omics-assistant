@@ -24,7 +24,7 @@ import { BrandLogo } from '../components/common/BrandLogo';
 import { PromptComposer } from '../components/composer/PromptComposer';
 import { GuidedStudyLaunchpad } from '../components/study/GuidedStudyLaunchpad';
 import { ProjectDrivePanel } from '../components/workspace/ProjectDrivePanel';
-import { WORKFLOW_PRESETS } from '../components/modals/AllCapabilitiesModal';
+import { WORKFLOW_PRESETS } from '../domain/workflowPresets';
 import { useAuth } from '../components/auth/AuthProvider';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';

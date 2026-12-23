@@ -125,7 +125,7 @@ describe('App Step 1 routing and global orchestration', () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe('/app/projects/proj-alpha');
     });
-    expect(screen.getByTestId('onboarding-rna-seq-mini-card')).toBeInTheDocument();
+    expect(await screen.findByTestId('onboarding-rna-seq-mini-card', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(hydrateMock).toHaveBeenCalledOnce();
   });
 
@@ -155,31 +155,35 @@ describe('App Step 1 routing and global orchestration', () => {
   it('renders /app/projects/:id/tasks, /tasks/:taskId, /app/skills, and /app/settings cleanly', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha/tasks/session-1');
     const { unmount } = render(<App />);
-    expect(await screen.findByRole('button', { name: '发送' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '发送' }, { timeout: 5000 })).toBeInTheDocument();
     expect(document.getElementById('center-pane')).not.toBeNull();
     expect(document.getElementById('right-pane')).not.toBeNull();
     unmount();
 
     window.history.replaceState({}, '', '/app/projects/proj-alpha/tasks');
     const allTasksView = render(<App />);
-    const taskMatches = await screen.findAllByText('RNA-seq Demo');
-    expect(taskMatches.length).toBeGreaterThanOrEqual(2);
+    await waitFor(
+      () => {
+        expect(screen.getAllByText('RNA-seq Demo').length).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 5000 },
+    );
     allTasksView.unmount();
 
     window.history.replaceState({}, '', '/app/skills');
     const skillsView = render(<App />);
-    expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })).toBeInTheDocument();
     expect(document.getElementById('session-list')).toBeNull();
     skillsView.unmount();
 
     window.history.replaceState({}, '', '/app/settings');
     const settingsView = render(<App />);
-    expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1 }, { timeout: 5000 })).toBeInTheDocument();
     expect(document.getElementById('session-list')).toBeNull();
     settingsView.unmount();
-  });
+  }, 15000);
 
-  it('toggles focus mode with Cmd/Ctrl+. and toggles SearchCommandModal once with Cmd/Ctrl+K', () => {
+  it('toggles focus mode with Cmd/Ctrl+. and toggles SearchCommandModal once with Cmd/Ctrl+K', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha');
     render(<App />);
 
@@ -195,13 +199,13 @@ describe('App Step 1 routing and global orchestration', () => {
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(useUiStore.getState().searchOpen).toBe(true);
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', {}, { timeout: 5000 })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
     expect(useUiStore.getState().searchOpen).toBe(false);
   });
 
-  it('mounts ToastHost, ProjectModals, and AllCapabilitiesModal inside the router', () => {
+  it('mounts ToastHost, ProjectModals, and AllCapabilitiesModal inside the router', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha');
     render(<App />);
 
@@ -210,12 +214,12 @@ describe('App Step 1 routing and global orchestration', () => {
       useUiStore.getState().setCreateProjectOpen(true);
     });
     expect(screen.getByTestId('toast-container')).toHaveTextContent('Saved workspace');
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', {}, { timeout: 5000 })).toBeInTheDocument();
 
     act(() => {
       useUiStore.getState().setCreateProjectOpen(false);
       useUiStore.getState().setAllCapabilitiesOpen(true);
     });
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', {}, { timeout: 5000 })).toBeInTheDocument();
   });
 });

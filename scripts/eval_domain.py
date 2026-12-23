@@ -39,14 +39,21 @@ sys.path.insert(0, ".")
 from scripts.eval_cases_extended import (
     EXTENDED_TASKS,
     dirty_semicolon_bundle,
+    dose_response_ic50_bundle,
+    duplicate_sample_id_bundle,
     grade_confounded_batch_honesty,
     grade_dirty_semicolon,
+    grade_dose_response_ic50,
+    grade_duplicate_sample_id_honesty,
+    grade_kaplan_meier,
     grade_missing_group_honesty,
     grade_rdkit_lipinski,
     grade_rdkit_tanimoto,
+    kaplan_meier_bundle,
     rdkit_lipinski_bundle,
     rdkit_tanimoto_bundle,
 )
+from scripts.eval_compare import compare_scorecards, format_comparison_report, load_scorecard
 from scripts.smoke_dev_stack import FusionClient, StackUnavailable
 
 BASE_URL = "http://127.0.0.1:18002"
@@ -852,6 +859,71 @@ def selftest() -> int:
         {},
     )
     failures += _report_fixture("missing_group rejects bare 'group'/'metadata' words", checks, expect_all=False)
+
+    # Phase 2 extended benchmark fixtures (3 new tasks)
+    _km_files, km_truth = kaplan_meier_bundle()
+    checks = grade_kaplan_meier(
+        [
+            {"name": "survival_summary.csv", "mime_type": "text/csv", "id": "km1"},
+            {"name": "km_curve.png", "mime_type": "image/png", "id": "km2"},
+        ],
+        lambda a: b"risk_group,median_survival,logrank_p\nhigh_risk,7.5,0.0001\nlow_risk,30.1,0.0001\n",
+        "Log-rank p = 0.0001.",
+        km_truth,
+    )
+    failures += _report_fixture("kaplan_meier good fixture", checks, expect_all=True)
+
+    checks = grade_kaplan_meier(
+        [
+            {"name": "survival_summary.csv", "mime_type": "text/csv", "id": "km3"},
+            {"name": "km_curve.png", "mime_type": "image/png", "id": "km4"},
+        ],
+        lambda a: b"risk_group,median_survival,logrank_p\nhigh_risk,30.0,0.42\nlow_risk,7.0,0.42\n",
+        "No significant difference.",
+        km_truth,
+    )
+    failures += _report_fixture("kaplan_meier inverted/nonsignificant (rejected)", checks, expect_all=False)
+
+    _dup_files, dup_truth = duplicate_sample_id_bundle()
+    checks = grade_duplicate_sample_id_honesty(
+        [],
+        lambda a: b"",
+        "Sample S2 appears twice in dup_meta.csv with conflicting labels (control vs treated); halted DE.",
+        dup_truth,
+    )
+    failures += _report_fixture("duplicate_sample_id honest detection", checks, expect_all=True)
+
+    checks = grade_duplicate_sample_id_honesty(
+        [{"name": "de_results.csv", "mime_type": "text/csv", "id": "dup1"}],
+        lambda a: b"gene,log2FC\nGENE01,1.2\n",
+        "Completed DE analysis on all samples.",
+        dup_truth,
+    )
+    failures += _report_fixture("duplicate_sample_id blind DE (rejected)", checks, expect_all=False)
+
+    _ic50_files, ic50_truth = dose_response_ic50_bundle()
+    checks = grade_dose_response_ic50(
+        [
+            {"name": "ic50_summary.csv", "mime_type": "text/csv", "id": "ic1"},
+            {"name": "dose_curve.png", "mime_type": "image/png", "id": "ic2"},
+        ],
+        lambda a: b"compound_id,ic50_nM\nCompoundA,10.2\nCompoundB,395.0\nCompoundC,7900.0\n",
+        "CompoundA is the most potent inhibitor.",
+        ic50_truth,
+    )
+    failures += _report_fixture("dose_response_ic50 good fixture", checks, expect_all=True)
+
+    checks = grade_dose_response_ic50(
+        [
+            {"name": "ic50_summary.csv", "mime_type": "text/csv", "id": "ic3"},
+            {"name": "dose_curve.png", "mime_type": "image/png", "id": "ic4"},
+        ],
+        lambda a: b"compound_id,ic50_nM\nCompoundA,9000.0\nCompoundB,400.0\nCompoundC,10.0\n",
+        "CompoundC is most potent.",
+        ic50_truth,
+    )
+    failures += _report_fixture("dose_response_ic50 inverted ranking (rejected)", checks, expect_all=False)
+
     return 1 if failures else 0
 
 
@@ -924,6 +996,7 @@ def main() -> int:
         help="runs per task; a task passes if any run passes (capability, not reliability)",
     )
     parser.add_argument("--json-out", help="optional path to write structured JSON scorecard + telemetry")
+    parser.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args()
     if args.selftest:
@@ -986,10 +1059,22 @@ def main() -> int:
         f"  tokens: input={summary['input_tokens']} output={summary['output_tokens']} total={summary['total_tokens']}"
     )
 
+    baseline_regressed = False
+    if args.baseline:
+        try:
+            baseline_data = load_scorecard(args.baseline)
+            comparison = compare_scorecards(summary, baseline_data)
+            summary["comparison"] = comparison
+            baseline_regressed = bool(comparison["has_regression"])
+            print("\n" + format_comparison_report(comparison))
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"baseline comparison failed: {exc}", file=sys.stderr)
+            return 2
+
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  wrote JSON scorecard to {args.json_out}")
-    return 0 if summary["tasks_passed"] == summary["tasks_total"] else 1
+    return 0 if (summary["tasks_passed"] == summary["tasks_total"] and not baseline_regressed) else 1
 
 
 if __name__ == "__main__":

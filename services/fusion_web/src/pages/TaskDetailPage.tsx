@@ -2,26 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowDown,
-  Ban,
   Check,
   Copy,
   Download,
   GitFork,
   Loader2,
-  Package,
-  PanelRight,
   Pencil,
   RotateCcw,
-  Share2,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
   Upload,
   X,
 } from 'lucide-react';
-import { useOmicsStore, type ChatMessage, type TraceEvent } from '../store/useOmicsStore';
+import { useOmicsStore, type TraceEvent } from '../store/useOmicsStore';
 import {
   getEffectiveContextTokens,
   getRunLifecycleStatus,
@@ -34,7 +29,7 @@ import { PromptComposer } from '../components/composer/PromptComposer';
 import { PlanApprovalCard } from '../components/approval/PlanApprovalCard';
 import { GovernanceCaveatBanner } from '../components/governance/GovernanceCaveatBanner';
 import { AnalysisOverviewCard } from '../components/artifacts/AnalysisOverviewCard';
-import { classifyArtifactTier } from '../components/artifacts/ArtifactPreviewContent';
+import { classifyArtifactTier } from '../utils/artifactTree';
 import { MarkdownRenderer } from '../components/markdown/MarkdownRenderer';
 import {
   TraceAccordion,
@@ -50,161 +45,8 @@ import { useEscapeKey } from '../lib/useEscapeKey';
 import { cn } from '../lib/utils';
 import { summarizeTaskTitle } from '../utils/taskTitler';
 import { useI18n } from '../i18n';
-
-type TurnNode =
-  | { kind: 'message'; id: string; message: ChatMessage; createdAt?: string }
-  | { kind: 'trace'; id: string; trace: TraceAccordionRecord; createdAt?: string }
-  | { kind: 'trace-group'; id: string; traces: TraceAccordionRecord[]; createdAt?: string };
-
-interface ConversationTurn {
-  id: string;
-  user: ChatMessage | null;
-  assistants: ChatMessage[];
-  traces: TraceAccordionRecord[];
-  groupedNodes: TurnNode[];
-}
-
-function parseTimestamp(value?: string): number | null {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-function formatCompactTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens < 1000) return String(Math.round(tokens));
-  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(1)}k`;
-  return `${(tokens / 1_000_000).toFixed(2)}M`;
-}
-
-function hasCompletedAssistant(turn: ConversationTurn): boolean {
-  return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
-}
-
-function buildTurns(
-  messages: ChatMessage[],
-  compactedTraces: TraceAccordionRecord[],
-  runStatusById: Map<string, string>,
-): ConversationTurn[] {
-  const turns: ConversationTurn[] = [];
-  let current: ConversationTurn | null = null;
-
-  for (const message of messages) {
-    if (message.role === 'user') {
-      current = {
-        id: `turn-${message.id}`,
-        user: message,
-        assistants: [],
-        traces: [],
-        groupedNodes: [],
-      };
-      turns.push(current);
-      continue;
-    }
-    if (!current) {
-      current = {
-        id: `turn-orphan-${message.id}`,
-        user: null,
-        assistants: [],
-        traces: [],
-        groupedNodes: [],
-      };
-      turns.push(current);
-    }
-    current.assistants.push(message);
-  }
-
-  if (turns.length === 0) return [];
-
-  for (const trace of compactedTraces) {
-    const traceTime = parseTimestamp(trace.createdAt);
-    if (traceTime === null) {
-      turns[turns.length - 1].traces.push(trace);
-      continue;
-    }
-    const targetIdx = turns.findIndex((turn, index) => {
-      const start = parseTimestamp(turn.user?.createdAt) ?? Number.NEGATIVE_INFINITY;
-      const nextStart = parseTimestamp(turns[index + 1]?.user?.createdAt) ?? Number.POSITIVE_INFINITY;
-      return traceTime >= start && traceTime < nextStart;
-    });
-    turns[targetIdx >= 0 ? targetIdx : turns.length - 1].traces.push(trace);
-  }
-
-  for (const turn of turns) {
-    const turnDone = hasCompletedAssistant(turn);
-    turn.traces = turn.traces.map((tr) => {
-      if (tr.status !== 'in_progress') return tr;
-      const runStatus = tr.runId ? runStatusById.get(tr.runId) : undefined;
-      const settled =
-        runStatus === 'completed' || (turnDone && !runStatus)
-          ? 'completed'
-          : runStatus === 'failed'
-            ? 'failed'
-            : undefined;
-      if (!settled) return tr;
-      return {
-        ...tr,
-        status: settled,
-        duration: formatDurationMs(tr.durationMs, { running: false }),
-      };
-    });
-
-    const items: Array<
-      | { kind: 'message'; id: string; message: ChatMessage; createdAt?: string }
-      | { kind: 'trace'; id: string; trace: TraceAccordionRecord; createdAt?: string }
-    > = [
-      ...turn.traces.map((trace) => ({
-        kind: 'trace' as const,
-        id: trace.id,
-        trace,
-        createdAt: trace.createdAt,
-      })),
-      ...turn.assistants.map((message) => ({
-        kind: 'message' as const,
-        id: `msg-${message.id}`,
-        message,
-        createdAt: message.createdAt,
-      })),
-    ];
-
-    items.sort((a, b) => {
-      const tA = parseTimestamp(a.createdAt) ?? Number.MIN_SAFE_INTEGER;
-      const tB = parseTimestamp(b.createdAt) ?? Number.MIN_SAFE_INTEGER;
-      if (tA !== tB) return tA - tB;
-      if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
-      return a.id.localeCompare(b.id);
-    });
-
-    const grouped: TurnNode[] = [];
-    let pending: TraceAccordionRecord[] = [];
-    let groupIdx = 0;
-
-    const flush = () => {
-      if (pending.length === 0) return;
-      grouped.push({
-        kind: 'trace-group',
-        id: `${turn.id}-tg-${groupIdx++}`,
-        traces: pending,
-        createdAt: pending[0].createdAt,
-      });
-      pending = [];
-    };
-
-    for (const item of items) {
-      if (item.kind === 'trace') {
-        pending.push(item.trace);
-      } else {
-        flush();
-        grouped.push(item);
-      }
-    }
-    flush();
-
-    turn.groupedNodes = grouped;
-  }
-
-  return turns;
-}
+import { buildTurns, hasCompletedAssistant, parseTimestamp } from './taskDetail/turnUtils';
+import { TaskDetailTopBar } from './taskDetail/TaskDetailTopBar';
 
 export function TaskDetailPage() {
   const { projectId, taskId } = useParams<{ projectId?: string; taskId?: string }>();
@@ -810,233 +652,38 @@ export function TaskDetailPage() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground">
       {/* 46px Top Bar */}
-      <header className="oa-border-b flex h-[46px] shrink-0 items-center justify-between gap-2 bg-background px-3 sm:px-4">
-        {/* Left: Project Breadcrumb + Editable Title + Share + Layout */}
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate(`/app/projects/${resolvedProjectId}`)}
-            className="shrink-0 truncate max-w-[140px] text-[13px] text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {activeProject?.title ?? t('sidebarTitle')}
-          </button>
-          <span className="shrink-0 text-muted-foreground/60">/</span>
-
-          {editingTitle ? (
-            <div className="flex min-w-0 items-center gap-1">
-              <input
-                ref={titleInputRef}
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => void commitTitleEdit()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void commitTitleEdit();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setEditingTitle(false);
-                  }
-                }}
-                className="h-7 min-w-[140px] max-w-[280px] rounded border border-border bg-card px-2 text-[13px] font-medium text-foreground outline-none"
-              />
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void commitTitleEdit()}
-                className="rounded p-1 text-emerald-600 hover:bg-sidebar-accent cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              title={t('taskDetailEditTitleHint')}
-              onClick={() => {
-                if (!activeSessionId) return;
-                setTitleDraft(sessionTitle);
-                setEditingTitle(true);
-              }}
-              className="group flex min-w-0 items-center gap-1 text-[13px] font-medium text-foreground hover:underline underline-offset-4 cursor-pointer"
-            >
-              <span className="truncate max-w-[240px] lg:max-w-[320px]">{sessionTitle}</span>
-              <Pencil className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-            </button>
-          )}
-
-          <div className="ml-1 hidden shrink-0 items-center gap-0.5 sm:flex">
-            {parentSessionId ? (
-              <button
-                type="button"
-                onClick={() => navigate(`/app/projects/${activeProjectId}/tasks/${parentSessionId}`)}
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-border/25 bg-sidebar px-2 font-mono text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
-                title={parentSessionId}
-              >
-                {forkedFromMessageIndex !== null ? (
-                  <GitFork className="h-3 w-3" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )}
-                <span>
-                  {forkedFromMessageIndex !== null
-                    ? t('taskForkedFromBadge')
-                    : t('taskCopiedFromBadge')}
-                </span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              disabled={!activeSessionId || duplicating}
-              title={t('taskDuplicate')}
-              onClick={() => void handleDuplicateTask()}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-foreground/85 hover:bg-sidebar-accent disabled:opacity-45 cursor-pointer"
-            >
-              {duplicating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
-            </button>
-
-            <button
-              type="button"
-              disabled={!activeSessionId}
-              title={t('taskDetailShareReplay')}
-              onClick={() => activeSessionId && setShareSessionId(activeSessionId)}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-foreground/85 hover:bg-sidebar-accent disabled:opacity-45 cursor-pointer"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">{t('taskDetailShare')}</span>
-            </button>
-
-            <div ref={layoutMenuRef} className="relative">
-              <button
-                type="button"
-                aria-expanded={layoutMenuOpen}
-                onClick={() => setLayoutMenuOpen((v) => !v)}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-foreground/85 hover:bg-sidebar-accent cursor-pointer"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">{t('taskDetailLayout')}</span>
-              </button>
-              {layoutMenuOpen ? (
-                <div className="absolute left-0 top-full z-50 mt-1 w-44 rounded-xl border border-border bg-popover p-1.5 text-[12px] text-popover-foreground shadow-xl">
-                  <div className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                    {t('inspectorCustomizeLayout')}
-                  </div>
-                  {(
-                    [
-                      ['todo', t('inspectorPanelTodo')],
-                      ['results', t('inspectorPanelResults')],
-                      ['notes', t('inspectorLayoutNotes')],
-                      ['compute', t('inspectorPanelCompute')],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => toggleLayoutPanel(key)}
-                      className="flex w-full items-center justify-between rounded-md px-2 py-1.5 hover:bg-sidebar-accent cursor-pointer"
-                    >
-                      <span>{label}</span>
-                      {layoutConfig[key] ? <Check className="h-3.5 w-3.5 text-foreground" /> : null}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Status Pill + Elapsed + Telemetry + Packages + Mobile Inspector Toggle */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span
-            data-testid="workspace-run-status-pill"
-            data-status={runPillState}
-            className={cn(
-              'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium',
-              runPillState === 'running'
-                ? 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                : runPillState === 'awaiting_approval'
-                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                  : runPillState === 'stopped'
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
-                    : runPillState === 'failed'
-                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                      : 'border-border/25 bg-sidebar text-muted-foreground',
-            )}
-          >
-            {runPillState === 'running' ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : runPillState === 'stopped' ? (
-              <Ban className="h-3 w-3" />
-            ) : (
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  runPillState === 'awaiting_approval'
-                    ? 'bg-amber-500'
-                    : runPillState === 'failed'
-                      ? 'bg-rose-500'
-                      : 'bg-emerald-500',
-                )}
-              />
-            )}
-            <span className="hidden sm:inline">
-              {runPillState === 'running'
-                ? t('statusRunning')
-                : runPillState === 'awaiting_approval'
-                  ? t('statusAwaitingApproval')
-                  : runPillState === 'stopped'
-                    ? t('statusStopped')
-                    : runPillState === 'failed'
-                      ? t('statusFailed')
-                      : t('statusIdle')}
-            </span>
-            {elapsedLabel ? <span className="font-mono text-[10px] opacity-80">{elapsedLabel}</span> : null}
-          </span>
-
-          {/* Compact Telemetry Capsule */}
-          <div
-            data-testid="telemetry-capsule"
-            className="hidden items-center gap-1.5 rounded-full border border-border/25 bg-sidebar/70 px-2.5 py-0.5 font-mono text-[10.5px] text-muted-foreground xl:inline-flex"
-          >
-            <span className="max-w-[120px] truncate text-foreground">{modelName}</span>
-            <span aria-hidden="true">·</span>
-            <span>{t('telemetryStepCount', { count: liveStepCount })}</span>
-            {telemetry.totalTokens > 0 ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={cn(
-                    contextPercent !== null && contextPercent >= 75 && 'font-semibold text-amber-700 dark:text-amber-300',
-                  )}
-                >
-                  {formatCompactTokens(telemetry.totalTokens)}
-                  {contextPercent !== null ? ` (${contextPercent}%)` : ''}
-                </span>
-              </>
-            ) : null}
-          </div>
-
-          <button
-            type="button"
-            title={t('taskDetailDependencies')}
-            onClick={() => setPackagesModalOpen(true)}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-border/25 bg-card px-2 text-[11.5px] font-medium text-foreground hover:bg-sidebar-accent cursor-pointer"
-          >
-            <Package className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="hidden lg:inline">{t('taskDetailDependencies')}</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label={t('taskDetailToggleInspector')}
-            onClick={() => setMobileWorkspaceOpen(!isMobileWorkspaceOpen)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/25 bg-card text-foreground hover:bg-sidebar-accent md:hidden cursor-pointer"
-          >
-            <PanelRight className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+      <TaskDetailTopBar
+        resolvedProjectId={resolvedProjectId}
+        activeProjectId={activeProjectId}
+        activeProjectTitle={activeProject?.title}
+        activeSessionId={activeSessionId}
+        sessionTitle={sessionTitle}
+        editingTitle={editingTitle}
+        setEditingTitle={setEditingTitle}
+        titleDraft={titleDraft}
+        setTitleDraft={setTitleDraft}
+        titleInputRef={titleInputRef}
+        onCommitTitleEdit={() => void commitTitleEdit()}
+        parentSessionId={parentSessionId}
+        forkedFromMessageIndex={forkedFromMessageIndex}
+        duplicating={duplicating}
+        onDuplicateTask={() => void handleDuplicateTask()}
+        onShareSession={setShareSessionId}
+        layoutMenuRef={layoutMenuRef}
+        layoutMenuOpen={layoutMenuOpen}
+        setLayoutMenuOpen={setLayoutMenuOpen}
+        layoutConfig={layoutConfig}
+        onToggleLayoutPanel={toggleLayoutPanel}
+        runPillState={runPillState}
+        elapsedLabel={elapsedLabel}
+        modelName={modelName}
+        liveStepCount={liveStepCount}
+        telemetry={telemetry}
+        contextPercent={contextPercent}
+        onOpenPackages={() => setPackagesModalOpen(true)}
+        isMobileWorkspaceOpen={isMobileWorkspaceOpen}
+        onToggleMobileWorkspace={() => setMobileWorkspaceOpen(!isMobileWorkspaceOpen)}
+      />
 
       {/* Slim Error Strip */}
       {errorMessage ? (

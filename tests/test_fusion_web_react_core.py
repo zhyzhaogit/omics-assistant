@@ -15,15 +15,23 @@ def read(path: str) -> str:
 
 
 def read_store_sources() -> str:
-    return "\n".join(
-        read(p)
-        for p in (
-            "src/store/storeHelpers.ts",
-            "src/store/useOmicsStore.ts",
-            "src/store/slices/artifactSlice.ts",
-            "src/store/slices/planSlice.ts",
-        )
-    )
+    store_dir = FRONTEND / "src/store"
+    files = [
+        store_dir / "storeHelpers.ts",
+        store_dir / "useOmicsStore.ts",
+        *sorted((store_dir / "slices").glob("*.ts")),
+    ]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def read_inspector_sources() -> str:
+    root = FRONTEND / "src/components/workspace"
+    files = [root / "TaskInspector.tsx", *sorted((root / "inspector").glob("*.tsx"))]
+    return "\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def read_i18n_sources() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted((FRONTEND / "src/i18n").glob("*.ts")))
 
 
 def read_ui_sources() -> str:
@@ -152,7 +160,7 @@ def test_fusion_web_uses_required_component_stack_for_chat_traces_and_markdown()
 
 
 def test_fusion_web_right_panel_linear_tasks_and_artifact_actions():
-    inspector = read("src/components/workspace/TaskInspector.tsx")
+    inspector = read_inspector_sources()
 
     assert "Loader2" in inspector
     assert "CheckCircle2" in inspector
@@ -295,8 +303,8 @@ def test_fusion_web_artifact_preview_opens_in_docked_viewer_not_inline_tree():
 
 def test_fusion_web_removes_redundant_status_and_state_machine_labels():
     app = read("src/App.tsx")
-    inspector = read("src/components/workspace/TaskInspector.tsx")
-    i18n = read("src/i18n.ts")
+    inspector = read_inspector_sources()
+    i18n = read_i18n_sources()
 
     assert "CurrentStatus" not in app
     assert "ResearchContractCard" not in app
