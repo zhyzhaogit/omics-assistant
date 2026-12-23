@@ -186,6 +186,7 @@ describe('App Step 1 routing and global orchestration', () => {
   it('toggles focus mode with Cmd/Ctrl+. and toggles SearchCommandModal once with Cmd/Ctrl+K', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha');
     render(<App />);
+    expect(await screen.findByTestId('onboarding-rna-seq-mini-card', {}, { timeout: 5000 })).toBeInTheDocument();
 
     expect(document.getElementById('session-list')).not.toBeNull();
 
@@ -208,6 +209,7 @@ describe('App Step 1 routing and global orchestration', () => {
   it('mounts ToastHost, ProjectModals, and AllCapabilitiesModal inside the router', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha');
     render(<App />);
+    expect(await screen.findByTestId('onboarding-rna-seq-mini-card', {}, { timeout: 5000 })).toBeInTheDocument();
 
     act(() => {
       useUiStore.getState().pushToast('Saved workspace', 'success');

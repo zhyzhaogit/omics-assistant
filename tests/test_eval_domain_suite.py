@@ -11,8 +11,8 @@ def test_eval_suite_has_25_unique_tasks_across_four_categories():
     assert counts == {
         "core": 10,
         "anti_hallucination": 8,
-        "self_heal": 3,
-        "cheminformatics": 4,
+        "self_heal": 4,
+        "cheminformatics": 3,
     }
 
 

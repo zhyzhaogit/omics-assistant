@@ -45,6 +45,10 @@ jobs:
           cache-dependency-path: services/fusion_web/package-lock.json
       - name: Install dependencies
         run: npm --prefix services/fusion_web ci
+      - name: Verify OpenAPI TS schema freshness
+        run: |
+          npm --prefix services/fusion_web run gen:api
+          git diff --exit-code services/fusion_web/src/api/schema.generated.ts
       - name: Typecheck
         run: npm --prefix services/fusion_web run typecheck
       - name: Test
@@ -81,11 +85,19 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install Python & Playwright dependencies
+        id: pw
         run: |
           python -m pip install --upgrade pip
           pip install -r docker/standalone/requirements-runtime.txt -r docker/standalone/requirements-executor.txt
           pip install pytest playwright
-          python -m playwright install --with-deps chromium
+          echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.pw.outputs.version }}
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
       - name: Download web dist artifact
         uses: actions/download-artifact@v4
         with:
@@ -96,7 +108,7 @@ jobs:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          pytest tests/test_fusion_api_playwright_e2e.py -q --junitxml=e2e-junit.xml
+          pytest tests/test_fusion_api_playwright_e2e.py -m e2e -v --junitxml=e2e-junit.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse("e2e-junit.xml").getroot()

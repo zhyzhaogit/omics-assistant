@@ -69,17 +69,27 @@ export async function requireOk(response: Response, label: string): Promise<Resp
   return response;
 }
 
+type PathParamNames<T extends string> = T extends `${string}{${infer Param}}${infer Rest}`
+  ? Param | PathParamNames<Rest>
+  : never;
+
+type PathParamsArg<P extends ApiPath> = [PathParamNames<P>] extends [never]
+  ? []
+  : [params: Record<PathParamNames<P>, string | number>];
+
 /**
- * Compile-time assertion that a literal route template exists in the generated OpenAPI schema.
+ * Compile-time assertion that a literal route template exists in the generated OpenAPI schema
+ * and that every `{param}` placeholder is provided with the exact parameter name.
  */
-export function buildApiPath<P extends ApiPath>(
-  template: P,
-  params?: Record<string, string | number>,
-): string {
+export function buildApiPath<P extends ApiPath>(template: P, ...args: PathParamsArg<P>): string {
+  const params = args[0] as Record<string, string | number> | undefined;
   if (!params) return template;
   return template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
     const value = params[key];
-    return encodePathPart(String(value ?? ''));
+    if (value === undefined || value === null || String(value) === '') {
+      throw new Error(`Missing required API path parameter "${key}" for template "${template}"`);
+    }
+    return encodePathPart(String(value));
   });
 }
 

@@ -100,10 +100,16 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
         value = d.get(key, 0)
         return float(value) if isinstance(value, (int, float)) else 0.0
 
+    common_total = len(common_tasks)
+    base_common_passed = len(unchanged_pass) + len(regressions)
+    curr_common_passed = len(unchanged_pass) + len(improvements)
+    common_rate_delta = round((curr_common_passed - base_common_passed) / common_total, 4) if common_total else 0.0
+
     deltas = {
         "tasks_passed": int(_num(current, "tasks_passed") - _num(baseline, "tasks_passed")),
         "tasks_total": int(_num(current, "tasks_total") - _num(baseline, "tasks_total")),
         "completion_rate": round(_num(current, "completion_rate") - _num(baseline, "completion_rate"), 4),
+        "common_completion_rate": common_rate_delta,
         "checks_passed": int(_num(current, "checks_passed") - _num(baseline, "checks_passed")),
         "checks_total": int(_num(current, "checks_total") - _num(baseline, "checks_total")),
         "avg_duration_s": round(_num(current, "avg_duration_s") - _num(baseline, "avg_duration_s"), 2),
@@ -201,6 +207,25 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def exceeds_regression_budget(diff: dict[str, Any], max_regression: float = 0.0) -> bool:
+    """Return True when comparison violates the tolerated regression budget.
+
+    At the strict default ``max_regression == 0.0``, any task/check regression
+    or drop in overall/common completion rate triggers failure. When a positive
+    budget is configured (e.g. ``0.05`` for 5 percentage points), failure occurs
+    when either overall or common-task completion rate drops by more than
+    ``max_regression``.
+    """
+    if max_regression < 0:
+        raise ValueError(f"max_regression must be >= 0, got {max_regression}")
+    deltas = diff.get("deltas") or {}
+    overall_drop = -float(deltas.get("completion_rate", 0.0))
+    common_drop = -float(deltas.get("common_completion_rate", 0.0))
+    if max_regression == 0.0:
+        return bool(diff.get("has_regression") or overall_drop > 1e-9 or common_drop > 1e-9)
+    return bool(overall_drop > max_regression + 1e-9 or common_drop > max_regression + 1e-9)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("current", help="Path to current evaluation JSON scorecard")
@@ -209,9 +234,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fail-on-regression",
         action="store_true",
-        help="Return exit code 1 if any task or check regressed vs baseline",
+        help="Return exit code 1 if comparison exceeds --max-regression vs baseline",
+    )
+    parser.add_argument(
+        "--max-regression",
+        type=float,
+        default=0.0,
+        help="Maximum tolerated completion-rate drop (0.0 = strict zero-regression, default 0.0)",
     )
     args = parser.parse_args(argv)
+
+    if args.max_regression < 0:
+        print("error: --max-regression must be >= 0", file=sys.stderr)
+        return 2
 
     try:
         current = load_scorecard(args.current)
@@ -221,13 +256,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     diff = compare_scorecards(current, baseline)
+    diff["max_regression"] = args.max_regression
+    diff["regression_failed"] = exceeds_regression_budget(diff, args.max_regression)
     print(format_comparison_report(diff))
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(diff, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  wrote comparison JSON to {args.json_out}")
 
-    if args.fail_on_regression and diff["has_regression"]:
+    if args.fail_on_regression and diff["regression_failed"]:
         return 1
     return 0
 

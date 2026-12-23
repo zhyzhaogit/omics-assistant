@@ -17,8 +17,15 @@ LOG="${BASE}.log"
 JSON_OUT="${BASE}.json"
 
 PREV_JSON=$(ls -1t .runtime/eval-history/*.json 2>/dev/null | head -n 1 || true)
+HAS_BASELINE=0
+for arg in "$@"; do
+    case "$arg" in
+        --baseline|--baseline=*) HAS_BASELINE=1 ;;
+    esac
+done
+
 EXTRA_ARGS=()
-if [ -n "$PREV_JSON" ] && [ -f "$PREV_JSON" ]; then
+if [ "$HAS_BASELINE" -eq 0 ] && [ -n "$PREV_JSON" ] && [ -f "$PREV_JSON" ]; then
     EXTRA_ARGS+=(--baseline "$PREV_JSON")
 fi
 
@@ -27,7 +34,7 @@ fi
     python3 scripts/eval_domain.py --runs 1 --json-out "$JSON_OUT" "${EXTRA_ARGS[@]}" "$@"
 } | tee "$LOG"
 
-EXIT=${PIPESTATUS[1]}
+EXIT=${PIPESTATUS[0]}
 echo "scorecard archived: $LOG"
 if [ -f "$JSON_OUT" ]; then
     echo "json scorecard archived: $JSON_OUT"
