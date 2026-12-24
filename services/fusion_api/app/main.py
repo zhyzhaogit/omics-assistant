@@ -19,33 +19,34 @@ from uuid import uuid4
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
 from biomni.agent.failure_tracker import sanitize_failure_message
-from biomni.agent.orchestrator import FusionAgentOrchestrator  # noqa: F401
+from biomni.agent.orchestrator import FusionAgentOrchestrator
 from biomni.agent.runtime_client import BiomniRuntimeClient
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from services.fusion_api.app.artifact_helpers import (
-    _artifact_preview,  # noqa: F401
+    _artifact_preview,
     _artifact_tree,
-    _cleanup_session_workspace,  # noqa: F401
-    _ensure_workspace_dir,  # noqa: F401
-    _has_analysis_evidence,  # noqa: F401
+    _cleanup_session_workspace,
+    _ensure_workspace_dir,
+    _has_analysis_evidence,
     _is_safe_identifier,
     _is_safe_relative_path,
     _reconcile_workspace_artifacts,
-    _safe_artifact_file,  # noqa: F401
-    _safe_workspace_write_file,  # noqa: F401
-    _snapshot_run_artifact,  # noqa: F401
-    _stored_file_preview,  # noqa: F401
-    _workspace_file_snapshot,  # noqa: F401
+    _safe_artifact_file,
+    _safe_workspace_write_file,
+    _snapshot_run_artifact,
+    _stored_file_preview,
+    _workspace_file_snapshot,
 )
 from services.fusion_api.app.auth import current_user_from_request, install_auth_routes, require_csrf_token
+from services.fusion_api.app.deps import FusionAppDeps
 from services.fusion_api.app.errors import format_error_payload, install_error_handlers
 from services.fusion_api.app.governance_pipeline import (
-    compute_file_sha256,  # noqa: F401
-    ensure_session_contract,  # noqa: F401
-    finalize_session_governance,  # noqa: F401
+    compute_file_sha256,
+    ensure_session_contract,
+    finalize_session_governance,
 )
 from services.fusion_api.app.main_models import (
     AuthenticatedUser,
@@ -57,17 +58,22 @@ from services.fusion_api.app.main_models import (
     default_project_id_for_user,
 )
 from services.fusion_api.app.plan_sync import (
-    _active_plan_steps,  # noqa: F401
+    _active_plan_steps,
     _plan_to_dict,
 )
 from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
+from services.fusion_api.app.routers.compute import build_compute_router
 from services.fusion_api.app.routers.files import build_files_router
 from services.fusion_api.app.routers.governance import build_governance_router
+from services.fusion_api.app.routers.preferences import build_preferences_router
+from services.fusion_api.app.routers.preflight import build_preflight_router
+from services.fusion_api.app.routers.project_files import build_project_files_router
 from services.fusion_api.app.routers.projects import build_projects_router
 from services.fusion_api.app.routers.protocols import build_protocols_router
 from services.fusion_api.app.routers.runs import build_runs_router
+from services.fusion_api.app.routers.session_tools import build_session_tools_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
-from services.fusion_api.app.routers.workbench import build_workbench_router
+from services.fusion_api.app.routers.skills import build_skills_router
 from services.fusion_api.app.run_manager import RunManager
 from services.fusion_api.app.schemas import ChatMessageRequest  # noqa: TC001
 from services.fusion_api.app.storage import FusionStorage, SQLiteFusionStorage
@@ -510,7 +516,52 @@ def create_app(
     def session_summary(session: ChatSession) -> dict[str, Any]:
         return _session_summary(session, latest_run_status=_latest_run_status(storage, session.id))
 
-    main_helpers = globals()
+    deps = FusionAppDeps(
+        current_user=_current_user,
+        is_auth_disabled=_is_auth_disabled,
+        get_session_or_404=_get_session_or_404,
+        get_session_meta_or_404=_get_session_meta_or_404,
+        get_file_or_404=_get_file_or_404,
+        get_artifact_or_404=_get_artifact_or_404,
+        session_summary=_session_summary,
+        title_from_message=_title_from_message,
+        is_safe_identifier=_is_safe_identifier,
+        is_safe_relative_path=_is_safe_relative_path,
+        workspace_path_for_session=_workspace_path_for_session,
+        ensure_workspace_dir=_ensure_workspace_dir,
+        cleanup_session_workspace=_cleanup_session_workspace,
+        safe_artifact_file=_safe_artifact_file,
+        safe_workspace_write_file=_safe_workspace_write_file,
+        stored_file_preview=_stored_file_preview,
+        artifact_preview=_artifact_preview,
+        stream_request_body_to_file=_stream_request_body_to_file,
+        workspace_file_snapshot=_workspace_file_snapshot,
+        run_workspace_snapshot=_run_workspace_snapshot,
+        reconcile_workspace_artifacts=_reconcile_workspace_artifacts,
+        snapshot_run_artifact=_snapshot_run_artifact,
+        has_analysis_evidence=_has_analysis_evidence,
+        compute_file_sha256=compute_file_sha256,
+        plan_to_dict=_plan_to_dict,
+        active_plan_steps=_active_plan_steps,
+        append_control_event=_append_control_event,
+        has_cancellation_request=_has_cancellation_request,
+        use_fusion_orchestrator=_use_fusion_orchestrator,
+        use_model_tool_loop=_use_model_tool_loop,
+        suppress_lifecycle_noise=_suppress_lifecycle_noise,
+        artifact_from_event=_artifact_from_event,
+        event_with_run_id=_event_with_run_id,
+        is_lifecycle_noise_event=_is_lifecycle_noise_event,
+        is_registered_input_artifact=_is_registered_input_artifact,
+        is_runtime_provenance_event=_is_runtime_provenance_event,
+        sanitize_runtime_event=_sanitize_runtime_event,
+        stream_runtime_events_with_recovery=_stream_runtime_events_with_recovery,
+        stream_with_runtime_heartbeats=_stream_with_runtime_heartbeats,
+        load_executor_environments=_load_executor_environments,
+        ensure_session_contract=ensure_session_contract,
+        finalize_session_governance=finalize_session_governance,
+        orchestrator_cls=FusionAgentOrchestrator,
+    )
+    app.state.deps = deps
 
     app.include_router(
         build_sessions_router(
@@ -523,7 +574,7 @@ def create_app(
             make_runtime_client=make_runtime_client,
             settle_requested_cancellations=settle_requested_cancellations,
             session_summary=session_summary,
-            main_helpers=main_helpers,
+            deps=deps,
         )
     )
     app.include_router(
@@ -540,7 +591,7 @@ def create_app(
             storage=storage,
             artifact_workspace_root=artifact_workspace_root,
             upload_limit_bytes=upload_limit_bytes,
-            main_helpers=main_helpers,
+            deps=deps,
         )
     )
     app.include_router(
@@ -566,17 +617,50 @@ def create_app(
             settle_requested_cancellations=settle_requested_cancellations,
             request_interrupted_run_cancellation=request_interrupted_run_cancellation,
             worker_instance_id=worker_instance_id,
-            main_helpers=main_helpers,
+            deps=deps,
         )
     )
     app.include_router(
-        build_workbench_router(
+        build_session_tools_router(
+            storage=storage,
+            artifact_workspace_root=artifact_workspace_root,
+            make_runtime_client=make_runtime_client,
+            deps=deps,
+        )
+    )
+    app.include_router(
+        build_preflight_router(
+            storage=storage,
+            artifact_workspace_root=artifact_workspace_root,
+            deps=deps,
+            executor_client_factory=make_executor_client,
+        )
+    )
+    app.include_router(
+        build_project_files_router(
             storage=storage,
             artifact_workspace_root=artifact_workspace_root,
             upload_limit_bytes=upload_limit_bytes,
-            make_runtime_client=make_runtime_client,
-            main_helpers=main_helpers,
+            deps=deps,
+        )
+    )
+    app.include_router(
+        build_preferences_router(
+            storage=storage,
+            deps=deps,
+        )
+    )
+    app.include_router(
+        build_skills_router(
+            storage=storage,
+            deps=deps,
+        )
+    )
+    app.include_router(
+        build_compute_router(
+            artifact_workspace_root=artifact_workspace_root,
             executor_client_factory=make_executor_client,
+            deps=deps,
         )
     )
     app.include_router(
@@ -585,7 +669,7 @@ def create_app(
             run_manager=run_manager,
             artifact_workspace_root=artifact_workspace_root,
             executor_client_factory=make_executor_client,
-            main_helpers=main_helpers,
+            deps=deps,
         )
     )
 

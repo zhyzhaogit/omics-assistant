@@ -17,6 +17,7 @@ from biomni.model_profiles import resolve_model_profile
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from services.fusion_api.app.deps import FusionAppDeps
 from services.fusion_api.app.governance_pipeline import (
     persist_session_evidence,
     prepare_confirmed_design,
@@ -54,34 +55,34 @@ def build_runs_router(
     decide_active_runtime_plan_approval: Callable[..., dict[str, Any]],
     settle_requested_cancellations: Callable[[ChatSession], None],
     request_interrupted_run_cancellation: Callable[[str, str, str, str], None],
-    main_helpers: dict[str, Any],
+    deps: FusionAppDeps,
     worker_instance_id: str | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["runs"])
-    _current_user = main_helpers["_current_user"]
-    _get_session_or_404 = main_helpers["_get_session_or_404"]
-    _get_session_meta_or_404 = main_helpers["_get_session_meta_or_404"]
-    _append_control_event = main_helpers["_append_control_event"]
-    _has_cancellation_request = main_helpers["_has_cancellation_request"]
-    _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
-    _use_fusion_orchestrator = main_helpers["_use_fusion_orchestrator"]
-    _use_model_tool_loop = main_helpers["_use_model_tool_loop"]
-    _suppress_lifecycle_noise = main_helpers["_suppress_lifecycle_noise"]
-    _active_plan_steps = main_helpers["_active_plan_steps"]
-    _artifact_from_event = main_helpers["_artifact_from_event"]
-    _event_with_run_id = main_helpers["_event_with_run_id"]
-    _has_analysis_evidence = main_helpers["_has_analysis_evidence"]
-    _is_lifecycle_noise_event = main_helpers["_is_lifecycle_noise_event"]
-    _is_registered_input_artifact = main_helpers["_is_registered_input_artifact"]
-    _is_runtime_provenance_event = main_helpers["_is_runtime_provenance_event"]
-    _plan_to_dict = main_helpers["_plan_to_dict"]
-    _safe_artifact_file = main_helpers["_safe_artifact_file"]
-    _sanitize_runtime_event = main_helpers["_sanitize_runtime_event"]
-    _stream_runtime_events_with_recovery = main_helpers["_stream_runtime_events_with_recovery"]
-    _stream_with_runtime_heartbeats = main_helpers["_stream_with_runtime_heartbeats"]
-    _title_from_message = main_helpers["_title_from_message"]
-    _workspace_file_snapshot = main_helpers["_workspace_file_snapshot"]
-    _run_workspace_snapshot = main_helpers["_run_workspace_snapshot"]
+    _current_user = deps.current_user
+    _get_session_or_404 = deps.get_session_or_404
+    _get_session_meta_or_404 = deps.get_session_meta_or_404
+    _append_control_event = deps.append_control_event
+    _has_cancellation_request = deps.has_cancellation_request
+    _ensure_workspace_dir = deps.ensure_workspace_dir
+    _use_fusion_orchestrator = deps.use_fusion_orchestrator
+    _use_model_tool_loop = deps.use_model_tool_loop
+    _suppress_lifecycle_noise = deps.suppress_lifecycle_noise
+    _active_plan_steps = deps.active_plan_steps
+    _artifact_from_event = deps.artifact_from_event
+    _event_with_run_id = deps.event_with_run_id
+    _has_analysis_evidence = deps.has_analysis_evidence
+    _is_lifecycle_noise_event = deps.is_lifecycle_noise_event
+    _is_registered_input_artifact = deps.is_registered_input_artifact
+    _is_runtime_provenance_event = deps.is_runtime_provenance_event
+    _plan_to_dict = deps.plan_to_dict
+    _safe_artifact_file = deps.safe_artifact_file
+    _sanitize_runtime_event = deps.sanitize_runtime_event
+    _stream_runtime_events_with_recovery = deps.stream_runtime_events_with_recovery
+    _stream_with_runtime_heartbeats = deps.stream_with_runtime_heartbeats
+    _title_from_message = deps.title_from_message
+    _workspace_file_snapshot = deps.workspace_file_snapshot
+    _run_workspace_snapshot = deps.run_workspace_snapshot
 
     async def _stream_run_sse(
         session_id: str,
@@ -344,7 +345,7 @@ def build_runs_router(
                     metadata={"cancelled_by": "user", **acknowledgement},
                 )
                 if cancelled is not None:
-                    main_helpers["_reconcile_workspace_artifacts"](
+                    deps.reconcile_workspace_artifacts(
                         storage,
                         session,
                         artifact_workspace_root,
@@ -721,7 +722,7 @@ def build_runs_router(
                         artifact = _artifact_from_event(event)
                         if artifact is not None:
                             source_path = artifact.path
-                            artifact = main_helpers["_snapshot_run_artifact"](
+                            artifact = deps.snapshot_run_artifact(
                                 artifact_workspace_root,
                                 session,
                                 artifact,
@@ -834,7 +835,7 @@ def build_runs_router(
                     assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
                     if assistant_content:
                         storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
-                    main_helpers["_reconcile_workspace_artifacts"](
+                    deps.reconcile_workspace_artifacts(
                         storage,
                         session,
                         artifact_workspace_root,
@@ -854,7 +855,7 @@ def build_runs_router(
                             and "governance" not in cur_run.metadata
                             and _has_analysis_evidence(storage, session_id, run_id)
                         ):
-                            evidence = main_helpers["finalize_session_governance"](
+                            evidence = deps.finalize_session_governance(
                                 storage,
                                 session_id,
                                 workspace_dir=workspace_dir,
@@ -954,7 +955,7 @@ def build_runs_router(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
-            contract = main_helpers["ensure_session_contract"](
+            contract = deps.ensure_session_contract(
                 storage,
                 session,
                 request.message,
@@ -991,7 +992,7 @@ def build_runs_router(
                 validation_inputs = request_inputs or list(session.files)
                 input_hashes = {
                     item.id: prepared_hashes.get(item.id)
-                    or main_helpers["compute_file_sha256"](
+                    or deps.compute_file_sha256(
                         _safe_artifact_file(artifact_workspace_root, session.workspace_path or session.id, item.path)
                     )
                     for item in validation_inputs
@@ -1051,7 +1052,7 @@ def build_runs_router(
                         "confirmed_design": expected_design,
                         "inputs": [{**item.to_dict(), "sha256": input_hashes[item.id]} for item in validation_inputs],
                     }
-                admission = main_helpers["finalize_session_governance"](
+                admission = deps.finalize_session_governance(
                     storage,
                     session_id,
                     workspace_dir=workspace,
@@ -1065,7 +1066,7 @@ def build_runs_router(
                 for item in session.files:
                     digest = input_hashes.get(item.id)
                     if digest is None:
-                        digest = main_helpers["compute_file_sha256"](
+                        digest = deps.compute_file_sha256(
                             _safe_artifact_file(
                                 artifact_workspace_root,
                                 session.workspace_path or session.id,
@@ -1238,16 +1239,16 @@ def build_runs_router(
                     if _use_model_tool_loop(request):
                         orchestrator_tools = make_orchestrator_tools(session)
                         try:
-                            orchestrator = main_helpers["FusionAgentOrchestrator"](
+                            orchestrator = deps.orchestrator_cls(
                                 workspace=workspace,
                                 tools=orchestrator_tools,
                             )
                         except TypeError as exc:
                             if "tools" not in str(exc):
                                 raise
-                            orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
+                            orchestrator = deps.orchestrator_cls(workspace=workspace)
                     else:
-                        orchestrator = main_helpers["FusionAgentOrchestrator"](workspace=workspace)
+                        orchestrator = deps.orchestrator_cls(workspace=workspace)
                     orch_kwargs: dict[str, Any] = {
                         "session_id": session_id,
                         "run_id": run_id,
@@ -1466,7 +1467,7 @@ def build_runs_router(
                             run_manager.notify(run_id)
                             continue
                         source_path = artifact.path
-                        artifact = main_helpers["_snapshot_run_artifact"](
+                        artifact = deps.snapshot_run_artifact(
                             artifact_workspace_root,
                             session,
                             artifact,
@@ -1594,7 +1595,7 @@ def build_runs_router(
                     assistant_content = final_content or ("".join(assistant_delta_parts) if ok else "")
                     if assistant_content:
                         storage.add_message(session_id, StoredMessage(role="assistant", content=assistant_content))
-                    main_helpers["_reconcile_workspace_artifacts"](
+                    deps.reconcile_workspace_artifacts(
                         storage,
                         session,
                         artifact_workspace_root,
@@ -1616,7 +1617,7 @@ def build_runs_router(
                             session_id,
                             run_id,
                         ):
-                            evidence = main_helpers["finalize_session_governance"](
+                            evidence = deps.finalize_session_governance(
                                 storage,
                                 session_id,
                                 workspace_dir=workspace_dir,

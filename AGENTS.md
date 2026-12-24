@@ -73,22 +73,29 @@ python3 scripts/backup_dev.py --dry-run && python3 scripts/backup_dev.py
 
 ```
 fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
-  → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v5/认证/Protocols/卷宗
-  → biomni_runtime  :8001                [app-net + executor-net, non-root] 包装 A1 智能体 + 单向受控 executor-proxy 桥
+  → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v6/认证/Protocols/卷宗
+  → biomni_runtime  :8001                [app-net + executor-net, non-root] 原生 Tool-Calling 智能体（`native_agent/`）+ 单向受控 executor-proxy 桥
   → executor        :8010 (+r-base :8011) [executor-net only] 隔离的 Python/Bash/R 代码执行与只读 /metrics
 ```
 
-- `services/fusion_api/app/main.py` 是控制面核心（约 2900 行）：REST + SSE、
+- `services/fusion_api/app/main.py` 是控制面核心（约 1500 行）：REST + SSE、
   认证（`auth.py`，session/CSRF 只存 SHA-256 哈希）、SQLite 持久化
   （`storage.py`）、工作区产物对账（`projections.py`）、治理管线
-  （`governance_pipeline.py`）。
+  （`governance_pipeline.py`）、强类型路由依赖（`deps.py` 的 `FusionAppDeps`），
+  以及拆分为聚焦模块的 `routers/`（`sessions`、`projects`、`files`、`governance`、
+  `runs`、`compute`、`protocols`、`session_tools`、`project_files`、`preflight`、
+  `skills`、`preferences`）与外置脚本目录 `protocol_catalog/`。
 - `services/biomni_runtime/app/main.py`：每 session 一个 `RuntimeSession`，
-  经 `biomni/agent/runtime_adapter.py` 把 A1 事件流映射为 Fusion 事件协议；
+  默认且无条件通过 `services/biomni_runtime/app/native_agent/`
+  （`NativeAgentAdapter`、`SkillRegistry`、`SqliteCheckpointSaver`）运行
+  LangGraph 原生结构化 Tool-Calling 引擎与 L1/L2/L3 渐进式 Skill 加载；
   取消语义区分 accepted/terminated/namespace_reset。
 - `services/executor/`：进程组隔离执行；`profiles.py` 定义执行 profile
   （默认 python，R 走 r-base profile）。持久 Python worker 被取消/超时后
   namespace 重置，内存变量需重新加载。
-- `biomni/agent/`：A1 智能体本体（`a1.py`、`react.py`、`tool_loop.py` 等）。
+- `biomni/agent/`：运行时共享原语（`context_budget.py`、`events.py`、
+  `executor_client.py`、`failure_tracker.py`、`plan_approval.py`、
+  `runtime_client.py`、`runtime_factory.py`）。
 - **事件契约**：`docs/architecture/fusion-event-contracts.md` 是前后端控制面
   的权威契约（TaskStatus union、TodoWritePayload、plan approval 状态机）。
   改事件协议先改这份文档，再动两端。
@@ -117,8 +124,8 @@ fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
 - `pytest.ini` 默认 `-ra -m "not live"`：默认门禁必须完全离线；依赖真实栈/
   浏览器/模型的用例标 `@pytest.mark.live`（浏览器 e2e 另有 `e2e` 标记）。
   `-ra` 让 skip 原因可见，防止缺可选依赖假装通过。
-- `tests/conftest.py` 已做密封环境（auth disabled、内存存储后端），导入
-  `a1.py` 不会把根目录 `.env` 泄漏进测试。
+- `tests/conftest.py` 已做密封环境（auth disabled、内存 SQLite 存储后端），
+  避免根目录 `.env` 泄漏进测试。
 - 前端测试是 `services/fusion_web/src/**/*.test.ts`（vitest + Testing
   Library）。
 - 改动 API/运行时/UI 行为后，先跑最小的相关 Python 与前端检查，再跑全量；

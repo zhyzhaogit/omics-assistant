@@ -1,5 +1,7 @@
 FROM python:3.11-slim
 
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=Etc/UTC \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -48,7 +50,12 @@ EOF
 
 RUN Rscript -e 'install.packages("BiocManager", repos = "https://packagemanager.posit.co/cran/__linux__/trixie/latest")'
 
-RUN pip install --no-cache-dir "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.32,<1.0" "pydantic>=2.10,<3.0"
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 "uv>=0.6.15" \
+    && uv export --frozen --no-dev --no-emit-project --only-group executor-r -o /tmp/requirements-executor-r.txt \
+    && pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 -r /tmp/requirements-executor-r.txt \
+    && rm -f /tmp/requirements-executor-r.txt \
+    && pip uninstall -y uv
 
 COPY biomni/know_how ./biomni/know_how
 COPY services ./services

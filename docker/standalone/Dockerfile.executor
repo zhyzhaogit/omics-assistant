@@ -1,5 +1,7 @@
 FROM python:3.11-slim
 
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/opt/omics-assistant
@@ -10,8 +12,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bash curl procps libxrender1 libxext6 libexpat1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY docker/standalone/requirements-executor.txt /tmp/requirements-executor.txt
-RUN pip install --no-cache-dir -r /tmp/requirements-executor.txt "uv>=0.6" && rm -f /tmp/requirements-executor.txt
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 "uv>=0.6.15" \
+    && uv export --frozen --no-dev --no-emit-project --only-group executor -o /tmp/requirements-executor.txt \
+    && pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 -r /tmp/requirements-executor.txt \
+    && rm -f /tmp/requirements-executor.txt
 
 COPY biomni ./biomni
 COPY services ./services

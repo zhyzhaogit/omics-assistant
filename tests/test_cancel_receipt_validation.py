@@ -3,10 +3,10 @@ import threading
 import pytest
 from biomni.agent.events import AgentEvent
 from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from biomni.agent.runtime_client import BiomniRuntimeClient
 from fastapi.testclient import TestClient
 from services.biomni_runtime.app.main import _cancel_ack, _merge_cancel_ack, create_app
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter
 
 
 @pytest.mark.parametrize(
@@ -130,8 +130,7 @@ def test_runtime_adapter_never_manufactures_termination_from_malformed_receipt(r
             assert run_id == "run-1"
             return receipt
 
-    adapter = BiomniRuntimeAdapter(
-        a1_factory=lambda: None,
+    adapter = NativeAgentAdapter(
         session_id="sess-1",
         executor_client=Executor(),
     )
@@ -150,8 +149,7 @@ def test_runtime_adapter_retains_legitimate_partial_namespace_reset():
         def cancel_run(self, _run_id):
             return {"accepted": True, "terminated": False, "namespace_reset": True}
 
-    adapter = BiomniRuntimeAdapter(
-        a1_factory=lambda: None,
+    adapter = NativeAgentAdapter(
         session_id="sess-1",
         executor_client=Executor(),
     )
@@ -165,7 +163,7 @@ def test_runtime_adapter_retains_legitimate_partial_namespace_reset():
 
 
 def test_runtime_adapter_merge_rejects_contradictory_unvalidated_input():
-    adapter = BiomniRuntimeAdapter(a1_factory=lambda: None, session_id="sess-1")
+    adapter = NativeAgentAdapter(session_id="sess-1")
     adapter.bind_run("run-1")
 
     adapter._merge_cancel_outcome({"accepted": False, "terminated": True, "namespace_reset": False})

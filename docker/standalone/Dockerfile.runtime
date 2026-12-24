@@ -11,9 +11,12 @@ RUN groupadd -g 1000 omics && useradd -u 1000 -g 1000 -m -s /sbin/nologin omics
 
 WORKDIR /opt/omics-assistant
 
-COPY docker/standalone/requirements-api.txt docker/standalone/requirements-runtime.txt /tmp/
-RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 -r /tmp/requirements-runtime.txt \
-    && rm -f /tmp/requirements-api.txt /tmp/requirements-runtime.txt
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 "uv>=0.6.15" \
+    && uv export --frozen --no-dev --no-emit-project --only-group runtime -o /tmp/requirements-runtime.txt \
+    && pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --timeout 60 -r /tmp/requirements-runtime.txt \
+    && rm -f /tmp/requirements-runtime.txt \
+    && pip uninstall -y uv
 
 COPY biomni ./biomni
 COPY services ./services

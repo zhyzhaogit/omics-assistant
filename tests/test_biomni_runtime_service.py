@@ -491,12 +491,26 @@ def test_adapter_stream_interruption_blocks_new_run_until_executor_cancel_is_pro
 
 
 def test_executor_transport_exception_keeps_runtime_run_reserved_until_cancel_proof(tmp_path):
-    from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
+    from langchain_core.messages import AIMessage
+    from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+    from services.biomni_runtime.app.native_agent.skills import SkillRegistry
 
-    class ExecuteA1:
-        def go_stream(self, prompt):
-            yield {"output": "<execute>print('started')</execute>"}
-            yield {"output": "<solution>must not be accepted</solution>"}
+    class ExecuteLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def stream(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                yield AIMessage(
+                    content="",
+                    tool_calls=[{"name": "execute_code", "args": {"code": "print('started')"}, "id": "c1"}],
+                )
+            else:
+                yield AIMessage(content="must not be accepted")
 
     class BrokenExecutor:
         def __init__(self):
@@ -516,13 +530,15 @@ def test_executor_transport_exception_keeps_runtime_run_reserved_until_cancel_pr
             }
 
     executor = BrokenExecutor()
+    empty_skills = SkillRegistry(know_how_dir=str(tmp_path / "no_skills"))
 
     def adapter_factory(*, session_id, run_id=None, workspace_path=None):
-        return BiomniRuntimeAdapter(
-            a1_factory=ExecuteA1,
+        return NativeAgentAdapter(
             session_id=session_id,
             run_id=run_id,
             workspace_path=workspace_path,
+            llm_factory=ExecuteLLM,
+            skill_registry=empty_skills,
             executor_client=executor,
         )
 
@@ -618,7 +634,9 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
     from urllib.parse import urlsplit
 
     from biomni.agent.executor_client import ExecutorClient
-    from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
+    from langchain_core.messages import AIMessage
+    from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+    from services.biomni_runtime.app.native_agent.skills import SkillRegistry
     from services.executor.app import sessions as executor_sessions
     from services.executor.app.main import create_app as create_executor_app
 
@@ -667,19 +685,39 @@ def test_readiness_window_cancel_preserves_namespace_reset_in_final_runtime_ack(
         stream_transport=executor_stream_transport,
     )
 
-    class ExecuteA1:
-        def go_stream(self, prompt):
-            yield {"output": "<execute>from pathlib import Path; Path('must-not-exist').write_text('ran')</execute>"}
-            yield {"output": "<solution>must not continue</solution>"}
+    class ExecuteLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def stream(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                yield AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "execute_code",
+                            "args": {"code": "from pathlib import Path; Path('must-not-exist').write_text('ran')"},
+                            "id": "c1",
+                        }
+                    ],
+                )
+            else:
+                yield AIMessage(content="must not continue")
 
     adapters = []
+    empty_skills = SkillRegistry(know_how_dir=str(tmp_path / "no_skills"))
 
     def adapter_factory(*, session_id, run_id=None, workspace_path=None):
-        adapter = BiomniRuntimeAdapter(
-            a1_factory=ExecuteA1,
+        adapter = NativeAgentAdapter(
             session_id=session_id,
             run_id=run_id,
             workspace_path=workspace_path,
+            llm_factory=ExecuteLLM,
+            skill_registry=empty_skills,
             executor_client=executor,
         )
         adapters.append(adapter)

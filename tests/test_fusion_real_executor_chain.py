@@ -1,24 +1,45 @@
 import json
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from services.biomni_runtime.app import main as runtime_main
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+from services.biomni_runtime.app.native_agent.skills import SkillRegistry
+from services.biomni_runtime.app.provenance import RunProvenanceTracker
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
 
 
-class FakeA1WritesPiArtifact:
-    def go_stream(self, prompt):
-        yield {
-            "output": """
-<execute>
-from pathlib import Path
-import math
-Path('pi.txt').write_text(str(math.pi), encoding='utf-8')
-print(math.pi)
-</execute>
-""".strip()
-        }
-        yield {"output": "<solution>圆周率 π 已计算完成。</solution>"}
+class FakeLLMWritesPiArtifact:
+    def __init__(self):
+        self.calls = 0
+
+    def bind_tools(self, _tools):
+        return self
+
+    def stream(self, _messages):
+        self.calls += 1
+        if self.calls == 1:
+            yield AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "execute_code",
+                        "args": {
+                            "code": (
+                                "from pathlib import Path\n"
+                                "import math\n"
+                                "Path('pi.txt').write_text(str(math.pi), encoding='utf-8')\n"
+                                "print(math.pi)\n"
+                            ),
+                            "language": "python",
+                        },
+                        "id": "call-pi",
+                    }
+                ],
+            )
+        else:
+            yield AIMessage(content="圆周率 π 已计算完成。")
 
 
 class InProcessExecutorClient:
@@ -92,15 +113,24 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
     monkeypatch.setenv("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "5")
-    monkeypatch.setattr(runtime_main, "create_a1_factory", lambda: FakeA1WritesPiArtifact)
-
     executor_client = TestClient(create_executor_app(workspace_root=str(tmp_path)))
-    monkeypatch.setattr(
-        runtime_main,
-        "ExecutorClient",
-        lambda base_url: InProcessExecutorClient(base_url, executor_client=executor_client),
-    )
-    runtime_client = TestClient(runtime_main.create_app())
+    empty_skills = SkillRegistry(know_how_dir=str(tmp_path / "no_skills"))
+
+    def adapter_factory(*, session_id, run_id=None, workspace_path=None):
+        tracker = RunProvenanceTracker()
+        adapter = NativeAgentAdapter(
+            session_id=session_id,
+            run_id=run_id,
+            workspace_path=workspace_path,
+            llm_factory=FakeLLMWritesPiArtifact,
+            skill_registry=empty_skills,
+            executor_client=InProcessExecutorClient("http://executor:8010", executor_client=executor_client),
+            executor_timeout_seconds=5,
+        )
+        adapter._runtime_provenance_tracker = tracker
+        return adapter
+
+    runtime_client = TestClient(runtime_main.create_app(adapter_factory=adapter_factory))
     fusion_client = TestClient(
         create_fusion_app(
             runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client),
@@ -124,11 +154,13 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
         "trace",
         "tool_call_started",
         "execution_started",
+        "execution_stdout",
         "execution_completed",
         "tool_result",
-        "artifact_created",
+        "assistant_delta",
         "trace",
         "final_answer",
+        "artifact_created",
         "done",
     ]
     assert "3.141592653589793" in stream_response.text
@@ -145,8 +177,8 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     assert runs[0]["status"] == "completed"
     run_detail = fusion_client.get(f"/api/v1/sessions/sess-real-chain/runs/{runs[0]['id']}").json()
     assert [event["type"] for event in run_detail["events"]] == event_types
-    assert run_detail["events"][-3]["metadata"]["phase"] == "runtime_provenance"
-    assert run_detail["run"]["metadata"]["provenance"]["retrieval"]["status"] == "not_reported"
+    assert run_detail["events"][-4]["metadata"]["phase"] == "runtime_provenance"
+    assert run_detail["run"]["metadata"]["provenance"]["retrieval"] == {"status": "known", "skills": []}
     assert [event["sequence"] for event in run_detail["events"]] == list(range(1, len(event_types) + 1))
 
     replay_response = fusion_client.post("/api/v1/sessions/sess-real-chain/replay")

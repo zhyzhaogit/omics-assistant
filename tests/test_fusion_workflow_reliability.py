@@ -159,7 +159,7 @@ def test_preparation_failure_never_strands_running_run(tmp_path, monkeypatch, st
 
     with monkeypatch.context() as patch:
         if stage == "contract":
-            patch.setattr("services.fusion_api.app.main.ensure_session_contract", broken)
+            patch.setattr(app.state.deps, "ensure_session_contract", broken)
         else:
             patch.setattr(app.state.storage, "add_message", broken)
         client.post("/api/v1/sessions/sess-preparation/messages", json={"message": "inspect"})
@@ -230,11 +230,9 @@ def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, m
         def broken(*args, **kwargs):
             raise RuntimeError("finalization exploded")
 
-        monkeypatch.setattr("services.fusion_api.app.main._reconcile_workspace_artifacts", broken)
+        monkeypatch.setattr(app.state.deps, "reconcile_workspace_artifacts", broken)
     else:
-        from services.fusion_api.app import main
-
-        original = main.finalize_session_governance
+        original = app.state.deps.finalize_session_governance
         calls = 0
 
         def broken(*args, **kwargs):
@@ -244,7 +242,7 @@ def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, m
                 raise RuntimeError("finalization exploded")
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(main, "finalize_session_governance", broken)
+        monkeypatch.setattr(app.state.deps, "finalize_session_governance", broken)
     response = client.post("/api/v1/sessions/sess-finalization/messages", json={"message": "inspect"})
     payloads = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     assert app.state.storage.list_runs("sess-finalization")[0].status == "failed"

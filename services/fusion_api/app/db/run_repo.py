@@ -492,13 +492,28 @@ class RunRepoMixin:
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
         with self._connection_context() as conn:
             with conn:
-                conn.execute(
+                existing = conn.execute(
+                    """
+                    SELECT session_id, run_id
+                    FROM plan_approvals
+                    WHERE approval_id = ?
+                    """,
+                    (approval.approval_id,),
+                ).fetchone()
+                if existing is not None and (
+                    str(existing["session_id"]) != approval.session_id or str(existing["run_id"]) != approval.run_id
+                ):
+                    raise ValueError(
+                        f"Plan approval '{approval.approval_id}' is already bound to a different session or run"
+                    )
+                result = conn.execute(
                     """
                     INSERT INTO plan_approvals(
                         approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(approval_id) DO UPDATE SET
+                        plan_id = excluded.plan_id,
                         status = excluded.status,
                         summary = excluded.summary,
                         steps = excluded.steps,
@@ -506,6 +521,8 @@ class RunRepoMixin:
                         metadata = excluded.metadata,
                         updated_at = excluded.updated_at,
                         decided_at = excluded.decided_at
+                    WHERE plan_approvals.session_id = excluded.session_id
+                        AND plan_approvals.run_id = excluded.run_id
                     """,
                     (
                         approval.approval_id,
@@ -522,6 +539,10 @@ class RunRepoMixin:
                         approval.decided_at,
                     ),
                 )
+                if result.rowcount != 1:
+                    raise ValueError(
+                        f"Plan approval '{approval.approval_id}' is already bound to a different session or run"
+                    )
                 self._touch(conn, approval.session_id)
 
     def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None:

@@ -18,19 +18,15 @@ from uuid import uuid4
 import anyio
 from biomni.agent.events import AgentEvent, error_event
 from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter, sanitize_error_message
-from biomni.agent.runtime_factory import A1RuntimeConfig, create_a1_factory
+from biomni.agent.failure_tracker import sanitize_error_message
+from biomni.agent.runtime_factory import A1RuntimeConfig
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from services.biomni_runtime.app.execution_bridge import ExecutionLedger, instrument_a1_execution
-from services.biomni_runtime.app.provenance import (
-    RunProvenanceTracker,
-    instrument_a1_retrieval,
-    instrument_a1_runtime_policy,
-    runtime_environment_identity,
-)
+from services.biomni_runtime.app.execution_bridge import ExecutionLedger
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter, SkillRegistry
+from services.biomni_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
 
 
 class CreateSessionRequest(BaseModel):
@@ -116,55 +112,27 @@ def _cancel_response(session_id: str, run_id: str, ack: dict[str, bool]) -> dict
     return {"session_id": session_id, "run_id": run_id, **_cancel_ack(ack)}
 
 
-_available_libraries: dict[str, frozenset[str]] = {}
-_environment_lock = threading.Lock()
-_environment_probe_in_flight = False
+_native_skill_registry_cache: dict[str, SkillRegistry] = {}
+_native_skill_registry_lock = threading.Lock()
 
 
-def _fetch_available_libraries(timeout: float = 10.0) -> frozenset[str] | None:
-    """Fetch the executor's real package inventory (background thread).
-
-    The agent's library catalog is filtered against this inventory, so the
-    model is never steered toward packages the environment cannot provide.
-    A failed probe returns None and leaves the catalog untouched for retry.
-    """
-    executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
-    if not executor_url:
-        return None
-    try:
-        opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
-        with opener.open(f"{executor_url}/environment", timeout=timeout) as response:
-            report = json.loads(response.read().decode("utf-8"))
-        names = {str(name).lower() for group in ("python", "r") for name in (report.get(group) or [])}
-        return frozenset(names)
-    except Exception:
-        return None
+def _get_shared_native_skill_registry() -> SkillRegistry:
+    cache_key = os.environ.get("BIOMNI_KNOW_HOW_DIR", "").strip()
+    with _native_skill_registry_lock:
+        registry = _native_skill_registry_cache.get(cache_key)
+        if registry is None:
+            registry = SkillRegistry()
+            _native_skill_registry_cache[cache_key] = registry
+        return registry
 
 
-def _start_environment_inventory_thread(*, max_attempts: int = 3, retry_delay_seconds: float = 2.0) -> None:
-    global _environment_probe_in_flight
-    if "value" in _available_libraries:
-        return
-    with _environment_lock:
-        if "value" in _available_libraries or _environment_probe_in_flight:
-            return
-        _environment_probe_in_flight = True
-
-    def _probe() -> None:
-        global _environment_probe_in_flight
+def _close_adapter_quietly(adapter: Any) -> None:
+    close = getattr(adapter, "close", None)
+    if callable(close):
         try:
-            for attempt in range(max(1, max_attempts)):
-                inventory = _fetch_available_libraries()
-                if inventory is not None:
-                    _available_libraries["value"] = inventory
-                    return
-                if attempt + 1 < max_attempts and retry_delay_seconds > 0:
-                    time.sleep(retry_delay_seconds)
-        finally:
-            with _environment_lock:
-                _environment_probe_in_flight = False
-
-    threading.Thread(target=_probe, daemon=True).start()
+            close()
+        except Exception:
+            pass
 
 
 def _default_adapter_factory(
@@ -172,27 +140,16 @@ def _default_adapter_factory(
     session_id: str,
     run_id: str | None = None,
     workspace_path: str | None = None,
-) -> BiomniRuntimeAdapter:
+) -> NativeAgentAdapter:
     executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
     executor_timeout = int(os.environ.get("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "60"))
     adapter_workspace_path = _resolve_runtime_workspace_path(workspace_path)
-    _start_environment_inventory_thread()
-    # Only pass the inventory when it was actually reported; a zero-argument
-    # factory (tests monkeypatch this seam) keeps working otherwise.
-    available = _available_libraries.get("value")
-    a1_factory = create_a1_factory(available_libraries=available) if available is not None else create_a1_factory()
     tracker = RunProvenanceTracker()
-
-    def instrumented_a1_factory() -> Any:
-        agent = instrument_a1_runtime_policy(a1_factory())
-        agent = instrument_a1_execution(agent)
-        return instrument_a1_retrieval(agent, tracker)
-
-    adapter = BiomniRuntimeAdapter(
-        a1_factory=instrumented_a1_factory,
+    adapter = NativeAgentAdapter(
         session_id=session_id,
         run_id=run_id,
         workspace_path=adapter_workspace_path,
+        skill_registry=_get_shared_native_skill_registry(),
         executor_client=ExecutorClient(executor_url) if executor_url else None,
         executor_timeout_seconds=executor_timeout,
     )
@@ -322,11 +279,15 @@ def create_app(
                 continue
             if not sess.run_lock.acquire(blocking=False):
                 continue
+            removed_adapter = None
             try:
                 if sess.active_run_id is None:
                     sessions.pop(sid, None)
+                    removed_adapter = sess.adapter
             finally:
                 sess.run_lock.release()
+            if removed_adapter is not None:
+                _close_adapter_quietly(removed_adapter)
         if max_keep is None or len(sessions) <= max_keep:
             return
         candidates = sorted(
@@ -338,11 +299,15 @@ def create_app(
                 break
             if not sess.run_lock.acquire(blocking=False):
                 continue
+            removed_adapter = None
             try:
                 if sess.active_run_id is None:
                     sessions.pop(sid, None)
+                    removed_adapter = sess.adapter
             finally:
                 sess.run_lock.release()
+            if removed_adapter is not None:
+                _close_adapter_quietly(removed_adapter)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -375,6 +340,7 @@ def create_app(
 
     @app.delete("/sessions/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
+        removed_adapter = None
         with sessions_lock:
             runtime_session = sessions.get(session_id)
             if runtime_session is None:
@@ -383,6 +349,9 @@ def create_app(
                 if runtime_session.active_run_id is not None:
                     raise HTTPException(status_code=409, detail="Session has an active run")
                 sessions.pop(session_id, None)
+                removed_adapter = runtime_session.adapter
+        if removed_adapter is not None:
+            _close_adapter_quietly(removed_adapter)
         return Response(status_code=204)
 
     def _stream_session_run(
@@ -482,7 +451,7 @@ def create_app(
                     tracker = RunProvenanceTracker(environment=runtime_environment_identity())
                     tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
                 tracker.bind_run(run_id)
-                if not isinstance(adapter, BiomniRuntimeAdapter):
+                if not getattr(adapter, "supports_native_provenance", False):
                     tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
                 bind_run = getattr(adapter, "bind_run", None)
                 if callable(bind_run):
@@ -784,11 +753,24 @@ def create_app(
             eco = package_request.get("ecosystem") or "python"
             pkgs = package_request.get("packages") or []
             pkgs_str = ", ".join(str(p) for p in pkgs) if isinstance(pkgs, list) else str(pkgs)
-            parts.append(f"Approved package installation ({eco}): {pkgs_str}")
+            if request.action == "approve":
+                parts.append(f"Approved package installation ({eco}): {pkgs_str}")
+            else:
+                parts.append(f"Package installation request was not approved ({eco}): {pkgs_str}")
         if request.feedback and request.feedback.strip():
             parts.append(f"User approval feedback:\n{request.feedback.strip()}")
         if approval_kind == "package_install":
-            parts.append("The package installation has been approved. Proceed with installing and executing.")
+            if request.action == "approve" and isinstance(package_request, dict):
+                parts.append("The package installation has been approved. Proceed with installing and executing.")
+            elif request.action == "approve":
+                parts.append(
+                    "The package installation approval did not include a valid package request payload. "
+                    "Do not assume packages were installed; inspect the environment or report the missing request."
+                )
+            else:
+                parts.append(
+                    "Do not install unapproved packages. Adjust your approach using the user feedback and continue."
+                )
         else:
             parts.append(
                 "The plan has been approved. Proceed directly with execution without re-asking for plan approval."
@@ -806,8 +788,10 @@ def create_app(
         task_context["execution_mode"] = "run"
         task_context["resumed_from_checkpoint"] = True
         task_context["approval_id"] = request.approval_id
-        if approval_kind == "package_install" and isinstance(package_request, dict):
+        if approval_kind == "package_install" and request.action == "approve" and isinstance(package_request, dict):
             task_context["approved_package_request"] = package_request
+        else:
+            task_context.pop("approved_package_request", None)
 
         delegated = StreamMessageRequest(
             message=resumed_message,
@@ -1131,8 +1115,6 @@ def _iter_with_keepalive(
 
 
 def _format_sse(event: AgentEvent) -> str:
-    import json
-
     return f"event: {event.type}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
 
 

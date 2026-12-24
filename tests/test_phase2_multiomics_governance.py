@@ -12,15 +12,15 @@ from __future__ import annotations
 import hashlib
 import io
 import zipfile
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pandas as pd
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from biomni.critic import CriticAgent
 from biomni.governance import DeterministicGateRunner
 from biomni.report import ScientificReportGenerator
 from fastapi.testclient import TestClient
+from services.biomni_runtime.app.native_agent.prompts import build_system_prompt
+from services.biomni_runtime.app.native_agent.skills import RunSkillView
 from services.fusion_api.app.governance_pipeline import (
     ensure_session_contract,
     finalize_session_governance,
@@ -257,16 +257,10 @@ def test_dynamic_critic_detects_memory_contradiction_and_confounder_on_arbitrary
     assert "SLC7A11" in contradiction.target_gene_or_claim
 
 
-def test_runtime_adapter_injects_recalled_memories_note_cleanly() -> None:
-    dummy_a1 = SimpleNamespace(
-        use_tool_retriever=True,
-        require_execution=False,
-        execution_mode="run",
-        env_id=None,
-    )
-    rs = BiomniRuntimeAdapter(a1_factory=lambda: dummy_a1, session_id="sess-mem-note")
-    note = rs._format_user_preferences_note(
-        {
+def test_native_prompt_injects_recalled_memories_note_cleanly() -> None:
+    note = build_system_prompt(
+        skill_view=RunSkillView({}, ""),
+        task_context={
             "recalled_memories": [
                 {
                     "memory_id": "mem-1",
@@ -276,7 +270,6 @@ def test_runtime_adapter_injects_recalled_memories_note_cleanly() -> None:
                 }
             ]
         },
-        active_skill_docs=[],
     )
     assert "Approved Scientific Memories" in note
     assert "smoking_status" in note

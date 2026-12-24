@@ -1,13 +1,23 @@
 import json
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from services.biomni_runtime.app import main as runtime_main
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+from services.biomni_runtime.app.native_agent.skills import SkillRegistry
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
 
 
-class FakeA1DifferentialExpressionWorkflow:
-    def go_stream(self, prompt):
+class FakeLLMDifferentialExpressionWorkflow:
+    def __init__(self):
+        self.calls = 0
+
+    def bind_tools(self, _tools):
+        return self
+
+    def stream(self, _messages):
+        self.calls += 1
         code = "\n".join(
             [
                 "import csv",
@@ -36,8 +46,13 @@ class FakeA1DifferentialExpressionWorkflow:
                 "print('top marker', marker_rows[0]['gene'], marker_rows[0]['delta'])",
             ]
         )
-        yield {"output": f"<execute>\n{code}\n</execute>"}
-        yield {"output": "<solution>Synthetic differential expression workflow completed.</solution>"}
+        if self.calls == 1:
+            yield AIMessage(
+                content="",
+                tool_calls=[{"name": "execute_code", "args": {"code": code, "language": "python"}, "id": "call-de"}],
+            )
+        else:
+            yield AIMessage(content="Synthetic differential expression workflow completed.")
 
 
 class InProcessExecutorClient:
@@ -110,11 +125,21 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
     monkeypatch.setenv("BIOMNI_EXECUTOR_TIMEOUT_SECONDS", "10")
-    monkeypatch.setattr(runtime_main, "create_a1_factory", lambda: FakeA1DifferentialExpressionWorkflow)
-
     executor_client = TestClient(create_executor_app(workspace_root=str(tmp_path)))
-    monkeypatch.setattr(runtime_main, "ExecutorClient", lambda base_url: InProcessExecutorClient(executor_client))
-    runtime_client = TestClient(runtime_main.create_app())
+    empty_skills = SkillRegistry(know_how_dir=str(tmp_path / "no_skills"))
+
+    def adapter_factory(*, session_id, run_id=None, workspace_path=None):
+        return NativeAgentAdapter(
+            session_id=session_id,
+            run_id=run_id,
+            workspace_path=workspace_path,
+            llm_factory=FakeLLMDifferentialExpressionWorkflow,
+            skill_registry=empty_skills,
+            executor_client=InProcessExecutorClient(executor_client),
+            executor_timeout_seconds=10,
+        )
+
+    runtime_client = TestClient(runtime_main.create_app(adapter_factory=adapter_factory))
     fusion_client = TestClient(
         create_fusion_app(
             runtime_client_factory=lambda: InProcessRuntimeClient(runtime_client), workspace_root=str(tmp_path)

@@ -408,7 +408,7 @@ When the session has no eligible older turns to compact, returns `compacted: fal
 - **Chat message request & `task_context` additions**:
   - `ChatMessageRequest` accepts optional `selected_skills: string[]` (up to 20 skill IDs; custom skills use `"custom:<slug>"`).
   - `fusion_api` injects `user_preferences` (`preferred_language`, `plot_format`), enabled `custom_instructions`, `disabled_builtin_skill_ids`, enabled `custom_skills`, and validated `selected_skill_ids` into the runtime `task_context`. The `runtime_started` event record stores only `{ id, name }` summaries for `custom_skills` to avoid bloating persisted event rows.
-  - `biomni/agent/runtime_adapter.py` applies per-run skill filtering non-destructively (restoring the original `know_how_loader.documents` snapshot in `finally`) and appends a `[用户偏好与自定义指令]` block only when non-default preferences, enabled instructions, or selected skills are present.
+  - `services/biomni_runtime/app/native_agent/` (`SkillRegistry.build_run_view` + `build_system_prompt`) applies per-run skill filtering non-destructively (immutable per-run `RunSkillView`, never mutating shared base docs) and appends `[User Preferences & Custom Instructions]` when non-default preferences, enabled instructions, or selected skills are present.
 - **Governance integrity on artifact deletion**: `DELETE /api/v1/sessions/{session_id}/artifacts/{artifact_id}` returns `409 Conflict` if the session has an active run or if the artifact is protected by a signed `ScientistSignoff` attestation.
 
 ## REST / SSE API v1 Namespace & Unified Error Envelope

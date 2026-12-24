@@ -6,6 +6,7 @@ import ast
 import json
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -83,12 +84,38 @@ def test_standalone_dockerfiles_use_non_root_uid_1000_and_lean_api_requirements(
         content = (REPO_ROOT / "docker/standalone" / dockerfile_name).read_text(encoding="utf-8")
         assert "USER 1000:1000" in content, f"{dockerfile_name} must drop privileges to USER 1000:1000"
 
-    req_api = (REPO_ROOT / "docker/standalone/requirements-api.txt").read_text(encoding="utf-8").lower()
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dep_groups = pyproject["dependency-groups"]
+    api_deps = " ".join(str(item) for item in dep_groups["api"] if isinstance(item, str)).lower()
     for heavy_llm_pkg in ("langchain", "langgraph", "openai", "anthropic"):
-        assert heavy_llm_pkg not in req_api, f"requirements-api.txt should stay decoupled from {heavy_llm_pkg}"
+        assert heavy_llm_pkg not in api_deps, (
+            f"pyproject.toml [dependency-groups.api] should stay decoupled from {heavy_llm_pkg}"
+        )
 
-    req_runtime = (REPO_ROOT / "docker/standalone/requirements-runtime.txt").read_text(encoding="utf-8").lower()
-    assert "langchain-aws" in req_runtime
+    assert {"include-group": "api"} in dep_groups["runtime"]
+    runtime_deps = " ".join(str(item) for item in dep_groups["runtime"] if isinstance(item, str)).lower()
+    assert "langchain-aws" in runtime_deps
+
+    executor_r_deps = " ".join(str(item) for item in dep_groups["executor-r"] if isinstance(item, str)).lower()
+    for core_pkg in ("fastapi", "uvicorn", "pydantic"):
+        assert core_pkg in executor_r_deps
+
+    assert list((REPO_ROOT / "docker/standalone").glob("requirements-*.txt")) == []
+
+    expected_groups = {
+        "Dockerfile.fusion-api": "api",
+        "Dockerfile.runtime": "runtime",
+        "Dockerfile.executor": "executor",
+        "Dockerfile.executor-r-base": "executor-r",
+        "Dockerfile.executor-r-omics": "executor-r",
+    }
+    for dockerfile_name, group_name in expected_groups.items():
+        content = (REPO_ROOT / "docker/standalone" / dockerfile_name).read_text(encoding="utf-8")
+        assert "COPY pyproject.toml uv.lock ./" in content, f"{dockerfile_name} must copy pyproject.toml and uv.lock"
+        assert '"uv>=0.6.15"' in content, f"{dockerfile_name} must install uv>=0.6.15 for uv.lock revision 3"
+        assert f"--frozen --no-dev --no-emit-project --only-group {group_name}" in content, (
+            f"{dockerfile_name} must export dependency group {group_name} from uv.lock"
+        )
 
 
 def test_lean_fusion_api_creates_app_without_any_llm_or_heavy_bio_imports():

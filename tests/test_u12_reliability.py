@@ -257,27 +257,3 @@ def test_executor_client_cancel_run_fence_query_param():
         "http://exec:8010/runs/r1/cancel",
         "http://exec:8010/runs/r1/cancel?fence=true",
     ]
-
-
-def test_a1_package_install_skips_duplicate_plan_resumed_trace():
-    from types import SimpleNamespace
-
-    from biomni.agent.a1 import A1
-
-    agent = object.__new__(A1)
-    agent._last_approval_outcome = SimpleNamespace(
-        approval_id="appr-1",
-        action="approve",
-        feedback=None,
-    )
-    agent._last_approval_meta = {"approval_kind": "package_install"}
-    agent._pending_package_install = {
-        "approval_id": "appr-1",
-        "emitted": False,
-        "package_request": {"ecosystem": "python", "packages": ["tabulate"], "env_id": "proj-1"},
-    }
-    agent.env_id = "proj-1"
-    events, consumed = agent._consume_approval_stream_events({"next_step": "install_packages", "messages": []})
-    assert consumed is True
-    phases = [e["metadata"]["phase"] for e in events]
-    assert phases == ["package_install_started"]

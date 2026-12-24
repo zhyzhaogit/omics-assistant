@@ -90,6 +90,7 @@ class TaskResult:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    ttft_s: float | None = None
 
 
 # --- synthetic datasets with independently computable ground truth ---------
@@ -604,7 +605,19 @@ PROMPTS = {
 }
 
 
-def extract_telemetry(events: list[dict]) -> dict[str, int | bool]:
+def _valid_ttft(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return round(float(value), 3)
+    return None
+
+
+def _valid_nonneg_int(value: object) -> int:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return int(value)
+    return 0
+
+
+def extract_telemetry(events: list[dict], *, ttft_s: float | None = None) -> dict[str, int | float | bool | None]:
     done = next((e for e in reversed(events) if e.get("type") == "done"), None) or {}
     meta = done.get("metadata") if isinstance(done.get("metadata"), dict) else {}
     usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
@@ -623,14 +636,18 @@ def extract_telemetry(events: list[dict]) -> dict[str, int | bool]:
                     failures += 1
                 elif failures > 0:
                     recovered = True
+    resolved_ttft = _valid_ttft(ttft_s)
+    if resolved_ttft is None:
+        resolved_ttft = _valid_ttft(meta.get("ttft_s"))
     return {
         "tool_calls": tool_calls,
         "execution_failures": failures,
         "self_heal_recovered": recovered,
-        "generate_calls": int(usage.get("generate_calls") or 0),
-        "input_tokens": int(usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("output_tokens") or 0),
-        "total_tokens": int(usage.get("total_tokens") or 0),
+        "generate_calls": _valid_nonneg_int(usage.get("generate_calls")),
+        "input_tokens": _valid_nonneg_int(usage.get("input_tokens")),
+        "output_tokens": _valid_nonneg_int(usage.get("output_tokens")),
+        "total_tokens": _valid_nonneg_int(usage.get("total_tokens")),
+        "ttft_s": resolved_ttft,
     }
 
 
@@ -692,9 +709,19 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
 
     approval_state = {"observed": False, "resumed": False}
     eval_truth = dict(truth) if isinstance(truth, dict) else truth
+    stream_started = time.monotonic()
+    timing_state: dict[str, float | None] = {"ttft_s": None}
 
     def _handle_live_event(event: dict) -> None:
-        if not task.get("auto_approve_plan") or event.get("type") != "plan_approval_required":
+        content = event.get("content")
+        if (
+            timing_state["ttft_s"] is None
+            and event.get("type") in {"assistant_delta", "assistant_message", "final_answer"}
+            and isinstance(content, str)
+            and bool(content.strip())
+        ):
+            timing_state["ttft_s"] = max(0.0, time.monotonic() - stream_started)
+        if not task.get("auto_approve_plan") or event.get("type") != "enter_plan_mode":
             return
         meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
         approval_id = meta.get("approval_id")
@@ -714,12 +741,12 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
         f"/api/v1/sessions/{session_id}/messages",
         message_payload,
         csrf=client.csrf_token(),
-        on_event=_handle_live_event if task.get("auto_approve_plan") else None,
+        on_event=_handle_live_event,
     )
     if task.get("auto_approve_plan") and isinstance(eval_truth, dict):
         eval_truth["approval_observed"] = approval_state["observed"]
         eval_truth["approval_resumed"] = approval_state["resumed"]
-    telemetry = extract_telemetry(events)
+    telemetry = extract_telemetry(events, ttft_s=timing_state["ttft_s"])
     artifacts = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts").json().get("artifacts", [])
 
     def fetch(artifact: dict) -> bytes:
@@ -743,6 +770,7 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
         input_tokens=int(telemetry["input_tokens"]),
         output_tokens=int(telemetry["output_tokens"]),
         total_tokens=int(telemetry["total_tokens"]),
+        ttft_s=telemetry["ttft_s"],
     )
 
 
@@ -971,6 +999,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
     passed_tasks = total_checks = passed_checks = 0
     total_duration = total_tokens = input_tokens = output_tokens = total_tool_calls = 0
     self_heal_events = self_heal_recovered = 0
+    ttft_values: list[float] = []
     for _name, attempts in task_results:
         best = max(attempts, key=lambda r: (r.passed, sum(c.ok for c in r.checks)))
         passed = any(r.passed for r in attempts)
@@ -988,7 +1017,11 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
         input_tokens += best.input_tokens
         output_tokens += best.output_tokens
         total_tokens += best.total_tokens
+        valid_ttft = _valid_ttft(best.ttft_s)
+        if valid_ttft is not None:
+            ttft_values.append(valid_ttft)
     total = len(task_results)
+    avg_ttft_s = round(sum(ttft_values) / len(ttft_values), 3) if ttft_values else None
     return {
         "tasks_passed": passed_tasks,
         "tasks_total": total,
@@ -998,6 +1031,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
         "categories": categories,
         "total_duration_s": round(total_duration, 2),
         "avg_duration_s": round(total_duration / total, 2) if total else 0.0,
+        "avg_ttft_s": avg_ttft_s,
         "total_tool_calls": total_tool_calls,
         "execution_failures": self_heal_events,
         "self_heal_recovered": self_heal_recovered,
@@ -1076,10 +1110,11 @@ def main() -> int:
         passed = any(r.passed for r in attempts)
         runs_note = "" if len(attempts) == 1 else f", {sum(r.passed for r in attempts)}/{len(attempts)} runs passed"
         tok_note = f", {best.total_tokens} tok" if best.total_tokens else ""
+        ttft_note = f", ttft {best.ttft_s:.2f}s" if best.ttft_s is not None else ""
         heal_note = ", self-healed" if best.self_heal_recovered else ""
         print(
             f"[{'PASS' if passed else 'FAIL'}] {name} [{best.category}] (best {best.duration_s:.0f}s, "
-            f"{best.tool_calls} tool calls{tok_note}{heal_note}{runs_note})"
+            f"{best.tool_calls} tool calls{ttft_note}{tok_note}{heal_note}{runs_note})"
         )
         for check in best.checks:
             suffix = "" if check.ok else f" {check.detail}"
@@ -1099,8 +1134,10 @@ def main() -> int:
         f"  tasks {summary['tasks_passed']}/{summary['tasks_total']} passed ({summary['completion_rate'] * 100:.1f}%); "
         f"checks {summary['checks_passed']}/{summary['checks_total']}"
     )
+    avg_ttft_label = f"{summary['avg_ttft_s']:.2f}s" if summary["avg_ttft_s"] is not None else "n/a"
     print(
-        f"  latency: total {summary['total_duration_s']:.1f}s (avg {summary['avg_duration_s']:.1f}s/task), "
+        f"  latency: total {summary['total_duration_s']:.1f}s (avg {summary['avg_duration_s']:.1f}s/task, "
+        f"avg TTFT {avg_ttft_label}), "
         f"tool calls: {summary['total_tool_calls']}, exec errors: {summary['execution_failures']}, "
         f"self-heal recoveries: {summary['self_heal_recovered']}"
     )

@@ -1,0 +1,568 @@
+"""LangGraph StateGraph native tool-calling loop with real-time streaming and token tracking."""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
+
+from biomni.agent.context_budget import (
+    DEFAULT_MAX_GENERATE_CALLS,
+    HISTORICAL_OBSERVATION_HEAD_CHARS,
+    HISTORICAL_OBSERVATION_KEEP_RECENT,
+    HISTORICAL_OBSERVATION_MAX_CHARS,
+    HISTORICAL_OBSERVATION_TAIL_CHARS,
+    compute_recursion_limit,
+    resolve_max_generate_calls,
+)
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+
+from services.biomni_runtime.app.native_agent.tools import RunCancelledSignal, RunToolContext
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from langchain_core.tools import StructuredTool
+
+    from services.biomni_runtime.app.native_agent.checkpointer import SqliteCheckpointSaver
+
+_STREAM_DONE = object()
+_MAX_TOOL_CALLS_BEFORE_WARNING = 8
+
+
+class NativeAgentState(TypedDict):
+    messages: Annotated[list[BaseMessage], add_messages]
+
+
+@dataclass
+class RunUsageTracker:
+    generate_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    last_input_tokens: int = 0
+
+    def record(self, message: Any) -> None:
+        self.generate_calls += 1
+        meta = getattr(message, "usage_metadata", None)
+        has_usage_counts = isinstance(meta, dict) and any(
+            meta.get(key)
+            for key in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens")
+        )
+        if not has_usage_counts:
+            resp_meta = getattr(message, "response_metadata", None)
+            if isinstance(resp_meta, dict):
+                fallback = resp_meta.get("token_usage") or resp_meta.get("usage")
+                if isinstance(fallback, dict):
+                    meta = fallback
+        if isinstance(meta, dict):
+            prompt_tokens = int(meta.get("input_tokens") or meta.get("prompt_tokens") or 0)
+            completion_tokens = int(meta.get("output_tokens") or meta.get("completion_tokens") or 0)
+            total_tokens = int(meta.get("total_tokens") or (prompt_tokens + completion_tokens))
+            self.input_tokens += max(0, prompt_tokens)
+            self.output_tokens += max(0, completion_tokens)
+            self.total_tokens += max(0, total_tokens)
+            if prompt_tokens > 0:
+                self.last_input_tokens = prompt_tokens
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "generate_calls": self.generate_calls,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_tokens": self.total_tokens,
+            "last_input_tokens": self.last_input_tokens,
+        }
+
+
+@dataclass
+class NativeEngineResult:
+    usage: dict[str, int] = field(default_factory=dict)
+    final_text: str = ""
+    ok: bool = True
+    plan_rejected: bool = False
+    cancelled: bool = False
+
+
+def extract_text_content(content: Any) -> str:
+    """Normalize plain strings or multimodal/Responses-API content block lists into text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                block_type = str(block.get("type") or "")
+                if block_type in {"text", "output_text"} and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+        return "".join(parts)
+    return ""
+
+
+def compact_tool_messages(
+    messages: list[BaseMessage],
+    *,
+    keep_recent: int = HISTORICAL_OBSERVATION_KEEP_RECENT,
+    max_chars: int = HISTORICAL_OBSERVATION_MAX_CHARS,
+) -> list[BaseMessage]:
+    """Head+tail compact older bulky ToolMessage bodies without breaking tool_call pairing."""
+    tool_indices = [idx for idx, msg in enumerate(messages) if isinstance(msg, ToolMessage)]
+    if len(tool_indices) <= keep_recent:
+        return list(messages)
+    prune_set = set(tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices)
+    compacted: list[BaseMessage] = []
+    for idx, msg in enumerate(messages):
+        if idx not in prune_set or not isinstance(msg, ToolMessage):
+            compacted.append(msg)
+            continue
+        text = extract_text_content(msg.content)
+        if len(text) <= max_chars:
+            compacted.append(msg)
+            continue
+        head = text[:HISTORICAL_OBSERVATION_HEAD_CHARS]
+        tail = text[-HISTORICAL_OBSERVATION_TAIL_CHARS:]
+        omitted = max(0, len(text) - len(head) - len(tail))
+        new_text = f"{head}\n... [earlier tool output compacted: {omitted} chars omitted] ...\n{tail}"
+        compacted.append(
+            ToolMessage(
+                content=new_text,
+                tool_call_id=msg.tool_call_id,
+                name=msg.name,
+                status=getattr(msg, "status", "success"),
+            )
+        )
+    return compacted
+
+
+def _build_conversation_messages(
+    *,
+    system_prompt: str,
+    user_message: str,
+    history: list[dict[str, str]] | None = None,
+) -> list[BaseMessage]:
+    messages: list[BaseMessage] = [SystemMessage(content=system_prompt)]
+    for turn in history or []:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role") or "").strip().lower()
+        content = str(turn.get("content") or "")
+        if not content:
+            continue
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        elif role == "assistant":
+            messages.append(AIMessage(content=content))
+    messages.append(HumanMessage(content=user_message))
+    return messages
+
+
+def _merge_stream_chunk(acc: AIMessageChunk | None, chunk: Any) -> AIMessageChunk | None:
+    if isinstance(chunk, AIMessageChunk):
+        return chunk if acc is None else acc + chunk
+    if isinstance(chunk, AIMessage):
+        converted = AIMessageChunk(
+            content=chunk.content,
+            additional_kwargs=dict(chunk.additional_kwargs or {}),
+            response_metadata=dict(chunk.response_metadata or {}),
+            tool_calls=list(chunk.tool_calls or []),
+            invalid_tool_calls=list(getattr(chunk, "invalid_tool_calls", None) or []),
+            usage_metadata=getattr(chunk, "usage_metadata", None),
+            id=chunk.id,
+        )
+        return converted if acc is None else acc + converted
+    return acc
+
+
+def _finalize_ai_message(acc: AIMessageChunk | None) -> AIMessage:
+    if acc is None:
+        return AIMessage(content="")
+    return AIMessage(
+        content=acc.content,
+        additional_kwargs=dict(acc.additional_kwargs or {}),
+        response_metadata=dict(acc.response_metadata or {}),
+        tool_calls=list(acc.tool_calls or []),
+        invalid_tool_calls=list(getattr(acc, "invalid_tool_calls", None) or []),
+        usage_metadata=getattr(acc, "usage_metadata", None),
+        id=acc.id,
+    )
+
+
+def _stream_model_response(
+    bound_llm: Any,
+    messages: list[BaseMessage],
+    *,
+    ctx: RunToolContext,
+    emit: Callable[[dict[str, Any]], None],
+) -> AIMessage:
+    acc: AIMessageChunk | None = None
+    stream_fn = getattr(bound_llm, "stream", None)
+    if callable(stream_fn):
+        for chunk in stream_fn(messages):
+            if ctx.cancel_event.is_set():
+                raise RunCancelledSignal()
+            delta_text = extract_text_content(getattr(chunk, "content", ""))
+            if delta_text:
+                emit({"type": "assistant_delta", "content": delta_text, "metadata": {}})
+            acc = _merge_stream_chunk(acc, chunk)
+        return _finalize_ai_message(acc)
+    response = bound_llm.invoke(messages)
+    if ctx.cancel_event.is_set():
+        raise RunCancelledSignal()
+    text = extract_text_content(getattr(response, "content", ""))
+    if text:
+        emit({"type": "assistant_delta", "content": text, "metadata": {}})
+    if isinstance(response, AIMessage):
+        return response
+    return AIMessage(content=text)
+
+
+def stream_native_agent_events(
+    *,
+    llm: Any,
+    tools: list[StructuredTool],
+    system_prompt: str,
+    user_message: str,
+    history: list[dict[str, str]] | None,
+    ctx: RunToolContext,
+    checkpointer: SqliteCheckpointSaver,
+    max_generate_calls: int | None = None,
+    usage_out: RunUsageTracker | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Run the LangGraph native tool-calling loop, yielding event dicts in real time."""
+    event_queue: queue.Queue[Any] = queue.Queue()
+    usage = usage_out or RunUsageTracker()
+    limit = (
+        max_generate_calls
+        if isinstance(max_generate_calls, int) and max_generate_calls >= 1
+        else resolve_max_generate_calls(DEFAULT_MAX_GENERATE_CALLS)
+    )
+    tool_map = {tool.name: tool for tool in tools}
+    bound_llm = llm.bind_tools(tools) if tools else llm
+    dispatched_tool_calls = 0
+
+    stream_closed = threading.Event()
+
+    def emit(payload: dict[str, Any]) -> None:
+        if not stream_closed.is_set():
+            event_queue.put(payload)
+
+    # Wire tool event emission directly to the live SSE queue.
+    original_emit = ctx.emit_event
+
+    def _forwarded_emit(payload: dict[str, Any]) -> None:
+        if stream_closed.is_set():
+            return
+        if original_emit is not emit:
+            original_emit(payload)
+        emit(payload)
+
+    ctx.emit_event = _forwarded_emit
+
+    def model_node(state: NativeAgentState) -> dict[str, list[BaseMessage]]:
+        if ctx.cancel_event.is_set():
+            raise RunCancelledSignal()
+        if usage.generate_calls >= limit:
+            ctx.terminate_run = True
+            err = {
+                "type": "error",
+                "content": "本轮已达到智能体执行轮次上限，任务尚未完成。已有文件和执行记录已保留，可继续处理。",
+                "metadata": {"error_code": "agent_iteration_limit", "retryable": False, "limit": limit},
+            }
+            ctx.terminal_error = err
+            emit(err)
+            return {"messages": []}
+
+        prepared = compact_tool_messages(list(state["messages"]))
+        if usage.generate_calls == limit - 1:
+            prepared.append(
+                SystemMessage(
+                    content=(
+                        "[FINAL TURN]: This is the last generation turn available. Do not call `execute_code`; "
+                        "synthesize all verified results and output files into a clear final answer."
+                    )
+                )
+            )
+        elif ctx.stuck_tracker.force_wrap_up:
+            prepared.append(
+                SystemMessage(
+                    content=(
+                        "[WRAP-UP REQUIRED]: Repeated execution attempts hit an unresolvable constraint. "
+                        "Stop calling `execute_code` and summarize all verified findings and objective limitations."
+                    )
+                )
+            )
+
+        ai_msg: AIMessage | None = None
+        for attempt in range(3):
+            if ctx.cancel_event.is_set():
+                raise RunCancelledSignal()
+            if usage.generate_calls >= limit:
+                ctx.terminate_run = True
+                err = {
+                    "type": "error",
+                    "content": "本轮已达到智能体执行轮次上限，任务尚未完成。已有文件和执行记录已保留，可继续处理。",
+                    "metadata": {"error_code": "agent_iteration_limit", "retryable": False, "limit": limit},
+                }
+                ctx.terminal_error = err
+                emit(err)
+                return {"messages": []}
+            candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
+            usage.record(candidate)
+            invalid_calls = list(getattr(candidate, "invalid_tool_calls", None) or [])
+            if candidate.tool_calls:
+                if invalid_calls:
+                    emit(
+                        {
+                            "type": "trace",
+                            "content": f"Skipped {len(invalid_calls)} malformed tool call(s) alongside valid calls.",
+                            "metadata": {"phase": "tool_call_partial_invalid", "invalid_count": len(invalid_calls)},
+                        }
+                    )
+                ai_msg = candidate
+                break
+            final_text = extract_text_content(candidate.content).strip()
+            if invalid_calls:
+                if attempt < 2 and usage.generate_calls < limit:
+                    emit(
+                        {
+                            "type": "trace",
+                            "content": "Model returned malformed tool call arguments; retrying with valid JSON instruction.",
+                            "metadata": {
+                                "phase": "tool_call_retry",
+                                "attempt": attempt + 1,
+                                "invalid_count": len(invalid_calls),
+                            },
+                        }
+                    )
+                    prepared = [
+                        *prepared,
+                        SystemMessage(
+                            content=(
+                                "[Protocol Correction]: Your previous tool call could not be parsed as valid JSON "
+                                f"({len(invalid_calls)} invalid call(s)). Re-emit the tool call with strictly valid "
+                                "JSON arguments matching the tool schema, or reply directly in plain text."
+                            )
+                        ),
+                    ]
+                    continue
+                ctx.terminate_run = True
+                err = {
+                    "type": "error",
+                    "content": "智能体连续返回了格式异常的工具调用参数，本轮已停止。",
+                    "metadata": {
+                        "error_code": "agent_response_protocol_error",
+                        "retryable": False,
+                        "invalid_count": len(invalid_calls),
+                    },
+                }
+                ctx.terminal_error = err
+                emit(err)
+                return {"messages": []}
+            if not final_text and not ctx.terminate_run:
+                if attempt < 1 and usage.generate_calls < limit:
+                    prepared = [
+                        *prepared,
+                        SystemMessage(
+                            content=(
+                                "[Protocol Correction]: Your previous response was empty. Either invoke a tool "
+                                "or provide your concise plain-text final answer."
+                            )
+                        ),
+                    ]
+                    continue
+                ctx.terminate_run = True
+                err = {
+                    "type": "error",
+                    "content": "智能体返回了空响应，本轮未产生有效答复。",
+                    "metadata": {"error_code": "empty_model_response", "retryable": False},
+                }
+                ctx.terminal_error = err
+                emit(err)
+                return {"messages": []}
+            ai_msg = candidate
+            break
+
+        if ai_msg is None:
+            return {"messages": []}
+        if not ai_msg.tool_calls:
+            final_text = extract_text_content(ai_msg.content).strip()
+            if final_text and not ctx.terminate_run:
+                emit({"type": "final_answer", "content": final_text, "metadata": {}})
+        return {"messages": [ai_msg]}
+
+    def tools_node(state: NativeAgentState) -> dict[str, list[BaseMessage]]:
+        nonlocal dispatched_tool_calls
+        last = state["messages"][-1]
+        if not isinstance(last, AIMessage) or not last.tool_calls:
+            return {"messages": []}
+        outputs: list[BaseMessage] = []
+        for call in last.tool_calls:
+            if ctx.cancel_event.is_set():
+                raise RunCancelledSignal()
+            tool_name = str(call.get("name") or "")
+            tool_args = call.get("args") if isinstance(call.get("args"), dict) else {}
+            call_id = str(call.get("id") or f"call-{dispatched_tool_calls + 1}")
+            dispatched_tool_calls += 1
+            if dispatched_tool_calls == _MAX_TOOL_CALLS_BEFORE_WARNING:
+                emit(
+                    {
+                        "type": "trace",
+                        "content": (
+                            f"Agent has made {dispatched_tool_calls} tool calls. "
+                            "Consider providing your best answer with uncertainty caveats."
+                        ),
+                        "metadata": {"phase": "tool_loop_warning", "count": dispatched_tool_calls},
+                    }
+                )
+            tool = tool_map.get(tool_name)
+            if tool is None:
+                err_text = f"ERROR: Unknown tool `{tool_name}`."
+                emit(
+                    {
+                        "type": "tool_call_started",
+                        "content": json.dumps(tool_args, ensure_ascii=False),
+                        "metadata": {"tool_name": tool_name, "tool_call_id": call_id},
+                    }
+                )
+                emit(
+                    {
+                        "type": "tool_result",
+                        "content": err_text,
+                        "metadata": {"tool_name": tool_name, "tool_call_id": call_id, "ok": False},
+                    }
+                )
+                outputs.append(
+                    ToolMessage(
+                        content=err_text,
+                        tool_call_id=call_id,
+                        name=tool_name,
+                        status="error",
+                    )
+                )
+                continue
+            is_mcp_tool = tool_name.startswith("mcp__")
+            if not is_mcp_tool:
+                emit(
+                    {
+                        "type": "tool_call_started",
+                        "content": json.dumps(tool_args, ensure_ascii=False),
+                        "metadata": {"tool_name": tool_name, "tool_call_id": call_id},
+                    }
+                )
+            ctx.active_tool_call_id = call_id
+            ctx.execute_tool_result_emitted = False
+            try:
+                result = tool.invoke(tool_args)
+                result_text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+                status = (
+                    "error"
+                    if result_text.startswith(("ERROR:", "APPROVAL_TIMEOUT:", "PACKAGE_INSTALL_FAILED"))
+                    else "success"
+                )
+            except RunCancelledSignal:
+                raise
+            except Exception as exc:
+                result_text = f"ERROR: Tool `{tool_name}` failed: {exc}"
+                status = "error"
+            finally:
+                already_emitted = ctx.execute_tool_result_emitted
+                ctx.active_tool_call_id = None
+                ctx.execute_tool_result_emitted = False
+            if not is_mcp_tool and not (tool_name == "execute_code" and already_emitted):
+                emit(
+                    {
+                        "type": "tool_result",
+                        "content": result_text[:4000],
+                        "metadata": {
+                            "tool_name": tool_name,
+                            "tool_call_id": call_id,
+                            "ok": status == "success",
+                        },
+                    }
+                )
+            outputs.append(
+                ToolMessage(
+                    content=result_text,
+                    tool_call_id=call_id,
+                    name=tool_name,
+                    status=status,
+                )
+            )
+            if ctx.terminate_run:
+                break
+        return {"messages": outputs}
+
+    def route_after_model(state: NativeAgentState) -> str:
+        if ctx.terminate_run or ctx.cancel_event.is_set():
+            return END
+        if not state["messages"]:
+            return END
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and last.tool_calls:
+            return "tools"
+        return END
+
+    def route_after_tools(_state: NativeAgentState) -> str:
+        if ctx.terminate_run or ctx.cancel_event.is_set():
+            return END
+        return "model"
+
+    graph_builder = StateGraph(NativeAgentState)
+    graph_builder.add_node("model", model_node)
+    graph_builder.add_node("tools", tools_node)
+    graph_builder.add_edge(START, "model")
+    graph_builder.add_conditional_edges("model", route_after_model, {"tools": "tools", END: END})
+    graph_builder.add_conditional_edges("tools", route_after_tools, {"model": "model", END: END})
+    graph = graph_builder.compile(checkpointer=checkpointer)
+
+    initial_messages = _build_conversation_messages(
+        system_prompt=system_prompt,
+        user_message=user_message,
+        history=history,
+    )
+    thread_id = f"{ctx.session_id}:{ctx.run_id}"
+    config = {
+        "recursion_limit": compute_recursion_limit(limit),
+        "configurable": {"thread_id": thread_id},
+    }
+
+    worker_error: list[BaseException] = []
+
+    def _run_graph() -> None:
+        try:
+            graph.invoke({"messages": initial_messages}, config=config)
+        except BaseException as exc:
+            worker_error.append(exc)
+        finally:
+            event_queue.put(_STREAM_DONE)
+
+    worker = threading.Thread(target=_run_graph, name=f"native-agent-{ctx.run_id[:12]}", daemon=True)
+    worker.start()
+    stream_finished = False
+    try:
+        while True:
+            item = event_queue.get()
+            if item is _STREAM_DONE:
+                stream_finished = True
+                break
+            yield item
+    finally:
+        stream_closed.set()
+        if not stream_finished:
+            ctx.cancel_event.set()
+            ctx.plan_approval_gate.cancel()
+        worker.join(timeout=2.0)
+        if not worker.is_alive():
+            ctx.emit_event = original_emit
+
+    if worker_error:
+        exc = worker_error[0]
+        if isinstance(exc, RunCancelledSignal):
+            raise exc
+        raise exc

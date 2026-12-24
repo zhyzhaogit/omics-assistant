@@ -73,6 +73,11 @@ executor = [
     "pillow>=10.0,<12.0",
     "mcp>=1.2,<2.0",
 ]
+executor-r = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.32,<1.0",
+    "pydantic>=2.10,<3.0",
+]
 dev = [
     {include-group = "runtime"},
     {include-group = "executor"},
@@ -93,7 +98,7 @@ exclude = ["test*", "tutorials*"]
 [tool.ruff]
 src = ["src"]
 line-length = 120
-extend-exclude = ["CLAUDE.md", ".playwright-mcp", "biomni/know_how/library"]
+extend-exclude = ["CLAUDE.md", ".playwright-mcp", "biomni/know_how/library", "services/fusion_api/app/protocol_catalog/scripts"]
 
 [tool.ruff.format]
 docstring-code-format = true
