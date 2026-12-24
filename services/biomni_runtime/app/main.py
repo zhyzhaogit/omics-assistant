@@ -259,7 +259,7 @@ def create_app(
     adapter_factory: AdapterFactory | None = None,
     title_generator: Callable[[str], str | None] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Omics Assistant Runtime", version="2.0.0")
+    app = FastAPI(title="Omics Assistant Runtime", version="2.1.0")
     sessions: dict[str, RuntimeSession] = {}
     sessions_lock = threading.Lock()
     make_adapter = adapter_factory or _default_adapter_factory

@@ -405,7 +405,7 @@ def create_app(
                 except asyncio.CancelledError:
                     pass
 
-    app = FastAPI(title="Omics Assistant API", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant API", version="2.1.0", lifespan=lifespan)
     app.state.fusion_storage = storage
     app.state.storage = storage
     app.state.run_manager = run_manager
