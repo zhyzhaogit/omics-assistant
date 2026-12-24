@@ -5,7 +5,7 @@
 **中文** | [English](README.en.md)
 
 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.0.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.0.0)
+[![Release](https://img.shields.io/badge/Release-v2.1.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.1.0)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](pyproject.toml)
 [![React 19](https://img.shields.io/badge/Web-React%2019%20%2B%20Vite-61DAFB)](services/fusion_web/package.json)
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.0.0 工作台界面" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.1.0 工作台界面" width="960" />
 </p>
 
 ---
@@ -26,7 +26,7 @@
 - **数据先检与多组学统计门禁**：先读取真实输入文件再决定是否澄清；内置 Bulk RNA-seq、scRNA-seq、临床生存分析（Cox / KM）、蛋白与代谢组学的确定性质控校验，对混杂设计直接降级并如实说明，不编造统计量。
 - **隔离执行与项目级 Python / R 环境**：Python / Bash 与 R / Bioconductor 运行在独立配额容器（`2 CPU / 3 GiB / 128 PID`）中；每个项目拥有独立的持久化 `uv`（Python）与 Posit P3M / Bioconductor（R）包叠加层，支持实时流式装包与缺失包人工审批（HITL）。
 - **多标签工作台与专业探索组件**：对话、代码 Trace、产物文件与科学报告可并排查看；支持 20,000+ 行服务端分页虚拟表格、RDKit 2D 分子结构与成药性评估、qPCR 验证引物查询、执行器 CPU/内存实时遥测，以及 4 套无偏色主题（Paper / Clinical Slate × 明/暗）。
-- **92 个内置生信技能与可执行方案**：仓库内置 92 份生信分析技能文档（[`biomni/know_how/`](biomni/know_how/)），支持在线启停、自定义 `SKILL.md` 及对话按次挂载；提供多阶段可执行研究方案库（`/app/protocols`）与结构化课题立项向导。
+- **92 个内置生信技能与原生结构化工具调用**：运行时采用零 XML 胶水的 LangGraph 原生 Tool-Calling 引擎（`native_agent/`）与 L1/L2/L3 渐进式按需技能加载，支持直绑外部只读 MCP 工具与 stdlib SQLite 断点续跑；仓库内置 92 份生信分析技能文档（[`biomni/know_how/`](biomni/know_how/)），提供多阶段可执行研究方案库（`/app/protocols`）与结构化课题立项向导。
 - **可追溯归档与专家签核**：保留最终可复现脚本、运行轨迹与文件 SHA-256 指纹；支持 PI 科研签核（签核后禁止删除关联产物）、导出含 `environment_lock.json` 与 `CHECKSUMS.sha256` 的离线卷宗 ZIP，以及可撤销的只读回放链接。
 
 ---
@@ -41,7 +41,7 @@
 1. 前置检查：
    - 检查 git、docker、docker compose 是否可用，Docker daemon 是否运行中；
    - 检查默认端口 18002 是否被占用，可用磁盘是否 >= 10 GB；
-   - 如尚未克隆仓库，克隆到当前目录（或先确认目标目录）并切到最新 v2.0.0 或 main。
+   - 如尚未克隆仓库，克隆到当前目录（或先确认目标目录）并切到最新 v2.1.0 或 main。
 
 2. 交互式收集必要配置（不要猜测，且绝不把密钥明文打印到日志或提交到 Git）：
    向我确认以下 4 项后，从 .env.example 复制生成 .env 并写入对应字段：
@@ -120,8 +120,8 @@ curl --fail http://127.0.0.1:18002/health
 ```mermaid
 flowchart TB
     Web["fusion_web<br/>React 19 / Vite SPA"]
-    Api["fusion-api (:8002 -> 18002)<br/>app-net · non-root<br/>认证 / SQLite v5 / SSE / 治理与卷宗"]
-    Runtime["biomni-runtime (:8001)<br/>app-net + executor-net · non-root<br/>A1 推理循环 / 协议映射 / executor-proxy"]
+    Api["fusion-api (:8002 -> 18002)<br/>app-net · non-root<br/>认证 / SQLite v6 + FTS5 / SSE / 治理与卷宗"]
+    Runtime["biomni-runtime (:8001)<br/>app-net + executor-net · non-root<br/>原生 Tool-Calling / L1-L3 Skills / executor-proxy"]
     PyExec["executor (:8010)<br/>executor-net only<br/>Python / Bash · 2C 3G · uv overlay · Stop Proof"]
     RExec["executor-r-base (:8011)<br/>executor-net only<br/>R / Bioconductor · P3M overlay"]
 
@@ -135,9 +135,9 @@ flowchart TB
 
 | 路径 | 职责与归属 |
 | --- | --- |
-| [`services/fusion_web/`](services/fusion_web/) | 自研前端工作台（React 19 / TypeScript / Zustand / Vitest） |
-| [`services/fusion_api/`](services/fusion_api/) | 自研 FastAPI 控制面（认证、SQLite schema 管理、SSE、产物哈希、多组学治理、Protocols、卷宗导出） |
-| [`services/biomni_runtime/`](services/biomni_runtime/) | 自研运行时服务（A1 适配、事件协议映射、单向 `executor-proxy`、LRU 会话管理） |
+| [`services/fusion_web/`](services/fusion_web/) | 自研前端工作台（React 19 / TypeScript / OpenAPI 强类型契约 / 路由级懒加载 / Zustand / Vitest） |
+| [`services/fusion_api/`](services/fusion_api/) | 自研 FastAPI 控制面（认证、SQLite `v6` + FTS5 全文检索、SSE、产物哈希、多组学治理、Protocols、卷宗导出） |
+| [`services/biomni_runtime/`](services/biomni_runtime/) | 自研运行时服务（`native_agent/` 原生结构化 Tool-Calling、L1/L2/L3 按需技能加载、SQLite 断点续跑、单向 `executor-proxy`） |
 | [`services/executor/`](services/executor/) | 自研代码执行沙箱（进程组强杀、持久停止证明、项目级 Python/R 包叠加层、`/metrics` 遥测） |
 | [`services/mcp_registry.py`](services/mcp_registry.py) / [`services/chem_mcp.py`](services/chem_mcp.py) | 自研 stdio MCP 注册表与 RDKit / ChEMBL / PubChem 化学信息学服务 |
 | [`biomni/`](biomni/) | 基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni)（Apache-2.0），保留原始署名与许可证（见 [`NOTICE`](NOTICE)）；扩展了治理契约、统计门禁、记忆审稿、模型档位与 92 份内置技能文档 |
@@ -149,14 +149,14 @@ flowchart TB
 
 | 检查项 | 命令 | 当前结果 |
 | --- | --- | --- |
-| Python 离线测试（含 7 项 Chrome E2E） | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | **1,603 passed**（2 项可选 Gradio 跳过） |
-| 代码规范与格式 | `ruff check . && ruff format --check .` | **0 错误**（520 文件全部对齐） |
-| 前端类型、单测与构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | **36 文件 / 303 用例通过** |
+| Python 离线测试 + Chromium E2E | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | **1,368 passed** + **10/10 Playwright E2E** |
+| 代码规范与格式 | `ruff check . && ruff format --check .` | **0 错误**（359 文件全部对齐） |
+| 前端类型、单测与构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | **37 文件 / 307 用例通过**，入口包 `295.7 KiB`（`< 450 KiB` 门禁） |
 | 真实 LLM 全栈烟测 | `python3 scripts/smoke_dev_stack.py` | **12/12 通过** |
-| 领域评测自检 / 完整 Eval | `python3 scripts/eval_domain.py --selftest` | 离线 **17/17**，历史完整 22 项评测见 [docs/benchmark-eval-2026-12-05.md](docs/benchmark-eval-2026-12-05.md) |
+| 25 项领域评测集 | `python3 scripts/eval_domain.py --selftest` | 离线 23 组正反例全绿；**25/25 真实任务全通**（输入 Token 较 `v2.0.0` 下降 **46.6%**，平均耗时下降 **43.0%**） |
 
 **已知边界**：
-- 数据库使用 SQLite（原生 `user_version` 管理，当前 `v5`），定位为**单机或可信局域网内的课题组工作台**，请勿直接裸露到公网；公网/内网 HTTPS 接入请使用 [`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml)。
+- 数据库使用 SQLite（原生 `user_version` 管理，当前 `v6`），定位为**单机或可信局域网内的课题组工作台**，请勿直接裸露到公网；公网/内网 HTTPS 接入请使用 [`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml)。
 - 外部上游数据湖中部分数据集仅限非商业学术使用，如开启 `BIOMNI_LOAD_DATALAKE=true` 需先核对 [`license_info.md`](license_info.md)。
 
 ---

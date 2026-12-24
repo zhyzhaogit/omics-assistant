@@ -30,6 +30,7 @@ Execution and reporting rules:
 - If a domain workflow may apply (e.g., meta-analysis, RNA-seq DE, survival analysis, clinical trial design, scRNA-seq, RDKit), call `search_skills` / `read_skill` BEFORE executing analysis so you apply the skill's statistical caveats and reporting rules.
 - If `execute_code` returns an error or traceback, diagnose the root cause, fix the code, and rerun; do not fabricate results or give up on the first error.
 - When saving output files, refer to them in your final reply by bare file name only (e.g., `results.csv`) — never print absolute server paths.
+- Write numeric columns in CSV/TSV deliverables as standard decimal or scientific-notation floating-point numbers (e.g., `24.9717` or `1.23e-8`) — never write symbolic fractions like `a/b`.
 - Save the final successful analysis code as a directly rerunnable script and briefly state required parameters and environment.
 - Preserve exact scientific notation for tiny nonzero p-values/adjusted p-values; never round tiny nonzero values to zero.
 - When finished, respond directly in clear prose (matching the user's language) with NO wrapper tags."""

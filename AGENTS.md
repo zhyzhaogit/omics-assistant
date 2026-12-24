@@ -69,7 +69,7 @@ python3 scripts/backup_dev.py --dry-run && python3 scripts/backup_dev.py
 
 ## 架构速览
 
-四层服务链，每层是独立 FastAPI/Uvicorn 服务（`docker-compose.yml` 与 `deploy/compose.dev.yml`，`v2.0.0` 双网络隔离 `app-net` + `executor-net`）：
+四层服务链，每层是独立 FastAPI/Uvicorn 服务（`docker-compose.yml` 与 `deploy/compose.dev.yml`，`v2.1.0` 双网络隔离 `app-net` + `executor-net`）：
 
 ```
 fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)

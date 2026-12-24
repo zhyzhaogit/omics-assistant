@@ -1,4 +1,4 @@
-"""Phase 4 (v2.0.0 GA) tests: security hardening, bounded HTTP timeouts/retries, network isolation, and GA convergence."""
+"""Phase 4 / v2.1.0 GA tests: security hardening, bounded HTTP timeouts/retries, network isolation, and GA convergence."""
 
 from __future__ import annotations
 
@@ -24,24 +24,24 @@ from services.fusion_api.app.main import create_app as create_fusion_app
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_ga_version_is_2_0_0_across_all_first_party_services():
-    assert biomni.__version__ == "2.0.0"
+def test_ga_version_is_2_1_0_across_all_first_party_services():
+    assert biomni.__version__ == "2.1.0"
 
     fusion_app = create_fusion_app()
     runtime_app = create_runtime_app()
     executor_app = create_executor_app()
 
-    assert fusion_app.version == "2.0.0"
-    assert runtime_app.version == "2.0.0"
-    assert executor_app.version == "2.0.0"
+    assert fusion_app.version == "2.1.0"
+    assert runtime_app.version == "2.1.0"
+    assert executor_app.version == "2.1.0"
 
     web_pkg = json.loads((REPO_ROOT / "services/fusion_web/package.json").read_text(encoding="utf-8"))
-    assert web_pkg["version"] == "2.0.0"
+    assert web_pkg["version"] == "2.1.0"
 
     client = TestClient(fusion_app)
     caps = client.get("/api/v1/capabilities")
     assert caps.status_code == 200
-    assert caps.json()["fusion_api"]["version"] == "2.0.0"
+    assert caps.json()["fusion_api"]["version"] == "2.1.0"
 
 
 def test_compose_network_segmentation_readonly_datalake_and_resource_limits():
@@ -145,7 +145,7 @@ class BlockHeavyImports:
 sys.meta_path.insert(0, BlockHeavyImports())
 from services.fusion_api.app.main import create_app
 app = create_app()
-assert app.version == "2.0.0", app.version
+assert app.version == "2.1.0", app.version
 assert len(app.openapi()["paths"]) >= 80, len(app.openapi()["paths"])
 """
     proc = subprocess.run(
