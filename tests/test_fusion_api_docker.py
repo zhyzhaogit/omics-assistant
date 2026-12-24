@@ -17,12 +17,13 @@ def test_fusion_api_dockerfile_exposes_shadow_api_on_8002():
     assert "COPY biomni/llm.py" in dockerfile
     assert "COPY biomni/llm_config.py" in dockerfile
     for module in (
+        "__init__",
+        "context_budget",
         "events",
         "executor_client",
         "failure_tracker",
-        "gradio_rendering",
-        "retrieval_policy",
-        "runtime_adapter",
+        "orchestrator",
+        "plan_approval",
         "runtime_factory",
         "runtime_client",
     ):

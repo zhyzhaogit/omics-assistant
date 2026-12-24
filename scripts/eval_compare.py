@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,21 @@ def load_scorecard(path: str | Path) -> dict[str, Any]:
     return data
 
 
+def _valid_number(value: Any, *, allow_negative: bool = False) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and (allow_negative or value >= 0)
+    ):
+        return float(value)
+    return None
+
+
 def _index_results(scorecard: dict[str, Any]) -> dict[str, dict[str, Any]]:
     indexed: dict[str, dict[str, Any]] = {}
-    for entry in scorecard.get("results", []):
+    raw_results = scorecard.get("results")
+    for entry in raw_results if isinstance(raw_results, list) else []:
         if isinstance(entry, dict) and entry.get("task"):
             indexed[str(entry["task"])] = entry
     return indexed
@@ -97,8 +110,48 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
                 check_regressions.append({"task": task, "check": check_name})
 
     def _num(d: dict[str, Any], key: str) -> float:
-        value = d.get(key, 0)
-        return float(value) if isinstance(value, (int, float)) else 0.0
+        value = _valid_number(d.get(key, 0), allow_negative=True)
+        return value if value is not None else 0.0
+
+    def _result_entries(scorecard: dict[str, Any]) -> list[dict[str, Any]]:
+        raw_results = scorecard.get("results")
+        if not isinstance(raw_results, list):
+            return []
+        return [entry for entry in raw_results if isinstance(entry, dict)]
+
+    def _avg_ttft(scorecard: dict[str, Any]) -> float | None:
+        top = _valid_number(scorecard.get("avg_ttft_s"))
+        if top is not None:
+            return round(top, 3)
+        samples = [
+            val for entry in _result_entries(scorecard) if (val := _valid_number(entry.get("ttft_s"))) is not None
+        ]
+        return round(sum(samples) / len(samples), 3) if samples else None
+
+    def _input_tokens(scorecard: dict[str, Any]) -> int:
+        if "input_tokens" in scorecard:
+            top = _valid_number(scorecard.get("input_tokens"))
+            if top is not None:
+                return int(top)
+        return sum(
+            int(val)
+            for entry in _result_entries(scorecard)
+            if (val := _valid_number(entry.get("input_tokens"))) is not None
+        )
+
+    def _pct_change(curr_val: float | int | None, base_val: float | int | None) -> float | None:
+        if curr_val is None or base_val is None or base_val <= 0:
+            return None
+        return round((curr_val - base_val) / base_val * 100.0, 1)
+
+    curr_avg_ttft = _avg_ttft(current)
+    base_avg_ttft = _avg_ttft(baseline)
+    ttft_delta = (
+        round(curr_avg_ttft - base_avg_ttft, 3) if curr_avg_ttft is not None and base_avg_ttft is not None else None
+    )
+    curr_input_tokens = _input_tokens(current)
+    base_input_tokens = _input_tokens(baseline)
+    input_tokens_delta = curr_input_tokens - base_input_tokens
 
     common_total = len(common_tasks)
     base_common_passed = len(unchanged_pass) + len(regressions)
@@ -113,6 +166,10 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
         "checks_passed": int(_num(current, "checks_passed") - _num(baseline, "checks_passed")),
         "checks_total": int(_num(current, "checks_total") - _num(baseline, "checks_total")),
         "avg_duration_s": round(_num(current, "avg_duration_s") - _num(baseline, "avg_duration_s"), 2),
+        "avg_ttft_s": ttft_delta,
+        "avg_ttft_pct": _pct_change(curr_avg_ttft, base_avg_ttft),
+        "input_tokens": input_tokens_delta,
+        "input_tokens_pct": _pct_change(curr_input_tokens, base_input_tokens),
         "total_tokens": int(_num(current, "total_tokens") - _num(baseline, "total_tokens")),
     }
 
@@ -133,6 +190,8 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
             "checks_passed": int(_num(current, "checks_passed")),
             "checks_total": int(_num(current, "checks_total")),
             "avg_duration_s": _num(current, "avg_duration_s"),
+            "avg_ttft_s": curr_avg_ttft,
+            "input_tokens": curr_input_tokens,
             "total_tokens": int(_num(current, "total_tokens")),
         },
         "baseline_summary": {
@@ -142,6 +201,8 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
             "checks_passed": int(_num(baseline, "checks_passed")),
             "checks_total": int(_num(baseline, "checks_total")),
             "avg_duration_s": _num(baseline, "avg_duration_s"),
+            "avg_ttft_s": base_avg_ttft,
+            "input_tokens": base_input_tokens,
             "total_tokens": int(_num(baseline, "total_tokens")),
         },
         "deltas": deltas,
@@ -155,6 +216,30 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
 
     def sign(n: int | float) -> str:
         return f"+{n}" if n > 0 else str(n)
+
+    def fmt_signed_float(n: float, digits: int = 3) -> str:
+        if round(n, digits) == 0:
+            return f"{0.0:.{digits}f}"
+        return f"{n:+.{digits}f}"
+
+    def fmt_pct(pct: Any) -> str:
+        valid = _valid_number(pct, allow_negative=True)
+        if valid is None:
+            return "n/a"
+        return f"{fmt_signed_float(valid, 1)}%"
+
+    curr_ttft = _valid_number(curr.get("avg_ttft_s"))
+    base_ttft = _valid_number(base.get("avg_ttft_s"))
+    curr_ttft_str = f"{curr_ttft:.3f}s" if curr_ttft is not None else "n/a"
+    base_ttft_str = f"{base_ttft:.3f}s" if base_ttft is not None else "n/a"
+    ttft_delta = _valid_number(deltas.get("avg_ttft_s"), allow_negative=True)
+    ttft_delta_str = f"{fmt_signed_float(ttft_delta, 3)}s" if ttft_delta is not None else "n/a"
+    ttft_pct_str = fmt_pct(deltas.get("avg_ttft_pct"))
+
+    curr_in_tok = curr.get("input_tokens", 0)
+    base_in_tok = base.get("input_tokens", 0)
+    in_tok_delta = deltas.get("input_tokens", 0)
+    in_tok_pct_str = fmt_pct(deltas.get("input_tokens_pct"))
 
     rate_delta_pct = round(deltas["completion_rate"] * 100, 1)
     rate_delta_str = f"+{rate_delta_pct:.1f}%" if rate_delta_pct > 0 else f"{rate_delta_pct:.1f}%"
@@ -175,6 +260,8 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
             f"  latency:    avg {curr['avg_duration_s']:.1f}s "
             f"(baseline {base['avg_duration_s']:.1f}s, delta {sign(deltas['avg_duration_s'])}s)"
         ),
+        (f"  ttft:       avg {curr_ttft_str} (baseline {base_ttft_str}, delta {ttft_delta_str}, {ttft_pct_str})"),
+        (f"  input_tok:  {curr_in_tok} (baseline {base_in_tok}, delta {sign(in_tok_delta)}, {in_tok_pct_str})"),
         (
             f"  tokens:     {curr['total_tokens']} "
             f"(baseline {base['total_tokens']}, delta {sign(deltas['total_tokens'])})"

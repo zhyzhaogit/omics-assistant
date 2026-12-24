@@ -1,30 +1,18 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
 import platform
 import re
 import threading
-from collections.abc import Iterator
-from functools import wraps
 from importlib import metadata
 from pathlib import Path
-from types import MethodType
 from typing import Any
-
-from biomni.agent.context_budget import DEFAULT_MAX_GENERATE_CALLS, resolve_max_generate_calls
 
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
 _CAPTURED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
-_WRAPPED_ATTRIBUTE = "_fusion_runtime_provenance_wrapper"
-_POLICY_WRAPPED_ATTRIBUTE = "_fusion_runtime_policy_wrapper"
-# A1.configure's native cap synthesizes a solution without calling the model.
-# Keep that budget configurable via BIOMNI_MAX_GENERATE_CALLS, and never publish
-# its copied observation as final.
-_DEFAULT_A1_GENERATION_LIMIT = DEFAULT_MAX_GENERATE_CALLS
 _RUNTIME_POLICY = """[平台运行边界]
 - 已安装技能是只读文档指导；其中 scripts/references/assets 引用不证明文件或依赖存在。使用前在允许的执行环境中检查，不在宿主机安装软件。
 - 需要数据事实才能判断时先读取数据；如果用户明确禁止新执行或新计算，必须遵守。
@@ -35,14 +23,6 @@ _RUNTIME_POLICY = """[平台运行边界]
 - 交付最终报告前，自行核实所引用的输出文件确实已生成且关键数值、分组与图表和实际运行输出一致；若发现遗漏或不一致，先在允许的执行边界内修正后再交付。
 
 """
-
-
-def _generation_limit() -> int:
-    return resolve_max_generate_calls(_DEFAULT_A1_GENERATION_LIMIT)
-
-
-class _A1ResponseProtocolError(Exception):
-    pass
 
 
 def runtime_environment_identity() -> dict[str, Any]:
@@ -70,16 +50,14 @@ def runtime_environment_identity() -> dict[str, Any]:
 
 
 def _runtime_code_identity() -> dict[str, str]:
-    from biomni.agent.a1 import A1
-    from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
-
-    imported_sources = (inspect.getsourcefile(A1), inspect.getsourcefile(BiomniRuntimeAdapter))
-    files = (
+    files: tuple[Path, ...] = (
         Path(__file__),
         Path(__file__).with_name("main.py"),
         Path(__file__).with_name("execution_bridge.py"),
-        *(Path(source) for source in imported_sources if source is not None),
     )
+    native_dir = Path(__file__).with_name("native_agent")
+    if native_dir.is_dir():
+        files = (*files, *sorted(native_dir.glob("*.py")))
     digest = hashlib.sha256()
     for path in sorted(files, key=lambda item: item.name):
         if not path.is_file():
@@ -183,14 +161,59 @@ class RunProvenanceTracker:
         with self._lock:
             self._retrieval = {"status": "not_reported", "reason": reason, "skills": []}
 
-    def record_selection(self, selected: Any, agent: Any) -> None:
-        skills = _selected_skill_evidence(selected, agent)
+    def record_loaded_skills(
+        self,
+        loaded_docs: list[dict[str, Any]],
+        documents: dict[str, Any],
+        know_how_root: str | Path | None,
+        *,
+        replace: bool = False,
+    ) -> None:
+        """Record verified skill evidence for native on-demand read_skill/preloaded selections."""
+        try:
+            root = Path(know_how_root).resolve() if know_how_root else None
+        except (OSError, ValueError):
+            root = None
+        new_items: list[dict[str, Any]] = []
+        for doc in loaded_docs:
+            if not isinstance(doc, dict):
+                continue
+            metadata = doc.get("metadata")
+            if (
+                isinstance(doc.get("id"), str)
+                and isinstance(doc.get("name"), str)
+                and isinstance(doc.get("content"), str)
+                and isinstance(metadata, dict)
+                and metadata.get("source") == "custom"
+                and doc["id"] in documents
+            ):
+                # Custom per-run skills do not live on disk under know_how_root.
+                new_items.append(
+                    {
+                        "id": doc["id"],
+                        "name": doc["name"],
+                        "content_sha256": hashlib.sha256(doc["content"].encode("utf-8")).hexdigest(),
+                        "source_status": "custom",
+                    }
+                )
+                continue
+            item = _skill_evidence(doc, documents, root)
+            if item is not None:
+                new_items.append(item)
         with self._lock:
-            self._retrieval = (
-                {"status": "known", "skills": skills}
-                if skills is not None
-                else {"status": "not_reported", "reason": "unsupported_retrieval_result", "skills": []}
+            if loaded_docs and not new_items:
+                if replace or self._retrieval.get("status") != "known":
+                    self._retrieval = {"status": "not_reported", "reason": "skill_verification_failed", "skills": []}
+                return
+            existing: list[dict[str, Any]] = (
+                [] if replace or self._retrieval.get("status") != "known" else list(self._retrieval.get("skills") or [])
             )
+            seen = {item["id"] for item in existing if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            for item in new_items:
+                if item["id"] not in seen:
+                    existing.append(item)
+                    seen.add(item["id"])
+            self._retrieval = {"status": "known", "skills": existing}
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -204,135 +227,6 @@ class RunProvenanceTracker:
                 payload["project_env"] = self._project_env
             # JSON round-trip also prevents callers from mutating tracker state.
             return json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
-
-
-def instrument_a1_retrieval(agent: Any, tracker: RunProvenanceTracker) -> Any:
-    """Wrap A1's real retrieval preparation exactly once, preserving its result."""
-    if getattr(agent, _WRAPPED_ATTRIBUTE, False):
-        return agent
-    original = getattr(agent, "_prepare_resources_for_retrieval", None)
-    if not callable(original):
-        tracker.mark_not_reported("retrieval_hook_unavailable")
-        return agent
-
-    def wrapped(_self: Any, *args: Any, **kwargs: Any) -> Any:
-        try:
-            result = original(*args, **kwargs)
-        except Exception:
-            tracker.mark_not_reported("retrieval_hook_error")
-            raise
-        try:
-            tracker.record_selection(result, agent)
-        except Exception:
-            tracker.mark_not_reported("provenance_capture_error")
-        return result
-
-    agent._prepare_resources_for_retrieval = MethodType(wrapped, agent)
-    setattr(agent, _WRAPPED_ATTRIBUTE, True)
-    return agent
-
-
-def instrument_a1_runtime_policy(agent: Any) -> Any:
-    """Apply policy and fail closed on synthetic completion or misrouted reports."""
-    if getattr(agent, _POLICY_WRAPPED_ATTRIBUTE, False):
-        return agent
-    wrapped_any = False
-    original_execute = getattr(agent, "_execute_graph_step", None)
-    if callable(original_execute):
-        from biomni.agent.runtime_adapter import extract_legacy_execute, extract_legacy_solution
-
-        @wraps(original_execute)
-        def guarded_execute(state: Any, *args: Any, **kwargs: Any) -> Any:
-            messages = state.get("messages") if isinstance(state, dict) else None
-            content = (
-                getattr(messages[-1], "content", None) if isinstance(messages, (list, tuple)) and messages else None
-            )
-            # A display fence inside a solution can be routed here by upstream.
-            # Reject that contradiction rather than executing nothing and regenerating.
-            if (
-                isinstance(content, str)
-                and extract_legacy_solution(content) is not None
-                and extract_legacy_execute(content) is None
-            ):
-                raise _A1ResponseProtocolError
-            return original_execute(state, *args, **kwargs)
-
-        agent._execute_graph_step = guarded_execute
-        wrapped_any = True
-    method_names = ("go_stream_events",) if callable(getattr(agent, "go_stream_events", None)) else ("go_stream",)
-    for method_name in method_names:
-        original = getattr(agent, method_name, None)
-        if not callable(original):
-            continue
-
-        @wraps(original)
-        def wrapped(prompt: Any, *args: Any, _original: Any = original, **kwargs: Any) -> Any:
-            effective_prompt = f"{_RUNTIME_POLICY}{prompt}" if isinstance(prompt, str) else prompt
-            result = _original(effective_prompt, *args, **kwargs)
-            return _guard_a1_completion(result, agent) if isinstance(result, Iterator) else result
-
-        # This is assigned to the instance, so it must remain an ordinary
-        # function. Rebinding it with MethodType would strip `prompt` a second
-        # time from the already-bound original's inspected signature.
-        setattr(agent, method_name, wrapped)
-        wrapped_any = True
-    if wrapped_any:
-        setattr(agent, _POLICY_WRAPPED_ATTRIBUTE, True)
-    return agent
-
-
-def _guard_a1_completion(stream: Iterator[Any], agent: Any) -> Iterator[Any]:
-    limit = getattr(agent, "max_generate_calls", None)
-    if not isinstance(limit, int) or limit < 1:
-        limit = _generation_limit()
-    try:
-        for step in stream:
-            if getattr(agent, "_generate_call_count", 0) > limit:
-                yield {
-                    "type": "error",
-                    "content": "本轮已达到智能体执行轮次上限，任务尚未完成。已有文件和执行记录已保留，可继续处理。",
-                    "metadata": {
-                        "error_code": "agent_iteration_limit",
-                        "retryable": False,
-                        "limit": limit,
-                    },
-                }
-                return
-            yield step
-    except _A1ResponseProtocolError:
-        yield {
-            "type": "error",
-            "content": "智能体报告被错误路由到执行节点，本轮已停止，未提交最终答复。已有文件和执行记录已保留。",
-            "metadata": {"error_code": "agent_response_protocol_error", "retryable": False},
-        }
-    finally:
-        close = getattr(stream, "close", None)
-        if callable(close):
-            close()
-
-
-def _selected_skill_evidence(selected: Any, agent: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(selected, dict) or not isinstance(selected.get("know_how"), list):
-        return None
-    selected_documents = selected["know_how"]
-    if not selected_documents:
-        return []
-    loader = getattr(agent, "know_how_loader", None)
-    documents = getattr(loader, "documents", None)
-    root_value = getattr(loader, "know_how_dir", None)
-    if not isinstance(documents, dict):
-        return None
-    try:
-        root = Path(root_value).resolve() if isinstance(root_value, str) and root_value else None
-    except (OSError, ValueError):
-        root = None
-    evidence = []
-    for selected_doc in selected_documents:
-        item = _skill_evidence(selected_doc, documents, root)
-        if item is None:
-            return None
-        evidence.append(item)
-    return evidence
 
 
 def _skill_evidence(selected_doc: Any, documents: dict[str, Any], root: Path | None) -> dict[str, Any] | None:

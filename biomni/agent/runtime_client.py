@@ -8,7 +8,7 @@ from urllib import request as urllib_request
 from urllib.error import HTTPError
 
 from biomni.agent.events import AgentEvent, error_event
-from biomni.agent.runtime_adapter import sanitize_error_message
+from biomni.agent.failure_tracker import sanitize_error_message
 
 Transport = Callable[..., Any]
 

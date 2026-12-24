@@ -3,18 +3,6 @@ from pathlib import Path
 from biomni.agent.conversation_report import resolve_pdf_report_path, save_conversation_report_pdf
 
 
-def test_a1_get_messages_for_processing_is_silent_by_default(capsys):
-    from biomni.agent.a1 import A1
-
-    agent = A1.__new__(A1)
-    agent.log = ["================================ Human Message =================================\n\nhello"]
-
-    messages = agent._get_messages_for_processing()
-
-    assert messages[0]["type"] == "human"
-    assert "DEBUG:" not in capsys.readouterr().out
-
-
 def test_resolve_pdf_report_path_normalizes_pdf_extension():
     assert resolve_pdf_report_path("reports/session") == "reports/session.pdf"
     assert resolve_pdf_report_path("reports/session.md") == "reports/session.pdf"

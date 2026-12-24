@@ -137,13 +137,21 @@ class _ToolCallRequest:
     future: asyncio.Future[dict[str, Any]]
 
 
+@dataclass(slots=True)
+class _ListToolsRequest:
+    future: asyncio.Future[dict[str, Any]]
+
+
+_PoolRequest = _ToolCallRequest | _ListToolsRequest
+
+
 class _PooledSessionEntry:
     def __init__(self, spec: McpServerSpec, loop: asyncio.AbstractEventLoop) -> None:
         self.spec = spec
         self.directory = tempfile.mkdtemp(prefix=f"biomni-mcp-{spec.name}-")
         self.pgid_file = Path(self.directory) / "child.pgid"
         self.ready_future: asyncio.Future[str] = loop.create_future()
-        self.request_queue: asyncio.Queue[_ToolCallRequest | None] = asyncio.Queue()
+        self.request_queue: asyncio.Queue[_PoolRequest | None] = asyncio.Queue()
         self.last_used = time.monotonic()
         self.broken = False
         self.task: asyncio.Task[None] | None = None
@@ -177,7 +185,7 @@ def _kill_process_group(pgid: int | None) -> None:
         os.killpg(pgid, signal.SIGKILL)
 
 
-def _drain_request_queue(queue: asyncio.Queue[_ToolCallRequest | None], error: BaseException) -> None:
+def _drain_request_queue(queue: asyncio.Queue[_PoolRequest | None], error: BaseException) -> None:
     failure = error if isinstance(error, Exception) else RuntimeError("MCP session was terminated")
     while True:
         try:
@@ -225,6 +233,23 @@ async def _session_runner(entry: _PooledSessionEntry) -> None:
                         if req is None:
                             break
                         if req.future.done():
+                            continue
+                        if isinstance(req, _ListToolsRequest):
+                            try:
+                                listed = await session.list_tools()
+                                dumped = listed.model_dump(mode="json", by_alias=True, exclude_none=True)
+                            except asyncio.CancelledError:
+                                entry.broken = True
+                                raise
+                            except Exception as exc:
+                                entry.broken = True
+                                if not req.future.done():
+                                    req.future.set_exception(exc)
+                                failure = exc
+                                break
+                            else:
+                                if not req.future.done():
+                                    req.future.set_result({"protocol_version": protocol_version, "tools": dumped})
                             continue
                         try:
                             result = await session.call_tool(req.tool_name, req.arguments)
@@ -341,6 +366,16 @@ class _McpSessionPool:
     ) -> dict[str, Any]:
         return await asyncio.wrap_future(self._submit_call(spec, tool_name, arguments))
 
+    def _submit_list_tools(self, spec: McpServerSpec) -> Future[dict[str, Any]]:
+        loop = self._ensure_loop()
+        return asyncio.run_coroutine_threadsafe(self._execute_list_tools(spec), loop)
+
+    def list_tools_sync(self, spec: McpServerSpec) -> dict[str, Any]:
+        return self._submit_list_tools(spec).result()
+
+    async def list_tools_async(self, spec: McpServerSpec) -> dict[str, Any]:
+        return await asyncio.wrap_future(self._submit_list_tools(spec))
+
     async def _evict_expired_and_dead(self) -> None:
         now = time.monotonic()
         stale: list[_PooledSessionEntry] = []
@@ -399,6 +434,49 @@ class _McpSessionPool:
             "result": dumped,
         }
 
+    async def _execute_list_tools(self, spec: McpServerSpec) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        await self._evict_expired_and_dead()
+        entry = self._entries.get(spec)
+        if entry is None:
+            while len(self._entries) >= self._max_sessions:
+                _, evicted = self._entries.popitem(last=False)
+                await _teardown_entry(evicted, kill_pgid=False)
+            entry = _PooledSessionEntry(spec, loop)
+            entry.task = loop.create_task(_session_runner(entry))
+            self._entries[spec] = entry
+        else:
+            self._entries.move_to_end(spec)
+
+        try:
+            async with asyncio.timeout(spec.timeout_seconds):
+                await asyncio.shield(entry.ready_future)
+                req_future: asyncio.Future[dict[str, Any]] = loop.create_future()
+                entry.request_queue.put_nowait(_ListToolsRequest(req_future))
+                payload = await req_future
+            dumped = payload["tools"]
+            encoded = json.dumps(dumped, ensure_ascii=False).encode("utf-8")
+            if len(encoded) > _MAX_RESPONSE_BYTES:
+                raise ValueError(f"MCP tool list from {spec.name} exceeded {_MAX_RESPONSE_BYTES} bytes")
+            raw_tools = dumped.get("tools") if isinstance(dumped, dict) else []
+            tools = [
+                tool
+                for tool in (raw_tools or [])
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str) and spec.allows_tool(tool["name"])
+            ]
+        except BaseException:
+            await self._discard_entry(spec, entry)
+            raise
+
+        entry.last_used = time.monotonic()
+        if self._entries.get(spec) is entry:
+            self._entries.move_to_end(spec)
+        return {
+            "server": spec.name,
+            "protocol_version": payload["protocol_version"],
+            "tools": tools,
+        }
+
     async def _close_all_async(self) -> None:
         entries = list(self._entries.values())
         self._entries.clear()
@@ -432,6 +510,16 @@ async def call_registered_mcp_tool(
 ) -> dict[str, Any]:
     """Invoke a whitelisted tool on a configured stdio MCP server safely."""
     return await _SESSION_POOL.call_async(spec, tool_name, arguments)
+
+
+async def list_registered_mcp_tools(spec: McpServerSpec) -> dict[str, Any]:
+    """List whitelisted tool schemas exposed by a configured stdio MCP server."""
+    return await _SESSION_POOL.list_tools_async(spec)
+
+
+def list_registered_mcp_tools_sync(spec: McpServerSpec) -> dict[str, Any]:
+    """Synchronously list whitelisted tool schemas exposed by a configured stdio MCP server."""
+    return _SESSION_POOL.list_tools_sync(spec)
 
 
 def list_registered_mcp_servers() -> list[dict[str, Any]]:

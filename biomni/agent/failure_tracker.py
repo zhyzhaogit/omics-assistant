@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 _SECRET_ASSIGNMENT_RE = re.compile(r"(?i)\b(?:api[_-]?key|secret[_-]?key|token|password)\s*[:=]\s*[^\s,;]+")
+_SECRET_SUFFIX_RE = re.compile(r"(?i)(api[_-]?key|secret[_-]?key|token|password)\s*=\s*[^\s,;]+")
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
 _OPENAI_STYLE_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9._-]+")
 _OPAQUE_TEST_SECRET_RE = re.compile(r"\babc123\b")
@@ -36,6 +37,13 @@ def sanitize_failure_message(message: str) -> str:
     redacted = _OPENAI_STYLE_KEY_RE.sub("<redacted>", redacted)
     redacted = _OPAQUE_TEST_SECRET_RE.sub("<redacted>", redacted)
     return redacted or "Biomni runtime failed."
+
+
+def sanitize_error_message(message: str) -> str:
+    """Redact secrets from runtime error strings while preserving empty strings."""
+    if not message:
+        return ""
+    return sanitize_failure_message(_SECRET_SUFFIX_RE.sub("<redacted>", str(message)))
 
 
 class FailureTracker:
