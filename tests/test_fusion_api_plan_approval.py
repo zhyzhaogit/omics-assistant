@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
 from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
 from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
@@ -186,3 +187,155 @@ def test_sqlite_storage_cancel_run_marks_pending_plan_approval_cancelled(tmp_pat
     assert approval.status == "cancelled"
     assert approval.reason == "Cancelled by user."
     assert approval.decided_at is not None
+
+
+def test_save_plan_approval_rejects_cross_session_or_run_id_collision(tmp_path):
+    storage = SQLiteFusionStorage(tmp_path / "collision.sqlite3")
+    storage.save_session(ChatSession(id="sess-a"))
+    storage.save_session(ChatSession(id="sess-b"))
+    storage.create_run(RunRecord(id="run-a1", session_id="sess-a"))
+    storage.complete_run("sess-a", "run-a1", status="completed")
+    storage.create_run(RunRecord(id="run-a2", session_id="sess-a"))
+    storage.create_run(RunRecord(id="run-b1", session_id="sess-b"))
+
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="approval-shared",
+            session_id="sess-a",
+            run_id="run-a1",
+            plan_id="plan-1",
+            status="pending",
+            summary="Original approval",
+        )
+    )
+
+    # Same (approval_id, session_id, run_id) update succeeds including plan_id.
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="approval-shared",
+            session_id="sess-a",
+            run_id="run-a1",
+            plan_id="plan-2",
+            status="pending",
+            summary="Updated approval",
+        )
+    )
+    updated = storage.get_plan_approval("sess-a")
+    assert updated is not None
+    assert updated.plan_id == "plan-2"
+    assert updated.summary == "Updated approval"
+
+    # Cross-session collision fails and preserves original row.
+    with pytest.raises(ValueError, match="different session or run"):
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="approval-shared",
+                session_id="sess-b",
+                run_id="run-b1",
+                status="pending",
+                summary="Hijack attempt",
+            )
+        )
+    assert storage.get_plan_approval("sess-b") is None
+    assert storage.get_plan_approval("sess-a").summary == "Updated approval"
+
+    # Cross-run collision within the same session fails and preserves original row.
+    with pytest.raises(ValueError, match="different session or run"):
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="approval-shared",
+                session_id="sess-a",
+                run_id="run-a2",
+                status="pending",
+                summary="Run hijack attempt",
+            )
+        )
+    preserved = storage.get_plan_approval("sess-a")
+    assert preserved is not None
+    assert preserved.run_id == "run-a1"
+    assert preserved.summary == "Updated approval"
+
+
+def test_save_plan_approval_rejects_toctou_race_between_select_and_insert(tmp_path):
+    """Even if a competing SQLite connection inserts after SELECT, rowcount==0 must raise and not touch sess-b."""
+    import sqlite3
+    from contextlib import contextmanager
+
+    db_path = tmp_path / "race.sqlite3"
+    storage = SQLiteFusionStorage(db_path)
+    storage.save_session(ChatSession(id="sess-a"))
+    storage.save_session(ChatSession(id="sess-b"))
+    storage.create_run(RunRecord(id="run-a1", session_id="sess-a"))
+    storage.create_run(RunRecord(id="run-b1", session_id="sess-b"))
+    sess_b_before = storage.get_session("sess-b").updated_at
+
+    original_ctx = storage._connection_context
+    injected = False
+
+    class RacingConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> sqlite3.Connection:
+            return self._inner.__enter__()
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return self._inner.__exit__(exc_type, exc_val, exc_tb)
+
+        def execute(self, sql: str, params=()):
+            nonlocal injected
+            cur = self._inner.execute(sql, params)
+            if not injected and "FROM plan_approvals" in sql:
+                injected = True
+                # Simulate another process/connection winning the insert while our DEFERRED tx saw None.
+                with sqlite3.connect(db_path, timeout=5.0) as racer:
+                    racer.execute(
+                        """
+                        INSERT INTO plan_approvals(
+                            approval_id, session_id, run_id, plan_id, status, summary,
+                            steps, reason, metadata, created_at, updated_at, decided_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            "approval-race",
+                            "sess-a",
+                            "run-a1",
+                            "plan-a",
+                            "pending",
+                            "Winner approval",
+                            "[]",
+                            None,
+                            "{}",
+                            "2026-01-01T00:00:00+00:00",
+                            "2026-01-01T00:00:00+00:00",
+                            None,
+                        ),
+                    )
+                    racer.commit()
+            return cur
+
+    @contextmanager
+    def racing_ctx():
+        with original_ctx() as conn:
+            yield RacingConn(conn)
+
+    storage._connection_context = racing_ctx  # type: ignore[method-assign]
+    with pytest.raises(ValueError, match="different session or run"):
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="approval-race",
+                session_id="sess-b",
+                run_id="run-b1",
+                status="pending",
+                summary="Loser hijack attempt",
+                updated_at="2099-01-01T00:00:00+00:00",
+            )
+        )
+
+    assert injected is True
+    assert storage.get_plan_approval("sess-b") is None
+    assert storage.get_session("sess-b").updated_at == sess_b_before
+    winner = storage.get_plan_approval("sess-a")
+    assert winner is not None
+    assert winner.summary == "Winner approval"

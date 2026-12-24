@@ -276,7 +276,7 @@ def test_raw_condition_levels_keep_leading_zeroes(tmp_path):
 def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, monkeypatch):
     from collections import Counter
 
-    from services.fusion_api.app import governance_pipeline, main
+    from services.fusion_api.app import governance_pipeline
 
     client, storage, contexts, design, _ = _client(tmp_path, executes=True)
     calls = Counter()
@@ -287,7 +287,7 @@ def test_server_digests_reused_within_request_but_rechecked_after_run(tmp_path, 
         return original(path)
 
     monkeypatch.setattr(governance_pipeline, "compute_file_sha256", counted)
-    monkeypatch.setattr(main, "compute_file_sha256", counted)
+    monkeypatch.setattr(client.app.state.deps, "compute_file_sha256", counted)
     _send(client, design)
     # Once before runtime, once again for the final gate; no cross-run digest cache.
     assert calls == {"a.csv": 2, "b.csv": 2}

@@ -29,6 +29,7 @@ from services.fusion_api.app.storage import FusionStorage
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
+from services.fusion_api.app.deps import FusionAppDeps
 from services.fusion_api.app.example_datasets import resolve_example_dataset
 from services.fusion_api.app.schemas import (
     FileMetadataRequest,
@@ -89,20 +90,20 @@ def build_files_router(
     storage: FusionStorage,
     artifact_workspace_root: Path,
     upload_limit_bytes: int,
-    main_helpers: dict[str, Any],
+    deps: FusionAppDeps,
 ) -> APIRouter:
     router = APIRouter(tags=["files"])
-    _current_user = main_helpers["_current_user"]
-    _get_session_or_404 = main_helpers["_get_session_or_404"]
-    _get_file_or_404 = main_helpers["_get_file_or_404"]
-    _get_artifact_or_404 = main_helpers["_get_artifact_or_404"]
-    _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
-    _is_safe_relative_path = main_helpers["_is_safe_relative_path"]
-    _safe_workspace_write_file = main_helpers["_safe_workspace_write_file"]
-    _safe_artifact_file = main_helpers["_safe_artifact_file"]
-    _stored_file_preview = main_helpers["_stored_file_preview"]
-    _artifact_preview = main_helpers["_artifact_preview"]
-    _stream_request_body_to_file = main_helpers["_stream_request_body_to_file"]
+    _current_user = deps.current_user
+    _get_session_or_404 = deps.get_session_or_404
+    _get_file_or_404 = deps.get_file_or_404
+    _get_artifact_or_404 = deps.get_artifact_or_404
+    _ensure_workspace_dir = deps.ensure_workspace_dir
+    _is_safe_relative_path = deps.is_safe_relative_path
+    _safe_workspace_write_file = deps.safe_workspace_write_file
+    _safe_artifact_file = deps.safe_artifact_file
+    _stored_file_preview = deps.stored_file_preview
+    _artifact_preview = deps.artifact_preview
+    _stream_request_body_to_file = deps.stream_request_body_to_file
 
     @router.post("/api/v1/sessions/{session_id}/files")
     def register_file(session_id: str, request: FileMetadataRequest) -> dict[str, Any]:

@@ -27,6 +27,7 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 from fastapi import APIRouter
 
 from services.fusion_api.app.context_compaction import compact_session_messages
+from services.fusion_api.app.deps import FusionAppDeps
 from services.fusion_api.app.schemas import (
     CompactSessionRequest,
     CreateChatSessionRequest,
@@ -46,21 +47,21 @@ def build_sessions_router(
     session_lifecycle_lock: threading.Lock,
     make_runtime_client: Callable[[], Any],
     settle_requested_cancellations: Callable[[ChatSession], None],
-    main_helpers: dict[str, Any],
+    deps: FusionAppDeps,
     session_summary: Callable[[ChatSession], dict[str, Any]] | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["sessions"])
-    _current_user = main_helpers["_current_user"]
-    _session_summary = session_summary or main_helpers["_session_summary"]
-    _pure_session_summary = main_helpers["_session_summary"]
-    _get_session_or_404 = main_helpers["_get_session_or_404"]
-    _get_session_meta_or_404 = main_helpers["_get_session_meta_or_404"]
-    _ensure_workspace_dir = main_helpers["_ensure_workspace_dir"]
-    _cleanup_session_workspace = main_helpers["_cleanup_session_workspace"]
-    _workspace_path_for_session = main_helpers["_workspace_path_for_session"]
-    _is_safe_identifier = main_helpers["_is_safe_identifier"]
-    _is_auth_disabled = main_helpers["_is_auth_disabled"]
-    _load_executor_environments = main_helpers["_load_executor_environments"]
+    _current_user = deps.current_user
+    _session_summary = session_summary or deps.session_summary
+    _pure_session_summary = deps.session_summary
+    _get_session_or_404 = deps.get_session_or_404
+    _get_session_meta_or_404 = deps.get_session_meta_or_404
+    _ensure_workspace_dir = deps.ensure_workspace_dir
+    _cleanup_session_workspace = deps.cleanup_session_workspace
+    _workspace_path_for_session = deps.workspace_path_for_session
+    _is_safe_identifier = deps.is_safe_identifier
+    _is_auth_disabled = deps.is_auth_disabled
+    _load_executor_environments = deps.load_executor_environments
 
     @router.get("/api/v1/capabilities")
     def get_capabilities() -> dict[str, Any]:

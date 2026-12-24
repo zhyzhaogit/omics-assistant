@@ -371,7 +371,7 @@ def test_runtime_cannot_restore_unconfirmed_binding_and_publish_new_authority(tm
 
 
 def test_unreadable_input_digest_cannot_publish_a_verified_run(tmp_path, monkeypatch):
-    from services.fusion_api.app import governance_pipeline, main
+    from services.fusion_api.app import governance_pipeline
 
     original = governance_pipeline.compute_file_sha256
 
@@ -380,7 +380,7 @@ def test_unreadable_input_digest_cannot_publish_a_verified_run(tmp_path, monkeyp
 
     client, storage, _, _ = _setup(tmp_path)
     monkeypatch.setattr(governance_pipeline, "compute_file_sha256", unreadable_digest)
-    monkeypatch.setattr(main, "compute_file_sha256", unreadable_digest)
+    monkeypatch.setattr(client.app.state.deps, "compute_file_sha256", unreadable_digest)
     response = client.post("/api/v1/sessions/study/messages", json={"message": "execution-only-success"})
     assert response.status_code == 200
     run = storage.list_runs("study")[-1]

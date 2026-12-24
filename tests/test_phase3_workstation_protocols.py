@@ -16,8 +16,9 @@ from typing import TYPE_CHECKING, Any
 
 from biomni.agent.events import AgentEvent
 from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from fastapi.testclient import TestClient
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+from services.biomni_runtime.app.native_agent.skills import SkillRegistry
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import StoredFile
@@ -120,34 +121,40 @@ def test_mcp_prompt_discovery_injected_even_when_session_has_attached_or_workspa
     }
     monkeypatch.setenv("BIOMNI_MCP_SERVERS", json.dumps(mcp_cfg))
 
+    from langchain_core.messages import AIMessage
+
     seen_prompts: list[str] = []
 
-    class DummyA1:
-        use_tool_retriever = True
-        require_execution = False
-        execution_mode = "run"
-        env_id = None
+    class DummyLLM:
+        def bind_tools(self, _tools):
+            return self
 
-        def go_stream(self, prompt: str):
-            seen_prompts.append(prompt)
-            yield {"output": "<solution>Checked.</solution>"}
+        def stream(self, messages):
+            seen_prompts.append(str(messages[0].content))
+            yield AIMessage(content="Checked.")
 
     ws = tmp_path / "sess_mcp"
     ws.mkdir()
     (ws / "counts.csv").write_text("gene,s1\nEGFR,100\n", encoding="utf-8")
 
-    adapter = BiomniRuntimeAdapter(
-        a1_factory=DummyA1,
+    empty_skills = SkillRegistry(know_how_dir=str(tmp_path / "no_skills"))
+    adapter = NativeAgentAdapter(
         session_id="sess-mcp",
         workspace_path=str(ws),
+        llm_factory=DummyLLM,
+        skill_registry=empty_skills,
+        mcp_tools_builder=lambda **_kwargs: ([], ["MCP server `chembl-rdkit` ready"]),
     )
     # Case A: explicit attached files
     list(adapter.stream_message("Screen EGFR inhibitors", files=["counts.csv"]))
     assert "chembl-rdkit" in seen_prompts[-1]
+    assert "counts.csv" in seen_prompts[-1]
 
     # Case B: no attached files, but workspace inventory is non-empty
     list(adapter.stream_message("Summarize available compound screening tools", files=[]))
     assert "chembl-rdkit" in seen_prompts[-1]
+    assert "counts.csv" in seen_prompts[-1]
+    adapter.close()
 
 
 def test_20000_row_tabular_explorer_pagination_sorting_and_filtering(tmp_path: Path) -> None:
@@ -365,3 +372,75 @@ def test_model_profiles_malformed_json_graceful_fallback_and_env_key_indirection
     resolved = resolve_model_profile("fast")
     assert resolved.api_key == "sk-resolved-from-env"
     assert "sk-resolved-from-env" not in json.dumps(resolved.public_dict())
+
+
+def test_launch_protocol_uses_project_shared_drive_and_avoids_orphan_sessions(tmp_path: Path) -> None:
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    exec_app = create_executor_app(workspace_root=str(workspace_root))
+    exec_http = TestClient(exec_app)
+
+    def _inproc_transport(method: str, url: str, *, json: dict[str, Any] | None = None, timeout: int | None = None):
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+        resp = exec_http.request(method, path, json=json)
+        resp.raise_for_status()
+        return resp.json()
+
+    exec_client = ExecutorClient("http://executor.internal:8010", transport=_inproc_transport)
+
+    class DummyRuntime:
+        def create_session(self, *, workspace_path=None, session_id=None):
+            return {"session_id": session_id or "s1", "workspace_path": workspace_path}
+
+    app = create_app(
+        runtime_client_factory=DummyRuntime,
+        executor_client_factory=lambda: exec_client,
+        workspace_root=str(workspace_root),
+    )
+    client = TestClient(app)
+    proj = client.post("/api/v1/projects", json={"title": "Shared Drive Protocol"}).json()
+    proj_id = proj["id"]
+
+    # Missing shared file must 404 without creating an orphaned session.
+    before_sessions = client.get("/api/v1/sessions").json()["sessions"]
+    missing_resp = client.post(
+        "/api/v1/protocols/target_chembl_rdkit_screening/launch",
+        json={
+            "project_id": proj_id,
+            "use_demo_cohort": False,
+            "matrix_project_file_id": "pfile-does-not-exist",
+            "run_synchronously": True,
+        },
+    )
+    assert missing_resp.status_code == 404
+    assert client.get("/api/v1/sessions").json()["sessions"] == before_sessions
+
+    # Uploaded shared-drive matrix + metadata must resolve via _project_shared_workspace and launch cleanly.
+    matrix_csv = b"gene,s1,s2,s3,s4\nFKBP5,10,12,120,130\nTP53,50,55,48,52\n"
+    meta_csv = b"sample_id,condition\ns1,control\ns2,control\ns3,treated\ns4,treated\n"
+    mf = client.post(
+        f"/api/v1/projects/{proj_id}/files/upload?filename=counts.csv&category=uploads",
+        content=matrix_csv,
+        headers={"Content-Type": "text/csv"},
+    )
+    df = client.post(
+        f"/api/v1/projects/{proj_id}/files/upload?filename=meta.csv&category=uploads",
+        content=meta_csv,
+        headers={"Content-Type": "text/csv"},
+    )
+    assert mf.status_code == 201 and df.status_code == 201
+
+    launch = client.post(
+        "/api/v1/protocols/dual_engine_consensus_deg/launch",
+        json={
+            "project_id": proj_id,
+            "use_demo_cohort": False,
+            "matrix_project_file_id": mf.json()["id"],
+            "metadata_project_file_id": df.json()["id"],
+            "run_synchronously": True,
+        },
+    )
+    assert launch.status_code == 200, launch.text
+    sess_id = launch.json()["session_id"]
+    session_files = client.get(f"/api/v1/sessions/{sess_id}/files").json()["files"]
+    assert {f["name"] for f in session_files} == {"counts.csv", "meta.csv"}

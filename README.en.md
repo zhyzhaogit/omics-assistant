@@ -7,7 +7,7 @@
 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v2.0.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.0.0)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](docker/standalone/requirements-runtime.txt)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](pyproject.toml)
 [![React 19](https://img.shields.io/badge/Web-React%2019%20%2B%20Vite-61DAFB)](services/fusion_web/package.json)
 
 Self-hosted, reproducible scientific computing workbench for bioinformatics and tabular data analysis.

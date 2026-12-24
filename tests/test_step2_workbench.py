@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 from biomni.agent.events import AgentEvent
-from biomni.agent.runtime_adapter import BiomniRuntimeAdapter
 from fastapi.testclient import TestClient
+from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+from services.biomni_runtime.app.native_agent.prompts import build_system_prompt
+from services.biomni_runtime.app.native_agent.skills import SkillRegistry
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import apply_schema_v3, apply_schema_v4, apply_schema_v5, create_schema_v2
@@ -412,36 +414,39 @@ def test_preferences_instructions_skills_crud_and_runtime_injection(tmp_path: Pa
     for ev in events:
         assert "Run FastQC first." not in str(ev.get("metadata") or "")
 
-    # Verify BiomniRuntimeAdapter injects prefs + filters loader non-destructively
+    # Verify NativeAgentAdapter injects prefs + filters skills non-destructively
+    from langchain_core.messages import AIMessage
+
     class FakeLoader:
         def __init__(self):
+            self.know_how_dir = str(tmp_path)
             self.documents = {
                 builtin_id: {"id": builtin_id, "name": "Builtin", "description": "", "content": "builtin body"},
                 "keep_me": {"id": "keep_me", "name": "Keep", "description": "", "content": "keep body"},
             }
 
-    class FakeA1:
-        def __init__(self):
-            self.know_how_loader = FakeLoader()
-            self.seen_prompt = ""
-            self.seen_docs: dict[str, dict] = {}
+    seen_prompt: list[str] = []
 
-        def go_stream(self, prompt):
-            self.seen_prompt = prompt
-            self.seen_docs = dict(self.know_how_loader.documents)
-            yield "ok"
+    class FakeLLM:
+        def bind_tools(self, _tools):
+            return self
 
-    fake_a1 = FakeA1()
-    adapter = BiomniRuntimeAdapter(a1_factory=lambda: fake_a1, session_id="sess-ctx")
+        def stream(self, messages):
+            seen_prompt.append(str(messages[0].content))
+            yield AIMessage(content="ok")
+
+    loader = FakeLoader()
+    reg = SkillRegistry(loader=loader)
+    adapter = NativeAgentAdapter(session_id="sess-ctx", llm_factory=FakeLLM, skill_registry=reg)
     list(adapter.stream_message("Run QC", task_context=tc))
-    assert "Preferred analysis language (when scientifically appropriate): R" in fake_a1.seen_prompt
-    assert "Preferred figure output format: SVG" in fake_a1.seen_prompt
-    assert "FDR Rule: Always cite FDR method" in fake_a1.seen_prompt
-    assert f"custom:{skill['slug']}" in fake_a1.seen_docs
-    assert builtin_id not in fake_a1.seen_docs
-    assert "keep_me" not in fake_a1.seen_docs  # filtered by selected_skill_ids
-    # Original loader restored after run!
-    assert set(fake_a1.know_how_loader.documents.keys()) == {builtin_id, "keep_me"}
+    assert "Preferred analysis language (when scientifically appropriate): R" in seen_prompt[-1]
+    assert "Preferred figure output format: SVG" in seen_prompt[-1]
+    assert "FDR Rule: Always cite FDR method" in seen_prompt[-1]
+    assert f"custom:{skill['slug']}" in seen_prompt[-1]
+    assert builtin_id not in seen_prompt[-1]
+    adapter.close()
+    # Original loader untouched after run!
+    assert set(loader.documents.keys()) == {builtin_id, "keep_me"}
 
     # Clean up CRUD deletes
     assert client.delete(f"/api/v1/instructions/{inst_disabled['id']}").status_code == 204
@@ -470,12 +475,12 @@ def test_project_memories_list_route(tmp_path: Path):
     assert approved.json()["memory"]["generalizable"] is True
 
 
-def test_runtime_adapter_non_retriever_skill_filtering_and_content_injection():
-    """Disabled built-ins must be removed from non-retriever system prompts and custom skills injected."""
-    from biomni.agent.prompt_resources import build_priority_custom_resources_section
+def test_native_skill_filtering_and_custom_content_injection():
+    """Disabled built-ins must be removed from native skill views/prompts and custom skills injected."""
 
     class FakeLoader:
         def __init__(self):
+            self.know_how_dir = "/tmp"
             self.documents = {
                 "builtin_off": {
                     "id": "builtin_off",
@@ -495,54 +500,27 @@ def test_runtime_adapter_non_retriever_skill_filtering_and_content_injection():
                 },
             }
 
-    base_section = build_priority_custom_resources_section(
-        [
-            "📚 Disabled Builtin:\nFORBIDDEN_BUILTIN_PROTOCOL",
-            "📚 Kept Builtin:\nKEPT_BUILTIN_PROTOCOL",
-        ],
-        [],
-        [],
-        [],
+    loader = FakeLoader()
+    reg = SkillRegistry(loader=loader)
+    view, preloaded = reg.build_run_view(
+        {
+            "disabled_builtin_skill_ids": ["builtin_off"],
+            "custom_skills": [
+                {
+                    "id": "custom:rnaseq-qc",
+                    "name": "RNA-seq QC",
+                    "description": "Check RIN",
+                    "content": "ALWAYS_VERIFY_RIN_SCORE",
+                }
+            ],
+            "selected_skill_ids": ["custom:rnaseq-qc"],
+        }
     )
-
-    class NonRetrieverA1:
-        def __init__(self):
-            self.use_tool_retriever = False
-            self.know_how_loader = FakeLoader()
-            self.system_prompt = f"BASE HEADER\n{base_section}\nBASE FOOTER"
-            self.seen_prompt = ""
-            self.seen_system_prompt = ""
-
-        def go_stream(self, prompt):
-            self.seen_prompt = prompt
-            self.seen_system_prompt = self.system_prompt
-            yield "ok"
-
-    a1 = NonRetrieverA1()
-    adapter = BiomniRuntimeAdapter(a1_factory=lambda: a1, session_id="sess-nr")
-    list(
-        adapter.stream_message(
-            "Run QC",
-            task_context={
-                "disabled_builtin_skill_ids": ["builtin_off"],
-                "custom_skills": [
-                    {
-                        "id": "custom:rnaseq-qc",
-                        "name": "RNA-seq QC",
-                        "description": "Check RIN",
-                        "content": "ALWAYS_VERIFY_RIN_SCORE",
-                    }
-                ],
-                "selected_skill_ids": ["custom:rnaseq-qc"],
-            },
-        )
-    )
-    assert "FORBIDDEN_BUILTIN_PROTOCOL" not in a1.seen_system_prompt
-    assert "ALWAYS_VERIFY_RIN_SCORE" in a1.seen_system_prompt
-    assert "ALWAYS_VERIFY_RIN_SCORE" in a1.seen_prompt
-    # Original system prompt and loader docs are restored after the run finishes.
-    assert "FORBIDDEN_BUILTIN_PROTOCOL" in a1.system_prompt
-    assert set(a1.know_how_loader.documents.keys()) == {"builtin_off", "builtin_keep"}
+    prompt = build_system_prompt(skill_view=view, preloaded_skills=preloaded)
+    assert "builtin_off" not in view.documents
+    assert "FORBIDDEN_BUILTIN_PROTOCOL" not in prompt
+    assert "ALWAYS_VERIFY_RIN_SCORE" in prompt
+    assert set(loader.documents.keys()) == {"builtin_off", "builtin_keep"}
 
 
 def test_signoff_guard_avoids_substring_false_positives_and_global_memory_isolation(tmp_path: Path, monkeypatch):
