@@ -30,6 +30,7 @@ def load_scorecard(path: str | Path) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("results"), list) or not data["results"]:
         raise ValueError(f"Expected a nonempty 'results' list: {file_path}")
     seen = set()
+    total_checks = passed_checks = 0
     for entry in data["results"]:
         task = entry.get("task") if isinstance(entry, dict) else None
         if not isinstance(task, str) or not task.strip() or task in seen:
@@ -38,14 +39,29 @@ def load_scorecard(path: str | Path) -> dict[str, Any]:
         if not isinstance(entry.get("passed"), bool):
             raise ValueError(f"Expected boolean 'passed' for {task} in {file_path}")
         checks = entry.get("checks", [])
-        if not isinstance(checks, list) or any(
-            not isinstance(check, dict) or not isinstance(check.get("ok"), bool) for check in checks
-        ):
+        if not isinstance(checks, list) or not checks:
             raise ValueError(f"Invalid checks for {task} in {file_path}")
+        names = set()
+        for check in checks:
+            name = check.get("name") if isinstance(check, dict) else None
+            if not isinstance(name, str) or not name.strip() or name in names or not isinstance(check.get("ok"), bool):
+                raise ValueError(f"Invalid or duplicate check for {task} in {file_path}")
+            names.add(name)
+        successful = sum(c["ok"] for c in checks)
+        if entry["passed"] != (successful == len(checks)):
+            raise ValueError(f"Task outcome disagrees with checks for {task} in {file_path}")
+        passed_checks += successful
+        total_checks += len(checks)
     passed = sum(entry["passed"] for entry in data["results"])
-    expected = {"tasks_total": len(seen), "tasks_passed": passed, "completion_rate": round(passed / len(seen), 4)}
+    expected = {
+        "tasks_total": len(seen),
+        "tasks_passed": passed,
+        "completion_rate": round(passed / len(seen), 4),
+        "checks_total": total_checks,
+        "checks_passed": passed_checks,
+    }
     for key, value in expected.items():
-        if data.setdefault(key, value) != value:
+        if isinstance(data.setdefault(key, value), bool) or data[key] != value:
             raise ValueError(f"{key} disagrees with task results in {file_path}")
     return data
 
@@ -123,8 +139,8 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
 
         curr_checks = _index_checks(curr_entry)
         base_checks = _index_checks(base_entry)
-        for check_name in sorted(set(curr_checks) & set(base_checks)):
-            if base_checks[check_name] and not curr_checks[check_name]:
+        for check_name in sorted(base_checks):
+            if base_checks[check_name] and not curr_checks.get(check_name):
                 check_regressions.append({"task": task, "check": check_name})
 
     def _num(d: dict[str, Any], key: str) -> float:

@@ -7,9 +7,8 @@ of the Fusion API (default http://127.0.0.1:18002) and the standard library:
     register -> default project -> session -> upload -> two chat turns ->
     artifacts -> logout -> session revoked -> re-login -> logout-all
 
-Steps that depend on a configured model degrade to SKIP when the runtime
-answers with an error event (typically missing model keys in .env) so the
-non-model regression signal stays usable. FAIL requires attention.
+Explicit model unavailability before an answer is a SKIP. Other errors fail
+the smoke test. Use --require-chat to also fail on skips.
 
 Usage:
     python3 scripts/smoke_dev_stack.py                # against 127.0.0.1:18002
@@ -156,15 +155,44 @@ def temporary_password() -> str:
 
 def stream_failure(events: list[dict]) -> str | None:
     """A usable answer or artifact can arrive before the server commits the run."""
+    done = next((event for event in reversed(events) if event.get("type") == "done"), None)
+    committed = done is not None and (done.get("metadata") or {}).get("ok") is True
     for event in events:
         if event.get("type") in {"error", "http_error"}:
+            # Fusion retains a rejected action for audit even after a verified recovery.
+            if (
+                done is not None
+                and committed
+                and event["type"] == "error"
+                and (event.get("metadata") or {}).get("error_code") == "executor_execution_rejected"
+                and event.get("run_id") == done.get("run_id")
+            ):
+                continue
             return str(event.get("content") or event.get("metadata") or event["type"])[:200]
-    done = next((event for event in reversed(events) if event.get("type") == "done"), None)
     if done is None:
         return "stream ended without done"
-    if (done.get("metadata") or {}).get("ok") is not True:
+    if not committed:
         return "run did not complete successfully"
     return None
+
+
+def _model_unavailable(event: dict) -> bool:
+    if event.get("type") != "error":
+        return False
+    code = (event.get("metadata") or {}).get("error_code")
+    if code == "runtime_error":
+        # NativeAgentAdapter forwards sanitized SDK initialization errors under runtime_error.
+        message = str(event.get("content") or "")
+        return message.startswith(
+            (
+                "Missing credentials. Please pass an `api_key`",
+                "The api_key client option must be set",
+                '"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials',
+            )
+        )
+    if code:
+        return code in {"model_unavailable", "model_not_configured"}
+    return event.get("content") == "model unavailable"
 
 
 def chat_step(turn: int, events: list[dict]) -> Step:
@@ -174,7 +202,8 @@ def chat_step(turn: int, events: list[dict]) -> Step:
     )
     failure = stream_failure(events)
     if failure:
-        unavailable = not answered and any(event.get("type") == "error" for event in events)
+        errors = [event for event in events if event.get("type") in {"error", "http_error"}]
+        unavailable = not answered and bool(errors) and all(_model_unavailable(e) for e in errors)
         return Step(name, "SKIP" if unavailable else "FAIL", failure)
     if not answered:
         return Step(name, "FAIL", "no assistant response")

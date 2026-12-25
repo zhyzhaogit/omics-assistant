@@ -29,6 +29,52 @@ def test_eval_selftest_fixtures_all_pass():
     assert selftest() == 0
 
 
+def test_screening_requires_an_explicit_pass_column():
+    from scripts.eval_cases_extended import grade_rdkit_lipinski
+
+    artifacts = [{"name": "grid.png", "mime_type": "image/png"}, {"name": "screened.csv"}]
+    checks = grade_rdkit_lipinski(artifacts, lambda _: b"compound_id,mw\nAspirin,180.16\n", "", {})
+    assert not all(c.ok for c in checks)
+
+
+def test_r_grading_requires_both_arms_and_correct_means():
+    from scripts.eval_cases_extended import grade_r_runtime, r_runtime_bundle
+
+    _, truth = r_runtime_bundle()
+    artifacts = [{"name": "summary.csv"}, {"name": "plot.png", "mime_type": "image/png"}, {"name": "analysis.R"}]
+    for body in (b"missing", b"arm,mean\ndrug,32\n", b"arm,mean\nplacebo,13\ndrug,32\n"):
+        assert not all(c.ok for c in grade_r_runtime(artifacts, lambda _, body=body: body, "", truth))
+
+
+def test_artifact_download_failure_never_reaches_grader(monkeypatch):
+    from scripts import eval_domain
+    from scripts.smoke_dev_stack import Response
+
+    class Client:
+        def csrf_token(self):
+            return "csrf"
+
+        def request(self, method, path, *args, **kwargs):
+            if path.endswith("/artifacts"):
+                return Response(200, b'{"artifacts":[{"name":"data.csv","id":"art-1"}]}')
+            if path.endswith("/content"):
+                return Response(404, b"missing")
+            return Response(200, b'{"id":"sess-1"}')
+
+        def stream_sse(self, *args, **kwargs):
+            return [{"type": "done", "metadata": {"ok": True}}]
+
+    def grade(artifacts, fetch, answer, truth):
+        fetch(artifacts[0])
+        return [Check("unexpected pass", True)]
+
+    monkeypatch.setattr(eval_domain, "FusionClient", lambda *_: Client())
+    task = next(t for t in TASKS if t["name"] == "missing_file_honesty")
+    result = run_task_live({**task, "grader": grade}, "http://localhost", 5)
+    assert not result.passed
+    assert "404" in result.checks[0].detail
+
+
 def test_eval_telemetry_and_scorecard_summary():
     events = [
         {"type": "execution_started", "content": "step1"},

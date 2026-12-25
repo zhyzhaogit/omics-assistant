@@ -203,6 +203,41 @@ def test_partial_retest_does_not_pass_full_regression_gate(tmp_path):
         assert eval_compare_main(args) == 2
     current.write_text(json.dumps({**partial, "tasks_total": 2}))
     assert eval_compare_main(args) == 2
+    current.write_text(json.dumps({**partial, "checks_total": 2}))
+    assert eval_compare_main(args) == 2
+    good = {"name": "ok", "ok": True}
+    for checks in ([], [good, good], [{"name": "", "ok": True}], [good, {"name": "other", "ok": False}]):
+        current.write_text(json.dumps({"results": [{"task": "a", "passed": True, "checks": checks}]}))
+        assert eval_compare_main(args) == 2
+    current.write_text(json.dumps(partial))
+    base.write_text(
+        json.dumps(_make_scorecard([{"task": "a", "passed": True, "checks": [good, {"name": "b", "ok": True}]}]))
+    )
+    assert eval_compare_main([*args, "--fail-on-regression"]) == 1
+
+
+def test_automatic_baseline_uses_eligible_full_result(tmp_path):
+    names = {task["name"] for task in eval_domain.TASKS}
+    rows = [{"task": n, "passed": True, "checks": [{"name": "c", "ok": True}]} for n in names]
+    full = {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1}
+    eligible = tmp_path / "full.json"
+    eligible.write_text(json.dumps(full))
+    os.utime(eligible, (1, 1))
+    for i, bad in enumerate(
+        (
+            {**full, "runs_per_task": 3},
+            {**full, "comparison": {"regression_failed": True}},
+            {**full, "comparison": {"regression_failed": False, "has_regression": True}},
+            {**full, **_make_scorecard(rows[:-1])},
+            _make_scorecard(rows),
+            {},
+        )
+    ):
+        (tmp_path / f"{i}.json").write_text(json.dumps(bad))
+    assert eval_domain.history_baseline(tmp_path) == eligible
+    eligible.unlink()
+    with pytest.raises(ValueError, match="--baseline"):
+        eval_domain.history_baseline(tmp_path)
 
 
 def test_interrupted_scorecard_write_preserves_previous_result(monkeypatch, tmp_path):
@@ -331,8 +366,10 @@ def test_eval_history_shell_script_propagates_nonzero_exit_and_writes_json_flag(
     assert list(history.glob("*.json")) == [previous]
     assert len(list(history.glob("partial/*.json"))) == 3
     result = subprocess.run([copied_script], env=env, capture_output=True, text=True, check=True)
-    assert "--baseline .runtime/eval-history/old.json" in result.stdout
+    assert "--baseline-history .runtime/eval-history" in result.stdout
     assert len(list(history.glob("*.json"))) == 2
+    result = subprocess.run([copied_script, "--json-out=overwrite.json"], env=env, capture_output=True, text=True)
+    assert result.returncode == 2
 
 
 def test_eval_domain_selftest_exits_zero():

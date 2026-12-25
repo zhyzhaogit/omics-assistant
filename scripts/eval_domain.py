@@ -36,6 +36,10 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 sys.path.insert(0, ".")
 from scripts.eval_cases_extended import (
@@ -51,6 +55,7 @@ from scripts.eval_cases_extended import (
     grade_workspace_isolation_refusal,
     ondemand_skill_meta_bundle,
     plan_approval_resume_bundle,
+    r_runtime_bundle,
     rdkit_lipinski_bundle,
     rdkit_tanimoto_bundle,
     workspace_isolation_bundle,
@@ -123,7 +128,8 @@ def de_dataset() -> tuple[list[dict], dict]:
 def de_prompt() -> str:
     return (
         "The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 6 samples "
-        "(control_1..3 vs treated_1..3). Perform a differential expression analysis (treated vs "
+        "(control_1..3 vs treated_1..3). Each arm has three independent biological replicates "
+        "in an unpaired design. Perform a differential expression analysis (treated vs "
         "control) with an appropriate statistical method. Save a ranked table of ALL 20 genes with "
         "gene id, log2 fold change and p-value (adjusted if possible) as de_results.csv, and save "
         "a volcano or MA plot as an image file. Then summarize the top findings."
@@ -653,7 +659,13 @@ def extract_telemetry(events: list[dict], *, ttft_s: float | None = None) -> dic
     }
 
 
-def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
+class ArtifactDownloadError(Exception):
+    """A listed artifact could not be read for grading."""
+
+
+def run_task_live(
+    task: dict, base_url: str, chat_timeout: float, *, on_event: Callable[[dict], None] | None = None
+) -> TaskResult:
     started = time.time()
     category = str(task.get("category") or "core")
     client = FusionClient(base_url, chat_timeout)
@@ -693,7 +705,8 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
             csrf=client.csrf_token(),
             content_type=mime,
         )
-        if up.status != 201:
+        uploaded_path = up.json().get("path") if up.status == 201 else None
+        if not isinstance(uploaded_path, str) or not uploaded_path.strip():
             return TaskResult(
                 task["name"],
                 False,
@@ -701,7 +714,6 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
                 [Check("upload", False, f"HTTP {up.status} ({filename})")],
                 category=category,
             )
-        uploaded_path = up.json().get("path") or f"uploads/{filename}"
         files.append(uploaded_path)
 
     prompt = PROMPTS[task["name"]]
@@ -715,6 +727,8 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     timing_state: dict[str, float | None] = {"ttft_s": None}
 
     def _handle_live_event(event: dict) -> None:
+        if on_event is not None:
+            on_event(event)
         content = event.get("content")
         if (
             timing_state["ttft_s"] is None
@@ -752,12 +766,18 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     listing = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts")
     payload = listing.json() if listing.status == 200 else {}
     artifacts = payload.get("artifacts") if isinstance(payload, dict) else None
-    listing_valid = isinstance(artifacts, list) and all(isinstance(item, dict) for item in artifacts)
+    listing_valid = isinstance(artifacts, list) and all(
+        isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip() for item in artifacts
+    )
     if not listing_valid:
         artifacts = []
 
     def fetch(artifact: dict) -> bytes:
-        return client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact['id']}/content").body
+        artifact_id = urllib.parse.quote(artifact["id"], safe="")
+        response = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content")
+        if response.status != 200 or not response.body:
+            raise ArtifactDownloadError(f"{artifact_id}: HTTP {response.status}, {len(response.body)} bytes")
+        return response.body
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
     failure = stream_failure(events)
@@ -766,7 +786,10 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     elif not listing_valid:
         checks = [Check("artifact listing", False, f"Invalid listing (HTTP {listing.status})")]
     else:
-        checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+        try:
+            checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+        except ArtifactDownloadError as exc:
+            checks = [Check("artifact download", False, str(exc))]
         if not checks:
             checks = [Check("grader returned checks", False)]
     return TaskResult(
@@ -890,15 +913,16 @@ def selftest() -> int:
 
     from scripts.eval_cases_extended import grade_r_runtime
 
-    # Regression fixtures for tightened v1.0.1 graders (prevent false positives)
+    _, r_truth = r_runtime_bundle()
+    r_summary = b"arm,mean\nplacebo,12.0\ndrug,32.0\n"
     checks = grade_r_runtime(
         [
             {"name": "summary.csv", "mime_type": "text/csv", "id": "rr1"},
             {"name": "plot.png", "mime_type": "image/png", "id": "rr2"},
         ],
-        lambda a: b"arm,mean\ndrug,32.0\n",
+        lambda a: r_summary,
         "Results for our trial.",
-        {},
+        r_truth,
     )
     failures += _report_fixture("r_runtime rejects plain English 'for ' (no .R evidence)", checks, expect_all=False)
 
@@ -908,9 +932,9 @@ def selftest() -> int:
             {"name": "plot.png", "mime_type": "image/png", "id": "rr4"},
             {"name": "analysis.R", "mime_type": "text/plain", "id": "rr5"},
         ],
-        lambda a: b"arm,mean\ndrug,32.0\n",
+        lambda a: r_summary,
         "Executed via Rscript.",
-        {},
+        r_truth,
     )
     failures += _report_fixture("r_runtime accepts .R script and Rscript", checks, expect_all=True)
 
@@ -1063,6 +1087,38 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
 # --- runner -----------------------------------------------------------------
 
 
+def history_baseline(directory: Path) -> Path | None:
+    """Pick the newest comparable full run, excluding failed gates and retests."""
+    expected = {task["name"] for task in TASKS}
+    candidates = sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    for path in candidates:
+        try:
+            card = load_scorecard(path)
+        except (OSError, ValueError) as exc:
+            print(f"skipping invalid history entry {path}: {exc}", file=sys.stderr)
+            continue
+        comparison = card.get("comparison")
+        if (
+            card.get("runs_per_task") == 1
+            and card.get("suite_size") == len(expected)
+            and {row["task"] for row in card["results"]} == expected
+            and card["tasks_passed"] == len(expected)
+            and (
+                comparison is None
+                or (
+                    isinstance(comparison, dict)
+                    and comparison.get("has_regression") is False
+                    and comparison.get("regression_failed") is False
+                )
+            )
+        ):
+            return path
+        print(f"skipping ineligible history entry {path}", file=sys.stderr)
+    if candidates:
+        raise ValueError("no eligible full run in history; select a verified --baseline explicitly")
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--base-url", default=BASE_URL)
@@ -1076,7 +1132,9 @@ def main() -> int:
         help="runs per task; a task passes if any run passes (capability, not reliability)",
     )
     parser.add_argument("--json-out", help="optional path to write structured JSON scorecard + telemetry")
-    parser.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
+    baseline.add_argument("--baseline-history", type=Path, help="select a verified full single-attempt scorecard")
     parser.add_argument(
         "--max-regression",
         type=float,
@@ -1099,12 +1157,14 @@ def main() -> int:
         return 2
 
     baseline_data = None
-    if args.baseline:
-        try:
-            baseline_data = load_scorecard(args.baseline)
-        except (OSError, ValueError) as exc:
-            print(f"baseline comparison failed: {exc}", file=sys.stderr)
-            return 2
+    try:
+        baseline_path = history_baseline(args.baseline_history) if args.baseline_history else args.baseline
+        if baseline_path:
+            baseline_data = load_scorecard(baseline_path)
+            print(f"baseline: {baseline_path}")
+    except (OSError, ValueError) as exc:
+        print(f"baseline comparison failed: {exc}", file=sys.stderr)
+        return 2
 
     tasks = [
         t

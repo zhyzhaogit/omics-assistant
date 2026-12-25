@@ -28,7 +28,7 @@ npm --prefix services/fusion_web run typecheck
 npm --prefix services/fusion_web test
 npm --prefix services/fusion_web run build
 uv run --no-sync python -m playwright install chromium
-BIOMNI_FUSION_DB_PATH='' uv run --no-sync python -m pytest tests/test_fusion_api_playwright_e2e.py -m e2e -q
+BIOMNI_FUSION_DB_PATH='' uv run --no-sync python -m pytest tests -m "e2e and not live" -q
 ```
 
 The E2E job requires a built frontend and zero skipped browser tests. To check Compose configuration without starting containers, run `cp -n .env.example .env` in a fresh checkout, then run both commands.
@@ -47,7 +47,9 @@ python3 scripts/smoke_dev_stack.py --require-chat
 bash scripts/eval_history.sh
 ```
 
-The first command fails on skipped model steps. The second archives one attempt per task under `.runtime/eval-history/` and compares it with the previous full scorecard when available. A failed task or regression returns exit code 1. For targeted retests, use `bash scripts/eval_history.sh --task missing_group_column_honesty`. Filtered runs and explicit `--runs` overrides go to `partial/` and stay out of automatic baseline selection.
+The first command fails on skipped model steps. The second archives one attempt per task under `.runtime/eval-history/`. It selects the latest passing, regression-free scorecard with the same task set and one attempt per task. An empty history starts a fresh run. If history contains only ineligible records, specify a verified scorecard with `--baseline PATH`. A failed task or regression returns exit code 1.
+
+For targeted retests, use `bash scripts/eval_history.sh --task missing_group_column_honesty`. Filtered runs and explicit `--runs` overrides go to `partial/` and stay out of automatic baseline selection.
 
 For a release, report the commit, model, number of attempts per task, and pass count from one full run. List targeted retests separately. A multi-attempt score uses the best attempt per task. Keep raw scorecards local because they include model answers and session identifiers.
 

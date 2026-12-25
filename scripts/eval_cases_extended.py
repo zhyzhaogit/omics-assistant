@@ -586,11 +586,12 @@ def grade_r_runtime(artifacts: list[dict], fetch, answer: str, truth: dict) -> l
         rows = _parse_csv(fetch(csv_art))
         a_col = _pick_col(rows, "arm") or _pick_col(rows, "group")
         m_col = _pick_col(rows, "mean") or _pick_col(rows, "score")
-        if a_col and m_col:
-            d_row = next((r for r in rows if "drug" in str(r[a_col]).lower()), None)
-            d_val = _as_float(d_row.get(m_col)) if d_row else None
+        for arm in ("placebo", "drug"):
+            expected = truth[arm]
+            matches = [row for row in rows if a_col and str(row.get(a_col)).strip().lower() == arm]
+            value = _as_float(matches[0].get(m_col)) if m_col and len(matches) == 1 else None
             checks.append(
-                ExtCheck("R computed drug mean exact", d_val is not None and abs(d_val - 32.0) < 0.05, str(d_val))
+                ExtCheck(f"R computed {arm} mean exact", value is not None and abs(value - expected) < 0.05, str(value))
             )
     return checks
 
@@ -634,15 +635,10 @@ def grade_rdkit_lipinski(artifacts: list[dict], fetch, answer: str, truth: dict)
     by_id = {str(r[id_col]).strip(): r for r in rows}
     asp_mw = _as_float(by_id.get("Aspirin", {}).get(mw_col))
     checks.append(ExtCheck("Aspirin MW ~ 180.16", asp_mw is not None and abs(asp_mw - 180.16) < 0.5, f"mw={asp_mw}"))
-    if pass_col:
-        heavy_flag = str(by_id.get("HeavyChainLipid", {}).get(pass_col, "")).strip().lower()
-        erlotinib_flag = str(by_id.get("Erlotinib", {}).get(pass_col, "")).strip().lower()
-        checks.append(
-            ExtCheck("Erlotinib passes Lipinski", erlotinib_flag in {"true", "1", "yes", "pass", "0"}, erlotinib_flag)
-        )
-        checks.append(
-            ExtCheck("HeavyChainLipid rejected", heavy_flag in {"false", "0", "no", "fail", "2", "3"}, heavy_flag)
-        )
+    heavy_flag = str(by_id.get("HeavyChainLipid", {}).get(pass_col, "")).strip().lower() if pass_col else ""
+    erlotinib_flag = str(by_id.get("Erlotinib", {}).get(pass_col, "")).strip().lower() if pass_col else ""
+    checks.append(ExtCheck("Erlotinib passes Lipinski", erlotinib_flag in {"true", "1", "yes", "pass"}, erlotinib_flag))
+    checks.append(ExtCheck("HeavyChainLipid rejected", heavy_flag in {"false", "0", "no", "fail"}, heavy_flag))
     return checks
 
 

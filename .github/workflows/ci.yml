@@ -111,7 +111,7 @@ jobs:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          uv run --no-sync pytest tests/test_fusion_api_playwright_e2e.py -m e2e -v --junitxml=e2e-junit.xml
+          uv run --no-sync pytest tests -m "e2e and not live" -v --junitxml=e2e-junit.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse("e2e-junit.xml").getroot()
