@@ -1,7 +1,7 @@
 # Omics Assistant Design
 
 ## Source of truth
-- Status: Active (v2.1.0 GA — Original Brand Visual System, Native Tool-Calling Runtime, Study Hub, Multi-Omics Governance, PI Sign-off & Executable Research Protocols)
+- Status: Active (v2.1.1 GA — Original Brand Visual System, Native Tool-Calling Runtime, Study Hub, Multi-Omics Governance, PI Sign-off & Executable Research Protocols)
 - Brand refreshed: 2026-12-22. Original Omics Assistant 4-theme HSL scientific workbench in `services/fusion_web/`, unified across Login, Replay snapshots, and exported Research Dossier `REPORT.html`.
 - Primary product surfaces: React workbench (`/app/`), login (`/login`), Study Hub project home (`/app/projects/:projectId`), all tasks (`/app/projects/:projectId/tasks`), task detail thread (`/app/projects/:projectId/tasks/:taskId`), Executable Research Protocols Hub (`/app/protocols`), skills hub (`/app/skills`), settings (`/app/settings`), RDKit Molecule & Druglikeness Studio modal, virtualized 20,000+ row tabular explorer, PI Scientist Sign-off & qPCR Validation Primers panel, multi-tab docked file/trace/report viewer, inspector (`Todo` / `Results` / `Notes` / `Compute` live telemetry), replay snapshots (`/replay/:share_id/view`), and Research Dossier `REPORT.html`.
 - Evidence reviewed:

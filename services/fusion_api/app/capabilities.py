@@ -12,7 +12,7 @@ from services.fusion_api.app.storage import FusionStorage, SQLiteFusionStorage
 from services.mcp_registry import load_mcp_registry_from_env
 from services.skill_catalog import summarize_catalog
 
-FUSION_API_VERSION = "2.1.0"
+FUSION_API_VERSION = "2.1.1"
 DEFAULT_EXECUTOR_TIMEOUT_SECONDS = 60
 DEFAULT_EXECUTOR_OUTPUT_MAX_BYTES = 1_000_000
 DEFAULT_MAX_STEPS = 50

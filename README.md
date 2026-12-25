@@ -5,7 +5,7 @@
 **中文** | [English](README.en.md)
 
 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.1.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.1.0)
+[![Release](https://img.shields.io/badge/Release-v2.1.1-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.1.1)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](pyproject.toml)
 [![React 19](https://img.shields.io/badge/Web-React%2019%20%2B%20Vite-61DAFB)](services/fusion_web/package.json)
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.1.0 工作台界面" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.1.1 工作台界面" width="960" />
 </p>
 
 ---
@@ -41,7 +41,7 @@
 1. 前置检查：
    - 检查 git、docker、docker compose 是否可用，Docker daemon 是否运行中；
    - 检查默认端口 18002 是否被占用，可用磁盘是否 >= 10 GB；
-   - 如尚未克隆仓库，克隆到当前目录（或先确认目标目录）并切到最新 v2.1.0 或 main。
+   - 如尚未克隆仓库，克隆到当前目录（或先确认目标目录）并切到最新 v2.1.1 或 main。
 
 2. 交互式收集必要配置（不要猜测，且绝不把密钥明文打印到日志或提交到 Git）：
    确认以下 4 项。仅当 .env 不存在时从 .env.example 复制，请让我在本机填写密码和密钥。

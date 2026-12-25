@@ -92,7 +92,7 @@ def test_capabilities_route_is_browser_safe_and_hides_internal_executor_url(monk
 
     assert response.status_code == 200
     body = response.json()
-    assert body["fusion_api"]["version"] == "2.1.0"
+    assert body["fusion_api"]["version"] == "2.1.1"
     assert body["executor"]["browser_direct_access"] is False
     assert {language["id"] for language in body["executor"]["languages"]} >= {"python", "bash", "r"}
     assert "executor:8010" not in json.dumps(body)

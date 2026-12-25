@@ -5,7 +5,7 @@
 **English** | [中文](README.md)
 
 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v2.1.0-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.1.0)
+[![Release](https://img.shields.io/badge/Release-v2.1.1-0E5A4D.svg)](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v2.1.1)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB)](pyproject.toml)
 [![React 19](https://img.shields.io/badge/Web-React%2019%20%2B%20Vite-61DAFB)](services/fusion_web/package.json)
@@ -16,7 +16,7 @@ Upload raw datasets, run Python / Bash / R code inside isolated containers, and 
 </div>
 
 <p align="center">
-  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.1.0 workbench" width="960" />
+  <img src="docs/assets/workbench-preview.png" alt="Omics Assistant v2.1.1 workbench" width="960" />
 </p>
 
 ---
@@ -41,7 +41,7 @@ Deploy Omics Assistant (https://github.com/zhyzhaogit/omics-assistant.git) on th
 1. Preflight checks:
    - Verify git, docker, and docker compose v2 are installed and the Docker daemon is running.
    - Check that port 18002 is free and at least 10 GB of disk space is available.
-   - Clone the repository if not already present and check out tag v2.1.0 (or latest main).
+   - Clone the repository if not already present and check out tag v2.1.1 (or latest main).
 
 2. Collect required configuration interactively (do not guess, never print secrets to logs, and never commit .env):
    Confirm these 4 settings. Copy .env.example only if .env is absent. Let me enter secrets locally.
