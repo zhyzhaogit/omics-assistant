@@ -1,12 +1,62 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fusionClient } from "../api/fusionClient";
+import { type ApiProjectFile, fusionClient } from "../api/fusionClient";
 import { TableArtifactPreview } from "../components/artifacts/ArtifactPreviewContent";
 import { MoleculeStudioModal } from "../components/modals/MoleculeStudioModal";
 import { useOmicsStore } from "../store/useOmicsStore";
 import { useUiStore } from "../store/uiStore";
 import { ProtocolsPage } from "./ProtocolsPage";
+
+async function renderProjectPicker() {
+	vi.spyOn(fusionClient, "listProtocols").mockResolvedValue([
+		{
+			id: "demo",
+			modality: "bulk_rna_seq",
+			title_zh: "示例",
+			title_en: "Demo",
+			summary_zh: "",
+			summary_en: "",
+			runtimes: [],
+			qc_gates: [],
+			parameters: [],
+			stages: [],
+		},
+	]);
+	const launch = vi.spyOn(fusionClient, "launchProtocol").mockResolvedValue({
+		protocol_id: "demo",
+		project_id: "second",
+		session_id: "session",
+		run_id: "run",
+		status: "running",
+	});
+	useOmicsStore.setState({
+		switchSession: vi.fn(),
+		ensureRunStreamAttached: vi.fn(),
+	});
+	render(
+		<MemoryRouter>
+			<ProtocolsPage />
+		</MemoryRouter>,
+	);
+	const select = await screen.findByTestId("protocol-project-select");
+	return {
+		select,
+		launch,
+		button: screen.getByTestId("protocol-launch-button"),
+	};
+}
+
+const projects = [
+	{ id: "first", title: "First" },
+	{ id: "second", title: "Second" },
+];
 
 describe("Phase 3 Workstation UI (Protocols Hub, RDKit Studio & Virtualized Table)", () => {
 	beforeEach(() => {
@@ -23,6 +73,90 @@ describe("Phase 3 Workstation UI (Protocols Hub, RDKit Studio & Virtualized Tabl
 			artifactAnchors: [],
 			projects: [{ id: "proj-p3", title: "NSCLC Multi-Omics Cohort" }],
 		});
+	});
+
+	it("waits for owned projects and submits the active project that arrives after the catalog", async () => {
+		useOmicsStore.setState({
+			projects: [],
+			activeProjectId: "biomni-general-biology",
+		});
+		const { select, button, launch } = await renderProjectPicker();
+		expect(select).toBeDisabled();
+		expect(button).toBeDisabled();
+		fireEvent.click(button);
+		expect(launch).not.toHaveBeenCalled();
+		act(() => useOmicsStore.setState({ projects, activeProjectId: "second" }));
+		expect(select).toHaveValue("second");
+		expect(button).toBeEnabled();
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(launch).toHaveBeenCalledWith(
+				"demo",
+				expect.objectContaining({ project_id: "second" }),
+			),
+		);
+	});
+
+	it("respects an explicit selection until it disappears from the project list", async () => {
+		useOmicsStore.setState({ projects, activeProjectId: "stale" });
+		const { select, button, launch } = await renderProjectPicker();
+		expect(select).toHaveValue("first");
+		fireEvent.change(select, { target: { value: "second" } });
+		act(() =>
+			useOmicsStore.setState({
+				activeProjectId: "first",
+				projects: [...projects],
+			}),
+		);
+		expect(select).toHaveValue("second");
+		act(() => useOmicsStore.setState({ projects: [projects[0]] }));
+		expect(select).toHaveValue("first");
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(launch).toHaveBeenCalledWith(
+				"demo",
+				expect.objectContaining({ project_id: "first" }),
+			),
+		);
+	});
+
+	it("ignores late drive responses and clears file IDs when changing projects", async () => {
+		useOmicsStore.setState({ projects, activeProjectId: "first" });
+		let finishFirst!: (files: ApiProjectFile[]) => void;
+		const delayed = new Promise<ApiProjectFile[]>((resolve) => {
+			finishFirst = resolve;
+		});
+		const file = (id: string, project_id: string): ApiProjectFile => ({
+			id,
+			project_id,
+			name: id + ".csv",
+			path: id + ".csv",
+			category: "uploads",
+			mime_type: "text/csv",
+			size_bytes: 12,
+			sha256: "",
+			source_session_id: null,
+			source_file_id: null,
+			source_kind: null,
+			created_at: "",
+		});
+		vi.spyOn(fusionClient, "listProjectFiles")
+			.mockReturnValueOnce(delayed)
+			.mockResolvedValueOnce([file("matrix", "second")])
+			.mockResolvedValueOnce([]);
+		const { select, button } = await renderProjectPicker();
+		fireEvent.click(screen.getByRole("button", { name: "课题共享资料库" }));
+		fireEvent.change(select, { target: { value: "second" } });
+		expect(await screen.findAllByText("matrix.csv")).toHaveLength(2);
+		await act(async () => finishFirst([file("stale", "first")]));
+		expect(screen.queryAllByText("stale.csv")).toHaveLength(0);
+		expect(button).toBeEnabled();
+		fireEvent.change(select, { target: { value: "first" } });
+		expect(button).toBeDisabled();
+		await waitFor(() =>
+			expect(screen.queryAllByText("matrix.csv")).toHaveLength(0),
+		);
+		expect(button).toBeDisabled();
 	});
 
 	it("renders Protocols Hub catalog, updates parameters, and launches executable playbook", async () => {
