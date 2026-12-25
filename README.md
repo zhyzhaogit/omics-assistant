@@ -26,7 +26,7 @@
 - **数据先检与多组学统计门禁**：先读取真实输入文件再决定是否澄清；内置 Bulk RNA-seq、scRNA-seq、临床生存分析（Cox / KM）、蛋白与代谢组学的确定性质控校验，对混杂设计直接降级并如实说明，不编造统计量。
 - **隔离执行与项目级 Python / R 环境**：Python / Bash 与 R / Bioconductor 运行在独立配额容器（`2 CPU / 3 GiB / 128 PID`）中；每个项目拥有独立的持久化 `uv`（Python）与 Posit P3M / Bioconductor（R）包叠加层，支持实时流式装包与缺失包人工审批（HITL）。
 - **多标签工作台与专业探索组件**：对话、代码 Trace、产物文件与科学报告可并排查看；支持 20,000+ 行服务端分页虚拟表格、RDKit 2D 分子结构与成药性评估、qPCR 验证引物查询、执行器 CPU/内存实时遥测，以及 4 套无偏色主题（Paper / Clinical Slate × 明/暗）。
-- **92 个内置生信技能与原生结构化工具调用**：运行时采用零 XML 胶水的 LangGraph 原生 Tool-Calling 引擎（`native_agent/`）与 L1/L2/L3 渐进式按需技能加载，支持直绑外部只读 MCP 工具与 stdlib SQLite 断点续跑；仓库内置 92 份生信分析技能文档（[`biomni/know_how/`](biomni/know_how/)），提供多阶段可执行研究方案库（`/app/protocols`）与结构化课题立项向导。
+- **92 个内置生信技能与原生结构化工具调用**：运行时采用零 XML 胶水的 LangGraph 原生 Tool-Calling 引擎（`native_agent/`）与 L1/L2/L3 渐进式按需技能加载，支持直绑外部只读 MCP 工具。Fusion API 通过 SQLite 保存待审批任务的恢复信息；仓库内置 92 份生信分析技能文档（[`biomni/know_how/`](biomni/know_how/)），提供多阶段可执行研究方案库（`/app/protocols`）与结构化课题立项向导。
 - **可追溯归档与专家签核**：保留最终可复现脚本、运行轨迹与文件 SHA-256 指纹；支持 PI 科研签核（签核后禁止删除关联产物）、导出含 `environment_lock.json` 与 `CHECKSUMS.sha256` 的离线卷宗 ZIP，以及可撤销的只读回放链接。
 
 ---
@@ -44,7 +44,7 @@
    - 如尚未克隆仓库，克隆到当前目录（或先确认目标目录）并切到最新 v2.1.0 或 main。
 
 2. 交互式收集必要配置（不要猜测，且绝不把密钥明文打印到日志或提交到 Git）：
-   向我确认以下 4 项后，从 .env.example 复制生成 .env 并写入对应字段：
+   确认以下 4 项。仅当 .env 不存在时从 .env.example 复制，请让我在本机填写密码和密钥。
    - 本地管理员用户名与密码（BIOMNI_LOCAL_USERNAME / BIOMNI_LOCAL_PASSWORD，无默认密码）；
    - 大模型服务商与凭据（OpenAI / Anthropic / AWS Bedrock / OpenAI 兼容自定义接口的 Base URL、API Key、模型名）；
    - 是否允许局域网其他设备访问（否 -> BIOMNI_BIND_HOST=127.0.0.1；是 -> BIOMNI_BIND_HOST=0.0.0.0，并帮我查出本机局域网 IP）；
@@ -53,7 +53,7 @@
 
 3. 构建并启动服务：
    - 运行 docker compose up --build -d（切勿使用 down -v）；
-   - 等待全部 4 个容器（executor-r-base、executor、biomni-runtime、fusion-api）均进入 healthy 状态；
+   - 等待全部 5 个容器（egress-proxy、executor-r-base、executor、biomni-runtime、fusion-api）均进入 healthy 状态；
    - 若任一容器异常，直接读取 docker compose logs 定位并协助修复。
 
 4. 验收交付：
@@ -78,7 +78,7 @@ cp -n .env.example .env
 
 编辑 `.env`，至少修改以下两处：
 - **本地账号密码**：修改 `BIOMNI_LOCAL_PASSWORD`（无后备默认密码）。
-- **大模型配置**：任选其一填写（`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或 OpenAI 兼容接口 `BIOMNI_SOURCE=Custom` + `BIOMNI_CUSTOM_BASE_URL` + `BIOMNI_CUSTOM_API_KEY` + `BIOMNI_LLM_MODEL`）。
+- **大模型配置**：在 [`.env.example`](.env.example) 中选择一组配置，设置 `BIOMNI_SOURCE`、`BIOMNI_LLM_MODEL` 及对应凭据。使用兼容接口时设置 `BIOMNI_SOURCE=Custom`，并填写 `BIOMNI_CUSTOM_BASE_URL` 和 `BIOMNI_CUSTOM_API_KEY`。
 
 <details>
 <summary>常用环境变量一览</summary>
@@ -88,9 +88,9 @@ cp -n .env.example .env
 | `BIOMNI_BIND_HOST` | `127.0.0.1` | 宿主机监听网卡；设为 `0.0.0.0` 可供同局域网设备通过 `http://<本机IP>:18002` 访问 |
 | `BIOMNI_DEV_PORT` | `18002` | 宿主机访问端口 |
 | `BIOMNI_ALLOW_REGISTER` | `true` | 是否允许在登录页自助注册新账号；仅单人使用时建议设为 `false` |
-| `BIOMNI_LOAD_DATALAKE` | `false` | 保持 `false` 秒级冷启动；设为 `true` 将在启动时下载约 14 GB 上游数据湖 |
+| `BIOMNI_LOAD_DATALAKE` | `false` | 默认部署使用上传文件，数据湖卷以只读方式挂载 |
 | `BIOMNI_MAX_GENERATE_CALLS` | `50` | 单轮对话最大模型生成轮次 |
-| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | 单次模型请求超时秒数（配合 `BIOMNI_LLM_MAX_RETRIES=3` 瞬态重试） |
+| `BIOMNI_LLM_TIMEOUT_SECONDS` | `180` | 单次模型请求超时秒数 |
 | `BIOMNI_EXECUTOR_R_DOCKERFILE` | `docker/standalone/Dockerfile.executor-r-base` | 改为 `docker/standalone/Dockerfile.executor-r-omics` 可启用预装 `DESeq2` / `edgeR` / `limma` / `ggplot2` 的 Bioconductor 镜像 |
 | `BIOMNI_MODEL_PROFILES_JSON` | 空 | 服务端白名单多模型档位 JSON（支持 `api_key_env` / `base_url_env`），供前端输入框按次切换模型 |
 | `BIOMNI_MCP_SERVERS` | 空 | 外部/内置 stdio MCP 服务白名单配置（如 [`services/chem_mcp.py`](services/chem_mcp.py) 的 ChEMBL/PubChem + RDKit 工具） |
@@ -115,7 +115,7 @@ curl --fail http://127.0.0.1:18002/health
 
 ## 系统架构
 
-四层服务采用双网段隔离（`app-net` + `executor-net`）。`fusion-api` 与 `biomni-runtime` 以非 root（`1000:1000`）运行，执行容器仅挂在 `executor-net` 上，无法横向直连控制面或数据库；`/app/data` 以只读挂载。
+默认部署包含 5 个服务，使用 `app-net`、`executor-net` 和 `egress-net` 三个网络。执行器通过 `egress-proxy` 按白名单访问外网。`fusion-api` 与 `biomni-runtime` 以非 root（`1000:1000`）运行，执行容器仅挂在 `executor-net` 上，无法横向直连控制面或数据库；`/app/data` 以只读挂载。
 
 ```mermaid
 flowchart TB
@@ -125,10 +125,14 @@ flowchart TB
     PyExec["executor (:8010)<br/>executor-net only<br/>Python / Bash · 2C 3G · uv overlay · Stop Proof"]
     RExec["executor-r-base (:8011)<br/>executor-net only<br/>R / Bioconductor · P3M overlay"]
 
+    Proxy["egress-proxy (:3128)<br/>executor-net + egress-net"]
+
     Web -- "REST + SSE" --> Api
     Api -- "HTTP Stream / Proxy" --> Runtime
     Runtime -- "Isolated Exec" --> PyExec
     PyExec -- "Profile Route" --> RExec
+    PyExec --> Proxy
+    RExec --> Proxy
 ```
 
 ### 代码目录与上游边界
@@ -137,7 +141,7 @@ flowchart TB
 | --- | --- |
 | [`services/fusion_web/`](services/fusion_web/) | 自研前端工作台（React 19 / TypeScript / OpenAPI 强类型契约 / 路由级懒加载 / Zustand / Vitest） |
 | [`services/fusion_api/`](services/fusion_api/) | 自研 FastAPI 控制面（认证、SQLite `v6` + FTS5 全文检索、SSE、产物哈希、多组学治理、Protocols、卷宗导出） |
-| [`services/biomni_runtime/`](services/biomni_runtime/) | 自研运行时服务（`native_agent/` 原生结构化 Tool-Calling、L1/L2/L3 按需技能加载、SQLite 断点续跑、单向 `executor-proxy`） |
+| [`services/biomni_runtime/`](services/biomni_runtime/) | 自研运行时服务（`native_agent/` 原生结构化 Tool-Calling、L1/L2/L3 按需技能加载、默认内存中的图检查点、单向 `executor-proxy`） |
 | [`services/executor/`](services/executor/) | 自研代码执行沙箱（进程组强杀、持久停止证明、项目级 Python/R 包叠加层、`/metrics` 遥测） |
 | [`services/mcp_registry.py`](services/mcp_registry.py) / [`services/chem_mcp.py`](services/chem_mcp.py) | 自研 stdio MCP 注册表与 RDKit / ChEMBL / PubChem 化学信息学服务 |
 | [`biomni/`](biomni/) | 基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni)（Apache-2.0），保留原始署名与许可证（见 [`NOTICE`](NOTICE)）；扩展了治理契约、统计门禁、记忆审稿、模型档位与 92 份内置技能文档 |
@@ -147,13 +151,17 @@ flowchart TB
 
 ## 验证基线与使用边界
 
-| 检查项 | 命令 | 当前结果 |
-| --- | --- | --- |
-| Python 离线测试 + Chromium E2E | `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q` | **1,368 passed** + **10/10 Playwright E2E** |
-| 代码规范与格式 | `ruff check . && ruff format --check .` | **0 错误**（359 文件全部对齐） |
-| 前端类型、单测与构建 | `npm --prefix services/fusion_web run typecheck && npm --prefix services/fusion_web test && npm --prefix services/fusion_web run build` | **37 文件 / 307 用例通过**，入口包 `295.7 KiB`（`< 450 KiB` 门禁） |
-| 真实 LLM 全栈烟测 | `python3 scripts/smoke_dev_stack.py` | **12/12 通过** |
-| 25 项领域评测集 | `python3 scripts/eval_domain.py --selftest` | 离线 23 组正反例全绿；**25/25 真实任务全通**（输入 Token 较 `v2.0.0` 下降 **46.6%**，平均耗时下降 **43.0%**） |
+[v2.1.0 发布检查](https://github.com/zhyzhaogit/omics-assistant/actions/runs/51542348011) 对应提交 `3b95aea`。本地复现步骤见[贡献指南](CONTRIBUTING.md)。
+
+| 发布检查 | 结果 |
+| --- | --- |
+| Python 作业 | 1,357 项通过，跳过 10 项浏览器测试和 1 项前端类型检查与构建。对应检查由 E2E 和 Web 作业执行 |
+| Web 作业 | API 类型同步、类型检查、构建及 307 项测试通过，入口包 295.7 KiB，限额 450 KiB |
+| Chromium E2E 作业 | 10 项通过，0 项跳过 |
+| Compose 作业 | 独立部署和开发栈配置校验通过 |
+| 离线领域自测 | `python3 scripts/eval_domain.py --selftest` 验证 23 组判分样例 |
+
+**真实模型评测**　保存的全量记录为 v2.0.0 基线 20/25、v2.1 开发版 22/25。同组任务的输入量从 1,909,641 降至 1,020,433 tokens，平均耗时从 55.40 秒降至 31.55 秒。发布前修复后单独复测的 3 项均通过，尚无修复后同一轮 25/25 的完整记录。
 
 **已知边界**：
 - 数据库使用 SQLite（原生 `user_version` 管理，当前 `v6`），定位为**单机或可信局域网内的课题组工作台**，请勿直接裸露到公网；公网/内网 HTTPS 接入请使用 [`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml)。

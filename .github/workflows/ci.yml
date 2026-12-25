@@ -18,8 +18,10 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Install dependencies
-        run: uv sync --frozen --no-install-project --only-group dev
+      - name: Check lockfile and install dependencies
+        run: |
+          uv lock --check
+          uv sync --frozen --no-install-project --only-group dev
       - name: Lint & Format Check
         run: |
           uv run --no-sync ruff check .
@@ -28,7 +30,7 @@ jobs:
         env:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
-        run: uv run --no-sync pytest -q
+        run: uv run --no-sync pytest -q -m "not live and not e2e"
       - name: Run domain eval selftest
         env:
           PYTHONPATH: ${{ github.workspace }}

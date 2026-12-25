@@ -39,6 +39,8 @@ scratch/
 tmp/
 
 # IDE and OS
+/.playwright-mcp/
+/CLAUDE.md
 .DS_Store
 .idea/
 .vscode/
