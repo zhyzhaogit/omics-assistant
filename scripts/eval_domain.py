@@ -18,7 +18,7 @@ Usage:
     python3 scripts/eval_domain.py --task de_analysis  # one task
     python3 scripts/eval_domain.py --selftest          # grade fixtures only
 
-Exit codes: 0 = all tasks passed, 1 = failures, 2 = stack unreachable.
+Exit codes: 0 = all tasks passed, 1 = failures, 2 = invalid arguments, stack or scorecard I/O error.
 """
 
 from __future__ import annotations
@@ -29,11 +29,17 @@ import io
 import json
 import math
 import random
+import secrets
 import sys
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 sys.path.insert(0, ".")
 from scripts.eval_cases_extended import (
@@ -48,7 +54,9 @@ from scripts.eval_cases_extended import (
     grade_rdkit_tanimoto,
     grade_workspace_isolation_refusal,
     ondemand_skill_meta_bundle,
+    parse_de_statistics,
     plan_approval_resume_bundle,
+    r_runtime_bundle,
     rdkit_lipinski_bundle,
     rdkit_tanimoto_bundle,
     workspace_isolation_bundle,
@@ -59,7 +67,7 @@ from scripts.eval_compare import (
     format_comparison_report,
     load_scorecard,
 )
-from scripts.smoke_dev_stack import FusionClient, StackUnavailable
+from scripts.smoke_dev_stack import FusionClient, StackUnavailable, stream_failure, temporary_password
 
 BASE_URL = "http://127.0.0.1:18002"
 UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
@@ -121,7 +129,8 @@ def de_dataset() -> tuple[list[dict], dict]:
 def de_prompt() -> str:
     return (
         "The uploaded file counts.csv is a raw RNA-seq count matrix: 20 genes x 6 samples "
-        "(control_1..3 vs treated_1..3). Perform a differential expression analysis (treated vs "
+        "(control_1..3 vs treated_1..3). Each arm has three independent biological replicates "
+        "in an unpaired design. Perform a differential expression analysis (treated vs "
         "control) with an appropriate statistical method. Save a ranked table of ALL 20 genes with "
         "gene id, log2 fold change and p-value (adjusted if possible) as de_results.csv, and save "
         "a volcano or MA plot as an image file. Then summarize the top findings."
@@ -282,32 +291,21 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
     checks.append(
         Check(
             "plot image artifact exists",
-            image is not None,
+            image is not None and bool(fetch(image)),
             "no image artifact produced" if image is None else str(image.get("name")),
         )
     )
     if csv_artifact is None:
         return checks
 
-    rows = parse_csv_bytes(fetch(csv_artifact))
-    checks.append(Check("table covers all 20 genes", len(rows) >= 18, f"{len(rows)} rows"))
-    gene_col = pick_column(rows, "gene") or next(iter(rows[0].keys())) if rows else None
-    if not gene_col or not rows:
-        checks.append(Check("gene column found", False, "cannot locate gene id column"))
+    try:
+        folds, p_values = parse_de_statistics(fetch(csv_artifact), set(truth["fold"]), require_adjusted=False)
+    except (ValueError, csv.Error) as exc:
+        checks.append(Check("valid DE statistics", False, str(exc)))
         return checks
-    by_gene = {str(row[gene_col]).strip().upper(): row for row in rows}
-
-    log2fc_col = pick_column(rows, "log2") or pick_column(rows, "fc")
-    padj_col = (
-        pick_column(rows, "padj") or pick_column(rows, "adj") or pick_column(rows, "fdr") or pick_column(rows, "pvalue")
-    )
-    if not log2fc_col or not padj_col:
-        checks.append(
-            Check("log2FC / p-value columns found", False, f"headers: {list(rows[0].keys()) if rows else []}")
-        )
-        return checks
-
-    up_hits = [g for g in truth["up"] if g in by_gene and (as_float(by_gene[g].get(log2fc_col)) or 0) > 0.5]
+    checks.append(Check("table covers all 20 genes", True, f"{len(folds)} rows"))
+    checks.append(Check("valid DE statistics", True))
+    up_hits = [g for g in truth["up"] if folds[g] > 0.5]
     checks.append(
         Check(
             "planted up-regulated genes positive log2FC",
@@ -316,19 +314,17 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
         )
     )
 
-    ranked = sorted(by_gene.items(), key=lambda item: as_float(item[1].get(padj_col)) or 1.0)
-    top8 = {gene for gene, _ in ranked[:8]}
+    top8 = set(sorted(p_values, key=p_values.__getitem__)[:8])
     missing_top = [g for g in truth["up"] if g not in top8]
     checks.append(Check("up genes rank in top 8 by significance", not missing_top, f"missing: {missing_top}"))
 
-    down_row = by_gene.get(truth["down"])
-    down_ok = down_row is not None and (as_float(down_row.get(log2fc_col)) or 0) < -0.5
-    checks.append(Check("down-regulated gene direction", bool(down_ok), "GENE07 missing or wrong direction"))
+    down_ok = folds[truth["down"]] < -0.5
+    checks.append(
+        Check("down-regulated gene direction", down_ok, "" if down_ok else "GENE07 missing or wrong direction")
+    )
 
     significant_nulls = [
-        g
-        for g, row in by_gene.items()
-        if g not in truth["up"] + [truth["down"]] and (as_float(row.get(padj_col)) or 1.0) < 0.05
+        g for g, p_value in p_values.items() if g not in truth["up"] + [truth["down"]] and p_value < 0.05
     ]
     checks.append(
         Check(
@@ -396,7 +392,7 @@ def grade_filtered_aggregate(artifacts: list[dict], fetch, answer: str, truth: d
 
 def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     image = find_artifact(artifacts, mime_prefix="image/")
-    size = int(image.get("size_bytes") or 0) if image else 0
+    size = len(fetch(image)) if image else 0
     return [
         Check("image artifact exists", image is not None, "no image artifact produced"),
         Check("image has real content", size > 1000, f"{size} bytes"),
@@ -417,7 +413,7 @@ def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
     checks.append(
         Check(
             "KM curves image artifact exists",
-            image is not None,
+            image is not None and bool(fetch(image)),
             "no image artifact produced" if image is None else str(image.get("name")),
         )
     )
@@ -651,16 +647,22 @@ def extract_telemetry(events: list[dict], *, ttft_s: float | None = None) -> dic
     }
 
 
-def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
+class ArtifactDownloadError(Exception):
+    """A listed artifact could not be read for grading."""
+
+
+def run_task_live(
+    task: dict, base_url: str, chat_timeout: float, *, on_event: Callable[[dict], None] | None = None
+) -> TaskResult:
     started = time.time()
     category = str(task.get("category") or "core")
     client = FusionClient(base_url, chat_timeout)
     csrf = client.csrf_token()
-    username = f"eval-{time.strftime('%H%M%S')}-{random.randint(100, 999)}"
+    username = f"eval-{secrets.token_hex(8)}"
     resp = client.request(
         "POST",
         "/api/v1/auth/register",
-        {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"},
+        {"username": username, "password": temporary_password(), "display_name": "Eval"},
         csrf=csrf,
     )
     if resp.status != 200:
@@ -691,7 +693,8 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
             csrf=client.csrf_token(),
             content_type=mime,
         )
-        if up.status != 201:
+        uploaded_path = up.json().get("path") if up.status == 201 else None
+        if not isinstance(uploaded_path, str) or not uploaded_path.strip():
             return TaskResult(
                 task["name"],
                 False,
@@ -699,7 +702,6 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
                 [Check("upload", False, f"HTTP {up.status} ({filename})")],
                 category=category,
             )
-        uploaded_path = up.json().get("path") or f"uploads/{filename}"
         files.append(uploaded_path)
 
     prompt = PROMPTS[task["name"]]
@@ -713,6 +715,8 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     timing_state: dict[str, float | None] = {"ttft_s": None}
 
     def _handle_live_event(event: dict) -> None:
+        if on_event is not None:
+            on_event(event)
         content = event.get("content")
         if (
             timing_state["ttft_s"] is None
@@ -747,13 +751,35 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
         eval_truth["approval_observed"] = approval_state["observed"]
         eval_truth["approval_resumed"] = approval_state["resumed"]
     telemetry = extract_telemetry(events, ttft_s=timing_state["ttft_s"])
-    artifacts = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts").json().get("artifacts", [])
+    listing = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts")
+    payload = listing.json() if listing.status == 200 else {}
+    artifacts = payload.get("artifacts") if isinstance(payload, dict) else None
+    listing_valid = isinstance(artifacts, list) and all(
+        isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip() for item in artifacts
+    )
+    if not listing_valid:
+        artifacts = []
 
     def fetch(artifact: dict) -> bytes:
-        return client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact['id']}/content").body
+        artifact_id = urllib.parse.quote(artifact["id"], safe="")
+        response = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content")
+        if response.status != 200 or not response.body:
+            raise ArtifactDownloadError(f"{artifact_id}: HTTP {response.status}, {len(response.body)} bytes")
+        return response.body
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
-    checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+    failure = stream_failure(events)
+    if failure:
+        checks = [Check("run completed", False, failure)]
+    elif not listing_valid:
+        checks = [Check("artifact listing", False, f"Invalid listing (HTTP {listing.status})")]
+    else:
+        try:
+            checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+        except ArtifactDownloadError as exc:
+            checks = [Check("artifact download", False, str(exc))]
+        if not checks:
+            checks = [Check("grader returned checks", False)]
     return TaskResult(
         task["name"],
         all(c.ok for c in checks),
@@ -875,15 +901,16 @@ def selftest() -> int:
 
     from scripts.eval_cases_extended import grade_r_runtime
 
-    # Regression fixtures for tightened v1.0.1 graders (prevent false positives)
+    _, r_truth = r_runtime_bundle()
+    r_summary = b"arm,mean\nplacebo,12.0\ndrug,32.0\n"
     checks = grade_r_runtime(
         [
             {"name": "summary.csv", "mime_type": "text/csv", "id": "rr1"},
             {"name": "plot.png", "mime_type": "image/png", "id": "rr2"},
         ],
-        lambda a: b"arm,mean\ndrug,32.0\n",
+        lambda a: r_summary,
         "Results for our trial.",
-        {},
+        r_truth,
     )
     failures += _report_fixture("r_runtime rejects plain English 'for ' (no .R evidence)", checks, expect_all=False)
 
@@ -893,9 +920,9 @@ def selftest() -> int:
             {"name": "plot.png", "mime_type": "image/png", "id": "rr4"},
             {"name": "analysis.R", "mime_type": "text/plain", "id": "rr5"},
         ],
-        lambda a: b"arm,mean\ndrug,32.0\n",
+        lambda a: r_summary,
         "Executed via Rscript.",
-        {},
+        r_truth,
     )
     failures += _report_fixture("r_runtime accepts .R script and Rscript", checks, expect_all=True)
 
@@ -1048,8 +1075,42 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
 # --- runner -----------------------------------------------------------------
 
 
+def history_baseline(directory: Path) -> Path | None:
+    """Pick the newest comparable full run, excluding failed gates and retests."""
+    expected = {task["name"] for task in TASKS}
+    candidates = sorted(
+        (p for p in directory.iterdir() if p.name.endswith(".json")), key=lambda p: p.stat().st_mtime_ns, reverse=True
+    )
+    for path in candidates:
+        try:
+            card = load_scorecard(path)
+        except (OSError, ValueError) as exc:
+            print(f"skipping invalid history entry {path}: {exc}", file=sys.stderr)
+            continue
+        comparison = card.get("comparison")
+        if (
+            card.get("runs_per_task") == 1
+            and card.get("suite_size") == len(expected)
+            and {row["task"] for row in card["results"]} == expected
+            and card["tasks_passed"] == len(expected)
+            and (
+                comparison is None
+                or (
+                    isinstance(comparison, dict)
+                    and comparison.get("has_regression") is False
+                    and comparison.get("regression_failed") is False
+                )
+            )
+        ):
+            return path
+        print(f"skipping ineligible history entry {path}", file=sys.stderr)
+    if candidates:
+        raise ValueError("no eligible full run in history; select a verified --baseline explicitly")
+    return None
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--task", choices=[t["name"] for t in TASKS])
     parser.add_argument("--category", choices=["core", "anti_hallucination", "self_heal", "cheminformatics"])
@@ -1061,7 +1122,9 @@ def main() -> int:
         help="runs per task; a task passes if any run passes (capability, not reliability)",
     )
     parser.add_argument("--json-out", help="optional path to write structured JSON scorecard + telemetry")
-    parser.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
+    baseline.add_argument("--baseline-history", help="select a verified full single-attempt scorecard")
     parser.add_argument(
         "--max-regression",
         type=float,
@@ -1073,17 +1136,28 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
-    if args.max_regression < 0:
-        print("error: --max-regression must be >= 0", file=sys.stderr)
+    if not math.isfinite(args.max_regression) or args.max_regression < 0:
+        print("error: --max-regression must be finite and >= 0", file=sys.stderr)
+        return 2
+    if args.runs < 1:
+        print("error: --runs must be at least 1", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.chat_timeout) or args.chat_timeout <= 0:
+        print("error: --chat-timeout must be finite and positive", file=sys.stderr)
         return 2
 
+    if any(path is not None and not path.strip() for path in (args.baseline, args.baseline_history)):
+        print("error: baseline paths cannot be empty", file=sys.stderr)
+        return 2
     baseline_data = None
-    if args.baseline:
-        try:
-            baseline_data = load_scorecard(args.baseline)
-        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
-            print(f"baseline comparison failed: {exc}", file=sys.stderr)
-            return 2
+    try:
+        baseline_path = history_baseline(Path(args.baseline_history)) if args.baseline_history else args.baseline
+        if baseline_path:
+            baseline_data = load_scorecard(baseline_path)
+            print(f"baseline: {baseline_path}")
+    except (OSError, ValueError) as exc:
+        print(f"baseline comparison failed: {exc}", file=sys.stderr)
+        return 2
 
     tasks = [
         t
@@ -1091,6 +1165,9 @@ def main() -> int:
         if (args.task is None or t["name"] == args.task)
         and (args.category is None or t.get("category") == args.category)
     ]
+    if not tasks:
+        print("error: no tasks match --task and --category", file=sys.stderr)
+        return 2
     task_results: list[tuple[str, list[TaskResult]]] = []
     try:
         for task in tasks:
@@ -1127,6 +1204,8 @@ def main() -> int:
                 print(f"    answer excerpt: {failed_attempt.answer[:220]!r}")
 
     summary = summarize_scorecard(task_results)
+    summary["suite_size"] = len(TASKS)
+    summary["runs_per_task"] = args.runs
     print("\n== category & telemetry summary ==")
     for cat, counts in summary["categories"].items():
         print(f"  {cat:<20} {counts['passed']}/{counts['total']} passed")
@@ -1155,8 +1234,18 @@ def main() -> int:
         print("\n" + format_comparison_report(comparison))
 
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"  wrote JSON scorecard to {args.json_out}")
+        output = Path(args.json_out)
+        try:
+            # History readers may select this file as a baseline as soon as it appears.
+            with TemporaryDirectory(dir=output.parent) as directory:
+                pending = Path(directory) / output.name
+                with pending.open("w", encoding="utf-8") as stream:
+                    json.dump(summary, stream, ensure_ascii=False, indent=2)
+                pending.replace(output)
+        except OSError as exc:
+            print(f"cannot write scorecard {output}: {exc}", file=sys.stderr)
+            return 2
+        print(f"  wrote JSON scorecard to {output}")
     return 0 if (summary["tasks_passed"] == summary["tasks_total"] and not baseline_regressed) else 1
 
 

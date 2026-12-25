@@ -376,7 +376,7 @@ def create_app(
                 if proofs:
                     proofs.close()
 
-    app = FastAPI(title="Omics Assistant Executor", version="2.1.0", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant Executor", version="2.1.1", lifespan=lifespan)
     app.state.executor_local = local
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs

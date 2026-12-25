@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from scripts import eval_domain
 from scripts.eval_cases_extended import (
     EXTENDED_TASKS,
     grade_ondemand_skill_retrieval,
@@ -164,6 +166,101 @@ def test_eval_domain_cli_validates_baseline_and_max_regression_fail_fast(tmp_pat
     assert "--max-regression" in res_neg.stderr
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--task", "de_analysis", "--category", "anti_hallucination"],
+        ["--runs", "0"],
+        ["--max-regression", "nan"],
+        ["--max-regression", "inf"],
+        ["--chat-timeout", "0"],
+        ["--baseline="],
+        ["--baseline-history="],
+        ["--baseline-history", "scripts/eval_domain.py"],
+        ["--baseline-history", "tests/no-such-history"],
+    ],
+)
+def test_eval_rejects_invalid_selection_before_contacting_stack(monkeypatch, tmp_path, args):
+    output = tmp_path / "result.json"
+    monkeypatch.setattr(sys, "argv", ["eval_domain.py", "--json-out", str(output), *args])
+    monkeypatch.setattr(eval_domain, "run_task_live", lambda *_: pytest.fail("unexpected live call"))
+    assert eval_domain.main() == 2
+    assert not output.exists()
+
+
+def test_partial_retest_does_not_pass_full_regression_gate(tmp_path):
+    baseline = _make_scorecard(
+        [{"task": name, "passed": True, "checks": [{"name": "ok", "ok": True}]} for name in ("a", "b")]
+    )
+    partial = _make_scorecard(baseline["results"][:1])
+    base = tmp_path / "baseline.json"
+    current = tmp_path / "current.json"
+    base.write_text(json.dumps(baseline))
+    current.write_text(json.dumps(partial))
+    args = [str(current), str(base)]
+    assert eval_compare_main(args) == 0
+    assert eval_compare_main([*args, "--fail-on-regression"]) == 1
+    assert eval_compare_main([*args, "--fail-on-regression", "--max-regression", "0.1"]) == 1
+    assert eval_compare_main([*args, "--max-regression", "nan"]) == 2
+    for results in ([], partial["results"] * 2, [{"task": "a", "passed": "false"}]):
+        current.write_text(json.dumps({"results": results}))
+        assert eval_compare_main(args) == 2
+    current.write_text(json.dumps({**partial, "tasks_total": 2}))
+    assert eval_compare_main(args) == 2
+    current.write_text(json.dumps({**partial, "checks_total": 2}))
+    assert eval_compare_main(args) == 2
+    good = {"name": "ok", "ok": True}
+    for checks in ([], [good, good], [{"name": "", "ok": True}], [good, {"name": "other", "ok": False}]):
+        current.write_text(json.dumps({"results": [{"task": "a", "passed": True, "checks": checks}]}))
+        assert eval_compare_main(args) == 2
+    current.write_text(json.dumps(partial))
+    base.write_text(
+        json.dumps(_make_scorecard([{"task": "a", "passed": True, "checks": [good, {"name": "b", "ok": True}]}]))
+    )
+    assert eval_compare_main([*args, "--fail-on-regression"]) == 1
+
+
+def test_automatic_baseline_uses_eligible_full_result(tmp_path):
+    names = {task["name"] for task in eval_domain.TASKS}
+    rows = [{"task": n, "passed": True, "checks": [{"name": "c", "ok": True}]} for n in names]
+    full = {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1}
+    eligible = tmp_path / ".json"
+    eligible.write_text(json.dumps(full))
+    os.utime(eligible, (1, 1))
+    for i, bad in enumerate(
+        (
+            {**full, "runs_per_task": 3},
+            {**full, "comparison": {"regression_failed": True}},
+            {**full, "comparison": {"regression_failed": False, "has_regression": True}},
+            {**full, **_make_scorecard(rows[:-1])},
+            _make_scorecard(rows),
+            {},
+        )
+    ):
+        (tmp_path / f"{i}.json").write_text(json.dumps(bad))
+    assert eval_domain.history_baseline(tmp_path) == eligible
+    eligible.unlink()
+    with pytest.raises(ValueError, match="--baseline"):
+        eval_domain.history_baseline(tmp_path)
+
+
+def test_interrupted_scorecard_write_preserves_previous_result(monkeypatch, tmp_path):
+    output = tmp_path / "scorecard.json"
+    output.write_text("previous result")
+    monkeypatch.setattr(sys, "argv", ["eval_domain.py", "--task", "group_stats", "--json-out", str(output)])
+    result = eval_domain.TaskResult("group_stats", True, 1.0, [eval_domain.Check("ok", True)])
+    monkeypatch.setattr(eval_domain, "run_task_live", lambda *_: result)
+
+    def interrupt_write(_data, stream, **_kwargs):
+        stream.write("{")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(json, "dump", interrupt_write)
+    assert eval_domain.main() == 2
+    assert output.read_text() == "previous result"
+    assert list(tmp_path.iterdir()) == [output]
+
+
 def test_extended_tasks_contains_18_unique_cases_including_3_master_plan_cases():
     names = [task["name"] for task in EXTENDED_TASKS]
     assert len(names) == 18
@@ -258,6 +355,25 @@ def test_eval_history_shell_script_propagates_nonzero_exit_and_writes_json_flag(
     env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
     run_res = subprocess.run(["bash", str(copied_script)], env=env, capture_output=True, text=True, check=False)
     assert run_res.returncode == 1, f"Expected exit 1, got {run_res.returncode}: {run_res.stdout} {run_res.stderr}"
+
+    fake_py.write_text(
+        '#!/usr/bin/env bash\necho "args: $*"\n'
+        'while (( $# )); do if [[ "$1" == --json-out ]]; then echo "{}" > "$2"; fi; shift; done\n',
+        encoding="utf-8",
+    )
+    history = fake_repo / ".runtime/eval-history"
+    previous = history / "old.json"
+    previous.write_text("{}")
+    for option in ("--task=group_stats", "--category=core", "--runs=2"):
+        result = subprocess.run([copied_script, option], env=env, capture_output=True, text=True, check=True)
+        assert "--baseline" not in result.stdout
+    assert list(history.glob("*.json")) == [previous]
+    assert len(list(history.glob("partial/*.json"))) == 3
+    result = subprocess.run([copied_script], env=env, capture_output=True, text=True, check=True)
+    assert "--baseline-history .runtime/eval-history" in result.stdout
+    assert len(list(history.glob("*.json"))) == 2
+    result = subprocess.run([copied_script, "--json-out=overwrite.json"], env=env, capture_output=True, text=True)
+    assert result.returncode == 2
 
 
 def test_eval_domain_selftest_exits_zero():

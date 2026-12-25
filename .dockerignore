@@ -17,6 +17,9 @@ data
 data_lake
 workspace
 .runtime
+.omx
+.playwright-mcp
+CLAUDE.md
 *.sqlite3*
 logs
 scratch

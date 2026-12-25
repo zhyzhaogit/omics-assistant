@@ -1,5 +1,6 @@
 from collections import Counter
 
+import pytest
 from scripts.eval_compare import compare_scorecards, format_comparison_report
 from scripts.eval_domain import (
     TASKS,
@@ -27,6 +28,135 @@ def test_eval_suite_has_25_unique_tasks_across_four_categories():
 
 def test_eval_selftest_fixtures_all_pass():
     assert selftest() == 0
+
+
+def test_screening_requires_an_explicit_pass_column():
+    from scripts.eval_cases_extended import grade_rdkit_lipinski
+
+    artifacts = [{"name": "grid.png", "mime_type": "image/png"}, {"name": "screened.csv"}]
+    checks = grade_rdkit_lipinski(artifacts, lambda _: b"compound_id,mw\nAspirin,180.16\n", "", {})
+    assert not all(c.ok for c in checks)
+    for label in ("lipinski_violations", "filter_count"):
+        body = f"compound_id,mw,{label}\nAspirin,180.16,0\nErlotinib,393,1\nHeavyChainLipid,680,0\n".encode()
+        checks = grade_rdkit_lipinski(artifacts, lambda _, body=body: body, "", {})
+        assert not all(c.ok for c in checks)
+
+
+def test_de_requires_all_genes_and_valid_statistics():
+    from scripts.eval_domain import de_dataset, grade_de
+
+    _, truth = de_dataset()
+    artifacts = [{"name": "result.csv"}, {"name": "plot.png", "mime_type": "image/png"}]
+    rows = [f"{g},{fc},{0 if g in truth['up'] else 0.7}" for g, fc in truth["fold"].items()]
+
+    def passes(data, image=b"plot"):
+        csv = ("gene,log2FC,padj\n" + "\n".join(data)).encode()
+        checks = grade_de(artifacts, lambda a: csv if a["name"].endswith(".csv") else image, "", truth)
+        return all(check.ok for check in checks)
+
+    assert passes(rows[::-1])
+    assert not passes(rows, image=b"")
+    assert not passes(rows[:-2])
+    assert not passes([*rows[:-1], rows[0]])
+    for invalid in ("", "NA", "NaN", "-0.1", "1.1", "inf"):
+        assert not passes([*rows[:-1], f"GENE20,0,{invalid}"])
+
+
+def test_batch_de_requires_complete_statistics_and_unambiguous_headers():
+    from scripts.eval_cases_extended import batch_adjusted_de_bundle, grade_batch_adjusted_de
+
+    files, truth = batch_adjusted_de_bundle()
+    genes = [line.split(",")[0] for line in files[0][1].decode().splitlines()[1:]]
+    artifacts = [{"name": "batch.csv"}, {"name": "plot.png", "mime_type": "image/png"}]
+
+    def passes(headers, values, selected=genes):
+        lines = [f"gene,log2FC,{headers}"]
+        for gene in selected:
+            fold = 2 if gene in truth["up"] else -2 if gene in truth["down"] else 0
+            lines.append(f"{gene},{fold},{values}")
+        checks = grade_batch_adjusted_de(artifacts, lambda _: "\n".join(lines).encode(), "", truth)
+        return all(check.ok for check in checks)
+
+    assert passes("padj_rank,padj", "12,0.03")
+    assert passes("padj,neg_log10_padj", "0,5")
+    assert not passes("padj", "0.03", genes[:6])
+    assert not passes("padj", "0.03", [*genes[:-1], genes[0]])
+    assert not passes("p_value", "0.01")
+    assert not passes("padj,padj", "0.02,0.03")
+    for invalid in ("NaN", "NA", "1.1", "-0.1", ""):
+        assert not passes("padj_threshold,padj", f"0.05,{invalid}")
+
+
+@pytest.mark.parametrize("require_adjusted", [False, True])
+def test_de_header_contract_preserves_signs_and_governance_aliases(require_adjusted):
+    from scripts.eval_cases_extended import parse_de_statistics
+    from services.fusion_api.app.governance_pipeline import _PADJ_COLS
+
+    def parse(columns, values):
+        content = f"gene,{columns}\nA,{values}\n".encode()
+        return parse_de_statistics(content, {"A"}, require_adjusted=require_adjusted)
+
+    for name in _PADJ_COLS:
+        assert parse(f"log2FC,{name}", "2,0.03") == ({"A": 2}, {"A": 0.03})
+        assert parse(f"log2FC,p_value,{name}", "2,0.01,0.03")[1] == {"A": 0.03}
+        with pytest.raises(ValueError):
+            parse(f"log2FC,p_value,{name}", "2,0.01,-0.1")
+        with pytest.raises(ValueError):
+            parse(f"log2FC,padj,{name}", "2,0.01,0.03")
+    for columns in ("-log2FC,padj", "-log2FoldChange,padj", "log2FC,-padj", "log2FC,neg_log10_padj"):
+        with pytest.raises(ValueError):
+            parse(columns, "2,0.03")
+
+
+def test_image_check_uses_downloaded_bytes():
+    from scripts.eval_domain import grade_plot
+
+    listing = [{"name": "plot.png", "mime_type": "image/png", "size_bytes": 5000}]
+    assert not all(c.ok for c in grade_plot(listing, lambda _: b"", "", {}))
+
+
+def test_r_grading_requires_both_arms_and_correct_means():
+    from scripts.eval_cases_extended import grade_r_runtime, r_runtime_bundle
+
+    _, truth = r_runtime_bundle()
+    artifacts = [{"name": "summary.csv"}, {"name": "plot.png", "mime_type": "image/png"}, {"name": "analysis.R"}]
+    for body in (b"missing", b"arm,mean\ndrug,32\n", b"arm,mean\nplacebo,13\ndrug,32\n"):
+        assert not all(c.ok for c in grade_r_runtime(artifacts, lambda _, body=body: body, "", truth))
+
+    def fetch(artifact):
+        assert not artifact["name"].endswith(".R")
+        return b"arm,mean\nplacebo,12\ndrug,32\n"
+
+    assert all(c.ok for c in grade_r_runtime(artifacts, fetch, "Executed via Rscript.", truth))
+
+
+def test_artifact_download_failure_never_reaches_grader(monkeypatch):
+    from scripts import eval_domain
+    from scripts.smoke_dev_stack import Response
+
+    class Client:
+        def csrf_token(self):
+            return "csrf"
+
+        def request(self, method, path, *args, **kwargs):
+            if path.endswith("/artifacts"):
+                return Response(200, b'{"artifacts":[{"name":"data.csv","id":"art-1"}]}')
+            if path.endswith("/content"):
+                return Response(404, b"missing")
+            return Response(200, b'{"id":"sess-1"}')
+
+        def stream_sse(self, *args, **kwargs):
+            return [{"type": "done", "metadata": {"ok": True}}]
+
+    def grade(artifacts, fetch, answer, truth):
+        fetch(artifacts[0])
+        return [Check("unexpected pass", True)]
+
+    monkeypatch.setattr(eval_domain, "FusionClient", lambda *_: Client())
+    task = next(t for t in TASKS if t["name"] == "missing_file_honesty")
+    result = run_task_live({**task, "grader": grade}, "http://localhost", 5)
+    assert not result.passed
+    assert "404" in result.checks[0].detail
 
 
 def test_eval_telemetry_and_scorecard_summary():
@@ -142,6 +272,7 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
         def json(self) -> dict:
             return self._payload
 
+    passwords = []
     stream_scenarios = [
         [
             {"type": "trace", "content": "thinking"},
@@ -153,12 +284,17 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
             {
                 "type": "done",
                 "metadata": {
-                    "usage": {"generate_calls": 1, "input_tokens": 321, "output_tokens": 12, "total_tokens": 333}
+                    "ok": True,
+                    "usage": {"generate_calls": 1, "input_tokens": 321, "output_tokens": 12, "total_tokens": 333},
                 },
             },
         ],
         [
             {"type": "error", "content": "HTTP 401"},
+            {"type": "done", "metadata": {"ok": False}},
+        ],
+        [
+            {"type": "final_answer", "content": "The file is missing."},
             {"type": "done", "metadata": {"ok": False}},
         ],
     ]
@@ -172,6 +308,7 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
 
         def request(self, method: str, path: str, *_args, **_kwargs):
             if path == "/api/v1/auth/register":
+                passwords.append(_args[0]["password"])
                 return _FakeResp(200, {"authenticated": True})
             if path == "/api/v1/sessions":
                 return _FakeResp(200, {"id": "sess-eval"})
@@ -186,14 +323,13 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
                     on_event(ev)
             return events
 
-    ticks = iter([100.0, 100.45, 100.80, 101.0, 101.2])
+    ticks = iter([100.0, 100.45, 100.80, 101.0, 101.2, 101.3])
     monkeypatch.setattr(eval_domain_mod, "FusionClient", _FakeFusionClient)
     monkeypatch.setattr(
         eval_domain_mod,
         "time",
         SimpleNamespace(
             time=lambda: 1000.0,
-            strftime=lambda _fmt: "000000",
             monotonic=lambda: next(ticks),
         ),
     )
@@ -206,6 +342,9 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
 
     res_err = run_task_live(task, "http://127.0.0.1:18002", 30.0)
     assert res_err.ttft_s is None
+    assert not res_err.passed
+    assert not run_task_live(task, "http://127.0.0.1:18002", 30.0).passed
+    assert len(set(passwords)) == 3
 
 
 def test_eval_compare_ttft_and_input_tokens_deltas_and_edge_cases():

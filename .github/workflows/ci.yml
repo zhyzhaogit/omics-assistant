@@ -18,8 +18,10 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Install dependencies
-        run: uv sync --frozen --no-install-project --only-group dev
+      - name: Check lockfile and install dependencies
+        run: |
+          uv lock --check
+          uv sync --frozen --no-install-project --only-group dev
       - name: Lint & Format Check
         run: |
           uv run --no-sync ruff check .
@@ -28,7 +30,7 @@ jobs:
         env:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
-        run: uv run --no-sync pytest -q
+        run: uv run --no-sync pytest -q -m "not live and not e2e"
       - name: Run domain eval selftest
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -109,7 +111,7 @@ jobs:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          uv run --no-sync pytest tests/test_fusion_api_playwright_e2e.py -m e2e -v --junitxml=e2e-junit.xml
+          uv run --no-sync pytest tests -m "e2e and not live" -v --junitxml=e2e-junit.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse("e2e-junit.xml").getroot()
