@@ -174,6 +174,10 @@ def test_eval_domain_cli_validates_baseline_and_max_regression_fail_fast(tmp_pat
         ["--max-regression", "nan"],
         ["--max-regression", "inf"],
         ["--chat-timeout", "0"],
+        ["--baseline="],
+        ["--baseline-history="],
+        ["--baseline-history", "scripts/eval_domain.py"],
+        ["--baseline-history", "tests/no-such-history"],
     ],
 )
 def test_eval_rejects_invalid_selection_before_contacting_stack(monkeypatch, tmp_path, args):
@@ -220,7 +224,7 @@ def test_automatic_baseline_uses_eligible_full_result(tmp_path):
     names = {task["name"] for task in eval_domain.TASKS}
     rows = [{"task": n, "passed": True, "checks": [{"name": "c", "ok": True}]} for n in names]
     full = {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1}
-    eligible = tmp_path / "full.json"
+    eligible = tmp_path / ".json"
     eligible.write_text(json.dumps(full))
     os.utime(eligible, (1, 1))
     for i, bad in enumerate(

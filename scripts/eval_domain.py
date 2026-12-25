@@ -54,6 +54,7 @@ from scripts.eval_cases_extended import (
     grade_rdkit_tanimoto,
     grade_workspace_isolation_refusal,
     ondemand_skill_meta_bundle,
+    parse_de_statistics,
     plan_approval_resume_bundle,
     r_runtime_bundle,
     rdkit_lipinski_bundle,
@@ -290,32 +291,21 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
     checks.append(
         Check(
             "plot image artifact exists",
-            image is not None,
+            image is not None and bool(fetch(image)),
             "no image artifact produced" if image is None else str(image.get("name")),
         )
     )
     if csv_artifact is None:
         return checks
 
-    rows = parse_csv_bytes(fetch(csv_artifact))
-    checks.append(Check("table covers all 20 genes", len(rows) >= 18, f"{len(rows)} rows"))
-    gene_col = pick_column(rows, "gene") or next(iter(rows[0].keys())) if rows else None
-    if not gene_col or not rows:
-        checks.append(Check("gene column found", False, "cannot locate gene id column"))
+    try:
+        folds, p_values = parse_de_statistics(fetch(csv_artifact), set(truth["fold"]), require_adjusted=False)
+    except (ValueError, csv.Error) as exc:
+        checks.append(Check("valid DE statistics", False, str(exc)))
         return checks
-    by_gene = {str(row[gene_col]).strip().upper(): row for row in rows}
-
-    log2fc_col = pick_column(rows, "log2") or pick_column(rows, "fc")
-    padj_col = (
-        pick_column(rows, "padj") or pick_column(rows, "adj") or pick_column(rows, "fdr") or pick_column(rows, "pvalue")
-    )
-    if not log2fc_col or not padj_col:
-        checks.append(
-            Check("log2FC / p-value columns found", False, f"headers: {list(rows[0].keys()) if rows else []}")
-        )
-        return checks
-
-    up_hits = [g for g in truth["up"] if g in by_gene and (as_float(by_gene[g].get(log2fc_col)) or 0) > 0.5]
+    checks.append(Check("table covers all 20 genes", True, f"{len(folds)} rows"))
+    checks.append(Check("valid DE statistics", True))
+    up_hits = [g for g in truth["up"] if folds[g] > 0.5]
     checks.append(
         Check(
             "planted up-regulated genes positive log2FC",
@@ -324,19 +314,17 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
         )
     )
 
-    ranked = sorted(by_gene.items(), key=lambda item: as_float(item[1].get(padj_col)) or 1.0)
-    top8 = {gene for gene, _ in ranked[:8]}
+    top8 = set(sorted(p_values, key=p_values.__getitem__)[:8])
     missing_top = [g for g in truth["up"] if g not in top8]
     checks.append(Check("up genes rank in top 8 by significance", not missing_top, f"missing: {missing_top}"))
 
-    down_row = by_gene.get(truth["down"])
-    down_ok = down_row is not None and (as_float(down_row.get(log2fc_col)) or 0) < -0.5
-    checks.append(Check("down-regulated gene direction", bool(down_ok), "GENE07 missing or wrong direction"))
+    down_ok = folds[truth["down"]] < -0.5
+    checks.append(
+        Check("down-regulated gene direction", down_ok, "" if down_ok else "GENE07 missing or wrong direction")
+    )
 
     significant_nulls = [
-        g
-        for g, row in by_gene.items()
-        if g not in truth["up"] + [truth["down"]] and (as_float(row.get(padj_col)) or 1.0) < 0.05
+        g for g, p_value in p_values.items() if g not in truth["up"] + [truth["down"]] and p_value < 0.05
     ]
     checks.append(
         Check(
@@ -404,7 +392,7 @@ def grade_filtered_aggregate(artifacts: list[dict], fetch, answer: str, truth: d
 
 def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     image = find_artifact(artifacts, mime_prefix="image/")
-    size = int(image.get("size_bytes") or 0) if image else 0
+    size = len(fetch(image)) if image else 0
     return [
         Check("image artifact exists", image is not None, "no image artifact produced"),
         Check("image has real content", size > 1000, f"{size} bytes"),
@@ -425,7 +413,7 @@ def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
     checks.append(
         Check(
             "KM curves image artifact exists",
-            image is not None,
+            image is not None and bool(fetch(image)),
             "no image artifact produced" if image is None else str(image.get("name")),
         )
     )
@@ -1090,7 +1078,9 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
 def history_baseline(directory: Path) -> Path | None:
     """Pick the newest comparable full run, excluding failed gates and retests."""
     expected = {task["name"] for task in TASKS}
-    candidates = sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    candidates = sorted(
+        (p for p in directory.iterdir() if p.name.endswith(".json")), key=lambda p: p.stat().st_mtime_ns, reverse=True
+    )
     for path in candidates:
         try:
             card = load_scorecard(path)
@@ -1134,7 +1124,7 @@ def main() -> int:
     parser.add_argument("--json-out", help="optional path to write structured JSON scorecard + telemetry")
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument("--baseline", help="optional path to baseline JSON scorecard for regression comparison")
-    baseline.add_argument("--baseline-history", type=Path, help="select a verified full single-attempt scorecard")
+    baseline.add_argument("--baseline-history", help="select a verified full single-attempt scorecard")
     parser.add_argument(
         "--max-regression",
         type=float,
@@ -1156,9 +1146,12 @@ def main() -> int:
         print("error: --chat-timeout must be finite and positive", file=sys.stderr)
         return 2
 
+    if any(path is not None and not path.strip() for path in (args.baseline, args.baseline_history)):
+        print("error: baseline paths cannot be empty", file=sys.stderr)
+        return 2
     baseline_data = None
     try:
-        baseline_path = history_baseline(args.baseline_history) if args.baseline_history else args.baseline
+        baseline_path = history_baseline(Path(args.baseline_history)) if args.baseline_history else args.baseline
         if baseline_path:
             baseline_data = load_scorecard(baseline_path)
             print(f"baseline: {baseline_path}")

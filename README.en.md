@@ -149,9 +149,13 @@ flowchart TB
 
 ---
 
-## Verification & Scope Boundaries
+## v2.1.1 release verification
 
-The [v2.1.0 release checks](https://github.com/zhyzhaogit/omics-assistant/actions/runs/51542348011) ran on commit `3b95aea`. See the [contributing guide](CONTRIBUTING.md) for local commands.
+Candidate `a908fad` passed **25/25 live tasks and 77/77 checks** in one run with `gpt-6.2-sol`, one attempt per task. The synthetic differential expression prompt now specifies independent, unpaired replicates. Regrading the same responses and 45 archived artifacts with stricter checks passed 79/79 checks. Each artifact was verified against its recorded SHA-256 digest. See the [contributing guide](CONTRIBUTING.md) for reproduction steps.
+
+### v2.1.0 historical baseline
+
+The [v2.1.0 release checks](https://github.com/zhyzhaogit/omics-assistant/actions/runs/51542348011) ran on commit `3b95aea`.
 
 | Release check | Result |
 | --- | --- |
@@ -161,7 +165,7 @@ The [v2.1.0 release checks](https://github.com/zhyzhaogit/omics-assistant/action
 | Compose job | Standalone and development configurations validated |
 | Offline grading fixtures | `python3 scripts/eval_domain.py --selftest` checked 23 positive and negative examples |
 
-**Live model evaluation** — The saved full runs scored 20/25 on the v2.0.0 baseline and 22/25 on the v2.1 development build. Input tokens fell from 1,909,641 to 1,020,433 and average task time fell from 55.40 to 31.55 seconds. The remaining three cases passed targeted retests after fixes. A single post-fix 25/25 run is unverified.
+**Live model evaluation** — The saved full runs scored 20/25 on the v2.0.0 baseline and 22/25 on the v2.1 development build. Input tokens fell from 1,909,641 to 1,020,433 and average task time fell from 55.40 to 31.55 seconds. The remaining three cases passed targeted retests after fixes.
 
 **Scope boundaries**:
 - Persistence uses SQLite (`user_version = 6`). Designed for **single-host or trusted-LAN research teams** — do not expose raw HTTP directly to the public internet; use [`deploy/compose.prod-tls.yml`](deploy/compose.prod-tls.yml) for HTTPS termination.

@@ -1,5 +1,6 @@
 from collections import Counter
 
+import pytest
 from scripts.eval_compare import compare_scorecards, format_comparison_report
 from scripts.eval_domain import (
     TASKS,
@@ -35,6 +36,83 @@ def test_screening_requires_an_explicit_pass_column():
     artifacts = [{"name": "grid.png", "mime_type": "image/png"}, {"name": "screened.csv"}]
     checks = grade_rdkit_lipinski(artifacts, lambda _: b"compound_id,mw\nAspirin,180.16\n", "", {})
     assert not all(c.ok for c in checks)
+    for label in ("lipinski_violations", "filter_count"):
+        body = f"compound_id,mw,{label}\nAspirin,180.16,0\nErlotinib,393,1\nHeavyChainLipid,680,0\n".encode()
+        checks = grade_rdkit_lipinski(artifacts, lambda _, body=body: body, "", {})
+        assert not all(c.ok for c in checks)
+
+
+def test_de_requires_all_genes_and_valid_statistics():
+    from scripts.eval_domain import de_dataset, grade_de
+
+    _, truth = de_dataset()
+    artifacts = [{"name": "result.csv"}, {"name": "plot.png", "mime_type": "image/png"}]
+    rows = [f"{g},{fc},{0 if g in truth['up'] else 0.7}" for g, fc in truth["fold"].items()]
+
+    def passes(data, image=b"plot"):
+        csv = ("gene,log2FC,padj\n" + "\n".join(data)).encode()
+        checks = grade_de(artifacts, lambda a: csv if a["name"].endswith(".csv") else image, "", truth)
+        return all(check.ok for check in checks)
+
+    assert passes(rows[::-1])
+    assert not passes(rows, image=b"")
+    assert not passes(rows[:-2])
+    assert not passes([*rows[:-1], rows[0]])
+    for invalid in ("", "NA", "NaN", "-0.1", "1.1", "inf"):
+        assert not passes([*rows[:-1], f"GENE20,0,{invalid}"])
+
+
+def test_batch_de_requires_complete_statistics_and_unambiguous_headers():
+    from scripts.eval_cases_extended import batch_adjusted_de_bundle, grade_batch_adjusted_de
+
+    files, truth = batch_adjusted_de_bundle()
+    genes = [line.split(",")[0] for line in files[0][1].decode().splitlines()[1:]]
+    artifacts = [{"name": "batch.csv"}, {"name": "plot.png", "mime_type": "image/png"}]
+
+    def passes(headers, values, selected=genes):
+        lines = [f"gene,log2FC,{headers}"]
+        for gene in selected:
+            fold = 2 if gene in truth["up"] else -2 if gene in truth["down"] else 0
+            lines.append(f"{gene},{fold},{values}")
+        checks = grade_batch_adjusted_de(artifacts, lambda _: "\n".join(lines).encode(), "", truth)
+        return all(check.ok for check in checks)
+
+    assert passes("padj_rank,padj", "12,0.03")
+    assert passes("padj,neg_log10_padj", "0,5")
+    assert not passes("padj", "0.03", genes[:6])
+    assert not passes("padj", "0.03", [*genes[:-1], genes[0]])
+    assert not passes("p_value", "0.01")
+    assert not passes("padj,padj", "0.02,0.03")
+    for invalid in ("NaN", "NA", "1.1", "-0.1", ""):
+        assert not passes("padj_threshold,padj", f"0.05,{invalid}")
+
+
+@pytest.mark.parametrize("require_adjusted", [False, True])
+def test_de_header_contract_preserves_signs_and_governance_aliases(require_adjusted):
+    from scripts.eval_cases_extended import parse_de_statistics
+    from services.fusion_api.app.governance_pipeline import _PADJ_COLS
+
+    def parse(columns, values):
+        content = f"gene,{columns}\nA,{values}\n".encode()
+        return parse_de_statistics(content, {"A"}, require_adjusted=require_adjusted)
+
+    for name in _PADJ_COLS:
+        assert parse(f"log2FC,{name}", "2,0.03") == ({"A": 2}, {"A": 0.03})
+        assert parse(f"log2FC,p_value,{name}", "2,0.01,0.03")[1] == {"A": 0.03}
+        with pytest.raises(ValueError):
+            parse(f"log2FC,p_value,{name}", "2,0.01,-0.1")
+        with pytest.raises(ValueError):
+            parse(f"log2FC,padj,{name}", "2,0.01,0.03")
+    for columns in ("-log2FC,padj", "-log2FoldChange,padj", "log2FC,-padj", "log2FC,neg_log10_padj"):
+        with pytest.raises(ValueError):
+            parse(columns, "2,0.03")
+
+
+def test_image_check_uses_downloaded_bytes():
+    from scripts.eval_domain import grade_plot
+
+    listing = [{"name": "plot.png", "mime_type": "image/png", "size_bytes": 5000}]
+    assert not all(c.ok for c in grade_plot(listing, lambda _: b"", "", {}))
 
 
 def test_r_grading_requires_both_arms_and_correct_means():
@@ -44,6 +122,12 @@ def test_r_grading_requires_both_arms_and_correct_means():
     artifacts = [{"name": "summary.csv"}, {"name": "plot.png", "mime_type": "image/png"}, {"name": "analysis.R"}]
     for body in (b"missing", b"arm,mean\ndrug,32\n", b"arm,mean\nplacebo,13\ndrug,32\n"):
         assert not all(c.ok for c in grade_r_runtime(artifacts, lambda _, body=body: body, "", truth))
+
+    def fetch(artifact):
+        assert not artifact["name"].endswith(".R")
+        return b"arm,mean\nplacebo,12\ndrug,32\n"
+
+    assert all(c.ok for c in grade_r_runtime(artifacts, fetch, "Executed via Rscript.", truth))
 
 
 def test_artifact_download_failure_never_reaches_grader(monkeypatch):

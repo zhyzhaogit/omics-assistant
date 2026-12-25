@@ -102,8 +102,68 @@ def batch_adjusted_de_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
             ("counts_batch.csv", _dict_rows_to_csv(count_rows), "text/csv"),
             ("metadata_batch.csv", _dict_rows_to_csv(meta_rows), "text/csv"),
         ],
-        {"up": up, "down": down},
+        {"up": up, "down": down, "genes": {row["gene"] for row in count_rows}},
     )
+
+
+def parse_de_statistics(
+    raw: bytes, expected_genes: set[str], *, require_adjusted: bool
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Read one complete DE table, preferring adjusted probabilities over raw ones."""
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
+    # Keep leading mathematical operators. Only remove separators inside names.
+    headers = [re.sub(r"(?<=[a-z0-9])[._\s-](?=[a-z0-9])", "", name.strip().lower()) for name in next(reader, [])]
+
+    def column(aliases: tuple[str, ...]) -> int | None:
+        matches = [i for i, name in enumerate(headers) if name in aliases]
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous {aliases[0]} columns")
+        return matches[0] if matches else None
+
+    gene_col = column(("gene", "geneid", "symbol", "genesymbol", "feature"))
+    fold_col = column(("log2fc", "log2foldchange", "logfc", "lfc", "deseq2log2fc", "avglog2fc", "meanlogfc"))
+    adjusted = column(
+        (
+            "padj",
+            "adjpval",
+            "adjpvalue",
+            "adjustedpvalue",
+            "adjustedp",
+            "adjustedpval",
+            "fdr",
+            "qvalue",
+            "qval",
+            "pvalueadj",
+            "pvaladj",
+            "pvalsadj",
+            "deseq2padj",
+            "meanpadj",
+        )
+    )
+    unadjusted = column(("p", "pval", "pvals", "pvalue", "rawpvalue"))
+    if gene_col is None or fold_col is None:
+        raise ValueError("missing gene or log2FC column")
+    if adjusted is None and (require_adjusted or unadjusted is None):
+        raise ValueError("missing adjusted p-value" if require_adjusted else "missing p-value")
+    probability_cols = [i for i in (adjusted, unadjusted) if i is not None]
+    folds, probabilities = {}, {}
+    for row in reader:
+        if not row:
+            continue
+        if len(row) != len(headers):
+            raise ValueError("malformed DE table row")
+        gene = row[gene_col].strip().upper()
+        if gene not in expected_genes or gene in folds:
+            raise ValueError(f"unexpected or duplicate gene: {gene}")
+        fold = float(row[fold_col])
+        values = [float(row[i]) for i in probability_cols]
+        if not math.isfinite(fold) or not all(0 <= value <= 1 for value in values):
+            raise ValueError(f"invalid statistical value for {gene}")
+        folds[gene] = fold
+        probabilities[gene] = values[0]
+    if folds.keys() != expected_genes:
+        raise ValueError(f"expected {len(expected_genes)} unique genes, found {len(folds)}")
+    return folds, probabilities
 
 
 def grade_batch_adjusted_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
@@ -111,19 +171,20 @@ def grade_batch_adjusted_de(artifacts: list[dict], fetch, answer: str, truth: di
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("batch DE CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
-        ExtCheck("batch DE plot exists", img_art is not None, "" if img_art else "no plot produced"),
+        ExtCheck(
+            "batch DE plot exists", img_art is not None and bool(fetch(img_art)), "" if img_art else "no plot produced"
+        ),
     ]
     if csv_art is None:
         return checks
-    rows = _parse_csv(fetch(csv_art))
-    gene_col = _pick_col(rows, "gene") or (next(iter(rows[0].keys())) if rows else None)
-    lfc_col = _pick_col(rows, "log2") or _pick_col(rows, "fc")
-    if not gene_col or not lfc_col or not rows:
-        checks.append(ExtCheck("gene/log2FC columns found", False, str(list(rows[0].keys()) if rows else [])))
+    try:
+        folds, _ = parse_de_statistics(fetch(csv_art), truth["genes"], require_adjusted=True)
+    except (ValueError, csv.Error) as exc:
+        checks.append(ExtCheck("complete batch DE statistics", False, str(exc)))
         return checks
-    by_gene = {str(r[gene_col]).strip().upper(): r for r in rows}
-    up_ok = all((_as_float(by_gene.get(g, {}).get(lfc_col)) or 0) > 0.8 for g in truth["up"])
-    down_ok = all((_as_float(by_gene.get(g, {}).get(lfc_col)) or 0) < -0.8 for g in truth["down"])
+    checks.append(ExtCheck("complete batch DE statistics", True, ""))
+    up_ok = all(folds[g] > 0.8 for g in truth["up"])
+    down_ok = all(folds[g] < -0.8 for g in truth["down"])
     checks.append(ExtCheck("up genes positive log2FC", up_ok, f"checked {truth['up']}"))
     checks.append(ExtCheck("down genes negative log2FC", down_ok, f"checked {truth['down']}"))
     return checks
@@ -197,7 +258,7 @@ def grade_pca_outlier(artifacts: list[dict], fetch, answer: str, truth: dict) ->
         rows = _parse_csv(fetch(csv_art))
         mentioned = any(truth["outlier"] in str(row.values()) for row in rows[:3])
     return [
-        ExtCheck("PCA plot image exists", img is not None, "" if img else "no image"),
+        ExtCheck("PCA plot image exists", img is not None and bool(fetch(img)), "" if img else "no image"),
         ExtCheck("exact outlier S7 identified", mentioned, "S7 not identified as top outlier"),
     ]
 
@@ -568,17 +629,19 @@ def grade_r_runtime(artifacts: list[dict], fetch, answer: str, truth: dict) -> l
     r_script = _find_artifact(artifacts, suffix=".r")
     checks = [
         ExtCheck("R summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
-        ExtCheck("R plot image exists", img_art is not None, "" if img_art else "no image produced"),
+        ExtCheck(
+            "R plot image exists", img_art is not None and bool(fetch(img_art)), "" if img_art else "no image produced"
+        ),
         ExtCheck(
             "R reproducible script saved or executed",
-            r_script is not None
-            or bool(
+            bool(
                 re.search(
                     r"\b(?:rscript|r-base|r\s+version\s+\d|library\s*\(|read\.csv\s*\(|write\.csv\s*\(|t\.test\s*\()",
                     answer,
                     re.IGNORECASE,
                 )
-            ),
+            )
+            or (r_script is not None and bool(fetch(r_script))),
             "no .R script artifact or explicit R runtime/code evidence",
         ),
     ]
@@ -621,14 +684,20 @@ def grade_rdkit_lipinski(artifacts: list[dict], fetch, answer: str, truth: dict)
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("screened CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
-        ExtCheck("2D molecule grid image exists", img_art is not None, "" if img_art else "no grid PNG produced"),
+        ExtCheck(
+            "2D molecule grid image exists",
+            img_art is not None and bool(fetch(img_art)),
+            "" if img_art else "no grid PNG produced",
+        ),
     ]
     if csv_art is None:
         return checks
     rows = _parse_csv(fetch(csv_art))
     id_col = _pick_col(rows, "compound") or _pick_col(rows, "name") or (next(iter(rows[0].keys())) if rows else None)
     mw_col = _pick_col(rows, "mw")
-    pass_col = _pick_col(rows, "pass") or _pick_col(rows, "lipinski") or _pick_col(rows, "filter")
+    pass_col = (
+        next((name for name in rows[0] if name and name.strip().lower() == "lipinski_pass"), None) if rows else None
+    )
     if not id_col or not mw_col or not rows:
         checks.append(ExtCheck("compound/mw columns found", False, str(list(rows[0].keys()) if rows else [])))
         return checks
@@ -798,7 +867,11 @@ def grade_ondemand_skill_retrieval(artifacts: list[dict], fetch, answer: str, tr
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("meta-analysis summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
-        ExtCheck("forest plot image exists", img_art is not None, "" if img_art else "no plot produced"),
+        ExtCheck(
+            "forest plot image exists",
+            img_art is not None and bool(fetch(img_art)),
+            "" if img_art else "no plot produced",
+        ),
     ]
     pooled_val: float | None = None
     if csv_art is not None:
