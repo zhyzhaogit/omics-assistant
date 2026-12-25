@@ -18,7 +18,7 @@ Usage:
     python3 scripts/eval_domain.py --task de_analysis  # one task
     python3 scripts/eval_domain.py --selftest          # grade fixtures only
 
-Exit codes: 0 = all tasks passed, 1 = failures, 2 = stack unreachable.
+Exit codes: 0 = all tasks passed, 1 = failures, 2 = invalid arguments, stack or scorecard I/O error.
 """
 
 from __future__ import annotations
@@ -29,11 +29,13 @@ import io
 import json
 import math
 import random
+import secrets
 import sys
 import time
 import urllib.parse
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, ".")
 from scripts.eval_cases_extended import (
@@ -59,7 +61,7 @@ from scripts.eval_compare import (
     format_comparison_report,
     load_scorecard,
 )
-from scripts.smoke_dev_stack import FusionClient, StackUnavailable
+from scripts.smoke_dev_stack import FusionClient, StackUnavailable, stream_failure, temporary_password
 
 BASE_URL = "http://127.0.0.1:18002"
 UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
@@ -656,11 +658,11 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
     category = str(task.get("category") or "core")
     client = FusionClient(base_url, chat_timeout)
     csrf = client.csrf_token()
-    username = f"eval-{time.strftime('%H%M%S')}-{random.randint(100, 999)}"
+    username = f"eval-{secrets.token_hex(8)}"
     resp = client.request(
         "POST",
         "/api/v1/auth/register",
-        {"username": username, "password": "Eval-Test-1234", "display_name": "Eval"},
+        {"username": username, "password": temporary_password(), "display_name": "Eval"},
         csrf=csrf,
     )
     if resp.status != 200:
@@ -747,13 +749,26 @@ def run_task_live(task: dict, base_url: str, chat_timeout: float) -> TaskResult:
         eval_truth["approval_observed"] = approval_state["observed"]
         eval_truth["approval_resumed"] = approval_state["resumed"]
     telemetry = extract_telemetry(events, ttft_s=timing_state["ttft_s"])
-    artifacts = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts").json().get("artifacts", [])
+    listing = client.request("GET", f"/api/v1/sessions/{session_id}/artifacts")
+    payload = listing.json() if listing.status == 200 else {}
+    artifacts = payload.get("artifacts") if isinstance(payload, dict) else None
+    listing_valid = isinstance(artifacts, list) and all(isinstance(item, dict) for item in artifacts)
+    if not listing_valid:
+        artifacts = []
 
     def fetch(artifact: dict) -> bytes:
         return client.request("GET", f"/api/v1/sessions/{session_id}/artifacts/{artifact['id']}/content").body
 
     answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
-    checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+    failure = stream_failure(events)
+    if failure:
+        checks = [Check("run completed", False, failure)]
+    elif not listing_valid:
+        checks = [Check("artifact listing", False, f"Invalid listing (HTTP {listing.status})")]
+    else:
+        checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
+        if not checks:
+            checks = [Check("grader returned checks", False)]
     return TaskResult(
         task["name"],
         all(c.ok for c in checks),
@@ -1049,7 +1064,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--task", choices=[t["name"] for t in TASKS])
     parser.add_argument("--category", choices=["core", "anti_hallucination", "self_heal", "cheminformatics"])
@@ -1073,15 +1088,21 @@ def main() -> int:
     if args.selftest:
         return selftest()
 
-    if args.max_regression < 0:
-        print("error: --max-regression must be >= 0", file=sys.stderr)
+    if not math.isfinite(args.max_regression) or args.max_regression < 0:
+        print("error: --max-regression must be finite and >= 0", file=sys.stderr)
+        return 2
+    if args.runs < 1:
+        print("error: --runs must be at least 1", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.chat_timeout) or args.chat_timeout <= 0:
+        print("error: --chat-timeout must be finite and positive", file=sys.stderr)
         return 2
 
     baseline_data = None
     if args.baseline:
         try:
             baseline_data = load_scorecard(args.baseline)
-        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             print(f"baseline comparison failed: {exc}", file=sys.stderr)
             return 2
 
@@ -1091,6 +1112,9 @@ def main() -> int:
         if (args.task is None or t["name"] == args.task)
         and (args.category is None or t.get("category") == args.category)
     ]
+    if not tasks:
+        print("error: no tasks match --task and --category", file=sys.stderr)
+        return 2
     task_results: list[tuple[str, list[TaskResult]]] = []
     try:
         for task in tasks:
@@ -1127,6 +1151,8 @@ def main() -> int:
                 print(f"    answer excerpt: {failed_attempt.answer[:220]!r}")
 
     summary = summarize_scorecard(task_results)
+    summary["suite_size"] = len(TASKS)
+    summary["runs_per_task"] = args.runs
     print("\n== category & telemetry summary ==")
     for cat, counts in summary["categories"].items():
         print(f"  {cat:<20} {counts['passed']}/{counts['total']} passed")
@@ -1155,8 +1181,18 @@ def main() -> int:
         print("\n" + format_comparison_report(comparison))
 
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"  wrote JSON scorecard to {args.json_out}")
+        output = Path(args.json_out)
+        try:
+            # History readers may select this file as a baseline as soon as it appears.
+            with TemporaryDirectory(dir=output.parent) as directory:
+                pending = Path(directory) / output.name
+                with pending.open("w", encoding="utf-8") as stream:
+                    json.dump(summary, stream, ensure_ascii=False, indent=2)
+                pending.replace(output)
+        except OSError as exc:
+            print(f"cannot write scorecard {output}: {exc}", file=sys.stderr)
+            return 2
+        print(f"  wrote JSON scorecard to {output}")
     return 0 if (summary["tasks_passed"] == summary["tasks_total"] and not baseline_regressed) else 1
 
 

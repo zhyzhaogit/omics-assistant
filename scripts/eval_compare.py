@@ -8,7 +8,7 @@ Usage:
 
 Exit codes:
     0 = comparison succeeded (and no regressions when --fail-on-regression is set)
-    1 = regressions detected under --fail-on-regression
+    1 = regressions or missing baseline tasks under --fail-on-regression
     2 = invalid arguments or unreadable scorecard files
 """
 
@@ -27,8 +27,26 @@ def load_scorecard(path: str | Path) -> dict[str, Any]:
     if not file_path.is_file():
         raise FileNotFoundError(f"Scorecard file not found: {file_path}")
     data = json.loads(file_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-        raise ValueError(f"Invalid scorecard JSON (missing 'results' list): {file_path}")
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list) or not data["results"]:
+        raise ValueError(f"Expected a nonempty 'results' list: {file_path}")
+    seen = set()
+    for entry in data["results"]:
+        task = entry.get("task") if isinstance(entry, dict) else None
+        if not isinstance(task, str) or not task.strip() or task in seen:
+            raise ValueError(f"Missing or duplicate task in {file_path}: {task!r}")
+        seen.add(task)
+        if not isinstance(entry.get("passed"), bool):
+            raise ValueError(f"Expected boolean 'passed' for {task} in {file_path}")
+        checks = entry.get("checks", [])
+        if not isinstance(checks, list) or any(
+            not isinstance(check, dict) or not isinstance(check.get("ok"), bool) for check in checks
+        ):
+            raise ValueError(f"Invalid checks for {task} in {file_path}")
+    passed = sum(entry["passed"] for entry in data["results"])
+    expected = {"tasks_total": len(seen), "tasks_passed": passed, "completion_rate": round(passed / len(seen), 4)}
+    for key, value in expected.items():
+        if data.setdefault(key, value) != value:
+            raise ValueError(f"{key} disagrees with task results in {file_path}")
     return data
 
 
@@ -174,7 +192,7 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
     }
 
     return {
-        "has_regression": bool(regressions or check_regressions),
+        "has_regression": bool(regressions or check_regressions or removed_tasks),
         "common_tasks": len(common_tasks),
         "added_tasks": added_tasks,
         "removed_tasks": removed_tasks,
@@ -273,7 +291,7 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
         for item in diff["regressions"]:
             failed = ", ".join(item["failed_checks"]) if item["failed_checks"] else "failed"
             lines.append(f"    - [PASS -> FAIL] {item['task']} [{item['category']}]: {failed}")
-    else:
+    elif not diff["removed_tasks"]:
         lines.append("  REGRESSIONS: none")
 
     if diff["improvements"]:
@@ -289,7 +307,7 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
     if diff["added_tasks"]:
         lines.append(f"  ADDED TASKS: {', '.join(diff['added_tasks'])}")
     if diff["removed_tasks"]:
-        lines.append(f"  REMOVED TASKS: {', '.join(diff['removed_tasks'])}")
+        lines.append(f"  MISSING BASELINE TASKS: {', '.join(diff['removed_tasks'])}")
 
     return "\n".join(lines)
 
@@ -297,14 +315,17 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
 def exceeds_regression_budget(diff: dict[str, Any], max_regression: float = 0.0) -> bool:
     """Return True when comparison violates the tolerated regression budget.
 
+    Missing baseline tasks always fail the gate, regardless of the budget.
     At the strict default ``max_regression == 0.0``, any task/check regression
     or drop in overall/common completion rate triggers failure. When a positive
     budget is configured (e.g. ``0.05`` for 5 percentage points), failure occurs
     when either overall or common-task completion rate drops by more than
     ``max_regression``.
     """
-    if max_regression < 0:
-        raise ValueError(f"max_regression must be >= 0, got {max_regression}")
+    if not math.isfinite(max_regression) or max_regression < 0:
+        raise ValueError(f"max_regression must be finite and >= 0, got {max_regression}")
+    if diff.get("removed_tasks"):
+        return True
     deltas = diff.get("deltas") or {}
     overall_drop = -float(deltas.get("completion_rate", 0.0))
     common_drop = -float(deltas.get("common_completion_rate", 0.0))
@@ -331,14 +352,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.max_regression < 0:
-        print("error: --max-regression must be >= 0", file=sys.stderr)
+    if not math.isfinite(args.max_regression) or args.max_regression < 0:
+        print("error: --max-regression must be finite and >= 0", file=sys.stderr)
         return 2
 
     try:
         current = load_scorecard(args.current)
         baseline = load_scorecard(args.baseline)
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

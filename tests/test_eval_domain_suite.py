@@ -142,6 +142,7 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
         def json(self) -> dict:
             return self._payload
 
+    passwords = []
     stream_scenarios = [
         [
             {"type": "trace", "content": "thinking"},
@@ -153,12 +154,17 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
             {
                 "type": "done",
                 "metadata": {
-                    "usage": {"generate_calls": 1, "input_tokens": 321, "output_tokens": 12, "total_tokens": 333}
+                    "ok": True,
+                    "usage": {"generate_calls": 1, "input_tokens": 321, "output_tokens": 12, "total_tokens": 333},
                 },
             },
         ],
         [
             {"type": "error", "content": "HTTP 401"},
+            {"type": "done", "metadata": {"ok": False}},
+        ],
+        [
+            {"type": "final_answer", "content": "The file is missing."},
             {"type": "done", "metadata": {"ok": False}},
         ],
     ]
@@ -172,6 +178,7 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
 
         def request(self, method: str, path: str, *_args, **_kwargs):
             if path == "/api/v1/auth/register":
+                passwords.append(_args[0]["password"])
                 return _FakeResp(200, {"authenticated": True})
             if path == "/api/v1/sessions":
                 return _FakeResp(200, {"id": "sess-eval"})
@@ -186,14 +193,13 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
                     on_event(ev)
             return events
 
-    ticks = iter([100.0, 100.45, 100.80, 101.0, 101.2])
+    ticks = iter([100.0, 100.45, 100.80, 101.0, 101.2, 101.3])
     monkeypatch.setattr(eval_domain_mod, "FusionClient", _FakeFusionClient)
     monkeypatch.setattr(
         eval_domain_mod,
         "time",
         SimpleNamespace(
             time=lambda: 1000.0,
-            strftime=lambda _fmt: "000000",
             monotonic=lambda: next(ticks),
         ),
     )
@@ -206,6 +212,9 @@ def test_run_task_live_measures_ttft_and_handles_no_token_stream(monkeypatch):
 
     res_err = run_task_live(task, "http://127.0.0.1:18002", 30.0)
     assert res_err.ttft_s is None
+    assert not res_err.passed
+    assert not run_task_live(task, "http://127.0.0.1:18002", 30.0).passed
+    assert len(set(passwords)) == 3
 
 
 def test_eval_compare_ttft_and_input_tokens_deltas_and_edge_cases():

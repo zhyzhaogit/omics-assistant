@@ -18,14 +18,17 @@ import sys
 import time
 
 sys.path.insert(0, ".")
-from scripts.smoke_dev_stack import FusionClient
+from scripts.smoke_dev_stack import FusionClient, temporary_password
 
 BASE = "http://127.0.0.1:18002"
 c = FusionClient(BASE, chat_timeout=540)
 csrf = c.csrf_token()
 u = f"probe-{time.strftime('%H%M%S')}"
 r = c.request(
-    "POST", "/api/v1/auth/register", {"username": u, "password": "Probe-Test-1234", "display_name": "Probe"}, csrf=csrf
+    "POST",
+    "/api/v1/auth/register",
+    {"username": u, "password": temporary_password(), "display_name": "Probe"},
+    csrf=csrf,
 )
 assert r.status == 200, r.body
 sess = c.request("POST", "/api/v1/sessions", {}, csrf=c.csrf_token()).json()["id"]

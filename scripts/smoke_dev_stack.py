@@ -15,13 +15,14 @@ Usage:
     python3 scripts/smoke_dev_stack.py                # against 127.0.0.1:18002
     python3 scripts/smoke_dev_stack.py --base-url http://127.0.0.1:18002
 
-Exit codes: 0 = no failures, 1 = at least one failure, 2 = stack unreachable.
+Exit codes: 0 = no failures, 1 = failure or a skip under --require-chat, 2 = stack unreachable.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
 import uuid
 from dataclasses import dataclass
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
 
 DEFAULT_BASE_URL = "http://127.0.0.1:18002"
 DEFAULT_CHAT_TIMEOUT_SECONDS = 90
-ASSISTANT_EVENT_TYPES = {"assistant_message", "assistant_delta"}
+ASSISTANT_EVENT_TYPES = {"assistant_message", "assistant_delta", "final_answer"}
 
 
 class StackUnavailable(RuntimeError):
@@ -148,18 +149,36 @@ class FusionClient:
         return resp.json()["csrf_token"]
 
 
-def _summary(events: list[dict]) -> tuple[bool, bool, str]:
-    """Return (assistant_seen, error_seen, first_note)."""
-    assistant = any(event.get("type") in ASSISTANT_EVENT_TYPES for event in events)
-    first_error = next(
-        (
-            event.get("content") or event.get("metadata")
-            for event in events
-            if event.get("type") in {"error", "http_error"}
-        ),
-        None,
+def temporary_password() -> str:
+    """Meet the registration character requirements even for an all-letter random token."""
+    return "Aa1-" + secrets.token_urlsafe(24)
+
+
+def stream_failure(events: list[dict]) -> str | None:
+    """A usable answer or artifact can arrive before the server commits the run."""
+    for event in events:
+        if event.get("type") in {"error", "http_error"}:
+            return str(event.get("content") or event.get("metadata") or event["type"])[:200]
+    done = next((event for event in reversed(events) if event.get("type") == "done"), None)
+    if done is None:
+        return "stream ended without done"
+    if (done.get("metadata") or {}).get("ok") is not True:
+        return "run did not complete successfully"
+    return None
+
+
+def chat_step(turn: int, events: list[dict]) -> Step:
+    name = f"chat turn {turn}"
+    answered = any(
+        event.get("type") in ASSISTANT_EVENT_TYPES and str(event.get("content") or "").strip() for event in events
     )
-    return assistant, first_error is not None, str(first_error)[:200]
+    failure = stream_failure(events)
+    if failure:
+        unavailable = not answered and any(event.get("type") == "error" for event in events)
+        return Step(name, "SKIP" if unavailable else "FAIL", failure)
+    if not answered:
+        return Step(name, "FAIL", "no assistant response")
+    return Step(name, "PASS", f"{len(events)} event(s)")
 
 
 def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CHAT_TIMEOUT_SECONDS) -> list[Step]:
@@ -181,7 +200,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
     csrf = client.csrf_token()
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     username = f"smoke-{stamp}-{uuid.uuid4().hex[:4]}"
-    password = "Smoke-Test-1234"
+    password = temporary_password()
     resp = client.request(
         "POST",
         "/api/v1/auth/register",
@@ -243,13 +262,7 @@ def run_smoke(base_url: str = DEFAULT_BASE_URL, chat_timeout: float = DEFAULT_CH
         events = client.stream_sse(
             f"/api/v1/sessions/{session_id}/messages", {"message": message}, csrf=client.csrf_token()
         )
-        assistant_seen, error_seen, note = _summary(events)
-        if assistant_seen:
-            chat_steps.append(Step(f"chat turn {turn}", "PASS", f"{len(events)} event(s)"))
-        elif error_seen:
-            chat_steps.append(Step(f"chat turn {turn}", "SKIP", f"runtime error (model keys missing in .env?): {note}"))
-        else:
-            chat_steps.append(Step(f"chat turn {turn}", "FAIL", f"no assistant/error event in {len(events)} event(s)"))
+        chat_steps.append(chat_step(turn, events))
 
     projection = client.request("GET", f"/api/v1/sessions/{session_id}/projection")
     if projection.status == 200:
@@ -288,6 +301,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--chat-timeout", type=float, default=DEFAULT_CHAT_TIMEOUT_SECONDS)
+    parser.add_argument("--require-chat", action="store_true", help="Fail if a model-dependent step is skipped")
     args = parser.parse_args()
 
     try:
@@ -299,12 +313,10 @@ def main() -> int:
     width = max(len(step.name) for step in steps)
     for step in steps:
         print(f"{step.status:<4}  {step.name:<{width}}  {step.detail}")
-    failures = [step for step in steps if step.status == "FAIL"]
-    print(
-        f"\n{len(steps) - len(failures)}/{len(steps)} steps passed; "
-        f"{sum(1 for s in steps if s.status == 'SKIP')} skipped"
-    )
-    return 1 if failures else 0
+    passed = sum(step.status == "PASS" for step in steps)
+    skipped = sum(step.status == "SKIP" for step in steps)
+    print(f"\n{passed}/{len(steps)} steps passed; {skipped} skipped")
+    return 1 if passed + skipped < len(steps) or (args.require_chat and skipped) else 0
 
 
 if __name__ == "__main__":
