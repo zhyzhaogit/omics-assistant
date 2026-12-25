@@ -31,6 +31,7 @@ export function ProtocolsPage() {
 	const isZh = locale === "zh";
 
 	const projects = useOmicsStore((state) => state.projects);
+	const isLoading = useOmicsStore((state) => state.isLoading);
 	const activeProjectId = useOmicsStore((state) => state.activeProjectId);
 	const switchSession = useOmicsStore((state) => state.switchSession);
 	const ensureRunStreamAttached = useOmicsStore(
@@ -44,11 +45,17 @@ export function ProtocolsPage() {
 		"dual_engine_consensus_deg",
 	);
 
-	const [targetProjectId, setTargetProjectId] = useState<string>(
-		activeProjectId || projects[0]?.id || "default",
-	);
+	const [selectedProjectId, setSelectedProjectId] = useState<string>();
+	const targetProjectId =
+		projects.find((project) => project.id === selectedProjectId)?.id ??
+		projects.find((project) => project.id === activeProjectId)?.id ??
+		projects[0]?.id ??
+		"";
 	const [useDemoCohort, setUseDemoCohort] = useState(true);
-	const [driveFiles, setDriveFiles] = useState<ApiProjectFile[]>([]);
+	const [files, setFiles] = useState<ApiProjectFile[]>([]);
+	const driveFiles = files.filter(
+		(file) => file.project_id === targetProjectId,
+	);
 	const [matrixFileId, setMatrixFileId] = useState("");
 	const [metadataFileId, setMetadataFileId] = useState("");
 	const [paramEdits, setParamEdits] = useState<Record<string, string | number>>(
@@ -82,12 +89,6 @@ export function ProtocolsPage() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	useEffect(() => {
-		if (!targetProjectId && projects.length > 0) {
-			setTargetProjectId(activeProjectId || projects[0].id);
-		}
-	}, [activeProjectId, projects, targetProjectId]);
-
 	const activeProtocol = useMemo(
 		() => protocols.find((p) => p.id === selectedId) ?? protocols[0] ?? null,
 		[protocols, selectedId],
@@ -102,24 +103,43 @@ export function ProtocolsPage() {
 	const paramValues = { ...defaults, ...paramEdits };
 
 	useEffect(() => {
+		setFiles([]);
+		setMatrixFileId("");
+		setMetadataFileId("");
 		if (useDemoCohort || !targetProjectId) return;
+		let cancelled = false;
 		void fusionClient
 			.listProjectFiles(targetProjectId)
 			.then((files) => {
-				const tabular = files.filter((f) => /\.(csv|tsv)$/i.test(f.name));
-				setDriveFiles(tabular);
-				if (tabular.length >= 1) setMatrixFileId(tabular[0].id);
-				if (tabular.length >= 2) setMetadataFileId(tabular[1].id);
+				if (cancelled) return;
+				const tabular = files.filter(
+					(file) =>
+						file.project_id === targetProjectId &&
+						/\.(csv|tsv)$/i.test(file.name),
+				);
+				setFiles(tabular);
+				setMatrixFileId(tabular[0]?.id ?? "");
+				setMetadataFileId(tabular[1]?.id ?? "");
 			})
-			.catch(() => setDriveFiles([]));
-	}, [useDemoCohort, targetProjectId]);
+			.catch((err) => {
+				if (!cancelled)
+					pushToast(err instanceof Error ? err.message : String(err), "error");
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [useDemoCohort, targetProjectId, pushToast]);
 
+	const canLaunch =
+		!!targetProjectId &&
+		!launching &&
+		(useDemoCohort || driveFiles.some((file) => file.id === matrixFileId));
 	const handleLaunch = async () => {
-		if (!activeProtocol || launching) return;
+		if (!activeProtocol || !canLaunch) return;
 		setLaunching(true);
 		try {
 			const launched = await fusionClient.launchProtocol(activeProtocol.id, {
-				project_id: targetProjectId || undefined,
+				project_id: targetProjectId,
 				title: isZh ? activeProtocol.title_zh : activeProtocol.title_en,
 				use_demo_cohort: useDemoCohort,
 				matrix_project_file_id: useDemoCohort ? null : matrixFileId || null,
@@ -285,9 +305,19 @@ export function ProtocolsPage() {
 										<select
 											data-testid="protocol-project-select"
 											value={targetProjectId}
-											onChange={(e) => setTargetProjectId(e.target.value)}
+											disabled={!targetProjectId}
+											onChange={(e) => setSelectedProjectId(e.target.value)}
 											className="h-9 w-full rounded-lg border border-border/30 bg-background px-2.5 text-[12.5px] text-foreground outline-none focus:border-border"
 										>
+											{!targetProjectId && (
+												<option value="">
+													{isLoading
+														? t("commonLoading")
+														: isZh
+															? "暂无可用课题"
+															: "No projects available"}
+												</option>
+											)}
 											{projects.map((p) => (
 												<option key={p.id} value={p.id}>
 													{p.title}
@@ -428,7 +458,7 @@ export function ProtocolsPage() {
 									<button
 										type="button"
 										data-testid="protocol-launch-button"
-										disabled={launching || (!useDemoCohort && !matrixFileId)}
+										disabled={!canLaunch}
 										onClick={() => void handleLaunch()}
 										className="inline-flex h-9 items-center gap-2 rounded-xl bg-primary px-4 text-[13px] font-medium text-primary-foreground shadow-sm transition hover:brightness-95 disabled:opacity-50 cursor-pointer"
 									>
