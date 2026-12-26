@@ -195,8 +195,10 @@ def build_system_prompt(
     if l1_index:
         if not preloaded_skills:
             l1_index += (
-                "\nWhen asked to audit existing work, search for guidance on verifying analysis outputs or "
-                "checking research claims. Read the guide that fits the task. Skip lookup for unrelated requests."
+                "\nFor file analysis, inspect required inputs before lookup. If missing or unusable, explain the "
+                "blocker and stop. Before computing, read the most specific applicable method. "
+                "When asked to audit existing work, search for guidance on verifying analysis outputs or "
+                "checking research claims. Skip lookup for unrelated requests."
             )
         sections.append(
             "[Skill Catalog (L1 Index — call `search_skills` or `read_skill(skill_id)` to load full guidance)]\n"

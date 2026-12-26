@@ -98,38 +98,59 @@ def extract_text_content(content: Any) -> str:
     return ""
 
 
+def _compact_used_searches(messages: list[BaseMessage], max_chars: int) -> None:
+    """Keep ranked IDs after a later model turn successfully reads a search match."""
+    completed = set()
+    selected = set()
+    for index in reversed(range(len(messages))):
+        message = messages[index]
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                if call["name"] == "read_skill" and call.get("id") in completed:
+                    skill_id = call["args"].get("skill_id")
+                    if isinstance(skill_id, str):
+                        selected.add(skill_id)
+            continue
+        if not isinstance(message, ToolMessage) or message.status != "success":
+            continue
+        if message.name == "read_skill":
+            completed.add(message.tool_call_id)
+            continue
+        if message.name != "search_skills" or not selected or len(message.content) <= max_chars:
+            continue
+        try:
+            ids = [item["id"] for item in json.loads(message.content)["matches"]]
+            if selected.isdisjoint(ids):
+                continue
+        except (ValueError, TypeError, KeyError):
+            continue
+        summary = json.dumps({"matched_ids": ids}, ensure_ascii=False, separators=(",", ":"))
+        if len(summary) < len(message.content):
+            messages[index] = message.model_copy(update={"content": summary})
+
+
 def compact_tool_messages(
     messages: list[BaseMessage],
     *,
     keep_recent: int = HISTORICAL_OBSERVATION_KEEP_RECENT,
     max_chars: int = HISTORICAL_OBSERVATION_MAX_CHARS,
 ) -> list[BaseMessage]:
-    """Head+tail compact older bulky ToolMessage bodies without breaking tool_call pairing."""
+    """Reduce repeated context in the model input, preserving the checkpoint and tool pairs."""
+    compacted = list(messages)
+    _compact_used_searches(compacted, max_chars)
     tool_indices = [idx for idx, msg in enumerate(messages) if isinstance(msg, ToolMessage)]
     if len(tool_indices) <= keep_recent:
-        return list(messages)
-    prune_set = set(tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices)
-    compacted: list[BaseMessage] = []
-    for idx, msg in enumerate(messages):
-        if idx not in prune_set or not isinstance(msg, ToolMessage):
-            compacted.append(msg)
-            continue
+        return compacted
+    for idx in tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices:
+        msg = compacted[idx]
         text = extract_text_content(msg.content)
         if len(text) <= max_chars:
-            compacted.append(msg)
             continue
         head = text[:HISTORICAL_OBSERVATION_HEAD_CHARS]
         tail = text[-HISTORICAL_OBSERVATION_TAIL_CHARS:]
         omitted = max(0, len(text) - len(head) - len(tail))
         new_text = f"{head}\n... [earlier tool output compacted: {omitted} chars omitted] ...\n{tail}"
-        compacted.append(
-            ToolMessage(
-                content=new_text,
-                tool_call_id=msg.tool_call_id,
-                name=msg.name,
-                status=getattr(msg, "status", "success"),
-            )
-        )
+        compacted[idx] = msg.model_copy(update={"content": new_text})
     return compacted
 
 

@@ -213,8 +213,10 @@ def test_real_know_how_l1_index_is_much_smaller_than_full_l2_bodies():
         assert phrase in prompt
         assert view.search(phrase, limit=1)[0]["id"] == expected
     assert delivered == []
+    assert "inspect required inputs before lookup" in prompt
     selected = build_system_prompt(skill_view=view, preloaded_skills=[view.documents["verify-analysis-outputs"]])
     assert "When asked to audit existing work" not in selected
+    assert "inspect required inputs before lookup" not in selected
 
     matches = view.search("verify-research-claims", limit=3)
     assert matches and matches[0]["id"] == "verify-research-claims"
@@ -502,6 +504,26 @@ def test_mcp_direct_binding_and_graceful_missing_dep():
 
 
 # --- 5. End-to-end engine, adapter, compaction, and runtime HTTP wiring ----
+
+
+def test_large_search_keeps_ranked_ids_after_the_model_reads_a_match():
+    matches = [{"id": sid, "description": "description" * 100} for sid in ("first", "second")]
+    search = ToolMessage(name="search_skills", content=json.dumps({"matches": matches}), tool_call_id="search")
+    request = AIMessage(content="", tool_calls=[{"name": "read_skill", "args": {"skill_id": "second"}, "id": "r"}])
+    read = ToolMessage(name="read_skill", content="guide", tool_call_id="r")
+    # Allow the model to see all matches before narrowing them. Parallel tools share one turn.
+    assert compact_tool_messages([search]) == [search]
+    assert compact_tool_messages([request, search, read])[1] == search
+    failed = read.model_copy(update={"status": "error"})
+    assert compact_tool_messages([search, request, failed])[0] == search
+    other = AIMessage(content="", tool_calls=[{"name": "read_skill", "args": {"skill_id": "other"}, "id": "r"}])
+    assert compact_tool_messages([search, other, read])[0] == search
+    reduced = compact_tool_messages([search, request, read])
+    assert reduced[1:] == [request, read]
+    assert reduced[0].tool_call_id == "search"
+    assert json.loads(reduced[0].content)["matched_ids"] == ["first", "second"]
+    assert len(reduced[0].content) < len(search.content) // 10
+    assert json.loads(search.content)["matches"] == matches
 
 
 def test_engine_streams_deltas_tools_usage_and_compacts_old_outputs(tmp_path: Path):
