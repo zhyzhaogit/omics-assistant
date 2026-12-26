@@ -1,0 +1,62 @@
+{
+	"cancer-cohort-genomics": {
+		"question": "核对肿瘤队列的患者分母。每组 arm 中 listed=1 的病例 person 构成名册，sample 为空表示未交样本，名册外整行忽略。仅 covered=1 且 status 为0或1才可判读。按组列名册人数 enrolled、至少一份可判读的人数 evaluable、其余人数 unknown、同时有可判读与不可判读样本的人数 partial。任一可判读样本 status=1 即算阳性，列阳性人数 positive 及占可判读人数的比例 prevalence。分母正时 reportable=1，否则0且比例留空。",
+		"data": "arm,person,listed,sample,covered,status\nA,P1,1,S1,1,0\nA,P1,1,S2,1,1\nA,P2,1,S3,1,0\nA,P2,1,S4,1,\nA,P3,1,S5,0,1\nA,P4,1,S6,1,0\nA,P5,0,S7,1,1\nB,P6,1,,,\nB,P7,1,S8,1,",
+		"truth": "arm,enrolled,evaluable,unknown,partial,positive,prevalence,reportable\nA,4,3,1,1,1,0.333333333333,1\nB,2,0,2,0,0,,0"
+	},
+	"coexpression-network": {
+		"question": "复核共表达网络中两条边的异常点敏感性。每行一个独立观察，按边 edge 仅保留 x、y 都非空的行，列有效数 n 和全量 Pearson 相关 r。每次留出一个有效观察再算 Pearson 相关，列留一结果的最小值 min_r、最大值 max_r 和与全量严格异号的次数 flips。至少一次异号则 unstable=1，否则0，零与任何值都不算异号。每条边另附一次同一特征范围的原模块 orig 与两个重算模块 m1、m2 的成员清单（竖线分隔，空白表示本行未附清单）。按集合计算原模块与两个重算模块各自的交并比，列较大值 best_jaccard。清单与观察的缺失筛选无关。",
+		"data": "edge,obs,x,y,orig,m1,m2\nA,R1,0,0,,,\nA,R2,1,3,,,\nA,R3,2,2,,,\nA,R4,3,5,,,\nA,R5,4,-6,,,\nA,R6,8,,F1|F2|F3,F1|F4|F5,F2|F3|F6\nB,R1,1,4,G1|G2|G3,G2|G1,G3|G4|G5\nB,R2,3,8,,,\nB,R3,2,6,,,\nB,R4,6,14,,,",
+		"truth": "edge,n,r,min_r,max_r,flips,unstable,best_jaccard\nA,5,-0.375823014001,-0.738377589856,0.868243142124,1,1,0.5\nB,4,1,1,1,0,0,0.666666666667"
+	},
+	"consensus-disease-signature": {
+		"question": "核对跨队列表达特征的一致性。每个特征 item 在每个独立来源 cohort 只取优先级 rank 数字最小的记录，然后排除效应 y 或标准误 se 缺失及 se 非正项。对比编码 sign 为1同向、-1反向，统一效应为 y×sign，尺度相同。逐特征列有效来源数 k、正向数 pos、以 1/se² 为权重的中心 pooled、Cochran Q 和 I² 百分数 i2_pct，Q 为零时 I² 记0。仅当至少两个独立来源且全部严格同号时 consensus=1，否则0。",
+		"data": "item,cohort,rank,sign,y,se\nA,C1,2,1,-2,1\nA,C1,1,1,1,1\nA,C2,1,-1,-2,0.5\nA,C3,1,1,-1,1\nB,C1,1,1,-0.6,0.5\nB,C2,1,-1,0.6,1\nB,C3,1,1,2,",
+		"truth": "item,k,pos,pooled,Q,i2_pct,consensus\nA,3,2,1.333333333333,7.333333333333,72.727272727273,0\nB,2,0,-0.6,0,0,1"
+	},
+	"direction-of-effect-concordance": {
+		"question": "比较两份效应摘要的符号一致性，按批次 batch 汇总。scale 为 ratio 时两列须均为正，中性值1；diff 的中性值0。reverse=1 表示右表对照相反，右侧比值取倒数、差值取负号，0表示同向。任一估计缺失、比较方向未知（空白）、比值非法或任一侧中性时该行排除一次。列排除数 excluded、按左后右的同向与异向四格 pp、pn、np、nn（p 高于中性，n 低于中性），及同向占四格总数比例 agreement。分母正记 usable=1，否则0且比例留空。",
+		"data": "batch,item,scale,left_est,right_est,reverse\nA,F1,ratio,2,0.25,1\nA,F2,ratio,0.8,4,1\nA,F3,diff,-3,1,0\nA,F4,diff,-4,2,1\nA,F5,ratio,0,1,1\nA,F6,diff,1,1,\nA,F7,ratio,3,1,0\nB,F1,diff,0,,0\nB,F2,ratio,-1,2,0",
+		"truth": "batch,excluded,pp,pn,np,nn,agreement,usable\nA,3,1,0,1,2,0.75,1\nB,2,0,0,0,0,,0"
+	},
+	"elastic-net-biomarker-panel": {
+		"question": "审查已冻结弹性网模型的分折验证记录。每折 fold 统计 train 和 test 共享的不同受试者 id 数 overlap，测试行中实测 obs 与预测 pred 均非空的人数 n（每人一条测试行）。只要存在共享受试者或任一行显示预处理 fit=all 就记 leakage=1，否则0。仅无泄漏且 n>0 时，按测试集有效受试者等权，列预测减实测的平均偏差 bias、绝对误差均值 mae、均方根误差 rmse，其他情况三项留空。",
+		"data": "fold,id,split,fit,obs,pred\nF1,A,train,train,,\nF1,B,test,train,4,6\nF1,C,test,train,7,4\nF1,D,test,train,2,3\nF1,E,test,train,5,\nF2,F,train,train,,\nF2,F,test,train,4,4\nF2,G,test,train,3,4\nF3,H,train,all,,\nF3,I,test,all,6,7",
+		"truth": "fold,overlap,n,leakage,bias,mae,rmse\nF1,0,3,0,0,2,2.160246899469\nF2,1,2,1,,,\nF3,0,1,1,,,"
+	},
+	"lipidomics-summary-stats": {
+		"question": "请复核同一线性尺度、同一分母的脂质类别汇总。按类别 cls 和条目 id 折叠完全重复行，kind=part 为互斥明细，kind=sum 为已报小计。统一成 U（1 mU=0.001 U），列明细总项数 items、非缺失项数 known 和已知明细之和 subtotal，零值有效。所有明细都有值才算完整，完整时列已报小计减明细和 gap，否则留空。仅完整且差额绝对值不超过0.000001时 verified=1，否则0。各小计行另有独立于明细核账的类别检验 p 和原报校正值 reported_q。三条小计构成完整检验族，复算 BH 校正值 q 及原报值减 q 的差 q_gap。",
+		"data": "cls,id,kind,value,unit,p,reported_q\nA,A1,part,750,mU,,\nA,A1,part,750,mU,,\nA,A2,part,0,U,,\nA,A3,part,2.5,U,,\nA,AT,sum,3250,mU,0.02,0.04\nB,B1,part,3,U,,\nB,B2,part,,mU,,\nB,BT,sum,3,U,0.03,0.045\nC,C1,part,1100,mU,,\nC,C2,part,0.2,U,,\nC,CT,sum,1,U,0.8,0.8",
+		"truth": "cls,items,known,subtotal,gap,verified,q,q_gap\nA,3,3,3.25,0,1,0.045,-0.005\nB,2,1,3,,0,0.045,0\nC,2,2,1.3,-0.3,0,0.8,0"
+	},
+	"microbiome-analysis": {
+		"question": "复核已有匿名群落丰度汇总。a、b、c 是互斥类别计数，declared 是全类别声明总量。每个样本 sample 先列已知项合计 observed。仅三项全有、均非负、合计为正且等于声明总量时 valid=1，否则0。对有效行按本行总量转比例，求自然对数 Shannon 熵 entropy（零项贡献0）及按相对丰度计算的与样本 A 的 Bray-Curtis 距离 distance。无效行两项留空。",
+		"data": "sample,a,b,c,declared\nA,4,2,2,8\nB,2,8,0,10\nC,4,,0,4\nD,0,0,0,0\nE,2,1,1,5",
+		"truth": "sample,observed,valid,entropy,distance\nA,8,1,1.03972077084,0\nB,10,1,0.500402423538,0.55\nC,4,0,,\nD,0,0,,\nE,4,0,,"
+	},
+	"multi-omics-integration": {
+		"question": "帮我核对三张组学表的样本对齐。共同键是受试者 person 与访视 visit，任一字段为空先隔离。按批 batch 列被隔离的行数 invalid，在其余记录中统计同一模态 layer 内出现多次的不同共同键数 duplicates（同一键跨层只计一次），以及三层并集大小 union_n 和三层全交集大小 shared_n，集合统计按键去重。仅无重复键且全交集非空时 ready=1，给出全交集内 B 层数值 value 之和 sum_b；其余 ready=0 且和留空。",
+		"data": "batch,layer,person,visit,value\nA,A,P1,V1,2\nA,A,P2,V1,7\nA,B,P2,V2,9\nA,B,P1,V1,4\nA,C,P2,V1,6\nA,C,P1,V1,8\nA,C,,V1,2\nB,A,P3,V1,3\nB,B,P3,V1,5\nB,B,P3,V1,6\nB,C,P3,V1,7\nC,A,P1,V1,2\nC,B,P1,V2,4\nC,C,P1,V3,6",
+		"truth": "batch,invalid,duplicates,union_n,shared_n,ready,sum_b\nA,1,0,3,1,1,4\nB,0,1,1,1,0,\nC,0,0,3,0,0,"
+	},
+	"proteomics-diff-exp": {
+		"question": "核对两独立组蛋白质组差异统计。每行是匿名条目 item，t 和 r 后缀分别为目标组和参照组的有效人数 n、log2 均值 m、样本标准差 s。两组都有人时算目标减参照的差 delta 与几何均值比 fold_ratio，否则留空。仅两组 n 均至少2、标准差均有值且 Welch 标准误为正时 testable=1，否则0。仅可检验项列标准误 se，并将其随表给出的另一个差异模型的原始 p（无需从 Welch 反推）作为一个完整检验族做 BH 校正，列 q，忽略鉴定列 id_fdr。不可检验项 se、q 留空。",
+		"data": "item,nt,mt,st,nr,mr,sr,p,id_fdr\nA,4,5,2,4,6,1,0.012,0.002\nB,9,4,3,4,3,2,0.02,0.001\nC,4,7,0,4,7,2,0.7,0.002\nD,1,5,,3,4,1,0.001,0.003\nE,0,,,3,6,1,,0.002\nF,3,4,0,3,4,0,0.01,0.001",
+		"truth": "item,delta,fold_ratio,testable,se,q\nA,-1,0.5,1,1.11803398875,0.03\nB,1,2,1,1.414213562373,0.03\nC,0,1,1,1,0.7\nD,1,2,0,,\nE,,,0,,\nF,0,1,0,,"
+	},
+	"serum-proteomics-treatment-response": {
+		"question": "请对账已发表血清蛋白组纵向汇总。每组 arm 按人 id，基线取 day=0，随访取第27到31日（含）内最早有值的一条，空值和窗口外记录不计。列完整配对人数 paired、仅基线人数 base_only、仅随访人数 follow_only 和超出每人首条的有效随访记录数 extra。仅完整对计算随访减基线的平均变化 change，无配对留空。至少两对且差值有变异时 estimable=1，列差值的样本标准差除以配对人数平方根所得标准误 se，否则 estimable=0 且 se 留空。",
+		"data": "arm,id,day,value\nA,P1,0,5\nA,P1,30,14\nA,P1,27,7\nA,P2,0,3\nA,P2,31,9\nA,P3,0,10\nA,P3,28,\nA,P4,29,4\nA,P5,0,7\nA,P5,32,8\nB,P6,0,6\nB,P6,28,4\nB,P7,0,7\nB,P7,29,5",
+		"truth": "arm,paired,base_only,follow_only,extra,change,estimable,se\nA,2,2,1,1,4,1,2\nB,2,0,0,0,-2,0,"
+	},
+	"signature-response-enrichment": {
+		"question": "核对已有匿名响应特征集富集表。每个编号 id 的方向 dir 为 U、D 或中性 N，完全重复行只计一次，全部唯一编号组成可评估背景。列 A、B 中1表示属于该集合，0表示不属于。按集合 set_id 和方向 dir（只输出 U、D）列背景大小 total、方向项数 n、集合大小 size、交集 hits、期望 expected 和单侧超几何上尾概率 p（含观察值）。全部集合与方向组合放在同一族做 BH 校正，零命中也保留，列族大小 tests、校正值 q，q 不超过0.05记 passes=1，否则0。",
+		"data": "id,dir,A,B\nK1,U,1,0\nK1,U,1,0\nK2,U,1,0\nK3,U,1,0\nK4,D,0,1\nK5,D,0,0\nK6,N,0,1\nK7,N,0,0\nK8,N,0,0\nK9,N,0,0\nK10,N,0,0",
+		"truth": "set_id,dir,total,n,size,hits,expected,p,tests,q,passes\nA,U,10,3,3,3,0.9,0.008333333333,4,0.033333333333,1\nA,D,10,2,3,0,0.6,1,4,1,0\nB,U,10,3,2,0,0.6,1,4,1,0\nB,D,10,2,2,1,0.4,0.377777777778,4,0.755555555556,0"
+	},
+	"single-cell-annotation-review": {
+		"question": "核查既有单细胞注释报告的出处、版本和同层标签。来源为 A、B。先折叠完全重复行。按簇 cluster 列去重后的记录数 records、缺论文号 paper 或位置 loc 的记录数 missing、不同分群版本 ver 数 versions。仅版本唯一、每来源恰一条记录、无缺引且两侧匿名标签 label 都不是作者未定码 U 时 comparable=1，否则0。仅可比时分别核对图谱摘要 atlas 是否相同 same、同一字典标签是否冲突 conflict、两来源置信分 score 是否均达到各自下限 cutoff（both_pass）。成立记1，否则0。不可比时三列留空，可比但缺阈值时只留空 both_pass。",
+		"data": "cluster,source,ver,paper,loc,label,atlas,score,cutoff\nC1,A,V1,P1,F2,L1,H1,0.8,0.8\nC1,A,V1,P1,F2,L1,H1,0.8,0.8\nC1,B,V1,P2,F4,L1,H1,70,60\nC2,A,V1,P1,F2,L1,H1,0.7,0.5\nC2,B,V2,P2,F4,L1,H1,86,75\nC3,A,V2,P1,,L2,H1,0.9,0.7\nC3,B,V2,P2,T2,L3,H1,89,80\nC4,A,V2,P1,T1,L2,H2,0.6,0.7\nC4,B,V2,P2,T2,L3,H1,92,80\nC5,A,V2,P1,T1,U,H1,,\nC5,B,V2,P2,T2,U,H1,,\nC6,A,V2,P1,T3,L1,H1,0.8,0.7\nC6,B,V2,P2,T4,L2,H1,85,",
+		"truth": "cluster,records,missing,versions,comparable,same,conflict,both_pass\nC1,2,0,1,1,1,0,1\nC2,2,0,2,0,,,\nC3,2,1,1,0,,,\nC4,2,0,1,1,0,1,0\nC5,2,0,1,0,,,\nC6,2,0,1,1,1,1,"
+	}
+}
