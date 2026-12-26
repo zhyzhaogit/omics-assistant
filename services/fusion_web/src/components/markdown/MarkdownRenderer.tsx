@@ -1,9 +1,9 @@
-import { createContext, memo, useContext, useMemo, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
+import { createContext, memo, useContext, useMemo, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import {
   Activity,
   Check,
@@ -15,28 +15,28 @@ import {
   Image,
   Sparkles,
   Terminal,
-} from "lucide-react";
-import { useOmicsStore } from "../../store/useOmicsStore";
-import { useUiStore } from "../../store/uiStore";
-import { parseArtifactSnapshotPath } from "../../store/reducers/artifactReducer";
-import { useI18n } from "../../i18n";
+} from 'lucide-react';
+import { useOmicsStore } from '../../store/useOmicsStore';
+import { useUiStore } from '../../store/uiStore';
+import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
+import { useI18n } from '../../i18n';
 
-type MarkdownDensity = "chat" | "preview" | "compact";
+type MarkdownDensity = 'chat' | 'preview' | 'compact';
 
 interface MarkdownRendererProps {
   content: string;
   density?: MarkdownDensity;
   className?: string;
+  staticGuide?: boolean;
 }
 
 function densityClass(density: MarkdownDensity): string {
-  if (density === "preview") return "omics-markdown-preview";
-  if (density === "compact") return "omics-markdown-compact";
-  return "omics-markdown-chat";
+  if (density === 'preview') return 'omics-markdown-preview';
+  if (density === 'compact') return 'omics-markdown-compact';
+  return 'omics-markdown-chat';
 }
 
-const ARTIFACT_EXT_REGEX =
-  /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html|ipynb)$/i;
+const ARTIFACT_EXT_REGEX = /^[\w\-.]+\.(csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html|ipynb)$/i;
 
 const SCRIPT_ARTIFACT_EXT_REGEX = /^[\w\-.]+\.(py|r|sh)$/i;
 
@@ -45,8 +45,8 @@ const MarkdownLinkContext = createContext(false);
 function isArtifactReference(text: string, knownFilenames?: Set<string>): boolean {
   const trimmed = text.trim();
   if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|[\/#])/i.test(trimmed)) return false;
-  if (trimmed.split("/").includes("..")) return false;
-  const filename = trimmed.split("/").pop() || "";
+  if (trimmed.split('/').includes('..')) return false;
+  const filename = trimmed.split('/').pop() || '';
   if (filename.length > 80) return false;
   if (ARTIFACT_EXT_REGEX.test(filename)) return true;
   if (SCRIPT_ARTIFACT_EXT_REGEX.test(filename) && knownFilenames?.has(filename.toLowerCase())) {
@@ -55,30 +55,21 @@ function isArtifactReference(text: string, knownFilenames?: Set<string>): boolea
   return false;
 }
 
-function getArtifactFileType(filename: string): "image" | "table" | "data" {
+function getArtifactFileType(filename: string): 'image' | 'table' | 'data' {
   const lower = filename.toLowerCase();
-  if (/\.(png|jpe?g|svg|gif|webp)$/.test(lower)) return "image";
-  if (/\.(csv|tsv|parquet|xlsx|xls)$/.test(lower)) return "table";
-  return "data";
+  if (/\.(png|jpe?g|svg|gif|webp)$/.test(lower)) return 'image';
+  if (/\.(csv|tsv|parquet|xlsx|xls)$/.test(lower)) return 'table';
+  return 'data';
 }
 
-export function ArtifactFilePill({
-  filename,
-  reference,
-}: {
-  filename: string;
-  reference?: string;
-}) {
+export function ArtifactFilePill({ filename, reference }: { filename: string; reference?: string }) {
   const { t } = useI18n();
   const withinLink = useContext(MarkdownLinkContext);
   const [unresolved, setUnresolved] = useState(false);
-  const previewArtifactByName = useOmicsStore(
-    (state) => state.previewArtifactByName
-  );
+  const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
   const openDockedTab = useUiStore((state) => state.openDockedTab);
   const type = getArtifactFileType(filename);
-  const Icon =
-    type === "image" ? Image : type === "table" ? FileSpreadsheet : FileText;
+  const Icon = type === 'image' ? Image : type === 'table' ? FileSpreadsheet : FileText;
 
   const handleClick = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -87,21 +78,21 @@ export function ArtifactFilePill({
     const found = await previewArtifactByName(targetRef);
     setUnresolved(!found);
     if (found) {
-      const normalized = targetRef.trim().replace(/^(\.\/)+/, "");
+      const normalized = targetRef.trim().replace(/^(\.\/)+/, '');
       const matches = useOmicsStore.getState().artifacts.filter((item) => {
         const path = item.path || item.filename;
         const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
         return (
           path === normalized ||
           sourcePath === normalized ||
-          (!normalized.includes("/") && sourcePath.split("/").pop() === normalized)
+          (!normalized.includes('/') && sourcePath.split('/').pop() === normalized)
         );
       });
       if (matches.length === 1) {
         const art = matches[0];
         openDockedTab({
           id: `artifact:${art.id}`,
-          kind: "artifact",
+          kind: 'artifact',
           artifactId: art.id,
           title: art.filename,
           path: art.path || art.filename,
@@ -121,17 +112,15 @@ export function ArtifactFilePill({
         data-filename={filename}
         onClick={handleClick}
         className="inline-flex items-center gap-1 px-1.5 py-0 mx-0.5 rounded-md text-emerald-800 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 hover:border-emerald-500/40 font-medium text-[12px] leading-[1.4] transition-colors cursor-pointer align-baseline group select-none"
-        title={t("previewArtifactTooltip")}
-        aria-label={`${t("preview")} ${filename}`}
+        title={t('previewArtifactTooltip')}
+        aria-label={`${t('preview')} ${filename}`}
       >
         <Icon className="h-3 w-3 flex-shrink-0 text-emerald-700 dark:text-emerald-400" />
-        <span className="font-mono text-[12px] leading-[1.4]">
-          {filename}
-        </span>
+        <span className="font-mono text-[12px] leading-[1.4]">{filename}</span>
       </button>
       {unresolved && (
         <span role="status" className="ml-1 text-xs text-amber-700 dark:text-amber-300">
-          {t("artifactReferenceUnresolved")}
+          {t('artifactReferenceUnresolved')}
         </span>
       )}
     </>
@@ -151,17 +140,17 @@ function CollapsibleCodeBlock({
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [copied, setCopied] = useState(false);
 
-  const cleanCode = code.replace(/\n$/, "");
-  const lines = cleanCode.split("\n");
+  const cleanCode = code.replace(/\n$/, '');
+  const lines = cleanCode.split('\n');
   const lineCount = lines.length;
-  const normalizedLang = (language ?? "").trim().toLowerCase();
+  const normalizedLang = (language ?? '').trim().toLowerCase();
 
   const isShortPlainTextBlock =
     lineCount <= 3 &&
-    (normalizedLang === "text" ||
-      normalizedLang === "plaintext" ||
-      normalizedLang === "txt" ||
-      normalizedLang === "formula");
+    (normalizedLang === 'text' ||
+      normalizedLang === 'plaintext' ||
+      normalizedLang === 'txt' ||
+      normalizedLang === 'formula');
 
   if (isShortPlainTextBlock) {
     return (
@@ -174,22 +163,18 @@ function CollapsibleCodeBlock({
     );
   }
 
-  const isObservation = language?.toLowerCase() === "observation";
-  const isThought = language?.toLowerCase() === "thought" || language?.toLowerCase() === "think";
+  const isObservation = language?.toLowerCase() === 'observation';
+  const isThought = language?.toLowerCase() === 'thought' || language?.toLowerCase() === 'think';
 
   const displayLang = isObservation
-    ? "OBSERVATION"
+    ? 'OBSERVATION'
     : isThought
-      ? "THINKING"
+      ? 'THINKING'
       : language
         ? language.toUpperCase()
-        : "SCRIPT";
+        : 'SCRIPT';
 
-  const customLabel = isObservation
-    ? "执行观测数据 (Observation)"
-    : isThought
-      ? "思考过程"
-      : null;
+  const customLabel = isObservation ? '执行观测数据 (Observation)' : isThought ? '思考过程' : null;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -207,10 +192,10 @@ function CollapsibleCodeBlock({
       data-testid="collapsible-code-block"
       className={`my-2.5 rounded-lg border overflow-hidden text-[13px] font-sans ${
         isObservation
-          ? "border-blue-500/25 bg-blue-500/10"
+          ? 'border-blue-500/25 bg-blue-500/10'
           : isThought
-            ? "border-amber-500/25 bg-amber-500/10"
-            : "border-border/20 bg-sidebar/50"
+            ? 'border-amber-500/25 bg-amber-500/10'
+            : 'border-border/20 bg-sidebar/50'
       }`}
     >
       <div
@@ -218,7 +203,7 @@ function CollapsibleCodeBlock({
         tabIndex={0}
         onClick={() => setIsExpanded((prev) => !prev)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
+          if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             setIsExpanded((prev) => !prev);
           }
@@ -243,24 +228,20 @@ function CollapsibleCodeBlock({
           <span
             className={`font-semibold text-[11px] px-1.5 py-0.5 rounded tracking-wide font-mono shrink-0 ${
               isThought
-                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30"
+                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30'
                 : isObservation
-                  ? "bg-blue-500/15 text-blue-800 dark:text-blue-300 border border-blue-500/30"
-                  : "bg-muted text-foreground"
+                  ? 'bg-blue-500/15 text-blue-800 dark:text-blue-300 border border-blue-500/30'
+                  : 'bg-muted text-foreground'
             }`}
           >
             {displayLang}
           </span>
-          {customLabel ? (
-            <span className="text-foreground/85 text-xs font-medium truncate">
-              {customLabel}
-            </span>
-          ) : null}
+          {customLabel ? <span className="text-foreground/85 text-xs font-medium truncate">{customLabel}</span> : null}
           <span className="text-muted-foreground text-xs font-mono shrink-0">
-            {lineCount} {lineCount === 1 ? "line" : "lines"}
+            {lineCount} {lineCount === 1 ? 'line' : 'lines'}
           </span>
           <span className="text-muted-foreground/75 text-xs truncate hidden sm:inline">
-            {isExpanded ? `(${t("collapseCode")})` : `(${t("expandCode")})`}
+            {isExpanded ? `(${t('collapseCode')})` : `(${t('expandCode')})`}
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0 ml-2">
@@ -269,20 +250,18 @@ function CollapsibleCodeBlock({
             data-testid="copy-code-button"
             onClick={handleCopy}
             className="flex items-center gap-1 px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground rounded hover:bg-sidebar-accent transition cursor-pointer"
-            title={t("copyCode")}
-            aria-label={t("copyCode")}
+            title={t('copyCode')}
+            aria-label={t('copyCode')}
           >
             {copied ? (
               <>
                 <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  {t("codeCopied")}
-                </span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">{t('codeCopied')}</span>
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>{t("copyCode")}</span>
+                <span>{t('copyCode')}</span>
               </>
             )}
           </button>
@@ -300,7 +279,7 @@ function CollapsibleCodeBlock({
 }
 
 function normalizeLaTeX(content: string): string {
-  if (!content) return "";
+  if (!content) return '';
 
   // Split by code blocks (fenced code blocks and inline code) so code remains verbatim
   const parts = content.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
@@ -326,11 +305,11 @@ function normalizeLaTeX(content: string): string {
 
       return res;
     })
-    .join("");
+    .join('');
 }
 
 function preprocessMarkdown(raw: string): string {
-  if (!raw) return "";
+  if (!raw) return '';
 
   // 1. 规范化 LaTeX 数学公式（将 \[ ... \]、[ \command ... ]、\( ... \) 转换为 KaTeX 可解析格式）
   let text = normalizeLaTeX(raw);
@@ -338,12 +317,12 @@ function preprocessMarkdown(raw: string): string {
   // 2. 将 <execute> ... </execute> 转换为 Markdown 代码块（兼容流式或截断未闭合场景）
   text = text.replace(/<execute>([\s\S]*?)(?:<\/execute>|$)/gi, (_, code) => {
     const trimmed = code.trim();
-    if (!trimmed) return "";
-    let lang = "python";
+    if (!trimmed) return '';
+    let lang = 'python';
     if (/^#!(?:R|r)/.test(trimmed)) {
-      lang = "r";
+      lang = 'r';
     } else if (/^#!(?:BASH|bash|\/bin\/bash|\/bin\/sh)/.test(trimmed)) {
-      lang = "bash";
+      lang = 'bash';
     }
     return `\n\n\`\`\`${lang}\n${trimmed}\n\`\`\`\n\n`;
   });
@@ -351,17 +330,17 @@ function preprocessMarkdown(raw: string): string {
   // 3. 将 <think> ... </think> 转换为 Markdown 代码块（兼容流式或截断未闭合场景）
   text = text.replace(/<think>([\s\S]*?)(?:<\/think>|$)/gi, (_, thought) => {
     const trimmed = thought.trim();
-    if (!trimmed) return "";
+    if (!trimmed) return '';
     return `\n\n\`\`\`thought\n${trimmed}\n\`\`\`\n\n`;
   });
 
   // 3.5 将 <observation> ... </observation> 转换为 Markdown 代码块（兼容流式或截断未闭合场景），剥除 <solution>
   text = text.replace(/<observation>([\s\S]*?)(?:<\/observation>|$)/gi, (_, obs) => {
     const trimmed = obs.trim();
-    if (!trimmed) return "";
+    if (!trimmed) return '';
     return `\n\n\`\`\`observation\n${trimmed}\n\`\`\`\n\n`;
   });
-  text = text.replace(/<\/?(?:observation|think|execute|solution)>/gi, "");
+  text = text.replace(/<\/?(?:observation|think|execute|solution)>/gi, '');
 
   // 4. 将裸露的生信产物文件名包裹为反引号行内代码，以便渲染为可点击交互药丸（排除代码块与数学公式）
   const codeBlocks: string[] = [];
@@ -370,24 +349,32 @@ function preprocessMarkdown(raw: string): string {
     (match) => {
       codeBlocks.push(match);
       return `___MASKED_BLOCK_${codeBlocks.length - 1}___`;
-    }
+    },
   );
 
   const highlighted = masked.replace(
     /(?<![a-zA-Z0-9_\/.\-])([a-zA-Z0-9_\-]+\.(?:csv|tsv|png|jpe?g|svg|pdf|txt|json|md|parquet|h5ad|rds|html))(?![a-zA-Z0-9_\/.\-])/gi,
-    "`$1`"
+    '`$1`',
   );
 
-  return highlighted.replace(
-    /___MASKED_BLOCK_(\d+)___/g,
-    (_, idx) => codeBlocks[Number(idx)]
-  );
+  return highlighted.replace(/___MASKED_BLOCK_(\d+)___/g, (_, idx) => codeBlocks[Number(idx)]);
+}
+
+function guideLink(href?: string): string | undefined {
+  if (!href || !/^https:\/\//i.test(href)) return;
+  try {
+    const url = new URL(href);
+    if (!url.username && !url.password) return url.href;
+  } catch {
+    // A malformed citation remains readable as text.
+  }
 }
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
-  density = "chat",
-  className = "",
+  density = 'chat',
+  className = '',
+  staticGuide = false,
 }: MarkdownRendererProps) {
   const artifacts = useOmicsStore((state) => state.artifacts);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
@@ -402,11 +389,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     return names;
   }, [artifacts, cloudFiles]);
 
-  const rootClassName = ["oa-prose", "omics-markdown", densityClass(density), className]
-    .filter(Boolean)
-    .join(" ");
+  const rootClassName = ['oa-prose', 'omics-markdown', densityClass(density), className].filter(Boolean).join(' ');
 
-  const processedContent = useMemo(() => preprocessMarkdown(content), [content]);
+  const processedContent = useMemo(() => (staticGuide ? content : preprocessMarkdown(content)), [content, staticGuide]);
 
   const markdownComponents: Components = useMemo(
     () => ({
@@ -434,21 +419,17 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       thead: ({ ...props }) => <thead {...props} />,
       tbody: ({ ...props }) => <tbody {...props} />,
       tr: ({ ...props }) => <tr {...props} />,
-      th: ({ children, ...props }) => (
-        <th {...props}>{children}</th>
-      ),
-      td: ({ children, ...props }) => (
-        <td {...props}>{children}</td>
-      ),
+      th: ({ children, ...props }) => <th {...props}>{children}</th>,
+      td: ({ children, ...props }) => <td {...props}>{children}</td>,
       pre: ({ children }) => <>{children}</>,
       code: ({ className, children, ...props }) => {
-        const match = /language-(\w+)/.exec(className || "");
-        const isInline = !match && !String(children).includes("\n");
+        const match = /language-(\w+)/.exec(className || '');
+        const isInline = !match && !String(children).includes('\n');
         const codeText = String(children);
 
         if (isInline) {
           const trimmed = codeText.trim();
-          if (isArtifactReference(trimmed, knownArtifactNames)) {
+          if (!staticGuide && isArtifactReference(trimmed, knownArtifactNames)) {
             return <ArtifactFilePill filename={trimmed} />;
           }
           return (
@@ -461,16 +442,20 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           );
         }
 
-        return (
-          <CollapsibleCodeBlock
-            language={match ? match[1] : undefined}
-            code={codeText}
-            defaultExpanded={false}
-          />
-        );
+        return <CollapsibleCodeBlock language={match ? match[1] : undefined} code={codeText} defaultExpanded={false} />;
       },
       a: ({ href, children, ...props }) => {
-        const text = typeof children === "string" ? children.trim() : "";
+        if (staticGuide) {
+          const url = guideLink(href);
+          return url ? (
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          ) : (
+            <>{children}</>
+          );
+        }
+        const text = typeof children === 'string' ? children.trim() : '';
         if (href) {
           let reference = href;
           try {
@@ -479,7 +464,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             // Malformed URL escapes cannot identify a different local file.
           }
           if (isArtifactReference(reference, knownArtifactNames)) {
-            const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split("/").pop()!;
+            const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split('/').pop()!;
             return <ArtifactFilePill filename={label} reference={reference} />;
           }
         }
@@ -487,8 +472,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           <MarkdownLinkContext.Provider value={true}>
             <a
               href={href}
-              target={href?.startsWith("#") ? undefined : "_blank"}
-              rel={href?.startsWith("#") ? undefined : "noreferrer noopener"}
+              target={href?.startsWith('#') ? undefined : '_blank'}
+              rel={href?.startsWith('#') ? undefined : 'noreferrer noopener'}
               {...props}
             >
               {children}
@@ -497,7 +482,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         );
       },
     }),
-    [knownArtifactNames]
+    [knownArtifactNames, staticGuide],
   );
 
   return (
@@ -506,8 +491,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={markdownComponents}
+        skipHtml={staticGuide}
         allowElement={(element) =>
-          !["script", "style"].includes(element.tagName)
+          !['script', 'style'].includes(element.tagName) && !(staticGuide && element.tagName === 'img')
         }
       >
         {processedContent}

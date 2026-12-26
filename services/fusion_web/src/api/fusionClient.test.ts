@@ -59,6 +59,54 @@ describe('FusionClient.streamMessage', () => {
     expect(JSON.parse(String(init.body))).toEqual({ message: 'hello', files: [] });
   });
 
+  it('sends row identities only for explicitly selected custom slugs', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEventStream());
+    vi.stubGlobal('fetch', fetchMock);
+    const selected = ['custom:table', 'builtin', 'custom:missing', 'custom:empty'];
+    await new FusionClient().streamMessage(
+      'session-1',
+      'Review',
+      [],
+      () => {},
+      undefined,
+      undefined,
+      'run',
+      selected,
+      'profile-1',
+      { 'custom:table': 'row-1', 'custom:unselected': 'row-2', builtin: 'row-3', 'custom:empty': '' },
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      message: 'Review',
+      files: [],
+      execution_mode: 'run',
+      selected_skills: selected,
+      selected_custom_skill_ids: { 'custom:table': 'row-1' },
+      model_profile_id: 'profile-1',
+    });
+  });
+
+  it.each([
+    { selected: undefined },
+    { selected: ['builtin'] },
+    { selected: ['custom:missing'] },
+  ])('omits an empty custom identity map for $selected', async ({ selected }) => {
+    const fetchMock = vi.fn().mockResolvedValue(okEventStream());
+    vi.stubGlobal('fetch', fetchMock);
+    await new FusionClient().streamMessage(
+      'session-1',
+      'Review',
+      [],
+      () => {},
+      undefined,
+      undefined,
+      'run',
+      selected,
+      null,
+      { 'custom:other': 'private-row' },
+    );
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('selected_custom_skill_ids');
+  });
+
   it('serializes execution_mode when explicitly provided', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okEventStream());
     vi.stubGlobal('fetch', fetchMock);

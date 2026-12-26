@@ -1,12 +1,15 @@
 import { FileText, Sparkles, X } from 'lucide-react';
-import type { ApiSkillItem } from '../../api/fusionClient';
+import { selectionIssue, type skillChoices } from '../../lib/skills';
+import { useUiStore } from '../../store/uiStore';
 import type { ArtifactAnchor } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
 
 export interface ComposerAttachmentChipsProps {
   selectedSkills: string[];
-  availableSkills: ApiSkillItem[];
+  availableSkills?: ReturnType<typeof skillChoices>;
+  catalogError?: string;
+  loadFailed: boolean;
   onToggleSkill: (skillId: string) => void;
   artifactAnchors: ArtifactAnchor[];
   onRemoveArtifactAnchor: (path: string) => void;
@@ -18,6 +21,8 @@ export interface ComposerAttachmentChipsProps {
 export function ComposerAttachmentChips({
   selectedSkills,
   availableSkills,
+  catalogError,
+  loadFailed,
   onToggleSkill,
   artifactAnchors,
   onRemoveArtifactAnchor,
@@ -26,30 +31,39 @@ export function ComposerAttachmentChips({
   onRemovePendingAttachment,
 }: ComposerAttachmentChipsProps) {
   const { t } = useI18n();
+  const customIds = useUiStore((state) => state.selectedCustomIds);
 
   return (
     <>
       {selectedSkills.length > 0 ? (
         <div
           data-testid="selected-skills-bar"
-          className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
+          className="flex max-h-32 flex-wrap items-center gap-1.5 overflow-y-auto overscroll-contain px-3.5 pt-2.5 text-[11.5px]"
         >
-          <span className="select-none font-medium text-muted-foreground">
-            {t('composerSelectedSkillsLabel')}
-          </span>
+          <span className="select-none font-medium text-muted-foreground">{t('composerSelectedSkillsLabel')}</span>
+          {loadFailed && <span role="alert">{t('skillsLoadFailed')}</span>}
           {selectedSkills.map((skillId) => {
-            const found = availableSkills.find((item) => item.id === skillId);
-            const label = found?.name ?? skillId.replace(/^custom:/, '');
+            const found = availableSkills?.find((item) => item.id === skillId);
+            const issue = availableSkills && selectionIssue(skillId, found, customIds, catalogError);
+            const label = issue === 'skillsReplaced' ? skillId : (found?.name ?? skillId);
             return (
               <span
                 key={skillId}
-                className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 py-0.5 pl-2 pr-1 text-[11px] font-medium text-emerald-900 dark:text-emerald-200"
+                className={cn(
+                  'inline-flex max-w-full items-center gap-1 rounded-xl border py-0.5 pl-2 pr-1 text-[11px] font-medium',
+                  issue || loadFailed
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200',
+                )}
               >
                 <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{label}</span>
+                <span className="break-all">
+                  {label}
+                  {issue && ` · ${t(issue, { message: catalogError ?? '' })}`}
+                </span>
                 <button
                   type="button"
-                  aria-label={t('close')}
+                  aria-label={t('skillsRemove', { name: label })}
                   onClick={() => onToggleSkill(skillId)}
                   className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
                 >
@@ -66,9 +80,7 @@ export function ComposerAttachmentChips({
           data-testid="artifact-anchors-bar"
           className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
         >
-          <span className="select-none font-medium text-muted-foreground">
-            {t('artifactAnchorsLabel')}
-          </span>
+          <span className="select-none font-medium text-muted-foreground">{t('artifactAnchorsLabel')}</span>
           {artifactAnchors.map((anchor) => (
             <span
               key={anchor.path}

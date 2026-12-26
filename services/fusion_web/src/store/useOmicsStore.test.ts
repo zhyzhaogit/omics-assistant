@@ -23,6 +23,7 @@ const client = vi.hoisted(() => ({
   listProjectTasks: vi.fn(),
   listProjects: vi.fn(),
   listSessions: vi.fn(),
+  listSkills: vi.fn(),
   listTemplates: vi.fn(),
   loadExampleDataset: vi.fn(),
   streamMessage: vi.fn(),
@@ -76,6 +77,8 @@ describe('project context transitions', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useUiStore.getState().clearSelectedSkills();
+    useUiStore.setState({ toasts: [], selectedModelProfileId: null });
     localStorage.clear();
     client.disconnectActiveStream.mockReturnValue(undefined);
     client.cancelRun.mockResolvedValue(undefined);
@@ -113,6 +116,82 @@ describe('project context transitions', () => {
       planApproval: { status: 'idle' },
       artifactPreview: { kind: 'text', content: 'old' },
     });
+  });
+
+  it.each([{ valid: [] }, { valid: ['valid'] }])('keeps explicit IDs and reports skips ($valid)', async ({ valid }) => {
+    client.getProjection.mockResolvedValueOnce(null);
+    useOmicsStore.setState({ locale: 'zh' });
+    const ids = ['disabled', ...valid, 'custom:old'];
+    for (const id of ids) {
+      useUiStore.getState().addSelectedSkill(id, id === 'custom:old' ? 'original' : undefined);
+    }
+    client.streamMessage.mockImplementationOnce(async (_session, _message, _files, onEvent) => {
+      onEvent({
+        type: 'trace',
+        run_id: 'run-selection',
+        content: 'selection warning',
+        metadata: {
+          phase: 'skill_selection_warning',
+          invalid_selected_skills: [
+            { id: 'disabled', reason: 'disabled' },
+            { id: 'custom:old', reason: 'unavailable' },
+          ],
+          selected_skill_ids: valid,
+        },
+      });
+    });
+    await useOmicsStore.getState().submitMessage('Review a table');
+    expect(client.streamMessage.mock.calls[0][7]).toEqual(ids);
+    expect(client.streamMessage.mock.calls[0][9]).toEqual({ 'custom:old': 'original' });
+    expect(useUiStore.getState().selectedSkills).toEqual([]);
+    const warning = useUiStore.getState().toasts[0].message;
+    expect(warning).toContain('已停用');
+    expect(warning).toContain('已删除、改名');
+    expect(warning).toContain(valid.length ? '本次跳过' : '未预加载任何技能');
+  });
+
+  it.each([null, 'model-a'])('sends the selected custom row with profile %s without refetching', async (profile) => {
+    client.getProjection.mockResolvedValueOnce(null);
+    useUiStore.setState({ selectedModelProfileId: profile });
+    useUiStore.getState().addSelectedSkill('custom:review', 'original');
+    useUiStore.getState().addSelectedSkill('builtin');
+    useUiStore.getState().toggleSelectedSkill('custom:other', 'row-2');
+    useUiStore.getState().toggleSelectedSkill('custom:other');
+    await useOmicsStore.getState().submitMessage('Check results');
+    expect(client.listSkills).not.toHaveBeenCalled();
+    expect(client.streamMessage.mock.calls[0].slice(7)).toEqual([
+      ['custom:review', 'builtin'],
+      profile,
+      { 'custom:review': 'original' },
+    ]);
+    expect(useUiStore.getState().selectedCustomIds).toEqual({});
+  });
+
+  it('keeps both the original row and slug for retry after an unsuccessful request', async () => {
+    useUiStore.getState().addSelectedSkill('custom:review', 'original');
+    client.streamMessage.mockRejectedValueOnce(
+      new ApiStatusError('SSE request', new Response('', { status: 429 }), 'busy'),
+    );
+    await useOmicsStore.getState().submitMessage('Check results');
+    expect(useUiStore.getState().selectedSkills).toEqual(['custom:review']);
+    expect(useUiStore.getState().selectedCustomIds).toEqual({ 'custom:review': 'original' });
+  });
+
+  it('cancels a pending custom selection on account change during session creation', async () => {
+    const session = deferred<{ id: string }>();
+    client.createSession.mockReturnValueOnce(session.promise);
+    useOmicsStore.setState({ activeSessionId: '' });
+    useUiStore.getState().hydrateUiPrefs('owner-1');
+    useUiStore.getState().addSelectedSkill('custom:review', 'original');
+    const pending = useOmicsStore.getState().submitMessage('Check results');
+    useUiStore.getState().hydrateUiPrefs('owner-2');
+    session.resolve({ id: 'previous-owner-session' });
+    await pending;
+    expect(client.streamMessage).not.toHaveBeenCalled();
+    expect(useOmicsStore.getState().activeSessionId).toBe('');
+    expect(useOmicsStore.getState().isStreaming).toBe(false);
+    expect(useUiStore.getState().selectedSkills).toEqual([]);
+    expect(useUiStore.getState().selectedCustomIds).toEqual({});
   });
 
   it('clears the previous task when creating a project', async () => {

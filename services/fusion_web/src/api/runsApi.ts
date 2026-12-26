@@ -101,12 +101,16 @@ export function createRunsApi(http: FusionHttpClient) {
       executionMode?: ExecutionMode,
       selectedSkills?: string[],
       modelProfileId?: string | null,
+      selectedCustomIds?: Record<string, string>,
     ): Promise<void> {
       const controller = signal ? null : new AbortController();
       const streamSignal = signal ?? controller?.signal;
       if (controller) {
         registerActiveFusionStream(controller);
       }
+      const customRows = Object.entries(selectedCustomIds ?? {}).filter(
+        ([id, rowId]) => id.startsWith('custom:') && selectedSkills?.includes(id) && rowId.trim(),
+      );
       const body: Partial<OpenApiChatMessageRequest> & { message: string; files: string[] } = {
         message,
         files,
@@ -115,6 +119,7 @@ export function createRunsApi(http: FusionHttpClient) {
           : {}),
         ...(executionMode ? { execution_mode: executionMode } : {}),
         ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
+        ...(customRows.length ? { selected_custom_skill_ids: Object.fromEntries(customRows) } : {}),
         ...(modelProfileId ? { model_profile_id: modelProfileId } : {}),
       };
       try {

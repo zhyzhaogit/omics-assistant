@@ -186,6 +186,12 @@ export interface ApiCustomInstruction {
   updated_at: string;
 }
 
+export interface ApiSkillCatalog {
+  builtin_skills: ApiSkillItem[];
+  user_skills: ApiSkillItem[];
+  catalog_error?: string;
+}
+
 export interface ApiSkillItem {
   id: string;
   slug: string;
@@ -194,6 +200,15 @@ export interface ApiSkillItem {
   category: string;
   enabled: boolean;
   source: 'builtin' | 'custom';
+  aliases?: string[];
+  license?: { declaration?: string | null; status?: string };
+  author?: string;
+  provenance?: string | null;
+  provenance_status?: 'recorded' | 'content_changed' | 'unrecorded';
+  scope?: string;
+  requirements?: string;
+  version?: string | null;
+  test_status?: string;
   content?: string;
   sha256?: string;
   bundle_dir?: string;

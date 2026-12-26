@@ -1,3 +1,4 @@
+import { MAX_SELECTED_SKILLS } from '../lib/skills';
 import { create } from 'zustand';
 import { getCurrentAuthUserId, localStorageKeyForUser } from '../auth/browserState';
 
@@ -107,10 +108,7 @@ function readPersistedUiPrefs(userId?: string | null): PersistedUiPrefs {
 function writePersistedUiPrefs(prefs: PersistedUiPrefs, userId?: string | null): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(
-      localStorageKeyForUser(UI_PREFS_STORAGE_KEY, resolveUserId(userId)),
-      JSON.stringify(prefs),
-    );
+    localStorage.setItem(localStorageKeyForUser(UI_PREFS_STORAGE_KEY, resolveUserId(userId)), JSON.stringify(prefs));
   } catch {
     // Hardened browsers may block localStorage; persistence is best-effort.
   }
@@ -152,6 +150,7 @@ interface UiStoreState {
   // Composer prefill (e.g. SkillsPage -> ProjectHomePage)
   composerPrefill: string;
   selectedSkills: string[];
+  selectedCustomIds: Record<string, string>;
   selectedModelProfileId: string | null;
 
   // Notifications & dialogs
@@ -199,8 +198,8 @@ interface UiStoreState {
   // Composer prefill actions
   setComposerPrefill: (text: string) => void;
   clearComposerPrefill: () => void;
-  addSelectedSkill: (skillId: string) => void;
-  toggleSelectedSkill: (skillId: string) => void;
+  addSelectedSkill: (skillId: string, customId?: string) => boolean;
+  toggleSelectedSkill: (skillId: string, customId?: string) => void;
   clearSelectedSkills: () => void;
   setSelectedModelProfileId: (profileId: string | null) => void;
 
@@ -257,6 +256,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
 
   composerPrefill: '',
   selectedSkills: [],
+  selectedCustomIds: {},
   selectedModelProfileId: null,
 
   toasts: [],
@@ -267,6 +267,11 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
     const prefs = readPersistedUiPrefs(resolvedId);
     applyThemeToHtml(prefs.themeMode, prefs.colorScheme);
     set({
+      ...(resolvedId !== get().uiPrefsUserId && {
+        selectedSkills: [],
+        selectedCustomIds: {},
+        composerPrefill: '',
+      }),
       uiPrefsUserId: resolvedId,
       themeMode: prefs.themeMode,
       colorScheme: prefs.colorScheme,
@@ -356,9 +361,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
     }),
   setFocusMode: (focusMode) =>
     set(
-      focusMode
-        ? { isFocusMode: true, isMobileNavOpen: false, isMobileWorkspaceOpen: false }
-        : { isFocusMode: false },
+      focusMode ? { isFocusMode: true, isMobileNavOpen: false, isMobileWorkspaceOpen: false } : { isFocusMode: false },
     ),
   setRightTab: (rightTab) => set({ rightTab }),
 
@@ -388,9 +391,7 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
       const closingTab = state.dockedTabs.find((item) => item.id === id);
       const dockedTabs = state.dockedTabs.filter((item) => item.id !== id);
       const activeDockedTabId =
-        state.activeDockedTabId === id
-          ? (dockedTabs[dockedTabs.length - 1]?.id ?? null)
-          : state.activeDockedTabId;
+        state.activeDockedTabId === id ? (dockedTabs[dockedTabs.length - 1]?.id ?? null) : state.activeDockedTabId;
       if (closingTab?.kind === 'report' || id === 'report') {
         return {
           dockedTabs,
@@ -441,19 +442,27 @@ export const useUiStore = create<UiStoreState>((set, get) => ({
 
   setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
   clearComposerPrefill: () => set({ composerPrefill: '' }),
-  addSelectedSkill: (skillId) =>
-    set((state) => ({
-      selectedSkills: state.selectedSkills.includes(skillId)
-        ? state.selectedSkills
-        : [...state.selectedSkills, skillId].slice(0, 20),
-    })),
-  toggleSelectedSkill: (skillId) =>
-    set((state) => ({
-      selectedSkills: state.selectedSkills.includes(skillId)
-        ? state.selectedSkills.filter((id) => id !== skillId)
-        : [...state.selectedSkills, skillId].slice(0, 20),
-    })),
-  clearSelectedSkills: () => set({ selectedSkills: [] }),
+  addSelectedSkill: (skillId, customId) => {
+    const { selectedSkills, selectedCustomIds } = get();
+    const picked = selectedSkills.includes(skillId);
+    if (!picked && selectedSkills.length >= MAX_SELECTED_SKILLS) return false;
+    set({
+      selectedSkills: picked ? selectedSkills : [...selectedSkills, skillId],
+      selectedCustomIds: customId ? { ...selectedCustomIds, [skillId]: customId } : selectedCustomIds,
+    });
+    return true;
+  },
+  toggleSelectedSkill: (skillId, customId) => {
+    const { selectedSkills, selectedCustomIds } = get();
+    if (!selectedSkills.includes(skillId)) {
+      get().addSelectedSkill(skillId, customId);
+      return;
+    }
+    const remaining = { ...selectedCustomIds };
+    delete remaining[skillId];
+    set({ selectedSkills: selectedSkills.filter((id) => id !== skillId), selectedCustomIds: remaining });
+  },
+  clearSelectedSkills: () => set({ selectedSkills: [], selectedCustomIds: {} }),
   setSelectedModelProfileId: (selectedModelProfileId) => set({ selectedModelProfileId }),
 
   pushToast: (message, variant = 'info') => {
