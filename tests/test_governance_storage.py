@@ -1,7 +1,8 @@
 """Unit tests for governance storage persistence in FusionStorage."""
 
 import pytest
-from biomni.governance import Claim, DatasetManifest, ResearchContract, ValidationResult
+
+from omics_assistant.governance import Claim, DatasetManifest, ResearchContract, ValidationResult
 from services.fusion_api.app.main_models import ChatSession
 from services.fusion_api.app.storage import SQLiteFusionStorage
 
@@ -100,7 +101,7 @@ def test_claims_persistence(storage):
 
 
 def test_evidences_persistence(storage):
-    from biomni.governance import BiologicalEvidence, MethodologicalEvidence
+    from omics_assistant.governance import BiologicalEvidence, MethodologicalEvidence
 
     meth_ev = MethodologicalEvidence(
         id="METH-TEST-1",
@@ -132,16 +133,14 @@ def test_evidences_persistence(storage):
 
 
 def test_research_brief_persistence(storage):
-    from biomni.evidence.models import Citation, ResearchBrief
-
-    brief = ResearchBrief(
-        session_id="sess-gov-test",
-        title="Test Brief",
-        research_question="Does perturbation alter expression?",
-        key_citations=[Citation(source="PubMed", citation_id="PMID:1234", title="Test Paper")],
-        risk_assessment="LOW",
-    )
-    storage.save_research_brief("sess-gov-test", brief.to_dict())
+    brief = {
+        "session_id": "sess-gov-test",
+        "title": "Test Brief",
+        "research_question": "Does perturbation alter expression?",
+        "key_citations": [{"source": "PubMed", "citation_id": "PMID:1234", "title": "Test Paper"}],
+        "risk_assessment": "LOW",
+    }
+    storage.save_research_brief("sess-gov-test", brief)
     retrieved = storage.get_research_brief("sess-gov-test")
     assert retrieved is not None
     assert retrieved["title"] == "Test Brief"
@@ -151,7 +150,7 @@ def test_research_brief_persistence(storage):
 
 
 def test_critic_review_persistence(storage):
-    from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
+    from omics_assistant.critic.models import CriticFinding, CriticReview, CriticVerdict
 
     review = CriticReview(
         session_id="sess-gov-test",
@@ -178,7 +177,7 @@ def test_critic_review_persistence(storage):
 
 
 def test_signoff_persistence(storage):
-    from biomni.report.models import ScientistSignoff
+    from omics_assistant.report.models import ScientistSignoff
 
     signoff = ScientistSignoff(
         session_id="sess-gov-test",

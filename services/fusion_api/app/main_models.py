@@ -4,7 +4,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+if TYPE_CHECKING:
+    from omics_assistant.agent.events import AgentEvent
 
 DEFAULT_PROJECT_ID = "biomni-general-biology"
 DEFAULT_PROJECT_TITLE = "Omics Assistant Research"
@@ -197,6 +201,17 @@ class RunRecord:
     heartbeat_at: str | None = None
     checkpoint_json: str | None = None
 
+    def frozen_report(self) -> dict[str, Any] | None:
+        governance = self.metadata.get("governance")
+        if not isinstance(governance, dict):
+            return None
+        report = governance.get("report")
+        if not isinstance(report, dict):
+            return None
+        if report.get("run_id") != self.id or report.get("session_id") != self.session_id:
+            return None
+        return report
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -221,6 +236,23 @@ class EventRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now)
     owner_user_id: str = DEFAULT_DISABLED_USER_ID
+
+    @classmethod
+    def from_event(
+        cls, session_id: str, run_id: str, event: AgentEvent, *, error_summary: str | None = None
+    ) -> EventRecord:
+        """Storage assigns sequence and ownership when the record is appended."""
+        return cls(
+            event_id=f"event-{uuid4().hex}",
+            session_id=session_id,
+            run_id=run_id,
+            sequence=0,
+            type=event.type,
+            payload=event.to_dict(),
+            error_summary=error_summary,
+            metadata=dict(event.metadata or {}),
+            created_at=event.timestamp,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

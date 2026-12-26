@@ -5,10 +5,11 @@ import threading
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from biomni.agent.events import AgentEvent
-from biomni.agent.runtime_client import BiomniRuntimeClient
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app import main as runtime_main
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.runtime_client import AgentRuntimeClient
+from services.agent_runtime.app import main as runtime_main
 
 
 def test_runtime_delete_session_status_codes_and_active_run_protection():
@@ -130,24 +131,24 @@ def test_runtime_client_delete_session_handles_204_404_and_errors():
         calls.append((method, url))
         return None
 
-    client = BiomniRuntimeClient("http://runtime:8001/", transport=ok_transport)
+    client = AgentRuntimeClient("http://runtime:8001/", transport=ok_transport)
     assert client.delete_session("sess-1") is True
     assert calls == [("DELETE", "http://runtime:8001/sessions/sess-1")]
 
     def not_found_transport(method, url, *, json=None, stream=False):
         raise HTTPError(url, 404, "Not Found", hdrs=None, fp=None)
 
-    assert BiomniRuntimeClient("http://runtime:8001", transport=not_found_transport).delete_session("sess-1") is True
+    assert AgentRuntimeClient("http://runtime:8001", transport=not_found_transport).delete_session("sess-1") is True
 
     def conflict_transport(method, url, *, json=None, stream=False):
         raise HTTPError(url, 409, "Conflict", hdrs=None, fp=None)
 
-    assert BiomniRuntimeClient("http://runtime:8001", transport=conflict_transport).delete_session("sess-1") is False
+    assert AgentRuntimeClient("http://runtime:8001", transport=conflict_transport).delete_session("sess-1") is False
 
     def boom_transport(method, url, *, json=None, stream=False):
         raise RuntimeError("network down")
 
-    assert BiomniRuntimeClient("http://runtime:8001", transport=boom_transport).delete_session("sess-1") is False
+    assert AgentRuntimeClient("http://runtime:8001", transport=boom_transport).delete_session("sess-1") is False
 
     # Verify _default_transport accepts an empty 204 response body without JSONDecodeError.
     class _Empty204Response(io.BytesIO):
@@ -157,5 +158,5 @@ def test_runtime_client_delete_session_handles_204_404_and_errors():
         def __exit__(self, *_args):
             self.close()
 
-    with patch("biomni.agent.runtime_client.urllib_request.urlopen", return_value=_Empty204Response(b"")):
-        assert BiomniRuntimeClient("http://runtime:8001").delete_session("sess-204") is True
+    with patch("omics_assistant.agent.runtime_client.urllib_request.urlopen", return_value=_Empty204Response(b"")):
+        assert AgentRuntimeClient("http://runtime:8001").delete_session("sess-204") is True

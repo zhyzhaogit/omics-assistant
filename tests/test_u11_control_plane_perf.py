@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from typing import Any
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import (
     DEFAULT_DISABLED_USER_ID,
@@ -185,9 +188,19 @@ def test_get_event_summary_parity_and_projection_avoids_full_event_scan(tmp_path
         raise AssertionError("build_session_projection must not call list_events")
 
     monkeypatch.setattr(sql, "list_events", _boom)
+    list_runs = sql.list_runs
+    run_reads = []
+
+    def count_runs(session_id):
+        run_reads.append(session_id)
+        return list_runs(session_id)
+
+    monkeypatch.setattr(sql, "list_runs", count_runs)
     session = sql.get_session("sess-sum")
     assert session is not None
+    session.messages.append(StoredMessage("assistant", "Finished."))
     projection = build_session_projection(sql, session)
+    assert run_reads == ["sess-sum"]
     assert projection["events"] == {"latest_sequence_by_run": {"run-1": 3, "run-2": 5}, "count": 8}
 
 
@@ -369,6 +382,78 @@ def test_delete_session_calls_runtime_delete_session_best_effort(tmp_path: Any) 
     assert failing_client.get("/api/v1/sessions/sess-rt-fail").status_code == 404
 
 
+def test_subscribe_delivers_event_while_worker_occupies_default_pool(tmp_path: Any) -> None:
+    storage = _make_storage(tmp_path, "sqlite")
+    storage.save_session(ChatSession(id="session"))
+    storage.create_run(RunRecord(id="previous", session_id="session"))
+    _seed_event(storage, event_id="last", session_id="session", run_id="previous", sequence=1)
+    storage.complete_run("session", "previous", status="completed")
+    storage.create_run(RunRecord(id="run", session_id="session"))
+    manager = RunManager()
+    release = threading.Event()
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        ready = asyncio.Event()
+
+        def worker(_cancel: threading.Event) -> None:
+            _seed_event(storage, event_id="first", session_id="session", run_id="run", sequence=1)
+            loop.call_soon_threadsafe(ready.set)
+            release.wait(timeout=2)
+
+        managed = manager.start_run("session", "run", worker)
+        assert managed.task is not None
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=3)
+            async with aclosing(manager.subscribe(storage, "session", "run")) as stream:
+                first = await asyncio.wait_for(anext(stream), timeout=3)
+                assert first.event_id == "first"
+                assert manager.is_active("run")
+            assert managed.waiters == []
+            assert not managed.cancel_event.is_set()
+
+            # Completed replay must finish its final read even while the new run is busy.
+            async with asyncio.timeout(3):
+                replay = manager.subscribe(storage, "session", "previous")
+                assert [event.event_id async for event in replay] == ["last"]
+            assert manager.is_active("run")
+        finally:
+            release.set()
+            await asyncio.wait_for(managed.task, timeout=3)
+
+    asyncio.run(run())
+
+
+@pytest.mark.anyio
+async def test_subscribe_drains_backlog_and_multi_batch_final_read(tmp_path: Any) -> None:
+    storage = _make_storage(tmp_path, "memory")
+    storage.save_session(ChatSession(id="session"))
+    storage.create_run(RunRecord(id="run", session_id="session"))
+
+    def append(start: int, stop: int) -> None:
+        for seq in range(start, stop):
+            _seed_event(storage, event_id=str(seq), session_id="session", run_id="run", sequence=seq)
+
+    append(1, 514)
+    manager = RunManager()
+    release = threading.Event()
+    managed = manager.start_run("session", "run", lambda _cancel: release.wait(timeout=10))
+    assert managed.task is not None
+    try:
+        async with asyncio.timeout(3), aclosing(manager.subscribe(storage, "session", "run")) as stream:
+            assert [(await anext(stream)).sequence for _ in range(513)] == list(range(1, 514))
+            assert manager.is_active("run")
+            # Finish while the subscriber is yielding the last row of a short batch.
+            append(514, 1027)
+            release.set()
+            await managed.task
+            assert [event.sequence async for event in stream] == list(range(514, 1027))
+    finally:
+        release.set()
+        await managed.task
+
+
 def test_run_manager_subscribe_uses_incremental_list_events_after_off_loop(tmp_path: Any) -> None:
     base_storage = SQLiteFusionStorage(str(tmp_path / "sub.sqlite3"))
     base_storage.save_session(ChatSession(id="sess-sub"))
@@ -377,9 +462,14 @@ def test_run_manager_subscribe_uses_incremental_list_events_after_off_loop(tmp_p
     event_loop_thread_id: list[int] = []
 
     class SpyStorage:
-        def list_events_after(self, session_id: str, run_id: str, after_sequence: int) -> list[EventRecord]:
+        def list_events_after(
+            self, session_id: str, run_id: str, after_sequence: int, *, limit: int, owner_user_id: str | None
+        ) -> list[EventRecord]:
+            assert 128 <= limit <= 256
             calls.append((session_id, run_id, after_sequence, threading.get_ident()))
-            return base_storage.list_events_after(session_id, run_id, after_sequence)
+            return base_storage.list_events_after(
+                session_id, run_id, after_sequence, limit=limit, owner_user_id=owner_user_id
+            )
 
         def list_events(self, *_args: Any, **_kwargs: Any) -> list[EventRecord]:
             raise AssertionError("RunManager.subscribe must not call list_events")

@@ -6,11 +6,12 @@ import json
 from typing import Any
 from unittest.mock import Mock
 
-from biomni.agent.events import AgentEvent
-from biomni.agent.executor_client import ExecutorClient
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.main import create_app as create_runtime_app
-from services.biomni_runtime.app.provenance import RunProvenanceTracker
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.executor_client import ExecutorClient
+from services.agent_runtime.app.main import create_app as create_runtime_app
+from services.agent_runtime.app.provenance import RunProvenanceTracker
 
 
 def test_executor_client_env_id_omission_and_package_endpoints(monkeypatch):
@@ -69,7 +70,7 @@ def test_executor_client_env_id_omission_and_package_endpoints(monkeypatch):
     fake_resp.__enter__ = Mock(return_value=fake_resp)
     fake_resp.__exit__ = Mock(return_value=False)
     urlopen_mock.return_value = fake_resp
-    monkeypatch.setattr("biomni.agent.executor_client.urllib_request.urlopen", urlopen_mock)
+    monkeypatch.setattr("omics_assistant.agent.executor_client.urllib_request.urlopen", urlopen_mock)
 
     default_client = ExecutorClient("http://executor:8010")
     default_client.install_project_packages("proj-1", ecosystem="python", packages=["tabulate"], timeout_seconds=90)

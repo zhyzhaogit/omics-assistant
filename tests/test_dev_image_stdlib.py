@@ -27,10 +27,10 @@ def test_dev_execution_images_build_repaired_layers_without_host_stdlib(service)
     )
     data = next(volume for volume in config["volumes"] if isinstance(volume, dict) and volume["target"] == "/app/data")
     assert data["read_only"] is True
+    assert "BIOMNI_KNOW_HOW_DIR" not in config["environment"]
     for source, target in (
-        ("../biomni", "/opt/biomni-next/biomni"),
+        ("../omics_assistant", "/opt/biomni-next/omics_assistant"),
         ("../services", "/opt/biomni-next/services"),
-        ("../.runtime/know_how", "/opt/biomni-knowhow"),
     ):
         assert {"type": "bind", "source": source, "target": target, "read_only": True} in config["volumes"]
     assert {"type": "bind", "source": "../.runtime/workspace", "target": "/app/workspace"} in config["volumes"]

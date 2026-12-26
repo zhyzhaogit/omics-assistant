@@ -1,6 +1,7 @@
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord, StoredPlanStep
 from services.fusion_api.app.storage import SQLiteFusionStorage

@@ -1,9 +1,19 @@
 import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from biomni.agent.events import AgentEvent
+import pytest
 from fastapi.testclient import TestClient
-from services.fusion_api.app.main import create_app
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.runtime_client import AgentRuntimeClient
+from services.fusion_api.app.main import (
+    _stream_runtime_events_with_recovery,
+    _stream_with_runtime_heartbeats,
+    create_app,
+)
+from services.fusion_api.app.main_models import ChatSession
 
 
 class SlowRuntimeClient:
@@ -106,3 +116,64 @@ def test_fusion_api_terminates_runtime_stream_after_configured_wall_clock_budget
     settled = client.get(f"/api/v1/sessions/sess-timeout/runs/{run['id']}").json()
     assert settled["run"]["status"] == "cancelled"
     assert settled["events"][-1]["type"] == "run_cancelled"
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["timeout-reading-body", "cancel-awaiting-headers"])
+def test_runtime_http_pump_exits_while_server_is_still_waiting(monkeypatch, resume):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    cancel = threading.Event()
+    received = threading.Event()
+    disconnected = threading.Event()
+    run_id = "run-stalled-http"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if resume:
+                cancel.set()
+            else:
+                self.send_response_only(200)
+                self.end_headers()
+                self.wfile.write(b'data: {"type":"trace"}\n\ndata: {"type":')
+            received.set()
+            self.connection.settimeout(3)
+            try:
+                if not self.rfile.read(1):
+                    disconnected.set()
+            except ConnectionResetError:
+                disconnected.set()
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.timeout = 3
+        peer = threading.Thread(target=server.handle_request)
+        peer.start()
+        client = AgentRuntimeClient(f"http://127.0.0.1:{server.server_port}", stream_timeout_seconds=5)
+        if resume:
+            source = client.resume_run("s", run_id, approval_id="a", action="approve")
+        else:
+            source = _stream_runtime_events_with_recovery(
+                client, session=ChatSession(id="s"), message="wait", files=[], run_id=run_id
+            )
+        events = _stream_with_runtime_heartbeats(
+            source,
+            session_id="s",
+            run_id=run_id,
+            heartbeat_seconds=0,
+            max_seconds=0.1,
+            cancel_event=cancel,
+            is_paused=lambda: not received.is_set(),
+        )
+        try:
+            if resume:
+                assert list(events) == []
+            else:
+                assert next(events).type == "trace"
+                assert next(events).metadata["error_code"] == "runtime_stream_timeout"
+            assert received.is_set()
+            assert not any(t.name == f"fusion-runtime-events-{run_id}" for t in threading.enumerate())
+            assert not client.cancel_stream("s", run_id)
+            assert disconnected.wait(1)
+        finally:
+            events.close()
+            peer.join(4)
+        assert not peer.is_alive()

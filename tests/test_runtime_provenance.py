@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 
-from services.biomni_runtime.app import provenance as provenance_module
-from services.biomni_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
+from services.agent_runtime.app import provenance as provenance_module
+from services.agent_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
 
 
 def test_default_environment_refreshes_per_run_without_mutating_prior_snapshot(monkeypatch):

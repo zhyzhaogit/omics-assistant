@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
     from pathlib import Path
 
-    from biomni.agent.events import AgentEvent
     from fastapi import Request
 
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main_models import AuthenticatedUser, ChatSession, StoredFile, StoredPlanStep
     from services.fusion_api.app.schemas import ChatMessageRequest
     from services.fusion_api.app.storage import FusionStorage
+
+
+class SessionLookup(Protocol):
+    def __call__(self, storage: FusionStorage, session_id: str, *, include_traces: bool = False) -> ChatSession: ...
 
 
 @dataclass(slots=True)
@@ -24,7 +28,7 @@ class FusionAppDeps:
     # Auth & session lookups
     current_user: Callable[[], AuthenticatedUser]
     is_auth_disabled: Callable[[], bool]
-    get_session_or_404: Callable[[FusionStorage, str], ChatSession]
+    get_session_or_404: SessionLookup
     get_session_meta_or_404: Callable[[FusionStorage, str], ChatSession]
     get_file_or_404: Callable[[ChatSession, str], StoredFile]
     get_artifact_or_404: Callable[[ChatSession, str], StoredFile]

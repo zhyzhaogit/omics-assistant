@@ -9,9 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from biomni.agent.events import AgentEvent, enter_plan_mode
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.main import create_app as create_runtime_app
+
+from omics_assistant.agent.events import AgentEvent, enter_plan_mode
+from omics_assistant.agent.runtime_client import AgentRuntimeClient
+from services.agent_runtime.app.main import create_app as create_runtime_app
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import (
@@ -585,3 +587,85 @@ def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details() 
             "ecosystem": "python",
             "packages": ["scanpy", "anndata"],
         }
+
+
+def test_api_restart_retires_old_gate_before_sending_approval_on_a_new_stream(tmp_path):
+    """The runtime can survive the API process that was consuming its stream."""
+    waiting = threading.Event()
+    resolved = threading.Event()
+    decisions = []
+    streams = []
+    sid, rid, aid = "session", "run", "approval"
+
+    class Adapter:
+        def bind_run(self, run_id):
+            assert run_id == rid
+
+        def stream_message(self, message, **kwargs):
+            streams.append(message)
+            if len(streams) == 1:
+                yield enter_plan_mode(summary="Mean", steps=[], session_id=sid, run_id=rid, approval_id=aid)
+                waiting.set()
+                assert resolved.wait(8)
+                yield AgentEvent(type="done", metadata={"ok": False})
+                return
+            yield AgentEvent(type="final_answer", content="Recovered result")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+        def decide_plan_approval(self, run_id, approval_id, action, **kwargs):
+            assert (run_id, approval_id) == (rid, aid)
+            decisions.append(action)
+            resolved.set()
+            return {"accepted": True, "resumed": action == "approve"}
+
+    with TestClient(create_runtime_app(adapter_factory=lambda **kwargs: Adapter())) as runtime:
+        assert runtime.post("/sessions", json={"session_id": sid, "workspace_path": sid}).status_code == 200
+
+        def transport(method, url, *, json, stream):
+            response = runtime.request(method, url, json=json)
+            response.raise_for_status()
+            return response.text.splitlines(keepends=True) if stream else response.json()
+
+        db = tmp_path / "pending.sqlite3"
+        storage = SQLiteFusionStorage(db)
+        storage.save_session(ChatSession(id=sid, workspace_path=sid))
+        storage.create_run(RunRecord(id=rid, session_id=sid, status="awaiting_approval"))
+        storage.save_plan_approval(
+            PlanApprovalRecord(approval_id=aid, session_id=sid, run_id=rid, status="pending", summary="Mean")
+        )
+        storage.save_run_checkpoint(sid, rid, {"version": 1, "message": "Mean", "approval_id": aid})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old_stream = pool.submit(
+                runtime.post, f"/sessions/{sid}/messages/stream", json={"message": "Mean", "run_id": rid}
+            )
+            try:
+                assert waiting.wait(3)
+                for other_run, other_approval in ((rid, "wrong"), ("wrong", aid)):
+                    wrong = runtime.post(
+                        f"/sessions/{sid}/runs/{other_run}/plan-approval",
+                        json={"approval_id": other_approval, "action": "release"},
+                    )
+                    assert wrong.status_code == 409
+                assert not resolved.is_set()
+                app = create_fusion_app(
+                    storage_path=str(db),
+                    workspace_root=str(tmp_path),
+                    runtime_client_factory=lambda: AgentRuntimeClient("http://testserver", transport=transport),
+                    run_watchdog_interval_seconds=0,
+                )
+                with TestClient(app) as client:
+                    path = f"/api/v1/sessions/{sid}/runs/{rid}"
+                    decision = client.post(f"{path}/plan-approval", json={"approval_id": aid, "action": "approve"})
+                    assert decision.status_code == 200, decision.text
+                    assert decision.json()["resumed"] is True
+                    assert decisions == ["release"]
+                    assert old_stream.result(timeout=2).status_code == 200
+                    assert "Recovered result" in client.get(f"{path}/stream").text
+                    assert len(streams) == 2
+                    assert storage.get_run_status(sid, rid) == "completed"
+                    assert storage.get_run_checkpoint(sid, rid) is None
+                    events = storage.list_events(sid, rid)
+                    assert [event.type for event in events].count("plan_approved") == 1
+                    assert events[-1].type == "done" and events[-1].metadata["ok"] is True
+            finally:
+                resolved.set()

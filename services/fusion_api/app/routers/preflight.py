@@ -55,7 +55,8 @@ def _run_multiomics_preflight_checks(
 ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
     import numpy as np
     import pandas as pd
-    from biomni.governance import DeterministicGateRunner, ValidationResult
+
+    from omics_assistant.governance import DeterministicGateRunner, ValidationResult
 
     if matrix_df.empty:
         return (

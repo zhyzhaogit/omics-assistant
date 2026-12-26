@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+
 import pandas as pd
-from biomni.report import ScientificReportGenerator
+import pytest
+
+from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.governance_pipeline import (
     _parse_de_result,
     ensure_session_contract,
@@ -199,7 +203,16 @@ def test_finalize_with_inputs_but_without_results_does_not_invent_scientific_out
     assert storage.get_claims(session.id) == []
 
 
-def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("parameters", "total", "up", "down"),
+    [
+        ({}, 2, 1, 1),
+        ({"fdr_threshold": 0, "log2fc_threshold": 0}, 0, 0, 0),
+        ({"fdr_threshold": 0.9, "log2fc_threshold": 0}, 3, 2, 1),
+        ({"fdr_threshold": 0.01, "log2fc_threshold": 2.1}, 1, 1, 0),
+    ],
+)
+def test_finalize_claim_uses_only_real_result_values(tmp_path, parameters, total, up, down) -> None:
     storage, session = _storage_with_session()
     ensure_session_contract(
         storage,
@@ -228,7 +241,9 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
         }
     ).to_csv(tmp_path / "de_results.csv", index=False)
 
-    run = RunRecord(id="run-result", session_id=session.id)
+    if parameters:
+        (tmp_path / ".protocol_params.json").write_text(json.dumps({"fdr_threshold": 0.6}))
+    run = RunRecord(id="run-result", session_id=session.id, metadata={"parameters": parameters})
     storage.create_run(run)
     artifact = StoredFile(
         id="artifact-result", name="de_results.csv", path="de_results.csv", mime_type="text/csv", size_bytes=1
@@ -249,11 +264,14 @@ def test_finalize_claim_uses_only_real_result_values(tmp_path) -> None:
     claims = storage.get_claims(session.id)
     assert len(claims) == 1
     claim = claims[0]
-    assert claim["effect_summary"]["total_degs"] == 2
-    assert claim["effect_summary"]["up"] == 1
-    assert claim["effect_summary"]["down"] == 1
-    assert claim["effect_summary"]["top_up"] == "GeneA"
-    assert claim["effect_summary"]["top_down"] == "GeneB"
+    summary = claim["effect_summary"]
+    assert (summary["total_degs"], summary["up"], summary["down"]) == (total, up, down)
+    assert summary.get("top_up") == ("GeneA" if up else None)
+    assert summary.get("top_down") == ("GeneB" if down else None)
+    fdr = float(parameters.get("fdr_threshold", 0.05))
+    lfc = float(parameters.get("log2fc_threshold", 1))
+    assert f"adjusted p < {fdr} and |log2FC| >= {lfc}" in claim["statement"]
+    assert claim["provenance"]["parameters"] == {"fdr_threshold": fdr, "log2fc_threshold": lfc}
     assert "Dual-engine" not in claim["statement"]
     assert claim["confidence"] == "moderate"
     assert claim["status"] == "provisional"

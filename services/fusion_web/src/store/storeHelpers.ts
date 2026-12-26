@@ -1,4 +1,5 @@
 import { getCurrentAuthUserId, localStorageKeyForUser } from '../auth/browserState';
+import type { ScientistSignoffRequest } from '../api/types';
 import type { Locale } from '../i18n';
 import {
   ApiStatusError,
@@ -43,11 +44,7 @@ import {
 } from './reducers/traceReducer';
 import type { SessionSummary } from '../api/fusionClient';
 import type { ArtifactAnchor } from './slices/artifactSlice';
-import {
-  detectLanguageFromFilename,
-  isCodeFilename,
-  normalizeCodeLanguage,
-} from '../utils/codeLanguage';
+import { detectLanguageFromFilename, isCodeFilename, normalizeCodeLanguage } from '../utils/codeLanguage';
 
 export type { ArtifactAnchor };
 
@@ -130,13 +127,14 @@ export function normalizeNotebookOutput(raw: unknown): NotebookOutputPreview | n
 
   if (rawType === 'stream') {
     const text = stripAnsi(joinNotebookSource(record.text ?? record.content));
-    const streamName = typeof record.name === 'string'
-      ? record.name
-      : typeof record.stream_name === 'string'
-        ? record.stream_name
-        : typeof record.streamName === 'string'
-          ? record.streamName
-          : 'stdout';
+    const streamName =
+      typeof record.name === 'string'
+        ? record.name
+        : typeof record.stream_name === 'string'
+          ? record.stream_name
+          : typeof record.streamName === 'string'
+            ? record.streamName
+            : 'stdout';
     return {
       outputType: 'stream',
       streamName,
@@ -150,15 +148,24 @@ export function normalizeNotebookOutput(raw: unknown): NotebookOutputPreview | n
       : null;
 
   const imagePng = normalizeNotebookImageData(
-    data?.['image/png'] ?? record.image_png ?? record.imagePng ?? (record.mime === 'image/png' ? record.data : undefined),
+    data?.['image/png'] ??
+      record.image_png ??
+      record.imagePng ??
+      (record.mime === 'image/png' ? record.data : undefined),
     'image/png',
   );
   const imageJpeg = normalizeNotebookImageData(
-    data?.['image/jpeg'] ?? record.image_jpeg ?? record.imageJpeg ?? (record.mime === 'image/jpeg' ? record.data : undefined),
+    data?.['image/jpeg'] ??
+      record.image_jpeg ??
+      record.imageJpeg ??
+      (record.mime === 'image/jpeg' ? record.data : undefined),
     'image/jpeg',
   );
   const imageSvg = normalizeNotebookSvgDataUrl(
-    data?.['image/svg+xml'] ?? record.image_svg ?? record.imageSvg ?? (record.mime === 'image/svg+xml' ? record.data : undefined),
+    data?.['image/svg+xml'] ??
+      record.image_svg ??
+      record.imageSvg ??
+      (record.mime === 'image/svg+xml' ? record.data : undefined),
   );
   const html = joinNotebookSource(data?.['text/html'] ?? record.html) || undefined;
   const plainText = stripAnsi(joinNotebookSource(data?.['text/plain'] ?? record.text ?? record.content)) || undefined;
@@ -168,10 +175,7 @@ export function normalizeNotebookOutput(raw: unknown): NotebookOutputPreview | n
   }
 
   return {
-    outputType:
-      rawType === 'execute_result' || rawType === 'display_data'
-        ? rawType
-        : 'text',
+    outputType: rawType === 'execute_result' || rawType === 'display_data' ? rawType : 'text',
     imagePng,
     imageJpeg,
     imageSvg,
@@ -188,8 +192,7 @@ export function normalizeNotebookCell(raw: unknown): NotebookCellPreview | null 
     rawType === 'markdown' ? 'markdown' : rawType === 'raw' ? 'raw' : 'code';
   const source = joinNotebookSource(record.source);
   const rawExec = record.execution_count ?? record.executionCount;
-  const executionCount =
-    typeof rawExec === 'number' && Number.isFinite(rawExec) ? rawExec : null;
+  const executionCount = typeof rawExec === 'number' && Number.isFinite(rawExec) ? rawExec : null;
   const rawOutputs = Array.isArray(record.outputs) ? record.outputs : [];
   const outputs = rawOutputs
     .map(normalizeNotebookOutput)
@@ -221,9 +224,7 @@ export function parseNotebookPreview(input: {
     };
   }
   if (Array.isArray(input.cells)) {
-    const cells = input.cells
-      .map(normalizeNotebookCell)
-      .filter((item): item is NotebookCellPreview => item !== null);
+    const cells = input.cells.map(normalizeNotebookCell).filter((item): item is NotebookCellPreview => item !== null);
     return {
       cells,
       language: input.language ?? 'python',
@@ -237,9 +238,7 @@ export function parseNotebookPreview(input: {
     try {
       const parsed = JSON.parse(input.content) as Record<string, unknown>;
       const rawCells = Array.isArray(parsed.cells) ? parsed.cells : [];
-      const cells = rawCells
-        .map(normalizeNotebookCell)
-        .filter((item): item is NotebookCellPreview => item !== null);
+      const cells = rawCells.map(normalizeNotebookCell).filter((item): item is NotebookCellPreview => item !== null);
       const metadata =
         parsed.metadata && typeof parsed.metadata === 'object' && !Array.isArray(parsed.metadata)
           ? (parsed.metadata as Record<string, unknown>)
@@ -253,10 +252,10 @@ export function parseNotebookPreview(input: {
           ? (metadata.language_info as Record<string, unknown>)
           : null;
       const detectedLang =
-        input.language
-        ?? (typeof kernelspec?.language === 'string' ? kernelspec.language : null)
-        ?? (typeof languageInfo?.name === 'string' ? languageInfo.name : null)
-        ?? 'python';
+        input.language ??
+        (typeof kernelspec?.language === 'string' ? kernelspec.language : null) ??
+        (typeof languageInfo?.name === 'string' ? languageInfo.name : null) ??
+        'python';
       return {
         cells,
         language: detectedLang,
@@ -328,6 +327,7 @@ export interface TraceEvent extends TraceRecord {}
 
 export interface RunSummary {
   id: string;
+  useDemoCohort?: boolean;
   status: TaskStatus;
   rawStatus?: string;
   startedAt?: string;
@@ -452,9 +452,7 @@ export interface OmicsState {
   loadScientificReport: (runId?: string) => Promise<ScientificReportState | null>;
   focusPlanStep: (stepId: string) => void;
   setFocusedStepId: (stepId: string | null) => void;
-  focusStepForArtifact: (
-    artifact: { id?: string; filename?: string; path?: string } | string,
-  ) => string | null;
+  focusStepForArtifact: (artifact: { id?: string; filename?: string; path?: string } | string) => string | null;
   markRunning: (id: string) => void;
   hydrateFromApi: () => Promise<void>;
   startNewSession: () => void;
@@ -481,18 +479,15 @@ export interface OmicsState {
   approvePlan: () => Promise<void>;
   rejectPlan: (reason?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
-  submitScientistSignoff: (payload: {
-    run_id: string;
-    signer_name: string;
-    signer_role?: string;
-    decision?: string;
-    review_notes?: string;
-  }) => Promise<{
-    status: string;
-    signoff: ScientistSignoffState;
-    report: ScientificReportState;
-    warnings?: string[];
-  } | undefined>;
+  submitScientistSignoff: (payload: ScientistSignoffRequest) => Promise<
+    | {
+        status: string;
+        signoff: ScientistSignoffState;
+        report: ScientificReportState;
+        warnings?: string[];
+      }
+    | undefined
+  >;
   hasSeenOnboarding: boolean;
   dismissOnboarding: () => void;
 }
@@ -545,7 +540,9 @@ export function persistLocale(locale: Locale): void {
 export function readStoredHasSeenOnboarding(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
-    return localStorage.getItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true';
+    return (
+      localStorage.getItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId())) === 'true'
+    );
   } catch {
     return false;
   }
@@ -554,7 +551,10 @@ export function readStoredHasSeenOnboarding(): boolean {
 export function persistHasSeenOnboarding(seen: boolean): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()), seen ? 'true' : 'false');
+    localStorage.setItem(
+      localStorageKeyForUser(LEGACY_HAS_SEEN_ONBOARDING_KEY, userScopedStorageUserId()),
+      seen ? 'true' : 'false',
+    );
   } catch {
     // localStorage may be blocked in hardened browsers; onboarding persistence is best-effort.
   }
@@ -677,14 +677,17 @@ export function planApprovalFromApi(approval: ApiPlanApproval | null | undefined
     };
   }
   if (approval.status === 'approved') return { status: 'approved', approvalId, runId };
-  if (approval.status === 'rejected') return { status: 'rejected', approvalId, runId, reason: approval.reason ?? undefined };
+  if (approval.status === 'rejected')
+    return { status: 'rejected', approvalId, runId, reason: approval.reason ?? undefined };
   return { status: 'idle' };
 }
 
 export function planApprovalFromEvent(agentEvent: AgentEvent, fallbackSteps: PlanStep[]): PlanApprovalState {
   const approvalId = String(agentEvent.metadata?.approval_id ?? agentEvent.run_id ?? Date.now());
   const runId = String(agentEvent.run_id ?? '');
-  const metadataSteps = Array.isArray(agentEvent.metadata?.steps) ? agentEvent.metadata.steps.map(asApprovalStep) : fallbackSteps;
+  const metadataSteps = Array.isArray(agentEvent.metadata?.steps)
+    ? agentEvent.metadata.steps.map(asApprovalStep)
+    : fallbackSteps;
   return {
     status: 'pending',
     approvalId,
@@ -700,14 +703,24 @@ export function planApprovalFromDecisionEvent(agentEvent: AgentEvent, previous: 
   if (agentEvent.type === 'plan_approved') {
     return {
       status: 'approved',
-      approvalId: typeof agentEvent.metadata?.approval_id === 'string' ? agentEvent.metadata.approval_id : previous.status !== 'idle' ? previous.approvalId : undefined,
+      approvalId:
+        typeof agentEvent.metadata?.approval_id === 'string'
+          ? agentEvent.metadata.approval_id
+          : previous.status !== 'idle'
+            ? previous.approvalId
+            : undefined,
       runId: String(agentEvent.run_id ?? (previous.status !== 'idle' ? previous.runId : '')),
     };
   }
   if (agentEvent.type === 'plan_rejected') {
     return {
       status: 'rejected',
-      approvalId: typeof agentEvent.metadata?.approval_id === 'string' ? agentEvent.metadata.approval_id : previous.status !== 'idle' ? previous.approvalId : undefined,
+      approvalId:
+        typeof agentEvent.metadata?.approval_id === 'string'
+          ? agentEvent.metadata.approval_id
+          : previous.status !== 'idle'
+            ? previous.approvalId
+            : undefined,
       runId: String(agentEvent.run_id ?? (previous.status !== 'idle' ? previous.runId : '')),
       reason: typeof agentEvent.metadata?.reason === 'string' ? agentEvent.metadata.reason : undefined,
     };
@@ -729,6 +742,7 @@ export function mapRun(run: ApiRun): RunSummary {
     id: run.id,
     status: asTaskStatus(run.status),
     rawStatus: run.status,
+    useDemoCohort: typeof run.metadata?.use_demo_cohort === 'boolean' ? run.metadata.use_demo_cohort : undefined,
     startedAt: run.started_at,
     endedAt: run.ended_at,
     errorSummary: run.error_summary,
@@ -737,10 +751,10 @@ export function mapRun(run: ApiRun): RunSummary {
 
 export function mapTemplate(template: ApiTemplate): PromptTemplate {
   const isBuiltin =
-    template.is_builtin === true
-    || template.is_builtin === 'true'
-    || template.is_builtin === 1
-    || template.is_builtin === '1';
+    template.is_builtin === true ||
+    template.is_builtin === 'true' ||
+    template.is_builtin === 1 ||
+    template.is_builtin === '1';
   return {
     id: template.id,
     title: template.title,
@@ -870,7 +884,11 @@ export function mapTrace(trace: ApiTrace, index: number): TraceEvent {
 
 export function mapEventRecordToTrace(event: ApiEventRecord, index: number): TraceEvent {
   const payload = event.payload ?? { type: event.type, metadata: event.metadata };
-  return traceFromEvent({ ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id }, index, event.created_at);
+  return traceFromEvent(
+    { ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id },
+    index,
+    event.created_at,
+  );
 }
 
 export function mapMessage(message: ApiMessage, index: number): ChatMessage | null {
@@ -938,9 +956,7 @@ function withInlineQuery(url: string): string {
 
 function stripInlineQuery(url: string): string {
   if (!url) return url;
-  return url
-    .replace(/([?&])inline=[^&]*&?/i, '$1')
-    .replace(/[?&]$/, '');
+  return url.replace(/([?&])inline=[^&]*&?/i, '$1').replace(/[?&]$/, '');
 }
 
 export function previewToText(preview: unknown): string {
@@ -1084,16 +1100,13 @@ export function previewToState(preview: ApiArtifactPreview): ArtifactPreviewStat
     };
   }
 
-  if (
-    typeof record.content === 'string' &&
-    (rawKind === 'code' || Boolean(rawLanguage) || isCodeFilename(name))
-  ) {
+  if (typeof record.content === 'string' && (rawKind === 'code' || Boolean(rawLanguage) || isCodeFilename(name))) {
     const resolvedLanguage =
-      normalizeCodeLanguage(rawLanguage)
-      ?? normalizeCodeLanguage(rawExtension?.replace(/^\./, ''))
-      ?? detectLanguageFromFilename(name)
-      ?? rawLanguage
-      ?? undefined;
+      normalizeCodeLanguage(rawLanguage) ??
+      normalizeCodeLanguage(rawExtension?.replace(/^\./, '')) ??
+      detectLanguageFromFilename(name) ??
+      rawLanguage ??
+      undefined;
     return {
       kind: 'code',
       name,
@@ -1141,15 +1154,15 @@ export function extractRunTelemetryFromMetadata(
   const explicitSelfHealCount = nonNegativeInt(metadata.self_heal_count);
 
   const hasAnySignal =
-    generateCalls !== null
-    || inputTokens !== null
-    || outputTokens !== null
-    || rawTotalTokens !== null
-    || lastInputTokens !== null
-    || executionCount !== null
-    || executionFailures !== null
-    || hasSelfHealBool
-    || explicitSelfHealCount !== null;
+    generateCalls !== null ||
+    inputTokens !== null ||
+    outputTokens !== null ||
+    rawTotalTokens !== null ||
+    lastInputTokens !== null ||
+    executionCount !== null ||
+    executionFailures !== null ||
+    hasSelfHealBool ||
+    explicitSelfHealCount !== null;
   if (!hasAnySignal) return null;
 
   const safeInput = inputTokens ?? 0;
@@ -1207,9 +1220,8 @@ export function summarizeTelemetryByRun(
     if (usage.selfHealRecovered) selfHealRecovered = true;
   }
 
-  const lastRunUsage = lastRunKey && telemetryByRun[lastRunKey]
-    ? telemetryByRun[lastRunKey]
-    : entries[entries.length - 1][1];
+  const lastRunUsage =
+    lastRunKey && telemetryByRun[lastRunKey] ? telemetryByRun[lastRunKey] : entries[entries.length - 1][1];
 
   return {
     generateCalls,
@@ -1302,10 +1314,7 @@ export function selectLatestRun<T extends { id: string; startedAt?: string; star
   return best;
 }
 
-export function extractLatestStopProof(
-  events: ApiEventRecord[],
-  runs: ApiRun[],
-): StopProofReceipt | null {
+export function extractLatestStopProof(events: ApiEventRecord[], runs: ApiRun[]): StopProofReceipt | null {
   const latestRun = selectLatestRun(runs);
   if (latestRun && latestRun.status !== 'cancelled') {
     return null;
@@ -1320,7 +1329,7 @@ export function extractLatestStopProof(
         ...payload,
         type: payload.type ?? record.type,
         run_id: payload.run_id ?? record.run_id,
-        metadata: (payload.metadata ?? record.metadata) ?? null,
+        metadata: payload.metadata ?? record.metadata ?? null,
       },
       record.created_at,
     );
@@ -1344,9 +1353,7 @@ export function findStepIdForArtifact(
   traces: TraceEvent[],
   artifact: { id?: string; filename?: string; path?: string } | string,
 ): string | null {
-  const ref = typeof artifact === 'string'
-    ? { id: undefined, filename: artifact, path: artifact }
-    : artifact;
+  const ref = typeof artifact === 'string' ? { id: undefined, filename: artifact, path: artifact } : artifact;
   const rawPath = (ref.path ?? ref.filename ?? '').trim().replace(/^(\.\/)+/, '');
   const parsedSnapshot = rawPath ? parseArtifactSnapshotPath(rawPath) : null;
   const sourcePath = parsedSnapshot?.sourcePath ?? rawPath;
@@ -1362,9 +1369,7 @@ export function findStepIdForArtifact(
   const isStartEvent = (trace: TraceEvent) =>
     trace.eventType === 'tool_call_started' || trace.eventType === 'execution_started';
   const isExecutionEvent = (trace: TraceEvent) =>
-    isStartEvent(trace)
-    || trace.eventType === 'tool_result'
-    || trace.eventType === 'execution_completed';
+    isStartEvent(trace) || trace.eventType === 'tool_result' || trace.eventType === 'execution_completed';
 
   const resolveOwningTraceKey = (index: number): string => {
     const target = visible[index];
@@ -1389,13 +1394,17 @@ export function findStepIdForArtifact(
     const meta = trace.metadata ?? {};
     const metaId = typeof meta.artifact_id === 'string' ? meta.artifact_id : undefined;
     const metaPath = typeof meta.path === 'string' ? meta.path.replace(/^(\.\/)+/, '') : undefined;
-    const metaFilename = typeof meta.filename === 'string' ? meta.filename : (typeof meta.name === 'string' ? meta.name : undefined);
+    const metaFilename =
+      typeof meta.filename === 'string' ? meta.filename : typeof meta.name === 'string' ? meta.name : undefined;
 
     const directHit =
-      (targetId && metaId === targetId)
-      || (sourcePath && metaPath && (metaPath === sourcePath || metaPath === rawPath || metaPath.endsWith(`/${basename}`)))
-      || (basename && metaFilename && (metaFilename === basename || metaFilename.endsWith(`/${basename}`)))
-      || (basename && trace.artifactNames?.some((name) => name === basename || name === sourcePath || name.endsWith(`/${basename}`)));
+      (targetId && metaId === targetId) ||
+      (sourcePath &&
+        metaPath &&
+        (metaPath === sourcePath || metaPath === rawPath || metaPath.endsWith(`/${basename}`))) ||
+      (basename && metaFilename && (metaFilename === basename || metaFilename.endsWith(`/${basename}`))) ||
+      (basename &&
+        trace.artifactNames?.some((name) => name === basename || name === sourcePath || name.endsWith(`/${basename}`)));
 
     if (directHit) {
       return resolveOwningTraceKey(i);
@@ -1440,9 +1449,10 @@ export function appendTrace(state: OmicsState, event: ApiAgentEvent): TraceEvent
 export async function refreshSessionProjection(sessionId: string) {
   const projection = await fusionClient.getProjection(sessionId);
   const projectedRuns = projection.runs ?? [];
-  const runs = projection.active_run && !projectedRuns.some((run) => run.id === projection.active_run?.id)
-    ? [projection.active_run, ...projectedRuns]
-    : projectedRuns;
+  const runs =
+    projection.active_run && !projectedRuns.some((run) => run.id === projection.active_run?.id)
+      ? [projection.active_run, ...projectedRuns]
+      : projectedRuns;
   const [events, planApproval] = await Promise.all([
     listAllRunEvents(sessionId, runs),
     projection.plan_approval !== undefined
@@ -1503,7 +1513,8 @@ export function previewErrorMessage(error: unknown): string {
     if (error.status === 404) {
       return error.detail.includes('Artifact file not found') ? 'Artifact file missing.' : 'Artifact not found.';
     }
-    if (error.status === 429) return `Preview rate limited.${error.retryAfter ? ` Retry after ${error.retryAfter}s.` : ''}`;
+    if (error.status === 429)
+      return `Preview rate limited.${error.retryAfter ? ` Retry after ${error.retryAfter}s.` : ''}`;
   }
   return 'Preview unavailable.';
 }

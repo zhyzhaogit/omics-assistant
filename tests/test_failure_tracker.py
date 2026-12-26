@@ -1,4 +1,4 @@
-from biomni.agent.failure_tracker import FailureTracker
+from omics_assistant.agent.failure_tracker import FailureTracker
 
 
 def test_failure_tracker_counts_repeated_same_error_until_converged():

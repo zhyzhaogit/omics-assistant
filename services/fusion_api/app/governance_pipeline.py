@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
-from biomni.critic import CriticAgent
-from biomni.governance import (
+
+from omics_assistant.critic import CriticAgent
+from omics_assistant.governance import (
     ArtifactRecord,
     Claim,
     DatasetManifest,
@@ -28,14 +29,16 @@ from biomni.governance import (
     ResultProvenance,
     ValidationResult,
 )
-from biomni.governance.contract import StudyDesign
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
-from biomni.report import ScientificReportGenerator
-
+from omics_assistant.governance.contract import StudyDesign
+from omics_assistant.memory import GovernedMemoryService, MemoryRecallQuery
+from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.main_models import StoredFile
+from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG, stage_scripts
+from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
+from services.fusion_api.app.protocol_catalog.scripts.count_inputs import count_inputs
 
 if TYPE_CHECKING:
-    from services.fusion_api.app.main_models import ChatSession
+    from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
     from services.fusion_api.app.storage import FusionStorage
 
 _BULK_RNA_REQUIRED_VALIDATION = [
@@ -374,25 +377,218 @@ def _matrix_data_type(modality: str, matrix_path: Path | None) -> str:
     }.get(modality, "numeric_matrix")
 
 
-def _read_consensus_metrics(workspace_dir: Path | None) -> tuple[dict[str, Any] | None, str | None]:
-    if workspace_dir is None:
-        return None, None
-    candidates = [workspace_dir / "consensus_metrics.json", workspace_dir / "results" / "consensus_metrics.json"]
-    metrics_path = next((path for path in candidates if path.is_file()), None)
-    if metrics_path is None:
-        return None, None
-    try:
-        raw = json.loads(metrics_path.read_text())
-        jaccard = float(raw["jaccard_index"])
-        pearson_r = float(raw["log2fc_pearson_r"])
-        conflicts = int(raw.get("direction_conflicts_count", 0))
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-        return None, f"Consensus metrics could not be validated: {exc}"
-    return {
-        "jaccard_index": jaccard,
-        "log2fc_pearson_r": pearson_r,
-        "direction_conflicts_count": conflicts,
-    }, None
+def _de_thresholds(parameters: dict[str, Any]) -> tuple[float, float]:
+    defaults = {"fdr_threshold": 0.05, "log2fc_threshold": 1.0}
+    thresholds = {}
+    for key, default in defaults.items():
+        value = parameters.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(f"Invalid {key}.")
+        number = float(value)
+        if not math.isfinite(number) or number < 0 or (key == "fdr_threshold" and number > 1):
+            raise ValueError(f"Invalid {key}.")
+        thresholds[key] = number
+    return thresholds["fdr_threshold"], thresholds["log2fc_threshold"]
+
+
+def _protocol_parameters(run: RunRecord) -> dict[str, Any] | None:
+    receipt = run.metadata.get("protocol_execution")
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("run_id") != run.id
+        or receipt.get("session_id") != run.session_id
+        or receipt.get("protocol_id") != run.metadata["protocol_id"]
+        or not isinstance(receipt.get("parameters"), dict)
+    ):
+        return None
+    return receipt["parameters"]
+
+
+def _protocol_inputs(
+    run: RunRecord,
+    params: dict[str, Any] | None,
+    files: list[StoredFile],
+    workspace: Path | None,
+    contract: dict[str, Any],
+) -> tuple[Path | None, Path | None]:
+    """Bind the executor's selected roles to the registered, byte-verified inputs."""
+    spec = next((item for item in PROTOCOL_CATALOG if item["id"] == run.metadata["protocol_id"]), None)
+    if spec is None or params is None or workspace is None:
+        raise ValueError("Missing current-run protocol receipt or workspace.")
+    if "parameters" in run.metadata and run.metadata["parameters"] != params:
+        raise ValueError("Protocol receipt parameters differ from the launch selection.")
+    fields = {field["key"] for field in spec["parameters"]}
+    if params.keys() != fields | {"matrix_path", "metadata_path"}:
+        raise ValueError("Incomplete or unexpected protocol receipt parameters.")
+    validate_parameters(spec, {key: params[key] for key in fields})
+
+    modality = spec["modality"]
+    two_files = modality in {"bulk_rna_seq", "single_cell"}
+    matrix, metadata = params["matrix_path"], params["metadata_path"]
+    if not isinstance(matrix, str) or not isinstance(metadata, str) or two_files != (matrix != metadata):
+        raise ValueError("Protocol input paths do not match the required file roles.")
+    records = run.metadata["protocol_execution"].get("inputs")
+    if not isinstance(records, list):
+        raise ValueError("Missing protocol receipt inputs.")
+    paths = {}
+    for raw in dict.fromkeys((matrix, metadata)):
+        path = Path(raw)
+        if (
+            path.parent != Path("uploads")
+            or path.as_posix() != raw
+            or path.name.startswith(".")
+            or path.suffix.lower() not in {".csv", ".tsv", ".txt"}
+        ):
+            raise ValueError("Invalid protocol upload path.")
+        registered = [item for item in files if item.path == raw]
+        matches = [item for item in records if isinstance(item, dict) and item.get("path") == raw]
+        if len(registered) != 1 or len(matches) != 1:
+            raise ValueError("Protocol input must identify one registered file and one receipt entry.")
+        item = registered[0]
+        record = matches[0]
+        resolved = _registered_input_path(workspace, item)
+        if (
+            resolved != workspace.resolve() / raw
+            or record.get("id") != item.id
+            or record.get("name") != item.name
+            or item.name != path.name
+            or record.get("sha256") != item.sha256
+            or record.get("size_bytes") != item.size_bytes
+            or not item.sha256
+            or resolved.stat().st_size != item.size_bytes
+            or compute_file_sha256(resolved) != item.sha256
+        ):
+            raise ValueError("Protocol input does not match the registered file.")
+        paths[raw] = resolved
+
+    contract.update(modality=modality, subject_col=None, contrast=None, covariates=[], known_batches=[])
+    if two_files:
+        contract["condition_col"] = params["condition_col"]
+        if modality == "single_cell":
+            contract["subject_col"] = params["donor_col"]
+        else:
+            contract["contrast"] = [params["test_level"], params["ref_level"]]
+            contract["comparison"] = f"{params['test_level']}_vs_{params['ref_level']}"
+        return paths[matrix], paths[metadata]
+    if modality == "clinical_survival":
+        contract.update(
+            time_col=params["time_col"],
+            event_col=params["event_col"],
+            arm_col=params["arm_col"],
+            condition_col=params["arm_col"],
+            covariates=[name.strip() for name in params["covariates"].split(",") if name.strip()],
+        )
+        return None, paths[metadata]
+    return paths[matrix], None
+
+
+def _completed_protocol_stages(events: list[EventRecord], run: RunRecord) -> bool:
+    scripts = stage_scripts(run.metadata["protocol_id"])
+    receipt = run.metadata.get("protocol_execution")
+    if not isinstance(receipt, dict):
+        return False
+    stages = receipt.get("stages")
+    if not isinstance(stages, list) or len(stages) != len(scripts) or len(events) != 2 * len(scripts):
+        return False
+    for index, (language, code) in enumerate(scripts, start=1):
+        stage = stages[index - 1]
+        start, end = events[2 * index - 2 : 2 * index]
+        completion = end.metadata
+        if (
+            not isinstance(stage, dict)
+            or stage.get("language") != language
+            or stage.get("ok") is not True
+            or stage.get("code") != code
+            or stage.get("code_sha256") != start.metadata.get("code_sha256")
+        ):
+            return False
+        if (
+            start.type != "execution_started"
+            or end.type != "execution_completed"
+            or start.metadata.get("code_sha256") != hashlib.sha256(code.encode()).hexdigest()
+            or any(
+                event.metadata.get("action_id") != f"exec-{run.id}-{index}"
+                or event.metadata.get("language") != language
+                for event in (start, end)
+            )
+            or completion.get("ok") is not True
+            or type(completion.get("exit_code")) is not int
+            or completion["exit_code"] != 0
+            or completion.get("timed_out") is not False
+            or completion.get("cancelled") is not False
+        ):
+            return False
+    return True
+
+
+def _read_consensus_metrics(
+    metrics_path: Path,
+    python_path: Path,
+    r_path: Path,
+    result: pd.DataFrame,
+    summary: dict[str, Any],
+) -> dict[str, Any]:
+    """Recompute concordance from the two archived stage outputs before trusting metrics."""
+    raw = json.loads(metrics_path.read_text(encoding="utf-8"))
+    py = pd.read_csv(python_path, index_col="gene")
+    r = pd.read_csv(r_path, index_col="gene")
+    for frame in (py, r):
+        frame.index = frame.index.astype(str)
+        if not frame.index.is_unique:
+            raise ValueError("Duplicate engine feature identifiers.")
+    if set(py.index) != set(r.index):
+        raise ValueError("Engine feature sets differ.")
+    paired = py[["log2FoldChange", "padj"]].join(r[["log2FoldChange_r", "padj_r"]])
+    if len(paired) < 2 or set(paired.index) != set(result.index):
+        raise ValueError("Consensus features do not match paired engine outputs.")
+    paired = paired.loc[result.index].astype(float)
+    if not paired.apply(lambda col: col.map(math.isfinite).all()).all():
+        raise ValueError("Non-finite engine results.")
+    x, y = paired["log2FoldChange"], paired["log2FoldChange_r"]
+    p, q = paired["padj"], paired["padj_r"]
+    if not p.between(0, 1).all() or not q.between(0, 1).all():
+        raise ValueError("Invalid engine adjusted p-values.")
+    if x.eq(y).all() and p.eq(q).all():
+        raise ValueError("Duplicated engine results cannot establish independent completion.")
+    if not all(
+        math.isclose(observed, expected, abs_tol=1e-12)
+        for column, values in (("log2FoldChange", (x + y) / 2), ("padj", paired[["padj", "padj_r"]].max(axis=1)))
+        for observed, expected in zip(result[column], values, strict=True)
+    ):
+        raise ValueError("Consensus table disagrees with engine outputs.")
+    fdr, lfc = summary["adjusted_p_threshold"], summary["abs_log2fc_threshold"]
+    py_sig = (p < fdr) & (x.abs() >= lfc)
+    r_sig = (q < fdr) & (y.abs() >= lfc)
+    both = py_sig & r_sig
+    consensus = both & (x * y > 0)
+    if not (consensus.to_numpy() == result["consensus_significant"].to_numpy()).all():
+        raise ValueError("Consensus significance disagrees with engine outputs.")
+    for key, threshold in (("fdr_threshold", fdr), ("log2fc_threshold", lfc)):
+        if type(raw[key]) not in (int, float) or raw[key] != threshold:
+            raise ValueError(f"Recorded {key} disagrees with consensus metrics.")
+    union = int((py_sig | r_sig).sum())
+    if not union or x.nunique() < 2 or y.nunique() < 2:
+        raise ValueError("Insufficient data for Jaccard or Pearson concordance.")
+    expected = {
+        "jaccard_index": float(both.sum() / union),
+        "log2fc_pearson_r": float(x.corr(y)),
+        "direction_conflicts_count": int((both & ~consensus).sum()),
+        "py_sig_count": int(py_sig.sum()),
+        "r_sig_count": int(r_sig.sum()),
+        "consensus_sig_count": int(consensus.sum()),
+    }
+    for key, value in expected.items():
+        actual = raw[key]
+        if isinstance(value, int):
+            if type(actual) is not int or actual != value:
+                raise ValueError(f"Invalid {key}.")
+        elif (
+            type(actual) not in (int, float)
+            or not (-1 if key == "log2fc_pearson_r" else 0) <= actual <= 1
+            or not math.isclose(actual, value, abs_tol=0.00005)
+        ):
+            raise ValueError(f"Invalid {key}.")
+    return expected
 
 
 _EXCLUDED_RESULT_FILENAMES = frozenset(
@@ -506,6 +702,9 @@ def _discover_result_artifact(
 def _parse_de_result(
     result_file: StoredFile | None,
     workspace_dir: Path | None,
+    *,
+    parameters: dict[str, Any] | None = None,
+    clinical_protocol: bool = False,
 ) -> tuple[pd.DataFrame | None, dict[str, Any] | None, list[str], str | None]:
     if result_file is None or workspace_dir is None:
         return None, None, [], None
@@ -537,6 +736,25 @@ def _parse_de_result(
     coef_column = next((column for column in ("coef", "log_hr") if column in result.columns), None)
     surv_p_column = next((column for column in _SURV_P_COLS if column in result.columns), None)
 
+    if clinical_protocol:
+        if (
+            feature_column != "covariate"
+            or not has_trustworthy_feature_ids
+            or hr_column != "hazard_ratio"
+            or lfc_column is not None
+            or not {"p_value", "padj"} <= set(result.columns)
+        ):
+            return None, None, [], "Expected Cox covariates, hazard_ratio, raw p_value and BH padj."
+        from scipy.stats import false_discovery_control
+
+        raw = pd.to_numeric(result["p_value"], errors="coerce")
+        adjusted = pd.to_numeric(result["padj"], errors="coerce")
+        if result.empty or not raw.between(0, 1).all() or not adjusted.between(0, 1).all():
+            return None, None, [], "Invalid Cox p_value or padj."
+        expected = false_discovery_control(raw.to_numpy(), method="bh")
+        if not all(math.isclose(a, b, abs_tol=1e-12) for a, b in zip(adjusted, expected, strict=True)):
+            return None, None, [], "Cox padj disagrees with BH correction of p_value."
+
     if lfc_column is None and (hr_column is not None or coef_column is not None) and surv_p_column is not None:
         pvals = pd.to_numeric(result[surv_p_column], errors="coerce")
         if hr_column is not None:
@@ -552,7 +770,14 @@ def _parse_de_result(
         valid = log_hrs.notna() & pvals.notna() & pvals.map(lambda v: math.isfinite(v) if pd.notna(v) else False)
         if not valid.any():
             return display_result, None, [], "Survival result table contains no finite hazard-ratio and p-value pairs."
-        sig = result.loc[valid & (pvals < 0.05)].copy()
+        if clinical_protocol and not valid.all():
+            return None, None, [], "Cox hazard_ratio must be finite and positive."
+        adjusted_test = surv_p_column in _PADJ_COLS
+        try:
+            cutoff = _de_thresholds(parameters or {})[0] if adjusted_test else 0.05
+        except (ValueError, OverflowError) as exc:
+            return None, None, [], f"Invalid survival threshold: {exc}"
+        sig = result.loc[valid & (pvals < cutoff)].copy()
         sig_lhr = log_hrs.loc[sig.index]
         sig_p = pvals.loc[sig.index]
         risk_terms = sig.loc[sig_lhr > 0]
@@ -573,8 +798,11 @@ def _parse_de_result(
             "significant_terms": int(len(sig)),
             "up": int(len(risk_terms)),
             "down": int(len(prot_terms)),
-            "p_threshold": 0.05,
+            "significance_column": surv_p_column,
+            "adjusted_p_threshold" if adjusted_test else "p_threshold": cutoff,
         }
+        if clinical_protocol:
+            summary["adjustment_method"] = "BH"
         if top_up:
             summary["top_up"] = top_up[0]
             if pd.notna(hrs.loc[top_up[0]]):
@@ -605,11 +833,23 @@ def _parse_de_result(
             [],
             "Differential-expression result contains no finite effect and adjusted-p-value pairs.",
         )
-    significant = result.loc[valid & (padj < 0.05) & (lfc.abs() >= 1.0)].copy()
+    try:
+        fdr_cut, lfc_cut = _de_thresholds(parameters if parameters is not None else {})
+    except (OSError, ValueError, OverflowError) as exc:
+        return None, None, [], f"Invalid differential-expression thresholds: {exc}"
+    selected = valid & (padj < fdr_cut) & (lfc.abs() >= lfc_cut)
+    if csv_path.name == "consensus_de_results.csv":
+        if fdr_cut == 0:
+            return None, None, [], "Consensus FDR threshold must be positive."
+        flags = result.get("consensus_significant")
+        if flags is None or flags.dtype != bool:
+            return None, None, [], "Missing or invalid consensus significance flags."
+        selected &= flags
+    significant = result.loc[selected].copy()
     sig_lfc = pd.to_numeric(significant[lfc_column], errors="coerce")
     sig_padj = pd.to_numeric(significant[padj_column], errors="coerce")
-    up = significant.loc[sig_lfc >= 1.0]
-    down = significant.loc[sig_lfc <= -1.0]
+    up = significant.loc[sig_lfc > 0]
+    down = significant.loc[sig_lfc < 0]
     top_up = (
         up.assign(_padj=sig_padj.loc[up.index]).sort_values("_padj").index.astype(str).tolist()
         if has_trustworthy_feature_ids
@@ -625,8 +865,8 @@ def _parse_de_result(
         "total_degs": int(len(significant)),
         "up": int(len(up)),
         "down": int(len(down)),
-        "adjusted_p_threshold": 0.05,
-        "abs_log2fc_threshold": 1.0,
+        "adjusted_p_threshold": fdr_cut,
+        "abs_log2fc_threshold": lfc_cut,
     }
     if top_up:
         summary["top_up"] = top_up[0]
@@ -635,12 +875,32 @@ def _parse_de_result(
     return display_result, summary, (top_up + top_down)[:10], None
 
 
+def _clinical_model(path: Path, contract: dict[str, Any]) -> pd.DataFrame:
+    time, event, arm = (contract[key] for key in ("time_col", "event_col", "arm_col"))
+    columns = [time, event, arm, *contract["covariates"]]
+    if len(set(columns)) != len(columns):
+        raise ValueError("Clinical model columns must be distinct.")
+    model = pd.read_csv(path, sep=_tabular_sep(path), index_col=0)[columns].copy()
+    if model.empty or not model.index.is_unique or model.index.hasnans or model.isna().any().any():
+        raise ValueError("Clinical model requires unique patient IDs and complete columns.")
+    model[time] = pd.to_numeric(model[time])
+    model[event] = pd.to_numeric(model[event])
+    if not model[time].map(math.isfinite).all() or (model[time] <= 0).any() or not model[event].isin([0, 1]).all():
+        raise ValueError("Clinical follow-up must be finite and positive and events must be binary.")
+    if model[arm].astype(str).str.strip().eq("").any() or any(model[c].nunique() < 2 for c in columns[2:]):
+        raise ValueError("Clinical model requires nonempty arms and varying predictors.")
+    # Stage 2 dummy-encodes the arm even when its labels are numeric.
+    model[arm] = model[arm].astype("category")
+    return model
+
+
 def finalize_session_governance(
     storage: FusionStorage,
     session_id: str,
     workspace_dir: Path | None = None,
     *,
     run_id: str | None = None,
+    run_events: list[EventRecord] | None = None,
     input_hashes: dict[str, str] | None = None,
     input_context: dict[str, Any] | None = None,
     persist: bool = True,
@@ -650,13 +910,23 @@ def finalize_session_governance(
     A final run uses its frozen input context, never a later session contract.
     Report publication and run lifecycle are owned by the caller.
     """
-    session = storage.get_session(session_id)
+    session = storage.get_session(session_id, include_traces=False)
     if session is None:
         return
+    run = storage.get_run(session_id, run_id) if run_id else None
+    run_metadata = run.metadata if run else {}
+    protocol_id = run_metadata.get("protocol_id")
+    registered_files = session.files
     if input_context is not None and input_context.get("validation_context_invalidated") is True:
         raise ValueError("Run input context was invalidated before execution; no analysis report was published.")
     if input_context is not None:
-        session = replace(session, files=[StoredFile(**item) for item in input_context["inputs"]])
+        # StoredFile.to_dict() omits the owner. Restore it from the persisted
+        # session so the frozen records can be checked against its registrations.
+        session = replace(
+            session,
+            files=[StoredFile(**{**item, "owner_user_id": session.owner_user_id}) for item in input_context["inputs"]],
+        )
+    if input_context is not None and not protocol_id:
         # Recheck actual bytes at completion, reusing these digests only within
         # this final gate. Later session registrations do not change run inputs.
         verified_hashes: dict[str, str] = {}
@@ -672,8 +942,13 @@ def finalize_session_governance(
         input_hashes = verified_hashes
 
     artifacts = list(session.artifacts)
-    run = storage.get_run(session_id, run_id) if run_id else None
-    run_events = storage.list_events(session_id, run_id) if run_id else []
+    is_dual = protocol_id == "dual_engine_consensus_deg"
+    is_clinical = protocol_id == "clinical_survival_cox_km"
+    demo = run_metadata.get("use_demo_cohort") is True
+    source = {"use_demo_cohort": True, "data_source": "synthetic_demo"} if demo else {}
+    parameters = _protocol_parameters(run) if run and protocol_id else run_metadata.get("parameters", {})
+    if run_events is None:
+        run_events = storage.list_evidence_events(session_id, run_id) if run_id else []
     current_ids = {
         (event.payload.get("metadata") or {}).get("id") for event in run_events if event.type == "artifact_created"
     }
@@ -707,17 +982,34 @@ def finalize_session_governance(
             None,
         )
 
-    input_paths_set = {item.path for item in session.files}
-    target_result = _discover_result_artifact(artifacts, workspace_dir, excluded_paths=input_paths_set)
+    consensus_table = find_registered("consensus_de_results.csv")
+    if is_dual:
+        target_result = consensus_table
+    elif is_clinical:
+        target_result = find_registered("cox_hazard_ratios.csv")
+    else:
+        target_result = _discover_result_artifact(
+            artifacts, workspace_dir, excluded_paths={item.path for item in session.files}
+        )
 
     contract = deepcopy(
         input_context["contract"] if input_context is not None else storage.get_research_contract(session_id) or {}
     )
+    contract.update(source)
     has_confirmation = bool(contract.get("design_confirmed_at"))
     confirmed = current_confirmed_design(contract, session, workspace_dir, input_hashes=input_hashes)
     if input_context is not None and confirmed != input_context["confirmed_design"]:
         raise ValueError("Confirmed study design changed during execution. No analysis report was published.")
-    if has_confirmation:
+    protocol_error = None
+    if protocol_id:
+        matrix_path = metadata_path = None
+        try:
+            if input_context is not None and any(item not in registered_files for item in session.files):
+                raise ValueError("Protocol input is not registered in the current session.")
+            matrix_path, metadata_path = _protocol_inputs(run, parameters, session.files, workspace_dir, contract)
+        except (ValueError, OSError, RuntimeError) as exc:
+            protocol_error = str(exc)
+    elif has_confirmation:
         # A stale binding must never be rescued by guessing other files from their names.
         by_id = {item.id: item for item in session.files}
         matrix_path = _registered_input_path(workspace_dir, by_id[confirmed["matrix_file_id"]]) if confirmed else None
@@ -743,14 +1035,45 @@ def finalize_session_governance(
     counts_frame: pd.DataFrame | None = None
     metadata_frame: pd.DataFrame | None = None
 
-    if (
+    if protocol_error:
+        input_status = "FAILED"
+        validation_results.append(
+            ValidationResult(
+                gate_type="computational",
+                check_name="clinical_protocol_inputs" if is_clinical else "protocol_inputs",
+                passed=False,
+                severity="HARD_FAIL",
+                message=protocol_error,
+            ).to_dict()
+        )
+    elif (
         matrix_path is not None
         and metadata_path is not None
         and not (matrix_path == metadata_path and modality == "clinical_survival")
     ):
         try:
-            counts_frame = pd.read_csv(matrix_path, sep=_tabular_sep(matrix_path), index_col=0)
-            metadata_frame = _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
+            if protocol_id:
+                counts_frame, metadata_frame = count_inputs(
+                    {**parameters, "matrix_path": matrix_path, "metadata_path": metadata_path}
+                )
+                if is_dual:
+                    metadata_frame = metadata_frame.loc[
+                        metadata_frame[contract["condition_col"]].isin(contract["contrast"])
+                    ]
+                    counts_frame = counts_frame.loc[:, metadata_frame.index]
+                else:
+                    subject = contract["subject_col"]
+                    if subject not in metadata_frame:
+                        raise ValueError(f"Missing protocol donor column '{subject}'.")
+                    labels = metadata_frame[subject].str.strip()
+                    if labels.str.lower().isin({"", "na", "nan", "null", "n/a"}).any():
+                        raise ValueError("Missing protocol donor identifiers.")
+                    metadata_frame[subject] = labels
+            else:
+                counts_frame = pd.read_csv(matrix_path, sep=_tabular_sep(matrix_path), index_col=0)
+                metadata_frame = _read_metadata(
+                    metadata_path, contract.get("condition_col"), contract.get("subject_col")
+                )
         except Exception as exc:
             input_status = "FAILED"
             validation_results.append(
@@ -765,7 +1088,7 @@ def finalize_session_governance(
             )
         else:
             metadata_ids = set(metadata_frame.index.astype(str))
-            if set(counts_frame.index.astype(str)) == metadata_ids:
+            if not protocol_id and set(counts_frame.index.astype(str)) == metadata_ids:
                 counts_frame = counts_frame.T
 
             sample_count = len(metadata_frame)
@@ -860,7 +1183,11 @@ def finalize_session_governance(
                     )
     elif metadata_path is not None and modality == "clinical_survival":
         try:
-            metadata_frame = _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
+            metadata_frame = (
+                _clinical_model(metadata_path, contract)
+                if is_clinical
+                else _read_metadata(metadata_path, contract.get("condition_col"), contract.get("subject_col"))
+            )
         except Exception as exc:
             input_status = "FAILED"
             validation_results.append(
@@ -886,6 +1213,8 @@ def finalize_session_governance(
                 }
             input_validations = DeterministicGateRunner.validate_clinical_survival_inputs(
                 metadata=metadata_frame,
+                time_col=contract.get("time_col"),
+                event_col=contract.get("event_col"),
                 condition_col=condition_column,
                 covariates=list(contract.get("covariates") or []) or None,
             )
@@ -905,11 +1234,13 @@ def finalize_session_governance(
     file_hashes: dict[str, str] = {artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256}
     for kind, input_path in (("matrix", matrix_path), ("metadata", metadata_path)):
         if input_path is not None:
-            digest = (
-                confirmed["design_input_hashes"][confirmed[f"{kind}_file_id"]]
-                if confirmed
-                else compute_file_sha256(input_path)
-            )
+            if protocol_id:
+                # _protocol_inputs verified the selected bytes against this registration.
+                digest = next(item.sha256 for item in session.files if item.path == parameters[f"{kind}_path"])
+            elif confirmed:
+                digest = confirmed["design_input_hashes"][confirmed[f"{kind}_file_id"]]
+            else:
+                digest = compute_file_sha256(input_path)
             if digest:
                 file_hashes[input_path.name] = digest
 
@@ -926,12 +1257,75 @@ def finalize_session_governance(
         file_hashes=file_hashes,
     )
 
-    metrics_artifact = find_registered("consensus_metrics.json")
-    consensus_metrics, consensus_error = (
-        _read_consensus_metrics((workspace_dir / metrics_artifact.path).parent)
-        if metrics_artifact is not None and workspace_dir is not None
-        else (None, None)
+    execution_records = [event for event in run_events if event.type in {"execution_started", "execution_completed"}]
+    execution_metadata = next(
+        (event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {}
     )
+    de_results = effect_summary = result_error = None
+    if not isinstance(parameters, dict):
+        result_error = (
+            "Missing or invalid current-run protocol receipt parameters." if protocol_id else "Invalid run parameters."
+        )
+    elif is_dual and not {"fdr_threshold", "log2fc_threshold"} <= parameters.keys():
+        result_error = "Missing differential-expression thresholds in the current run receipt."
+    elif is_dual and not _completed_protocol_stages(execution_records, run):
+        result_error = "Missing or invalid current-run protocol stage receipt or execution events."
+    elif is_clinical and target_result is None:
+        result_error = "Missing registered Cox hazard-ratio result for this run."
+    elif (
+        is_clinical
+        and workspace_dir
+        and target_result.sha256 != compute_file_sha256(workspace_dir / target_result.path)
+    ):
+        result_error = "Registered Cox hazard-ratio result is missing or changed."
+    elif input_status != "FAILED":
+        de_results, effect_summary, _, result_error = _parse_de_result(
+            target_result, workspace_dir, parameters=parameters, clinical_protocol=is_clinical
+        )
+    if effect_summary is not None:
+        keys = {"fdr_threshold", "log2fc_threshold"} if "result_schema" not in effect_summary else {"fdr_threshold"}
+        if "p_threshold" in effect_summary or not keys.intersection(parameters):
+            effect_summary["threshold_source"] = "governance_default"
+        else:
+            source_name = "protocol_execution.parameters" if protocol_id else "run.metadata.parameters"
+            if not keys <= parameters.keys():
+                source_name += " + governance_default"
+            effect_summary["threshold_source"] = source_name
+    consensus_metrics = None
+    consensus_error = None
+    metrics_artifact = find_registered("consensus_metrics.json")
+    if is_dual or consensus_table or metrics_artifact:
+        python_table = find_registered("py_de_results.csv")
+        r_table = find_registered("r_de_results.csv")
+        if (
+            not is_dual
+            or run is None
+            or workspace_dir is None
+            or consensus_table is None
+            or metrics_artifact is None
+            or python_table is None
+            or r_table is None
+            or de_results is None
+            or effect_summary is None
+            or any(
+                not artifact.sha256 or compute_file_sha256(workspace_dir / artifact.path) != artifact.sha256
+                for artifact in (consensus_table, metrics_artifact, python_table, r_table)
+            )
+        ):
+            consensus_error = (
+                result_error or "Consensus requires successful stages and all verified registered outputs."
+            )
+        else:
+            try:
+                consensus_metrics = _read_consensus_metrics(
+                    workspace_dir / metrics_artifact.path,
+                    workspace_dir / python_table.path,
+                    workspace_dir / r_table.path,
+                    de_results,
+                    effect_summary,
+                )
+            except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+                consensus_error = f"Consensus metrics could not be validated: {exc}"
     consensus_gate: ValidationResult | None = None
     if consensus_metrics is not None:
         consensus_gate = DeterministicGateRunner.validate_dual_engine_consensus(
@@ -948,7 +1342,7 @@ def finalize_session_governance(
                 passed=False,
                 severity="HARD_FAIL",
                 message=consensus_error,
-                details={"status": "UNKNOWN"},
+                details={"status": "FAILED"},
             ).to_dict()
         )
     else:
@@ -959,8 +1353,7 @@ def finalize_session_governance(
             )
         )
 
-    de_results, effect_summary, candidate_genes, result_error = _parse_de_result(target_result, workspace_dir)
-    if result_error:
+    if result_error and not is_dual:
         validation_results.append(
             ValidationResult(
                 gate_type="computational",
@@ -971,28 +1364,41 @@ def finalize_session_governance(
                 details={"status": "FAILED"},
             ).to_dict()
         )
-    elif effect_summary is None:
-        existing_checks = {result["check_name"] for result in validation_results}
-        if "multiple_testing_control" not in existing_checks:
-            validation_results.append(
-                _not_run_validation(
-                    "multiple_testing_control",
-                    "Multiple-testing control was not verified because no differential-expression result was produced.",
-                )
-            )
-    else:
-        existing_checks = {result["check_name"] for result in validation_results}
-        if "multiple_testing_control" not in existing_checks:
-            validation_results.append(
-                _not_run_validation(
-                    "multiple_testing_control",
-                    "An adjusted-p-value column was present, but the correction method was not independently verified.",
-                )
-            )
+    elif is_clinical and effect_summary is not None:
+        validation_results.append(
+            ValidationResult(
+                gate_type="statistical",
+                check_name="multiple_testing_control",
+                passed=True,
+                severity="INFO",
+                message="Cox padj verified against Benjamini-Hochberg (BH) correction of raw p_value.",
+            ).to_dict()
+        )
+    elif not any(item["check_name"] == "multiple_testing_control" for item in validation_results):
+        if effect_summary is None:
+            message = "Multiple-testing control was not verified because no usable result was produced."
+        elif "p_threshold" in effect_summary:
+            message = "Only raw P values were available. Multiple-testing control was not verified."
+        else:
+            message = "Adjusted p-values were present, but the correction method was not independently verified."
+        validation_results.append(_not_run_validation("multiple_testing_control", message))
 
+    if result_error or consensus_error or (consensus_gate is not None and not consensus_gate.passed):
+        effect_summary = None
+        de_results = None
     claim: Claim | None = None
     critic_review = None
     if run is not None and input_status == "PASSED" and effect_summary is not None and target_result is not None:
+        if effect_summary.get("result_schema") != "survival_cox":
+            thresholds = (
+                f"adjusted p < {effect_summary['adjusted_p_threshold']} and "
+                f"|log2FC| >= {effect_summary['abs_log2fc_threshold']}"
+            )
+            parameters = {
+                **parameters,
+                "fdr_threshold": effect_summary["adjusted_p_threshold"],
+                "log2fc_threshold": effect_summary["abs_log2fc_threshold"],
+            }
         if consensus_metrics is not None:
             effect_summary.update(
                 jaccard_index=consensus_metrics["jaccard_index"],
@@ -1001,30 +1407,38 @@ def finalize_session_governance(
             )
             statement = (
                 "Dual-engine consensus analysis identified "
-                f"{effect_summary['total_degs']} differential genes "
+                f"{effect_summary['total_degs']} genes meeting {thresholds} in both engines with matching direction "
                 f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated) "
                 f"with Jaccard {consensus_metrics['jaccard_index'] * 100:.1f}% and "
                 f"fold-change Pearson r={consensus_metrics['log2fc_pearson_r']:.2f}."
             )
             confidence = "moderate"
         elif effect_summary.get("result_schema") == "survival_cox":
+            column = effect_summary["significance_column"]
+            if "adjusted_p_threshold" in effect_summary:
+                label = "BH-adjusted" if is_clinical else "adjusted"
+                criterion = f"{label} {column} < {effect_summary['adjusted_p_threshold']}"
+            else:
+                criterion = f"raw P ({column}) < {effect_summary['p_threshold']}"
             statement = (
-                f"Survival regression identified {effect_summary['total_degs']} significant prognostic association(s) "
-                f"at p < 0.05 ({effect_summary['up']} risk-associated, {effect_summary['down']} protective)."
+                f"Survival regression identified {effect_summary['significant_terms']} association(s) "
+                f"at {criterion} ({effect_summary['up']} hazard_ratio > 1, {effect_summary['down']} hazard_ratio < 1)."
             )
             confidence = "moderate"
         else:
             statement = (
                 "Differential-expression analysis identified "
-                f"{effect_summary['total_degs']} genes meeting adjusted p < 0.05 and |log2FC| >= 1 "
+                f"{effect_summary['total_degs']} genes meeting {thresholds} "
                 f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated)."
             )
             confidence = "moderate"
 
+        statement += f" Threshold source: {effect_summary['threshold_source']}."
+        if demo:
+            statement = f"Synthetic demo cohort (合成演示队列, use_demo_cohort=true). {statement}"
+            parameters = {**parameters, **source}
         claim_validations = DeterministicGateRunner.validate_claim_scientific_integrity(
             statement=statement,
-            # The artifact proves thresholded adjusted values, not which
-            # multiple-testing procedure generated them. Keep that gate NOT_RUN.
             effect_summary=None,
             study_type=contract.get("study_type", "unspecified"),
             inference_level=contract.get("inference_level", "exploratory"),
@@ -1032,12 +1446,6 @@ def finalize_session_governance(
         validation_results.extend(result.to_dict() for result in claim_validations)
 
         execution_id = run.id
-        execution_records = [
-            event for event in run_events if event.type in {"execution_started", "execution_completed"}
-        ]
-        execution_metadata = next(
-            (event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {}
-        )
         code_hashes = [
             event.metadata.get("code_sha256") for event in execution_records if event.metadata.get("code_sha256")
         ]
@@ -1064,17 +1472,17 @@ def finalize_session_governance(
                 if name in {path.name for path in (matrix_path, metadata_path) if path is not None}
             },
             output_artifacts=output_records,
-            parameters=dict(execution_metadata.get("parameters") or {}),
+            parameters=parameters,
             executed_at=run.started_at,
             host_info={"provenance_status": "PARTIAL", "execution_metadata": execution_metadata},
         )
-        limitations = ["No causal inference is supported by this differential-expression result alone."]
+        limitations = ["No causal inference is supported by this association alone."]
         # CSV contents do not prove which execution generated an individual output.
         claim_status = "provisional"
         limitations.append("Execution provenance is partial; the generating execution is not verified for each output.")
         if groups:
             limitations.append(f"Observed group sizes: {groups}.")
-        if consensus_metrics is None:
+        if consensus_metrics is None and effect_summary.get("result_schema") != "survival_cox":
             limitations.append("No validated dual-engine consensus metrics were available.")
 
         claim_kind = (
@@ -1123,7 +1531,11 @@ def finalize_session_governance(
                     m_sess = md.get("session_id")
                     if m_proj and str(m_proj) in owned_projects:
                         recalled_memories.append(md)
-                    elif not m_proj and m_sess and storage.get_session_for_user(str(m_sess), owner_scope) is not None:
+                    elif (
+                        not m_proj
+                        and m_sess
+                        and storage.get_session_meta_for_user(str(m_sess), owner_scope) is not None
+                    ):
                         recalled_memories.append(md)
                 else:
                     recalled_memories.append(md)
@@ -1140,18 +1552,19 @@ def finalize_session_governance(
             memories=recalled_memories,
         )
     evidence = {
+        **source,
         "contract": contract,
         "confirmed_design": confirmed,
         "manifest": manifest.to_dict(),
         "validation_results": validation_results,
-        "claims": [claim.to_dict()] if claim else [],
+        "claims": [{**claim.to_dict(), **source}] if claim else [],
         "evidences": [],
         "research_brief": None,
         "critic_review": critic_review.to_dict() if critic_review else None,
         "consensus_metrics": consensus_metrics,
         "artifacts": [artifact.to_dict() for artifact in artifacts],
     }
-    if input_context is not None:
+    if input_context is not None or protocol_id:
         # Render once from these exact registered outputs, not live filename searches.
         report = (
             ScientificReportGenerator()
@@ -1163,10 +1576,11 @@ def finalize_session_governance(
                 claims=evidence["claims"],
                 consensus_metrics=consensus_metrics,
                 critic_review=evidence["critic_review"],
-                de_results=de_results,
+                de_results=de_results if claim else None,
             )
             .to_dict()
         )
+        report.update(source)
         report["run_id"] = run_id
         report["markdown_content"] += f"\n\n> **Analysis Run ID**: `{run_id}`\n"
         evidence["report"] = report

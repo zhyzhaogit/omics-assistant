@@ -2,19 +2,16 @@
 
 ## 当前交付
 
-ToolUniverse 将作为**可选的外部科学知识工具来源**，不替代 A1、Executor、
-本地统计分析或交付门禁。当前提供一个由管理员显式配置的 Executor 固定 helper，
-以及独立 CLI 探针；默认关闭，不增加主项目依赖，也不改变现有任务。
+组学助手通过 [Executor helper](../services/executor/app/tooluniverse.py) 提供可选的公开查询。
+管理员配置 provider 后，Executor 才能执行查询。[独立 CLI 探针](../scripts/tooluniverse_mcp_probe.py)
+用于单独验证协议。两者默认关闭。
 
 选择依据：官方 [仓库](https://github.com/mims-harvard/ToolUniverse) 与
 [文档](https://zitniklab.hms.harvard.edu/ToolUniverse/)。预检参考发行版 **1.5.7**，
 源码检查快照 `29910718`；Apache-2.0 不代替各下游 API、数据的许可审查。
 
-不能直接在 runtime factory 调用现有 `A1.add_mcp()`：它在 Runtime 注册
-`mcp_servers.*` 动态模块，但模型代码实际在独立 Executor 执行。
-`test_runtime_dynamic_mcp_module_is_not_available_in_executor` 用真实 Executor
-子进程验证了这个边界；现在的 helper 位于 Executor worker 可导入的共享代码中，
-不能把“工具已注册”当作“工具可执行”。当前仍未实现模型自动选择或 UI 开关。
+[运行时提示](../services/agent_runtime/app/native_agent/prompts.py)负责向模型说明可用能力。
+Executor worker 在独立进程中导入 helper，运行时进程中注册的动态模块仅在该进程内可见。
 
 ## 窄接口与使用方式
 
@@ -40,28 +37,11 @@ provider 进程由 helper 在当前 Executor worker 进程组内启动，现有 
 超时、取消和关闭流程负责回收它；MCP SDK 的独立 session 由 stdlib wrapper 绑定
 parent-death signal，并在 provider 派生子进程时一起清理。
 
-每次启用调用都会在当前工作区生成一个小型
-`results/tooluniverse/<run_id>/<accession>.json` provenance 产物；Fusion 既有工作区
-对账和 run snapshot 会把它冻结到 RunRecord。产物只保留来源、参数哈希、响应哈希、
-状态和时间，不复制外部响应原文。
+启用后，helper 尝试在当前工作区写入 `results/tooluniverse/<run_id>/<accession>.json`，
+记录来源、查询参数、哈希、状态和时间。写入成功时返回 `evidence_artifact_path`，
+失败时返回 `evidence_artifact_error`。核对归档时，按该次运行的 `run_id` 查找产物记录。
 
-无显式命令时不导入 MCP、不启动 provider，返回 `status: disabled`：
-
-```bash
-.venv/bin/python -m scripts.tooluniverse_mcp_probe \
-  --accession P05067 --run-id probe-001
-```
-
-在**已单独安装并锁定 ToolUniverse 1.5.7 的隔离环境**中，可显式测试：
-
-```bash
-python -m scripts.tooluniverse_mcp_probe \
-  --accession P05067 --run-id probe-001 --timeout 20 \
-  --server-command /opt/tooluniverse/bin/tooluniverse-smcp-stdio --categories uniprot
-```
-
-该命令会访问公共 API；真实公开查询的结果和限制记录在
-[独立真实验收](tooluniverse-live-acceptance-2026-10-15.md)。
+探针省略 `--server-command` 时返回 `status: disabled`。指定 provider 后，探针可访问公共 API。
 不用 compact mode：它只暴露通用执行入口，不能充当工具授权白名单。
 `--server-command` 必须最后给出，且必须是可信管理员配置。
 
@@ -78,7 +58,7 @@ python -m scripts.tooluniverse_mcp_probe \
   服务端自述，`record_url_hint` 只是该 accession 的参考链接，不证明实际数据来源。
   `provider_version_verified: false` 明示未验证安装版本，
   `result_semantics_verified: false` 明示未验证结果科学语义。
-- `run_id` 当前仅为调用方相关标识，**没有写入或绑定 Fusion RunRecord**。
+- 独立 CLI 的 `run_id` 由调用方提供，只用于关联探针结果。Executor helper 优先使用当前执行的 `BIOMNI_RUN_ID`。
 - 缺依赖、缺工具、断线、MCP/JSON 错误、空响应、超时均不报成功；拒绝
   resource/image/audio。返回内容超过 64 KiB 时只保留哈希和大小，不截断成成功。
 - 大小检查发生在 SDK 接收之后，不构成内存/网络限额。超时包含初始化、发现和
@@ -89,23 +69,9 @@ python -m scripts.tooluniverse_mcp_probe \
 `protocol_ok` 仅代表 MCP 调用成功，不证明服务确实是 ToolUniverse 或响应科学有效。
 CLI 的 `protocol_ok`/`disabled` 退出码为 0，外部失败为 1，参数错误为 2。
 
-## 已执行验证
+## 历史验收
 
-```bash
-BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q tests/test_tooluniverse_probe.py
-```
-
-复现已有镜像中的离线协议测试（不挂载 `.env`、数据库或工作区）：
-
-```bash
-docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
-  -e PYTHONPATH=/opt/biomni-next -e PYTHONDONTWRITEBYTECODE=1 -e BIOMNI_FUSION_DB_PATH= \
-  -v "$PWD/scripts:/opt/biomni-next/scripts:ro" -v "$PWD/tests:/opt/biomni-next/tests:ro" \
-  -v "$PWD/services:/opt/biomni-next/services:ro" -v "$PWD/biomni:/opt/biomni-next/biomni:ro" \
-  -w /tmp local/biomni-runtime:stdlib-py31113-v1 \
-  /opt/conda/envs/biomni/bin/python -m pytest -q -p no:cacheprovider \
-  /opt/biomni-next/tests/test_tooluniverse_probe.py
-```
+当前离线检查见[探针与 Executor 测试](../tests/test_tooluniverse_probe.py)。以下记录对应 2026 年 10 月的验收环境。
 
 主环境没有 MCP SDK，相应协议测试明确跳过。用现有
 `local/biomni-runtime:stdlib-py31113-v1` 镜像中的 **MCP 客户端 1.12.3**，
@@ -114,7 +80,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,size=128m \
 错误、输出上限、环境隔离，以及超时/取消后 provider **及一个直接子进程均不再运行**。
 这是离线协议证据，不是 ToolUniverse 1.5.7 或真实 API 兼容性证明。
 
-真实公开查询验收见 [2026-10-15 记录](tooluniverse-live-acceptance-2026-10-15.md)。
+真实公开查询验收见 [2026-10-15 记录](archive/tooluniverse-live-acceptance-2026-10-15.md)。
 
 同日完整 Python 离线回归：**1168 passed / 24 skipped / 1 deselected**。
 其中 21 个 MCP 跳过项已在上述镜像中执行，另 3 个为缺少 Playwright/Gradio；
@@ -127,4 +93,3 @@ Ruff、格式检查、改动文件 compileall、`git diff --check` 和领域评�
 
 1. 补充用户可见的 provider 失败状态，并在真实运行流中复测取消回执。
 2. 在隔离 provider 中复测真实模型选用工具；完成后再评估是否需要 UI 配置。
-3. 当前不增加通用网关、工作流引擎或全量工具注册，也不把本阶段称为完整 Fusion/A1 产品接入。

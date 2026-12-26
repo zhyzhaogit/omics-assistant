@@ -1,45 +1,21 @@
-
-params_lines <- readLines(".protocol_params.json", warn = FALSE)
-raw_json <- paste(params_lines, collapse = "\n")
-extract_str <- function(key, fallback) {
-  m <- regmatches(raw_json, regexpr(paste0('"', key, '"\\s*:\\s*"[^"]*"'), raw_json))
-  if (length(m) == 0 || nchar(m) == 0) return(fallback)
-  sub(paste0('^"', key, '"\\s*:\\s*"([^"]*)"$'), "\\1", m)
-}
-matrix_path <- extract_str("matrix_path", "uploads/counts_matrix.csv")
-meta_path <- extract_str("metadata_path", "uploads/sample_metadata.csv")
-cond_col <- extract_str("condition_col", "condition")
-test_lvl <- extract_str("test_level", "treated")
-ref_lvl <- extract_str("ref_level", "control")
-
-counts <- read.csv(matrix_path, row.names = 1, check.names = FALSE)
-meta <- read.csv(meta_path, row.names = 1, check.names = FALSE)
-if (all(rownames(counts) %in% rownames(meta)) && !all(colnames(counts) %in% rownames(meta))) {
-  counts <- as.data.frame(t(counts))
-}
-common <- intersect(colnames(counts), rownames(meta))
-counts <- counts[, common, drop = FALSE]
-meta <- meta[common, , drop = FALSE]
-grp <- as.character(meta[[cond_col]])
-
-lib <- pmax(colSums(counts), 1)
-lcpm <- log2(t(t(counts) / lib) * 1e6 + 1.0)
-idx_t <- which(grp == test_lvl)
-idx_r <- which(grp == ref_lvl)
-
-genes <- rownames(lcpm)
-lfc <- numeric(length(genes))
-pval <- numeric(length(genes))
-for (i in seq_along(genes)) {
-  vt <- as.numeric(lcpm[i, idx_t])
-  vr <- as.numeric(lcpm[i, idx_r])
-  lfc[i] <- mean(vt) - mean(vr)
-  tt <- tryCatch(t.test(vt, vr, var.equal = TRUE), error = function(e) list(p.value = 1.0))
-  pval[i] <- ifelse(is.na(tt$p.value), 1.0, tt$p.value)
-}
-padj <- p.adjust(pval, method = "BH")
-out <- data.frame(gene = genes, log2FoldChange_r = lfc, pvalue_r = pval, padj_r = padj)
-out <- out[order(out$padj_r), ]
-dir.create("results", showWarnings = FALSE)
-write.csv(out, "results/r_de_results.csv", row.names = FALSE)
-cat(sprintf("R engine completed BH-adjusted differential testing on %d genes.\n", nrow(out)))
+raw <- read.csv(".scratch/contrast_counts.csv", check.names = FALSE, colClasses = "character", na.strings = NULL)
+genes <- raw[[1]]
+counts <- as.matrix(raw[, -1, drop = FALSE])
+storage.mode(counts) <- "double"
+group <- scan(".scratch/test_group.csv", what = integer(), quiet = TRUE)
+stopifnot(ncol(counts) == length(group), all(group %in% 0:1), sum(group == 1) >= 2, sum(group == 0) >= 2)
+stopifnot(all(is.finite(counts)), all(counts >= 0), all(colSums(counts) > 0))
+lcpm <- log2(sweep(counts, 2, colSums(counts), "/") * 1e6 + 1)
+test <- lcpm[, group == 1, drop = FALSE]
+ref <- lcpm[, group == 0, drop = FALSE]
+lfc <- rowMeans(test) - rowMeans(ref)
+pval <- vapply(seq_along(genes), function(i) {
+  # An invariant gene has no contrast. Other test errors must terminate the stage.
+  if (length(unique(lcpm[i, ])) == 1) return(1)
+  t.test(test[i, ], ref[i, ], var.equal = TRUE)$p.value
+}, numeric(1))
+stopifnot(all(is.finite(pval)))
+out <- data.frame(gene = genes, log2FoldChange_r = lfc, pvalue_r = pval, padj_r = p.adjust(pval, method = "BH"))
+write.csv(out[order(out$padj_r), ], "results/r_de_results.csv", row.names = FALSE)
+cat(sprintf("R pooled logCPM t-test with BH adjustment: %d genes.\n", nrow(out)))
+cat(sprintf('OMICS_VERSIONS={"r":"%s"}\n', as.character(getRversion())))

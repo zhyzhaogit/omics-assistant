@@ -1,4 +1,4 @@
-from biomni.agent.executor_client import ExecutorClient
+from omics_assistant.agent.executor_client import ExecutorClient
 
 
 def test_executor_client_cancel_run_returns_downstream_confirmation():

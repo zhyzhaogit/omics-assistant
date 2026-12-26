@@ -7,13 +7,18 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('ArtifactPreviewPanel', () => {
   it('does not describe ordinary table previews as generated charts', () => {
-    render(<ArtifactPreviewPanel preview={{ kind: 'table', name: 'summary.csv', columns: ['metric', 'value'], rows: [['mean', '5']] }} />);
+    render(
+      <ArtifactPreviewPanel
+        preview={{ kind: 'table', name: 'summary.csv', columns: ['metric', 'value'], rows: [['mean', '5']] }}
+      />,
+    );
     expect(screen.getByText('当前文件：summary.csv')).toBeInTheDocument();
     expect(screen.queryByTestId('chart-preview-source')).not.toBeInTheDocument();
   });
 
   const degPreview = {
-    kind: 'table' as const, name: 'actual-results.csv',
+    kind: 'table' as const,
+    name: 'actual-results.csv',
     columns: ['gene', 'log2FoldChange', 'padj'],
     rows: [['CURRENT_GENE', '2.0', '0.01']],
   };
@@ -35,8 +40,16 @@ describe('ArtifactPreviewPanel', () => {
   });
 
   it('labels enrichment preview charts with the same source boundary', () => {
-    render(<ArtifactPreviewPanel preview={{ kind: 'table', name: 'terms.csv',
-      columns: ['term', 'padj', 'count', 'genes'], rows: [['Pathway X', '0.01', '2', 'A;B']] }} />);
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'table',
+          name: 'terms.csv',
+          columns: ['term', 'padj', 'count', 'genes'],
+          rows: [['Pathway X', '0.01', '2', 'A;B']],
+        }}
+      />,
+    );
     fireEvent.click(screen.getByRole('button', { name: '富集气泡图' }));
     expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('terms.csv');
     expect(screen.getByTestId('chart-preview-source')).toHaveTextContent('当前文件预览行');
@@ -54,8 +67,19 @@ describe('ArtifactPreviewPanel', () => {
     const { rerender } = render(<ArtifactPreviewPanel preview={degPreview} expanded />);
     fireEvent.change(screen.getByPlaceholderText('搜索基因名或关键词…'), { target: { value: 'CURRENT' } });
     fireEvent.click(screen.getByText('gene'));
-    rerender(<ArtifactPreviewPanel preview={{ ...degPreview, name: 'next-results.csv',
-      rows: [['Z_NEW', '1', '0.01'], ['A_NEW', '2', '0.02']] }} expanded />);
+    rerender(
+      <ArtifactPreviewPanel
+        preview={{
+          ...degPreview,
+          name: 'next-results.csv',
+          rows: [
+            ['Z_NEW', '1', '0.01'],
+            ['A_NEW', '2', '0.02'],
+          ],
+        }}
+        expanded
+      />,
+    );
     expect(screen.getByPlaceholderText('搜索基因名或关键词…')).toHaveValue('');
     expect(screen.getAllByRole('cell')[0]).toHaveTextContent('Z_NEW');
   });
@@ -63,7 +87,9 @@ describe('ArtifactPreviewPanel', () => {
   it('unmounts charts during loading and resets same-name new versions', () => {
     const { rerender } = render(<ArtifactPreviewPanel preview={degPreview} expanded />);
     fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
-    rerender(<ArtifactPreviewPanel preview={{ kind: 'text', name: degPreview.name, content: 'Loading preview…' }} expanded />);
+    rerender(
+      <ArtifactPreviewPanel preview={{ kind: 'text', name: degPreview.name, content: 'Loading preview…' }} expanded />,
+    );
     expect(screen.queryByText('CURRENT_GENE')).not.toBeInTheDocument();
     rerender(<ArtifactPreviewPanel preview={{ ...degPreview, rows: [['NEW_VERSION', '3', '0.02']] }} expanded />);
     expect(screen.getByRole('table')).toBeInTheDocument();
@@ -71,10 +97,14 @@ describe('ArtifactPreviewPanel', () => {
   });
 
   it('does not carry a lightbox into a different image version', () => {
-    const { rerender } = render(<ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v1/content' }} expanded />);
+    const { rerender } = render(
+      <ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v1/content' }} expanded />,
+    );
     fireEvent.click(screen.getByText('放大原图'));
     expect(screen.getAllByRole('img')).toHaveLength(2);
-    rerender(<ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v2/content' }} expanded />);
+    rerender(
+      <ArtifactPreviewPanel preview={{ kind: 'image', name: 'same.png', contentUrl: '/v2/content' }} expanded />,
+    );
     expect(screen.getAllByRole('img')).toHaveLength(1);
     expect(screen.getByRole('img')).toHaveAttribute('src', '/v2/content');
   });
@@ -93,7 +123,7 @@ describe('ArtifactPreviewPanel', () => {
           ],
         }}
         expanded
-      />
+      />,
     );
 
     expect(screen.getByText('GENE01')).toBeInTheDocument();
@@ -123,7 +153,7 @@ describe('ArtifactPreviewPanel', () => {
           ],
         }}
         expanded
-      />
+      />,
     );
 
     const geneHeader = screen.getByText('gene');
@@ -144,7 +174,7 @@ describe('ArtifactPreviewPanel', () => {
           contentUrl: '/api/v1/sessions/s1/artifacts/immutable-v2/content',
         }}
         expanded
-      />
+      />,
     );
 
     const img = screen.getByRole('img');
@@ -156,7 +186,8 @@ describe('ArtifactPreviewPanel', () => {
     // Lightbox modal contains second img
     const imgs = screen.getAllByRole('img');
     expect(imgs.length).toBe(2);
-    for (const image of imgs) expect(image).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/immutable-v2/content');
+    for (const image of imgs)
+      expect(image).toHaveAttribute('src', '/api/v1/sessions/s1/artifacts/immutable-v2/content');
   });
 
   it('renders embedded PDF viewer with inline URL and fallback download/open links', () => {
@@ -270,9 +301,42 @@ describe('ArtifactPreviewPanel', () => {
 
   it('classifies deliverables vs intermediates reliably', () => {
     expect(classifyArtifactTier({ filename: 'volcano.png', path: 'results/volcano.png' })).toBe('deliverable');
-    expect(classifyArtifactTier({ filename: 'de_genes.csv', path: `.artifacts/run-1/${'d'.repeat(64)}/results/de_genes.csv` })).toBe('deliverable');
+    expect(
+      classifyArtifactTier({
+        filename: 'de_genes.csv',
+        path: `.artifacts/run-1/${'d'.repeat(64)}/results/de_genes.csv`,
+      }),
+    ).toBe('deliverable');
     expect(classifyArtifactTier({ filename: 'deseq2.log', path: 'logs/deseq2.log' })).toBe('intermediate');
     expect(classifyArtifactTier({ filename: 'tmp_counts.csv', path: 'tmp/tmp_counts.csv' })).toBe('intermediate');
+  });
+
+  it('keeps plot labels and cutoff decisions aligned with unrounded source values', async () => {
+    render(
+      <ArtifactPreviewPanel
+        preview={{
+          kind: 'table',
+          name: 'r_de_results.csv',
+          columns: ['gene', 'log2FoldChange_r', 'padj_r'],
+          rows: [
+            ['NEAR', '0.99999', '0.049999'],
+            ['ZERO', '0', '0.001'],
+            ['LIMIT', '2', '0.05'],
+          ],
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
+    const studio = await screen.findByTestId('volcano-studio');
+    expect(studio).toHaveTextContent('−log₁₀ (padj_r)');
+    expect(studio).toHaveTextContent('未达当前阈值');
+    expect(studio).not.toHaveTextContent(/引物|DESeq2|edgeR/);
+    expect(studio.querySelectorAll('svg text')).not.toHaveLength(0);
+    fireEvent.change(screen.getByRole('slider', { name: '|log2FoldChange_r|' }), { target: { value: '0' } });
+    expect(studio).toHaveTextContent('该基因达到当前图中阈值');
+    expect(screen.getAllByText('NEAR')).toHaveLength(2);
+    expect(screen.queryByText('ZERO')).toBeNull();
+    expect(screen.queryByText('LIMIT')).toBeNull();
   });
 
   it('keeps a clear partial-preview warning in volcano mode', () => {

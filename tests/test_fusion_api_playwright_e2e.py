@@ -122,7 +122,7 @@ def _open_clean_react_app(page, port: int) -> None:
 
 def test_fusion_react_app_study_hub_protocols_and_four_themes_are_console_clean(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -171,7 +171,7 @@ def test_fusion_react_app_study_hub_protocols_and_four_themes_are_console_clean(
 
 def test_fusion_react_app_delete_session_is_guarded_by_action_dialog_and_cancel_keeps_state(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -238,7 +238,7 @@ def test_fusion_react_app_delete_session_is_guarded_by_action_dialog_and_cancel_
 
 def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -311,7 +311,7 @@ def test_fusion_react_app_project_create_rename_delete_controls_are_guarded(tmp_
 
 def test_fusion_react_app_replay_link_is_created_from_share_modal(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -356,7 +356,7 @@ def test_fusion_react_app_replay_link_is_created_from_share_modal(tmp_path):
 
 def test_fusion_react_app_restores_active_session_history_and_plan_trace_focus_after_reload(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -438,7 +438,7 @@ def test_fusion_react_app_restores_active_session_history_and_plan_trace_focus_a
 
 def test_fusion_react_app_composer_arrow_keys_and_ctrl_enter_work(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -492,7 +492,7 @@ def test_fusion_react_app_composer_arrow_keys_and_ctrl_enter_work(tmp_path):
 def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clean(tmp_path):
     source = """
     import threading
-    from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
+    from omics_assistant.agent.events import AgentEvent, enter_plan_mode, todo_write
     from services.fusion_api.app.main import create_app
 
     _gate = threading.Event()
@@ -565,7 +565,7 @@ def test_fusion_react_app_plan_approval_round_trip_is_persisted_and_console_clea
 
 def test_fusion_react_app_all_lazy_routes_zero_pageerror_and_zero_overflow_at_1440_and_1024(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -637,7 +637,7 @@ def test_fusion_react_app_all_lazy_routes_zero_pageerror_and_zero_overflow_at_14
 
 def test_fusion_react_app_cmd_k_opens_lazy_search_modal_and_searches(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:
@@ -685,7 +685,7 @@ def test_fusion_react_app_cmd_k_opens_lazy_search_modal_and_searches(tmp_path):
 
 def test_fusion_react_app_file_upload_and_docked_table_preview(tmp_path):
     source = """
-    from biomni.agent.events import AgentEvent
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.main import create_app
 
     class BrowserRuntimeClient:

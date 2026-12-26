@@ -2,15 +2,15 @@
 
 from datetime import UTC, datetime, timedelta
 
-from biomni.critic.agent import CriticAgent
-from biomni.memory.models import (
+from omics_assistant.critic.agent import CriticAgent
+from omics_assistant.memory.models import (
     MemoryConfidence,
     MemoryRecallQuery,
     MemoryScope,
     MemoryType,
     ScientificMemory,
 )
-from biomni.memory.service import GovernedMemoryService
+from omics_assistant.memory.service import GovernedMemoryService
 from services.fusion_api.app.storage import SQLiteFusionStorage
 
 

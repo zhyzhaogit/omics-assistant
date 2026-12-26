@@ -7,7 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/omics-assistant \
     BIOMNI_ENABLE_A1_TOKEN_STREAMING=true
 
-RUN groupadd -g 1000 omics && useradd -u 1000 -g 1000 -m -s /sbin/nologin omics
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libxrender1 libxext6 libexpat1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 omics && useradd -u 1000 -g 1000 -m -s /sbin/nologin omics
 
 WORKDIR /opt/omics-assistant
 
@@ -18,12 +21,15 @@ RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --time
     && rm -f /tmp/requirements-runtime.txt \
     && pip uninstall -y uv
 
-COPY biomni ./biomni
-COPY services ./services
+COPY LICENSE NOTICE ./
+COPY omics_assistant ./omics_assistant
+COPY services/__init__.py services/skill_catalog.py services/mcp_registry.py services/chem_mcp.py ./services/
+COPY services/tooluniverse_provider.py ./services/
+COPY services/agent_runtime ./services/agent_runtime
 
 RUN mkdir -p /app/workspace /app/data && chown -R 1000:1000 /app /opt/omics-assistant
 WORKDIR /app/workspace
 USER 1000:1000
 
 EXPOSE 8001
-CMD ["python", "-m", "uvicorn", "services.biomni_runtime.app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["python", "-m", "uvicorn", "services.agent_runtime.app.main:app", "--host", "0.0.0.0", "--port", "8001"]

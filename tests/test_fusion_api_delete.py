@@ -3,8 +3,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord, UserScope
 from services.fusion_api.app.storage import SQLiteFusionStorage

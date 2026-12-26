@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from biomni.llm_config import build_streaming_capabilities, resolve_llm_config
-from biomni.model_profiles import public_model_profiles
-
+from omics_assistant import __version__
+from omics_assistant.llm_config import build_streaming_capabilities, resolve_llm_config
+from omics_assistant.model_profiles import public_model_profiles
 from services.fusion_api.app.storage import FusionStorage, SQLiteFusionStorage
 from services.mcp_registry import load_mcp_registry_from_env
 from services.skill_catalog import summarize_catalog
 
-FUSION_API_VERSION = "2.1.1"
+if TYPE_CHECKING:
+    from services.fusion_api.app.main_models import AuthenticatedUser
+
+FUSION_API_VERSION = __version__
 DEFAULT_EXECUTOR_TIMEOUT_SECONDS = 60
 DEFAULT_EXECUTOR_OUTPUT_MAX_BYTES = 1_000_000
 DEFAULT_MAX_STEPS = 50
@@ -34,6 +35,7 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
 def build_capabilities(
     *,
     storage: FusionStorage,
+    user: AuthenticatedUser,
     upload_max_bytes: int,
     ui_mode: str,
     executor_environments: dict[str, Any] | None = None,
@@ -50,7 +52,7 @@ def build_capabilities(
         },
         "runtime": {
             "service": "omics-assistant-runtime",
-            "a1_available": None,
+            "engine": "native",
             "availability_status": "unknown",
             "model": model,
             "model_profiles": public_model_profiles(),
@@ -61,11 +63,15 @@ def build_capabilities(
         "executor": {
             "service": "omics-assistant-executor",
             "browser_direct_access": False,
+            "python_package_install_available": (executor_environments or {}).get("python_package_install_available")
+            is True,
             "languages": executor_languages,
             "profiles": executor_profiles,
         },
         "mcp_servers": _mcp_server_capabilities(),
-        "skills": _skill_capabilities(),
+        "skills": summarize_catalog(
+            overrides=storage.get_user_skill_overrides(user), user_skills=storage.list_user_skills(user)
+        ),
         "limits": {
             "upload_max_bytes": upload_max_bytes,
             "event_page_max": 1000,
@@ -255,27 +261,17 @@ def _mcp_server_capabilities() -> list[dict[str, Any]]:
         return []
     servers: list[dict[str, Any]] = []
     for spec in registry.values():
-        tools = list(spec.allowed_tools) if spec.allowed_tools is not None else []
-        servers.append(
-            {
-                "name": spec.name,
-                "status": "configured",
-                "transport": "stdio",
-                "tool_count": len(tools),
-                "tools": tools,
-                "description": spec.description,
-            }
-        )
+        server: dict[str, Any] = {
+            "name": spec.name,
+            "status": "configured",
+            "transport": "stdio",
+            "description": spec.description,
+        }
+        if spec.allowed_tools is not None:
+            server["tools"] = list(spec.allowed_tools)
+            server["tool_count"] = len(spec.allowed_tools)
+        servers.append(server)
     return servers
-
-
-def _skill_capabilities() -> dict[str, Any]:
-    configured = os.environ.get("BIOMNI_KNOW_HOW_DIR", "").strip()
-    skill_dir = Path(configured) if configured else Path(__file__).resolve().parents[3] / "biomni" / "know_how"
-    try:
-        return summarize_catalog(skill_dir)
-    except (ValueError, OSError, UnicodeError, json.JSONDecodeError):
-        return {"count": 0, "items": []}
 
 
 def _runtime_streaming_capabilities(model: str | None = None) -> dict[str, object]:

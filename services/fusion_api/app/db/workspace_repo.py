@@ -4,6 +4,7 @@ import json
 from typing import TYPE_CHECKING
 
 from services.fusion_api.app.db.base import (
+    OWNED_SESSION_EVENTS_SQL,
     _event_record_from_row,
     _is_internal_runtime_trace,
     _project_from_row,
@@ -181,9 +182,27 @@ class WorkspaceRepoMixin:
         session.owner_user_id = _user_id_from_scope(user_scope)
         self.save_session(session)
 
-    def get_session(self, session_id: str) -> ChatSession | None:
+    def get_session(self, session_id: str, *, include_traces: bool = True) -> ChatSession | None:
+        return self._read_session(session_id, owner_user_id=None, include_traces=include_traces)
+
+    def get_session_for_user(
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, *, include_traces: bool = True
+    ) -> ChatSession | None:
+        return self._read_session(
+            session_id, owner_user_id=_user_id_from_scope(user_scope), include_traces=include_traces
+        )
+
+    def _read_session(self, session_id: str, *, owner_user_id: str | None, include_traces: bool) -> ChatSession | None:
+        query = "SELECT * FROM sessions WHERE id = ?"
+        params = [session_id]
+        if owner_user_id is not None:
+            query += " AND owner_user_id = ?"
+            params.append(owner_user_id)
         with self._connection_context() as conn:
-            row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            # Keep the ownership check and hydration in the same read snapshot.
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            row = conn.execute(query, params).fetchone()
             if row is None:
                 return None
             session = _stored_session_from_row(row)
@@ -193,27 +212,8 @@ class WorkspaceRepoMixin:
                     "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id", (session_id,)
                 )
             ]
-            event_traces = [
-                _event_record_from_row(item).to_trace()
-                for item in conn.execute(
-                    """
-                    SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
-                    FROM events
-                    WHERE session_id = ?
-                    ORDER BY created_at, run_id, sequence
-                    """,
-                    (session_id,),
-                )
-            ]
-            if event_traces:
-                session.traces = [trace for trace in event_traces if not _is_internal_runtime_trace(trace)]
-            else:
-                session.traces = [
-                    StoredTrace(type=item["type"], payload=json.loads(item["payload"]), created_at=item["created_at"])
-                    for item in conn.execute(
-                        "SELECT type, payload, created_at FROM traces WHERE session_id = ? ORDER BY id", (session_id,)
-                    )
-                ]
+            if include_traces:
+                session.traces = self._session_traces(conn, session_id)
             files = [
                 _stored_file_from_row(item)
                 for item in conn.execute(
@@ -258,16 +258,22 @@ class WorkspaceRepoMixin:
             ).fetchone()
         return _stored_session_from_row(row) if row is not None else None
 
-    def get_session_for_user(
-        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> ChatSession | None:
-        owner_user_id = _user_id_from_scope(user_scope)
-        with self._connection_context() as conn:
-            row = conn.execute(
-                "SELECT id FROM sessions WHERE id = ? AND owner_user_id = ?",
-                (session_id, owner_user_id),
-            ).fetchone()
-        return self.get_session(session_id) if row is not None else None
+    @staticmethod
+    def _session_traces(conn: sqlite3.Connection, session_id: str) -> list[StoredTrace]:
+        events = [
+            _event_record_from_row(row).to_trace()
+            for row in conn.execute(
+                f"SELECT e.* {OWNED_SESSION_EVENTS_SQL} ORDER BY e.created_at, e.run_id, e.sequence", (session_id,)
+            )
+        ]
+        if events or conn.execute("SELECT 1 FROM events WHERE session_id = ? LIMIT 1", (session_id,)).fetchone():
+            return [trace for trace in events if not _is_internal_runtime_trace(trace)]
+        return [
+            StoredTrace(type=row["type"], payload=json.loads(row["payload"]), created_at=row["created_at"])
+            for row in conn.execute(
+                "SELECT type, payload, created_at FROM traces WHERE session_id = ? ORDER BY id", (session_id,)
+            )
+        ]
 
     @staticmethod
     def _sessions_with_counts_from_rows(rows: list[sqlite3.Row]) -> list[ChatSession]:
@@ -439,7 +445,7 @@ class WorkspaceRepoMixin:
     def add_file_for_user(
         self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> None:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             raise ValueError("session does not belong to user")
         self.add_file(session_id, file, kind=kind)
 
@@ -488,7 +494,7 @@ class WorkspaceRepoMixin:
                 )
 
     def save_replay_for_user(self, replay: StoredReplay, user_scope: UserScope | AuthenticatedUser | str) -> None:
-        if self.get_session_for_user(replay.session_id, user_scope) is None:
+        if self.get_session_meta_for_user(replay.session_id, user_scope) is None:
             raise ValueError("session does not belong to user")
         replay.owner_user_id = _user_id_from_scope(user_scope)
         self.save_replay(replay)
@@ -533,7 +539,7 @@ class WorkspaceRepoMixin:
     def list_replays_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> list[StoredReplay]:
-        if self.get_session_for_user(session_id, user_scope) is None:
+        if self.get_session_meta_for_user(session_id, user_scope) is None:
             return []
         return self.list_replays_for_session(session_id)
 

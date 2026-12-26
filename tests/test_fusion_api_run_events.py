@@ -1,11 +1,13 @@
+import asyncio
 import sqlite3
 import threading
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
-from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
+from services.fusion_api.app.main_models import ChatSession, EventRecord, PlanApprovalRecord, RunRecord
 from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
@@ -354,6 +356,60 @@ class RecoveringExecutorRuntimeClient:
     def cancel_run(self, session_id, run_id):
         terminated = self.scenario == "cancelled"
         return {"accepted": terminated, "terminated": terminated, "namespace_reset": terminated}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"), [("recovered", "completed"), ("different_run", "failed"), ("unsafe_artifact", "failed")]
+)
+def test_resumed_runs_enforce_same_retry_and_artifact_rules(tmp_path, scenario, expected):
+    class Resumed(RecoveringExecutorRuntimeClient):
+        def decide_plan_approval(self, *args, **kwargs):
+            return {"accepted": False, "resumed": False}
+
+        def resume_run(self, session_id, run_id, **kwargs):
+            yield from self.stream_message(session_id, "resume", run_id=run_id)
+
+    with _client(Resumed(scenario), tmp_path) as client:
+        storage = client.app.state.storage
+        storage.save_session(ChatSession(id="resumed"))
+        storage.create_run(RunRecord(id="run", session_id="resumed", status="awaiting_approval"))
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="approval", session_id="resumed", run_id="run", status="pending", summary="Review"
+            )
+        )
+        storage.save_run_checkpoint("resumed", "run", {"version": 1, "message": "resume"})
+        endpoint = "/api/v1/sessions/resumed/runs/run"
+        approval = client.post(endpoint + "/plan-approval", json={"approval_id": "approval", "action": "approve"})
+        assert approval.status_code == 200 and approval.json()["resumed"]
+        assert client.get(endpoint + "/stream").status_code == 200
+        events = storage.list_events("resumed", "run")
+        assert storage.get_run_status("resumed", "run") == expected
+        assert [event.metadata["ok"] for event in events if event.type == "done"] == [expected == "completed"]
+        if scenario == "unsafe_artifact":
+            assert any(event.metadata.get("error_code") == "unsafe_artifact_path" for event in events)
+
+
+def test_message_workspace_snapshot_runs_off_event_loop(monkeypatch, tmp_path):
+    from services.fusion_api.app import main
+
+    snapshot = main._workspace_file_snapshot
+    observed = []
+
+    def track(*args):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            observed.append("worker")
+        else:
+            observed.append("loop")
+        return snapshot(*args)
+
+    monkeypatch.setattr(main, "_workspace_file_snapshot", track)
+    with _client(RunEventRuntimeClient(), tmp_path) as client:
+        client.post("/api/v1/sessions", json={"session_id": "history"})
+        assert client.post("/api/v1/sessions/history/messages", json={"message": "test"}).status_code == 200
+        assert observed and set(observed) == {"worker"}
 
 
 def test_fusion_api_allows_strict_executor_rejection_recovery_and_keeps_error_audit(tmp_path):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from biomni.agent.plan_approval import PlanApprovalGate, is_readonly_inspection_code
+from omics_assistant.agent.plan_approval import PlanApprovalGate, is_readonly_inspection_code
 
 
 def test_readonly_inspection_code_classifier_allows_inspection_and_gates_heavy_work():

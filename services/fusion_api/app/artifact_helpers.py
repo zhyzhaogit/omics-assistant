@@ -9,15 +9,16 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import tempfile
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent
 from fastapi import HTTPException
 
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.artifact_policy import code_language, is_core_dump, is_text_preview, preview_kind
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import ChatSession, EventRecord, StoredFile
@@ -48,20 +49,24 @@ def _workspace_file_snapshot(root: Path, session: ChatSession) -> dict[str, dict
     if not workspace.is_dir():
         return {}
     snapshot: dict[str, dict[str, int]] = {}
-    for path in workspace.rglob("*"):
-        try:
-            if path.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
-                continue
-            if not path.is_file():
-                continue
-            resolved = path.resolve()
-            relative = resolved.relative_to(workspace).as_posix()
-            if resolved.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
-                continue
-            stat = resolved.stat()
-        except (OSError, ValueError):
-            continue
-        snapshot[relative] = {"size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+    excluded = {".artifacts", ".scratch", ".cache"}
+    try:
+        for directory, dirs, files, dir_fd in os.fwalk(workspace, topdown=True, follow_symlinks=False):
+            parent = Path(directory).relative_to(workspace)
+            if not parent.parts:
+                dirs[:] = [name for name in dirs if name not in excluded]
+            for name in files:
+                if not parent.parts and name in excluded:
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    relative = (parent / name).as_posix()
+                    snapshot[relative] = {"size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns}
+    except OSError:
+        return snapshot
     return snapshot
 
 
@@ -74,7 +79,7 @@ def _reconcile_workspace_artifacts(
     run_id: str | None = None,
 ) -> None:
     current = _workspace_file_snapshot(workspace_root, session)
-    stored_session = storage.get_session(session.id) or session
+    stored_session = storage.get_session(session.id, include_traces=False) or session
     registered_inputs = {stored_file.path for stored_file in stored_session.files}
     registered_artifacts = {artifact.path for artifact in stored_session.artifacts}
     changed_paths = [
@@ -122,11 +127,16 @@ def _reconcile_workspace_artifacts(
             )
 
 
-def _has_analysis_evidence(storage: FusionStorage, session_id: str, run_id: str) -> bool:
+def _has_analysis_evidence(
+    storage: FusionStorage, session_id: str, run_id: str, *, run_events: list[EventRecord] | None = None
+) -> bool:
     """Conversation prose is not proof of analysis; observed execution/outputs are."""
-    events = storage.list_events(session_id, run_id)
-    artifact_ids = {event.payload.get("metadata", {}).get("id") for event in events if event.type == "artifact_created"}
-    session = storage.get_session(session_id)
+    if run_events is None:
+        run_events = storage.list_evidence_events(session_id, run_id)
+    artifact_ids = {
+        event.payload.get("metadata", {}).get("id") for event in run_events if event.type == "artifact_created"
+    }
+    session = storage.get_session(session_id, include_traces=False)
     if any(
         artifact.id in artifact_ids and artifact.sha256 and artifact.path.startswith(f".artifacts/{run_id}/")
         for artifact in session.artifacts
@@ -138,7 +148,7 @@ def _has_analysis_evidence(storage: FusionStorage, session_id: str, run_id: str)
         and not event.metadata.get("timed_out")
         and not event.metadata.get("cancelled")
         and event.metadata.get("exit_code", 0) == 0
-        for event in events
+        for event in run_events
     )
 
 
@@ -744,6 +754,40 @@ def _is_safe_identifier(value: str) -> bool:
     return bool(_SAFE_ID_RE.fullmatch(value))
 
 
+def _supported_primer_target(target: Any) -> bool:
+    if not isinstance(target, dict) or not _supported_primer_source(target):
+        return False
+    for key in ("gene", "refseq_accession"):
+        if not isinstance(target.get(key), str) or not target[key].strip():
+            return False
+    if type(target.get("amplicon_size")) is not int or target["amplicon_size"] <= 0:
+        return False
+    for key in ("forward_primer", "reverse_primer"):
+        primer = target.get(key)
+        if not isinstance(primer, dict) or not _supported_primer_source(primer):
+            return False
+        sequence = primer.get("sequence")
+        if not isinstance(sequence, str) or not re.fullmatch("[ACGT]+", sequence.upper()):
+            return False
+        if type(primer.get("length")) is not int or primer["length"] != len(sequence):
+            return False
+        # Historical protocol templates used fixed flanks around a rotating nine-base motif.
+        if re.fullmatch("CG[ACGT]{9}AACTGCTGA|GC[ACGT]{9}TTCGACTCG", sequence.upper()):
+            return False
+    return True
+
+
+def _supported_primer_source(record: dict[str, Any]) -> bool:
+    if record.get("status", "READY") != "READY":
+        return False
+    if any(record.get(key) for key in ("generated", "is_generated", "template", "is_template", "synthetic", "demo")):
+        return False
+    return not any(
+        re.search("template|generated|synthetic|demo|placeholder|mock", str(record.get(key, "")), re.IGNORECASE)
+        for key in ("source", "method", "provenance", "generated_by")
+    )
+
+
 def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, Any]:
     """Return primer results produced inside this session, never global demo values."""
     candidates = [
@@ -755,8 +799,11 @@ def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, 
         return {"query": gene, "status": "NOT_RUN", "source": None, "total": 0, "targets": []}
 
     try:
+        if not source.resolve().is_relative_to(workspace_dir.resolve()):
+            raise ValueError("Primer result is outside the workspace.")
         payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        json.dumps(payload, allow_nan=False)
+    except (OSError, ValueError) as exc:
         return {
             "query": gene,
             "status": "INVALID",
@@ -766,22 +813,27 @@ def _query_validation_primers(workspace_dir: Path, gene: str = "") -> dict[str, 
             "error": f"Primer result could not be read: {exc}",
         }
 
-    raw_targets = payload.get("targets", []) if isinstance(payload, dict) else payload
-    targets = (
-        [
-            target
-            for target in raw_targets
-            if isinstance(target, dict) and isinstance(target.get("gene"), str) and target["gene"].strip()
-        ]
-        if isinstance(raw_targets, list)
-        else []
-    )
+    targets = payload.get("targets") if isinstance(payload, dict) else None
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or not _supported_primer_source(payload)
+        or not all(_supported_primer_target(target) for target in targets)
+    ):
+        return {
+            "query": gene,
+            "status": "INVALID",
+            "source": str(source.relative_to(workspace_dir)),
+            "total": 0,
+            "targets": [],
+            "error": "Unsupported or incomplete primer result.",
+        }
     clean_gene = gene.strip().upper()
     if clean_gene:
         targets = [target for target in targets if target["gene"].strip().upper() == clean_gene]
     return {
         "query": gene,
-        "status": "READY",
+        "status": "READY" if targets else "NOT_FOUND",
         "source": str(source.relative_to(workspace_dir)),
         "total": len(targets),
         "targets": targets,

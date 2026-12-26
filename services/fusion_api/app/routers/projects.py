@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
-from biomni.agent.executor_client import tenant_uid_for_user
-from biomni.agent.failure_tracker import sanitize_failure_message
 from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from omics_assistant.agent.executor_client import tenant_uid_for_user
+from omics_assistant.agent.failure_tracker import sanitize_failure_message
 from services.fusion_api.app.artifact_helpers import _is_safe_identifier
 from services.fusion_api.app.main_models import AuthenticatedUser, ChatSession, ProjectRecord
 from services.fusion_api.app.schemas import ProjectPackageInstallRequest  # noqa: TC001

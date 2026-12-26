@@ -35,7 +35,7 @@ def seed_demo_cohort(protocol_id: str, workspace: Path) -> list[tuple[str, bytes
         meta_lines = ["sample_id,condition,donor_id,batch"]
         for i, s in enumerate(samples):
             cond = "control" if i < 4 else "treated"
-            donor = f"D{(i % 4) + 1}"
+            donor = f"D{i + 1}"
             batch = "B1" if i % 2 == 0 else "B2"
             meta_lines.append(f"{s},{cond},{donor},{batch}")
         meta_bytes = ("\n".join(meta_lines) + "\n").encode("utf-8")

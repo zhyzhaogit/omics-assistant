@@ -14,7 +14,7 @@ import type {
   ApiScientificMemory,
   OpenApiApproveScientificMemoryRequest,
   OpenApiCreateProjectMemoryRequest,
-  OpenApiScientistSignoffRequest,
+  ScientistSignoffRequest,
   ScientistSignoffResponse,
   ValidationPrimersResponse,
 } from './types';
@@ -23,10 +23,10 @@ export function createGovernanceApi(http: FusionHttpClient) {
   return {
     async createReplay(sessionId: string): Promise<string> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/sessions/{session_id}/replay', { session_id: sessionId })),
-          { method: 'POST', headers: jsonHeaders },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/replay', { session_id: sessionId })), {
+          method: 'POST',
+          headers: jsonHeaders,
+        }),
         'Replay create',
       );
       const payload = await readJson(response);
@@ -39,9 +39,7 @@ export function createGovernanceApi(http: FusionHttpClient) {
 
     async listReplays(sessionId: string): Promise<ApiReplaySummary[]> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/sessions/{session_id}/replays', { session_id: sessionId })),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/replays', { session_id: sessionId }))),
         'Replay list',
       );
       return requireArray<ApiReplaySummary>(await readJson(response), 'replays');
@@ -49,10 +47,9 @@ export function createGovernanceApi(http: FusionHttpClient) {
 
     async revokeReplay(shareId: string): Promise<void> {
       await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/replays/{share_id}', { share_id: shareId })),
-          { method: 'DELETE' },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/replays/{share_id}', { share_id: shareId })), {
+          method: 'DELETE',
+        }),
         'Replay revoke',
       );
     },
@@ -91,25 +88,14 @@ export function createGovernanceApi(http: FusionHttpClient) {
 
     async submitScientistSignoff(
       sessionId: string,
-      payload: {
-        run_id: string;
-        signer_name: string;
-        signer_role?: string;
-        decision?: string;
-        review_notes?: string;
-      },
+      payload: ScientistSignoffRequest,
     ): Promise<ScientistSignoffResponse> {
-      const body: Partial<OpenApiScientistSignoffRequest> &
-        Pick<OpenApiScientistSignoffRequest, 'run_id' | 'signer_name'> = payload;
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/sessions/{session_id}/signoff', { session_id: sessionId })),
-          {
-            method: 'POST',
-            headers: jsonHeaders,
-            body: JSON.stringify(body),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/signoff', { session_id: sessionId })), {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(payload),
+        }),
         'Scientist sign-off submission',
       );
       return (await readJson(response)) as unknown as ScientistSignoffResponse;
@@ -153,30 +139,19 @@ export function createGovernanceApi(http: FusionHttpClient) {
       return (await readJson(response)) as unknown as ValidationPrimersResponse;
     },
 
-    async saveSessionContract(
-      sessionId: string,
-      contract: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> {
+    async saveSessionContract(sessionId: string, contract: Record<string, unknown>): Promise<Record<string, unknown>> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/contract', { session_id: sessionId }),
-          ),
-          {
-            method: 'POST',
-            headers: jsonHeaders,
-            body: JSON.stringify(contract),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/contract', { session_id: sessionId })), {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(contract),
+        }),
         'Session contract save',
       );
       return (await readJson(response)) as Record<string, unknown>;
     },
 
-    async listProjectMemories(
-      projectId: string,
-      includeGlobal = true,
-    ): Promise<ApiScientificMemory[]> {
+    async listProjectMemories(projectId: string, includeGlobal = true): Promise<ApiScientificMemory[]> {
       const response = await requireOk(
         await http.fetch(
           http.url(
@@ -191,11 +166,7 @@ export function createGovernanceApi(http: FusionHttpClient) {
 
     async listSessionMemories(sessionId: string): Promise<ApiScientificMemory[]> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/memories', { session_id: sessionId }),
-          ),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/memories', { session_id: sessionId }))),
         'Session memories load',
       );
       const data = await readJson(response);
@@ -213,19 +184,14 @@ export function createGovernanceApi(http: FusionHttpClient) {
         condition?: string;
       },
     ): Promise<ApiScientificMemory> {
-      const body: Partial<OpenApiCreateProjectMemoryRequest> &
-        Pick<OpenApiCreateProjectMemoryRequest, 'statement'> = payload;
+      const body: Partial<OpenApiCreateProjectMemoryRequest> & Pick<OpenApiCreateProjectMemoryRequest, 'statement'> =
+        payload;
       const response = await requireOk(
-        await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/projects/{project_id}/memories', { project_id: projectId }),
-          ),
-          {
-            method: 'POST',
-            headers: jsonHeaders,
-            body: JSON.stringify(body),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/projects/{project_id}/memories', { project_id: projectId })), {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(body),
+        }),
         'Memory create',
       );
       return (await readJson(response)).memory as ApiScientificMemory;
@@ -234,14 +200,11 @@ export function createGovernanceApi(http: FusionHttpClient) {
     async approveMemory(memoryId: string, generalizable = false): Promise<ApiScientificMemory> {
       const body: OpenApiApproveScientificMemoryRequest = { generalizable };
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/memories/{memory_id}/approve', { memory_id: memoryId })),
-          {
-            method: 'POST',
-            headers: jsonHeaders,
-            body: JSON.stringify(body),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/memories/{memory_id}/approve', { memory_id: memoryId })), {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(body),
+        }),
         'Memory approve',
       );
       return (await readJson(response)).memory as ApiScientificMemory;

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from scripts.install_skills import install
 
 
@@ -203,9 +204,7 @@ def test_dot_relative_missing_reference_is_checked(tmp_path):
 
 
 def test_directory_bundle_skills_expose_scripts_and_references(tmp_path):
-    from biomni.agent.prompt_resources import build_configure_know_how_docs, format_know_how_documents
-    from biomni.know_how.loader import KnowHowLoader
-    from services.skill_catalog import audit_catalog
+    from services.skill_catalog import audit_catalog, load_skill_documents
 
     (tmp_path / "root_guide.md").write_text("# Root Guide\nStandalone doc.\n", encoding="utf-8")
     bundle = tmp_path / "library" / "genomics" / "cell-chat"
@@ -233,26 +232,9 @@ def test_directory_bundle_skills_expose_scripts_and_references(tmp_path):
     assert ref_map["scripts/run.R"] is True
     assert ref_map["references/guide.md"] is True
 
-    loader = KnowHowLoader(str(tmp_path))
-    assert set(loader.documents) == {"root_guide", "cell-chat"}
-    doc = loader.documents["cell-chat"]
+    documents = load_skill_documents(tmp_path)
+    assert set(documents) == {"root_guide", "cell-chat"}
+    doc = documents["cell-chat"]
     assert doc["skill_dir"] == str(bundle.resolve())
-    assert str(bundle.resolve()) in doc["content_without_metadata"]
-    configured = build_configure_know_how_docs(loader.documents)
-    formatted = format_know_how_documents(configured)
-    assert any(str(bundle.resolve()) in block for block in formatted)
-
-
-def test_repo_bundled_skill_library_loads_all_92_skills():
-    from biomni.know_how.loader import KnowHowLoader
-    from services.skill_catalog import audit_catalog
-
-    root = Path(__file__).resolve().parents[1] / "biomni" / "know_how"
-    audit = audit_catalog(root)
-    assert len(audit["documents"]) == 92
-    by_id = {doc["id"]: doc for doc in audit["documents"]}
-    assert "bulk-rnaseq-counts-to-de-deseq2" in by_id
-    assert by_id["bulk-rnaseq-counts-to-de-deseq2"]["category"] == "Genomics"
-    assert len(by_id["cell-cell-communication"]["scripts"]) >= 1
-    loader = KnowHowLoader(str(root))
-    assert len(loader.documents) == 92
+    assert doc["references"] == ["references/guide.md"]
+    assert doc["content_without_metadata"].startswith("# Cell Chat")

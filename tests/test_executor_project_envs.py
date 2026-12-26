@@ -11,6 +11,7 @@ from urllib import error as urllib_error
 
 import pytest
 from fastapi.testclient import TestClient
+
 from services.executor.app import env_manager as env_mod
 from services.executor.app import main as executor_main
 from services.executor.app import python_worker

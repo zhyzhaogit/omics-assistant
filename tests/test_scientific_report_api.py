@@ -1,9 +1,10 @@
 """Integration tests for Scientific Report API and Scientist Sign-off."""
 
-from biomni.report import ScientificReportGenerator
 from fastapi.testclient import TestClient
+
+from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.main import create_app
-from services.fusion_api.app.main_models import RunRecord
+from services.fusion_api.app.main_models import ChatSession, RunRecord
 
 
 class DummyRuntimeClient:
@@ -157,6 +158,36 @@ def test_scientific_report_api_404():
         json={
             "run_id": "run-missing",
             "signer_name": "Dr. Smith",
+            "signer_role": "Reviewer",
+            "decision": "REVISION_REQUESTED",
         },
     )
     assert resp2.status_code == 404
+
+
+def test_signoff_requires_explicit_review_and_session_owner(monkeypatch):
+    from tests.test_fusion_api_auth import _client, _csrf
+
+    client = _client(monkeypatch, mode="local")
+    storage = client.app.state.storage
+    storage.save_session_for_user(ChatSession(id="private", title="Private"), "other-user")
+    _publish_report_snapshot(storage, "private", "r1", contract={}, manifest={}, validation_results=[])
+    url = "/api/v1/sessions/private/signoff"
+    payload = {"run_id": "r1", "signer_name": "Reviewer", "signer_role": "Editor", "decision": "REVISION_REQUESTED"}
+    assert client.post(url, json=payload).status_code == 401
+    headers = {"X-CSRF-Token": _csrf(client)}
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "researcher", "password": "correct horse battery staple"},
+        headers=headers,
+    )
+    assert login.status_code == 200
+    assert client.post(url, json=payload).status_code == 403
+    client.headers.update(headers)
+    assert client.post(url, json=payload).status_code == 404
+    for key in payload:
+        assert client.post(url, json={k: v for k, v in payload.items() if k != key}).status_code == 422
+        assert client.post(url, json={**payload, key: "  "}).status_code == 422
+    assert client.post(url, json={**payload, "decision": "UNKNOWN"}).status_code == 422
+    assert client.post(url, json={**payload, "signed_at": "forged"}).status_code == 422
+    assert "signoff" not in storage.get_run("private", "r1").metadata

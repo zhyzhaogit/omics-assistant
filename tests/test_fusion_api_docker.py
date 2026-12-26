@@ -14,20 +14,7 @@ def test_fusion_api_dockerfile_exposes_shadow_api_on_8002():
 
     assert "FROM local/biomni-dev:latest" in dockerfile
     assert "COPY services /opt/biomni-src/services" in dockerfile
-    assert "COPY biomni/llm.py" in dockerfile
-    assert "COPY biomni/llm_config.py" in dockerfile
-    for module in (
-        "__init__",
-        "context_budget",
-        "events",
-        "executor_client",
-        "failure_tracker",
-        "orchestrator",
-        "plan_approval",
-        "runtime_factory",
-        "runtime_client",
-    ):
-        assert f"COPY biomni/agent/{module}.py" in dockerfile
+    assert "COPY omics_assistant /opt/biomni-src/omics_assistant" in dockerfile
     assert "EXPOSE 8002" in dockerfile
     assert "services.fusion_api.app.main:app" in dockerfile
     assert '"--port", "8002"' in dockerfile

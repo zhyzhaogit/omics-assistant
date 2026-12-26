@@ -1,34 +1,40 @@
-
 import json
-from pathlib import Path
-import pandas as pd
 
 params = json.loads(Path(".protocol_params.json").read_text(encoding="utf-8"))
-max_mt = float(params.get("max_mt_pct") or 20.0)
-min_genes = int(float(params.get("min_genes") or 5))
-cond_col = str(params.get("condition_col") or "condition")
-donor_col = str(params.get("donor_col") or "donor_id")
-
+max_mt = params["max_mt_pct"]
+min_genes = params["min_genes"]
+cond_col = params["condition_col"]
+donor_col = params["donor_col"]
+counts, obs = count_inputs(params)
+if donor_col not in obs or obs[donor_col].str.strip().str.lower().isin({"", "na", "nan", "null", "n/a"}).any():
+    raise ValueError("Every cell requires a donor ID")
+obs[donor_col] = obs[donor_col].str.strip()
+if obs[cond_col].nunique() != 2:
+    raise ValueError("Exactly two conditions are required")
 Path("results").mkdir(exist_ok=True)
-counts = pd.read_csv(params["matrix_path"], index_col=0)
-obs = pd.read_csv(params["metadata_path"], index_col=0)
-if set(counts.index.astype(str)).issubset(set(obs.index.astype(str))) and not set(counts.columns.astype(str)).issubset(set(obs.index.astype(str))):
-    counts = counts.T
-common = [c for c in counts.columns.astype(str) if c in set(obs.index.astype(str))]
-counts = counts[common].apply(pd.to_numeric, errors="coerce").fillna(0)
-obs = obs.loc[common].copy()
-
 obs["n_genes_by_counts"] = (counts > 0).sum(axis=0).values
 obs["total_counts"] = counts.sum(axis=0).values
 if "pct_counts_mt" not in obs.columns:
     mt_mask = counts.index.astype(str).str.upper().str.startswith(("MT-", "MT_"))
+    if not mt_mask.any():
+        raise ValueError("Provide pct_counts_mt or genes with mitochondrial prefixes")
     obs["pct_counts_mt"] = (counts.loc[mt_mask].sum(axis=0) / counts.sum(axis=0).clip(lower=1) * 100.0).values
 
-dbl_mask = obs["predicted_doublet"].astype(str).str.lower().isin({"true", "1", "yes"}) if "predicted_doublet" in obs.columns else pd.Series(False, index=obs.index)
-keep = (pd.to_numeric(obs["pct_counts_mt"], errors="coerce").fillna(0) <= max_mt) & (obs["n_genes_by_counts"] >= min_genes) & (~dbl_mask)
+mt = pd.to_numeric(obs["pct_counts_mt"])
+if not mt.between(0, 100).all():
+    raise ValueError("Invalid mitochondrial percentages")
+keep = (mt <= max_mt) & (obs["n_genes_by_counts"] >= min_genes)
+if "predicted_doublet" in obs:
+    flags = obs["predicted_doublet"].str.strip().str.lower()
+    if not flags.isin({"true", "1", "yes", "false", "0", "no"}).all():
+        raise ValueError("Invalid doublet flags")
+    keep &= ~flags.isin({"true", "1", "yes"})
 filtered_obs = obs.loc[keep].copy()
 filtered_counts = counts.loc[:, keep]
+replication = filtered_obs.groupby(cond_col)[donor_col].nunique()
+if len(replication) != 2 or replication.min() < 2 or filtered_obs.groupby(donor_col)[cond_col].nunique().max() != 1:
+    raise ValueError("Each condition requires at least two independent donors after QC")
 
 filtered_obs.to_csv("results/scrna_filtered_obs.csv")
 filtered_counts.to_csv("results/scrna_filtered_counts.csv")
-print(f"scRNA QC retained {len(filtered_obs)}/{len(obs)} high-quality singlets across {filtered_obs[donor_col].nunique() if donor_col in filtered_obs.columns else 'N/A'} donors.")
+print(f"QC retained {len(filtered_obs)}/{len(obs)} cells across {filtered_obs[donor_col].nunique()} donors.")

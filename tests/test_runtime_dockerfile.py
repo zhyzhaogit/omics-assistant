@@ -1,69 +1,46 @@
+"""Release images use one service entry point and a bounded application tree."""
+
 from pathlib import Path
 
-
-def test_shadow_dockerfiles_install_biomni_without_network_build_isolation():
-    for path in (
-        Path("docker/Dockerfile.runtime"),
-        Path("docker/Dockerfile.fusion-api"),
-        Path("docker/Dockerfile.executor"),
-        Path("docker/Dockerfile.executor-r-base"),
-    ):
-        dockerfile = path.read_text()
-        assert "pip install --no-build-isolation -e /opt/biomni-src" in dockerfile, path
+import pytest
 
 
-def test_runtime_dockerfile_copies_native_runtime_agent_modules():
-    dockerfile = Path("docker/Dockerfile.runtime").read_text()
-
-    assert "COPY biomni/llm.py" in dockerfile
-    assert "COPY biomni/llm_config.py" in dockerfile
-    assert "COPY biomni/model_profiles.py" in dockerfile
-
-    for module in (
-        "__init__",
-        "context_budget",
-        "events",
-        "executor_client",
-        "failure_tracker",
-        "plan_approval",
-        "runtime_factory",
-        "runtime_client",
-    ):
-        assert f"COPY biomni/agent/{module}.py" in dockerfile
-
-    for removed in (
-        "a1",
-        "gradio_rendering",
-        "plan_tools",
-        "response_parser",
-        "retrieval_resources",
-        "runtime_adapter",
-    ):
-        assert f"COPY biomni/agent/{removed}.py" not in dockerfile
+@pytest.mark.parametrize("role", ["runtime", "fusion-api", "executor", "executor-r-base"])
+def test_shadow_images_load_current_source_without_reinstalling_the_legacy_project(role):
+    recipe = Path(f"docker/Dockerfile.{role}").read_text()
+    assert "COPY omics_assistant /opt/biomni-src/omics_assistant" in recipe
+    assert "PYTHONPATH=/opt/biomni-src" in recipe
+    assert "pip install" not in recipe
+    assert "COPY biomni" not in recipe
 
 
-def test_fusion_api_dockerfile_copies_shared_agent_modules():
-    dockerfile = Path("docker/Dockerfile.fusion-api").read_text()
-
-    for module in (
-        "__init__",
-        "context_budget",
-        "events",
-        "executor_client",
-        "failure_tracker",
-        "orchestrator",
-        "plan_approval",
-        "runtime_factory",
-        "runtime_client",
-    ):
-        assert f"COPY biomni/agent/{module}.py" in dockerfile
-
-    for removed in (
-        "a1",
-        "gradio_rendering",
-        "plan_tools",
-        "response_parser",
-        "retrieval_resources",
-        "runtime_adapter",
-    ):
-        assert f"COPY biomni/agent/{removed}.py" not in dockerfile
+@pytest.mark.parametrize(
+    ("role", "service"),
+    [
+        ("runtime", "agent_runtime"),
+        ("fusion-api", "fusion_api"),
+        ("executor", "executor"),
+        ("executor-r-base", "executor"),
+        ("executor-r-omics", "executor"),
+        ("egress-proxy", "egress_proxy"),
+    ],
+)
+def test_standalone_service_has_a_bounded_build_context(role, service):
+    recipe = Path(f"docker/standalone/Dockerfile.{role}").read_text()
+    runtime_layer = recipe.rsplit("FROM ", 1)[-1]
+    assert f"COPY services/{service} ./services/{service}" in runtime_layer
+    assert f"services.{service}.app" in runtime_layer
+    assert "COPY LICENSE NOTICE" in runtime_layer
+    assert "COPY services " not in runtime_layer
+    assert "COPY biomni" not in recipe
+    for other in {"agent_runtime", "fusion_api", "executor", "egress_proxy"} - {service}:
+        assert f"COPY services/{other} " not in runtime_layer
+    if service == "executor":
+        assert "omics_assistant/version.py" in runtime_layer
+        assert "COPY omics_assistant " not in runtime_layer
+        if role == "executor":
+            assert "omics_assistant/data_access" in runtime_layer
+            assert "services/chem_mcp.py" in runtime_layer
+    elif service != "egress_proxy":
+        assert "COPY omics_assistant " in runtime_layer
+        assert "services/skill_catalog.py" in runtime_layer

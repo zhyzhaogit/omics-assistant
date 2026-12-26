@@ -5,6 +5,7 @@ import sqlite3
 from typing import Any
 
 from services.fusion_api.app.db.base import (
+    OWNED_SESSION_EVENTS_SQL,
     _canonical_run_snapshot,
     _event_record_from_row,
     _plan_approval_from_row,
@@ -17,6 +18,7 @@ from services.fusion_api.app.main_models import (
     EventRecord,
     PlanApprovalRecord,
     RunRecord,
+    StoredMessage,
     StoredPlanStep,
     UserScope,
     _now,
@@ -91,14 +93,27 @@ class RunRepoMixin:
                 ).fetchone()
                 return _run_record_from_row(row) if row is not None else None
 
-    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None:
+    def complete_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        status: str,
+        error_summary: str | None = None,
+        terminal_events: tuple[EventRecord, ...] = (),
+        assistant_message: StoredMessage | None = None,
+    ) -> None:
         ended_at = _now()
-        with self._connection_context() as conn:
+        with self._connection_context() as conn, conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if self._pending_cancel(conn, session_id, run_id):
+                return
             result = conn.execute(
                 """
                 UPDATE runs
                 SET status = ?, ended_at = ?, error_summary = ?, checkpoint_json = NULL
-                WHERE id = ? AND session_id = ? AND status != 'cancelled'
+                WHERE id = ? AND session_id = ? AND status IN ('running', 'awaiting_approval', 'queued')
                 """,
                 (status, ended_at, error_summary, run_id, session_id),
             )
@@ -109,9 +124,25 @@ class RunRepoMixin:
                 if existing is None:
                     raise ValueError("run does not belong to session")
                 return
+            if assistant_message is not None:
+                conn.execute(
+                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                    (session_id, assistant_message.role, assistant_message.content, assistant_message.created_at),
+                )
+            for event in terminal_events:
+                if event.run_id != run_id or event.session_id != session_id:
+                    raise ValueError("terminal event does not belong to completed run")
+                self._insert_event(conn, event, assign_sequence=True)
             self._touch(conn, session_id)
 
-    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None:
+    def cancel_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        error_summary: str | None = None,
+        terminal_events: tuple[EventRecord, ...] = (),
+    ) -> RunRecord | None:
         ended_at = _now()
         with self._connection_context() as conn:
             with conn:
@@ -133,6 +164,10 @@ class RunRepoMixin:
                     """,
                     (error_summary, ended_at, ended_at, session_id, run_id),
                 )
+                for event in terminal_events:
+                    if event.run_id != run_id or event.session_id != session_id:
+                        raise ValueError("terminal event does not belong to cancelled run")
+                    self._insert_event(conn, event, assign_sequence=True)
                 self._touch(conn, session_id)
                 row = conn.execute(
                     """
@@ -153,48 +188,48 @@ class RunRepoMixin:
         return event
 
     def _write_event(self, event: EventRecord, *, assign_sequence: bool) -> None:
-        with self._event_lock:
-            with self._connection_context() as conn:
-                with conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    run = conn.execute(
-                        "SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)
-                    ).fetchone()
-                    if run is None:
-                        raise ValueError("run does not exist")
-                    if run["session_id"] != event.session_id:
-                        raise ValueError("event session does not match run")
-                    event.owner_user_id = run["owner_user_id"]
-                    expected = conn.execute(
-                        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
-                        (event.run_id,),
-                    ).fetchone()[0]
-                    if assign_sequence:
-                        event.sequence = expected
-                    if event.sequence != expected:
-                        raise ValueError(f"event sequence must be {expected}")
-                    try:
-                        conn.execute(
-                            """
-                            INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                event.event_id,
-                                event.run_id,
-                                event.session_id,
-                                event.owner_user_id,
-                                event.sequence,
-                                event.type,
-                                json.dumps(event.payload, ensure_ascii=False),
-                                event.error_summary,
-                                json.dumps(event.metadata, ensure_ascii=False),
-                                event.created_at,
-                            ),
-                        )
-                    except sqlite3.IntegrityError as exc:
-                        raise ValueError("event_id or sequence already exists") from exc
-                    self._touch(conn, event.session_id)
+        with self._event_lock, self._connection_context() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._insert_event(conn, event, assign_sequence=assign_sequence)
+            self._touch(conn, event.session_id)
+
+    @staticmethod
+    def _insert_event(conn: sqlite3.Connection, event: EventRecord, *, assign_sequence: bool) -> None:
+        run = conn.execute("SELECT session_id, owner_user_id FROM runs WHERE id = ?", (event.run_id,)).fetchone()
+        if run is None:
+            raise ValueError("run does not exist")
+        if run["session_id"] != event.session_id:
+            raise ValueError("event session does not match run")
+        event.owner_user_id = run["owner_user_id"]
+        expected = conn.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE run_id = ?",
+            (event.run_id,),
+        ).fetchone()[0]
+        if assign_sequence:
+            event.sequence = expected
+        if event.sequence != expected:
+            raise ValueError(f"event sequence must be {expected}")
+        try:
+            conn.execute(
+                """
+                INSERT INTO events(event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.event_id,
+                    event.run_id,
+                    event.session_id,
+                    event.owner_user_id,
+                    event.sequence,
+                    event.type,
+                    json.dumps(event.payload, ensure_ascii=False),
+                    event.error_summary,
+                    json.dumps(event.metadata, ensure_ascii=False),
+                    event.created_at,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("event_id or sequence already exists") from exc
 
     def list_runs(self, session_id: str) -> list[RunRecord]:
         with self._connection_context() as conn:
@@ -216,10 +251,13 @@ class RunRepoMixin:
         self,
         *,
         statuses: tuple[str, ...] = ("running", "awaiting_approval", "queued"),
+        session_id: str | None = None,
     ) -> list[RunRecord]:
         if not statuses:
             return []
         placeholders = ",".join("?" for _ in statuses)
+        session_filter = "AND session_id = ?" if session_id is not None else ""
+        params = (*statuses, session_id) if session_id is not None else statuses
         with self._connection_context() as conn:
             return [
                 _run_record_from_row(row)
@@ -228,10 +266,10 @@ class RunRepoMixin:
                     SELECT id, session_id, owner_user_id, status, started_at, ended_at, error_summary, metadata,
                            worker_instance_id, heartbeat_at, checkpoint_json
                     FROM runs
-                    WHERE status IN ({placeholders})
+                    WHERE status IN ({placeholders}) {session_filter}
                     ORDER BY started_at ASC, id ASC
                     """,
-                    statuses,
+                    params,
                 )
             ]
 
@@ -356,6 +394,36 @@ class RunRepoMixin:
                         result[sid] = "awaiting_approval"
         return result
 
+    def latest_report_run(self, session_id: str) -> RunRecord | None:
+        """Decode newest first and stop at the first correctly bound report."""
+        with self._connection_context() as conn:
+            for row in conn.execute(
+                "SELECT * FROM runs WHERE session_id = ? AND status = 'completed' ORDER BY started_at DESC, id DESC",
+                (session_id,),
+            ):
+                run = _run_record_from_row(row)
+                if run.frozen_report() is not None:
+                    return run
+        return None
+
+    def latest_input_context(self, session_id: str) -> dict[str, Any] | None:
+        with self._connection_context() as conn:
+            for row in conn.execute(
+                "SELECT metadata FROM runs WHERE session_id = ? ORDER BY started_at DESC, id DESC",
+                (session_id,),
+            ):
+                context = json.loads(row["metadata"]).get("input_context")
+                if isinstance(context, dict):
+                    return context
+        return None
+
+    def get_run_status(self, session_id: str, run_id: str) -> str | None:
+        with self._connection_context() as conn:
+            row = conn.execute(
+                "SELECT status FROM runs WHERE session_id = ? AND id = ?", (session_id, run_id)
+            ).fetchone()
+            return row["status"] if row else None
+
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
         with self._connection_context() as conn:
             row = conn.execute(
@@ -400,6 +468,12 @@ class RunRepoMixin:
                     raise ValueError("run does not belong to session")
                 metadata = json.loads(row["metadata"])
                 _validate_run_snapshot_write(row["status"], metadata, key)
+                if key == "protocol_execution" and (
+                    not metadata.get("protocol_id")
+                    or canonical_snapshot.get("protocol_id") != metadata["protocol_id"]
+                    or canonical_snapshot.get("parameters") != metadata.get("parameters")
+                ):
+                    raise ValueError("Execution receipt does not match the launched protocol")
                 metadata[key] = canonical_snapshot
                 conn.execute(
                     "UPDATE runs SET metadata = ? WHERE id = ? AND session_id = ?",
@@ -411,58 +485,111 @@ class RunRepoMixin:
                 raise
 
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]:
-        query = """
-            SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
-            FROM events
-            WHERE session_id = ?
-        """
-        params: list[str] = [session_id]
+        return self._read_events(session_id, run_id)
+
+    def list_evidence_events(self, session_id: str, run_id: str) -> list[EventRecord]:
+        """Keep all execution attempts and artifact registrations in their original order."""
+        with self._connection_context() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT e.* {OWNED_SESSION_EVENTS_SQL}
+                AND e.run_id = ?
+                AND e.type IN ('artifact_created', 'execution_started', 'execution_completed')
+                ORDER BY e.sequence
+                """,
+                (session_id, run_id),
+            )
+            return [_event_record_from_row(row) for row in rows]
+
+    def list_events_after(
+        self,
+        session_id: str,
+        run_id: str,
+        after_sequence: int,
+        *,
+        limit: int | None = None,
+        owner_user_id: str | None = None,
+    ) -> list[EventRecord]:
+        return self._read_events(
+            session_id, run_id, after_sequence=after_sequence, limit=limit, owner_user_id=owner_user_id
+        )
+
+    def _read_events(
+        self,
+        session_id: str,
+        run_id: str | None,
+        *,
+        after_sequence: int | None = None,
+        limit: int | None = None,
+        exclude_deltas: bool = False,
+        owner_user_id: str | None = None,
+    ) -> list[EventRecord]:
+        query = "SELECT e.* " + OWNED_SESSION_EVENTS_SQL
+        params: list[str | int] = [session_id]
+        # HTTP cursors can exceed SQLite's signed integer range.
+        if after_sequence is not None and after_sequence >= 2**63 - 1:
+            return []
+        if owner_user_id is not None:
+            query += " AND e.owner_user_id = ?"
+            params.append(owner_user_id)
         if run_id is not None:
-            query += " AND run_id = ?"
+            query += " AND e.run_id = ?"
             params.append(run_id)
-            query += " ORDER BY sequence"
-        else:
-            query = """
-                SELECT events.event_id, events.run_id, events.session_id, events.owner_user_id, events.sequence, events.type,
-                       events.payload, events.error_summary, events.metadata, events.created_at
-                FROM events
-                JOIN runs ON runs.id = events.run_id
-                WHERE events.session_id = ?
-                ORDER BY runs.started_at, events.run_id, events.sequence
-            """
+            if after_sequence is not None:
+                query += " AND e.sequence > ?"
+                params.append(after_sequence)
+        if exclude_deltas:
+            query += " AND e.type != 'assistant_delta'"
+        query += " ORDER BY e.sequence" if run_id is not None else " ORDER BY r.started_at, e.run_id, e.sequence"
+        # Sequences restart on each run. Session cursors count rows after filtering.
+        offset = after_sequence if run_id is None else None
+        if limit is not None or offset:
+            query += " LIMIT ?"
+            params.append(limit if limit is not None else -1)
+        if offset:
+            query += " OFFSET ?"
+            params.append(offset)
         with self._connection_context() as conn:
             return [_event_record_from_row(row) for row in conn.execute(query, params)]
 
-    def list_events_after(self, session_id: str, run_id: str, after_sequence: int) -> list[EventRecord]:
+    @staticmethod
+    def _pending_cancel(conn: sqlite3.Connection, session_id: str, run_id: str, after: int = 0) -> EventRecord | None:
+        row = conn.execute(
+            "SELECT e.* "
+            + OWNED_SESSION_EVENTS_SQL
+            + """
+            AND e.run_id = ? AND e.sequence > ? AND e.type = 'trace'
+            AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.phase') END
+                IN ('cancellation_requested', 'cancellation_rejected')
+            ORDER BY e.sequence DESC LIMIT 1
+            """,
+            (session_id, run_id, after),
+        ).fetchone()
+        if row is None or json.loads(row["metadata"])["phase"] == "cancellation_rejected":
+            return None
+        return _event_record_from_row(row)
+
+    def cancellation_request(self, session_id: str, run_id: str) -> EventRecord | None:
         with self._connection_context() as conn:
-            return [
-                _event_record_from_row(row)
-                for row in conn.execute(
-                    """
-                    SELECT event_id, run_id, session_id, owner_user_id, sequence, type, payload, error_summary, metadata, created_at
-                    FROM events
-                    WHERE session_id = ? AND run_id = ? AND sequence > ?
-                    ORDER BY sequence ASC
-                    """,
-                    (session_id, run_id, after_sequence),
-                )
-            ]
+            return self._pending_cancel(conn, session_id, run_id)
 
     def has_cancellation_request(self, session_id: str, run_id: str) -> bool:
         with self._connection_context() as conn:
-            for row in conn.execute(
-                """
-                SELECT metadata
-                FROM events
-                WHERE session_id = ? AND run_id = ? AND type = 'trace'
-                ORDER BY sequence DESC
-                """,
+            if getattr(self._worker, "conn", None) is not conn or conn.in_transaction:
+                return self._pending_cancel(conn, session_id, run_id) is not None
+            # Only advance past a committed prefix known to be free of pending
+            # requests. Concurrent appends must remain visible to the next poll.
+            cursor = self._worker.cancel_cursor
+            after = cursor[2] if cursor and cursor[:2] == (session_id, run_id) else 0
+            latest = conn.execute(
+                "SELECT COALESCE(MAX(sequence), 0) FROM events WHERE session_id = ? AND run_id = ?",
                 (session_id, run_id),
-            ):
-                metadata = json.loads(row["metadata"])
-                phase = metadata.get("phase") if isinstance(metadata, dict) else None
-                if phase in {"cancellation_requested", "cancellation_rejected"}:
-                    return phase == "cancellation_requested"
+            ).fetchone()[0]
+            if latest == after:
+                return False
+            if self._pending_cancel(conn, session_id, run_id, after):
+                return True
+            self._worker.cancel_cursor = session_id, run_id, latest
             return False
 
     def get_event_summary(self, session_id: str) -> tuple[dict[str, int], int]:
@@ -470,11 +597,10 @@ class RunRepoMixin:
         total = 0
         with self._connection_context() as conn:
             for row in conn.execute(
-                """
-                SELECT run_id, MAX(sequence) AS max_seq, COUNT(*) AS event_count
-                FROM events
-                WHERE session_id = ?
-                GROUP BY run_id
+                f"""
+                SELECT e.run_id, MAX(e.sequence) AS max_seq, COUNT(*) AS event_count
+                {OWNED_SESSION_EVENTS_SQL}
+                GROUP BY e.run_id
                 """,
                 (session_id,),
             ):
@@ -483,11 +609,23 @@ class RunRepoMixin:
         return latest_by_run, total
 
     def list_events_for_user(
-        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+        self,
+        session_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        run_id: str | None = None,
+        *,
+        after_sequence: int | None = None,
+        limit: int | None = None,
+        exclude_deltas: bool = False,
     ) -> list[EventRecord]:
-        if self.get_session_meta_for_user(session_id, user_scope) is None:
-            return []
-        return self.list_events(session_id, run_id=run_id)
+        return self._read_events(
+            session_id,
+            run_id,
+            after_sequence=after_sequence,
+            limit=limit,
+            exclude_deltas=exclude_deltas,
+            owner_user_id=_user_id_from_scope(user_scope),
+        )
 
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
         with self._connection_context() as conn:
@@ -590,6 +728,48 @@ class RunRepoMixin:
                     (session_id, approval_id),
                 ).fetchone()
                 return _plan_approval_from_row(row) if row is not None else None
+
+    def claim_checkpoint(
+        self, approval_id: str, event: EventRecord, *, feedback: str | None, worker_instance_id: str | None
+    ) -> PlanApprovalRecord | None:
+        """Release a saved approval to a ready worker in a single transaction."""
+        sid, rid = event.session_id, event.run_id
+        now = _now()
+        with self._connection_context() as conn, conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if self._pending_cancel(conn, sid, rid):
+                return None
+            approval = conn.execute(
+                """
+                SELECT a.* FROM plan_approvals a JOIN runs r ON r.id = a.run_id AND r.session_id = a.session_id
+                WHERE a.session_id = ? AND a.run_id = ? AND a.approval_id = ? AND a.status = 'pending'
+                  AND r.status = 'awaiting_approval' AND r.checkpoint_json IS NOT NULL
+                """,
+                (sid, rid, approval_id),
+            ).fetchone()
+            if approval is None:
+                return None
+            conn.execute(
+                """
+                UPDATE plan_approvals SET status = 'approved', reason = ?, updated_at = ?, decided_at = ?
+                WHERE session_id = ? AND run_id = ? AND approval_id = ?
+                """,
+                (feedback, now, now, sid, rid, approval_id),
+            )
+            conn.execute(
+                """
+                UPDATE runs SET status = 'running', checkpoint_json = NULL, heartbeat_at = ?, worker_instance_id = ?
+                WHERE session_id = ? AND id = ?
+                """,
+                (now, worker_instance_id, sid, rid),
+            )
+            self._insert_event(conn, event, assign_sequence=True)
+            self._touch(conn, sid)
+            updated = conn.execute(
+                "SELECT * FROM plan_approvals WHERE session_id = ? AND approval_id = ?", (sid, approval_id)
+            ).fetchone()
+            return _plan_approval_from_row(updated)
 
     def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None:
         with self._connection_context() as conn:

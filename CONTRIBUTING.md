@@ -1,58 +1,33 @@
 # Contributing to Omics Assistant
 
-Start with a branch from `main`. For a bug report, include the commit, a minimal synthetic input, the command or UI steps, and the expected and observed behavior. Remove credentials, patient identifiers, and private data from logs and screenshots.
+Start with a feature branch from `main`. For a bug report, include the commit, a minimal synthetic input, the command or UI steps, and the expected and observed behavior. Remove credentials, patient identifiers, and private data from logs and screenshots.
 
-The workbench lives in `services/`. See [AGENTS.md](AGENTS.md) for repository conventions and [the event contract](docs/architecture/fusion-event-contracts.md) for changes to the API and UI event stream. [CONTRIBUTION.md](CONTRIBUTION.md) describes the upstream Biomni project.
+## Where to make changes
 
-## Reproduce CI locally
+- Use [omics_assistant/](omics_assistant/) for shared Python modules and [services/](services/) for the web app, API, agent runtime, and executors. Treat the upstream `biomni/` directory as read-only. For naming, attribution, and distribution boundaries, see [migration notes](DETAILS.md#moving-to-v3), [NOTICE](NOTICE), and [license information](license_info.md).
+- For an event change, update the [event contract](docs/architecture/fusion-event-contracts.md) first. Check the API against the [OpenAPI snapshot](tests/fixtures/fusion_openapi_snapshot.json) and regenerate the frontend types using the Web job in CI.
+- For a bundled skill, update its document and [catalog record](omics_assistant/skills/library/catalog.json) together. Check the source, version, declared license, digest, and test status. For a protocol change, keep the catalog labels, stage scripts, input validation, and [method descriptions](DETAILS.md#protocol-methods) aligned.
 
-Run these commands from the repository root with Python 3.11, uv, Node.js 22 and npm. The offline tests use synthetic inputs and an isolated database. Dependency installation and browser downloads need network access.
+## Local checks
 
-```bash
-uv lock --check
-uv sync --frozen --no-install-project --only-group dev
-npm --prefix services/fusion_web ci
+Use Python 3.11 with uv and Node.js 22 with npm. Follow the dependency setup in [CI](.github/workflows/ci.yml) from the repository root. The Python job installs the locked `dev` group. The Web job uses the lockfile in `services/fusion_web/`. See [AGENTS.md](AGENTS.md) for repository conventions.
 
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
-BIOMNI_FUSION_DB_PATH='' uv run --no-sync python -m pytest -q -m "not live and not e2e"
-uv run --no-sync python scripts/eval_domain.py --selftest
-```
-
-The Python contract test compares the running API schema with `tests/fixtures/fusion_openapi_snapshot.json`. Generate the frontend types from that snapshot and check the diff before submitting an API change.
+With the development environment ready, run these focused offline checks for product identity, skill provenance, and UI contracts. The empty database path keeps tests away from a configured development database.
 
 ```bash
-npm --prefix services/fusion_web run gen:api
-git diff --exit-code -- services/fusion_web/src/api/schema.generated.ts
-npm --prefix services/fusion_web run typecheck
-npm --prefix services/fusion_web test
-npm --prefix services/fusion_web run build
-uv run --no-sync python -m playwright install chromium
-BIOMNI_FUSION_DB_PATH='' uv run --no-sync python -m pytest tests -m "e2e and not live" -q
+BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q tests/test_product_branding.py tests/test_skill_catalog.py tests/test_fusion_api_ui.py
 ```
 
-The E2E job requires a built frontend and zero skipped browser tests. To check Compose configuration without starting containers, run `cp -n .env.example .env` in a fresh checkout, then run both commands.
+Add a regression case for changed behavior, including the failure path. Before submitting, run the applicable [CI jobs](.github/workflows/ci.yml) for linting, formatting, offline Python tests, domain fixtures, web type checks, tests, build, Chromium E2E, and Compose validation. The browser job requires a built frontend and zero skipped browser tests.
 
-```bash
-docker compose -f docker-compose.yml config --quiet
-docker compose -f deploy/compose.dev.yml config --quiet
-```
+## Live evaluation and release evidence
 
-## Verify a live model
+Use a dedicated test deployment with registration enabled and a configured model. The [stack smoke test](scripts/smoke_dev_stack.py) creates accounts and sessions. Its `--require-chat` option treats skipped model steps as failures. Live checks consume model tokens.
 
-Use a [local test stack](README.en.md) with registration enabled and a configured model. These commands create test accounts and sessions and consume model tokens.
+The [evaluation wrapper](scripts/eval_history.sh) archives full runs under `.runtime/eval-history/`. It directs filtered retests and explicit attempt-count overrides to `partial/`. Keep scorecards local because they contain model answers and session IDs. Report the commit, model, attempts per task, and pass count for one full run. List targeted retests separately.
 
-```bash
-python3 scripts/smoke_dev_stack.py --require-chat
-bash scripts/eval_history.sh
-```
+For a distribution change, use the [CI distribution check](.github/workflows/ci.yml) with the built web app. The [archive verifier](scripts/verify_distribution.py) checks the wheel and source archive for required files, metadata, and excluded assets, then probes imports with upstream Biomni blocked. Inspect the standalone images separately against the [distribution boundary](license_info.md). Verify a fresh deployment and a representative upload before making release claims.
 
-The first command fails on skipped model steps. The second archives one attempt per task under `.runtime/eval-history/`. It selects the latest passing, regression-free scorecard with the same task set and one attempt per task. An empty history starts a fresh run. If history contains only ineligible records, specify a verified scorecard with `--baseline PATH`. A failed task or regression returns exit code 1.
+## Pull requests
 
-For targeted retests, use `bash scripts/eval_history.sh --task missing_group_column_honesty`. Filtered runs and explicit `--runs` overrides go to `partial/` and stay out of automatic baseline selection.
-
-For a release, report the commit, model, number of attempts per task, and pass count from one full run. List targeted retests separately. A multi-attempt score uses the best attempt per task. Keep raw scorecards local because they include model answers and session identifiers.
-
-## Submit a pull request
-
-Describe the failure or use case, include a regression test for changed behavior, and list the checks you ran and any skips. Include before-and-after screenshots for UI changes. Commit lockfiles alongside dependency changes. Check the staged diff with `git diff --cached --check`.
+Describe the use case, changes, checks run, and skips. Include before-and-after screenshots for UI work. Keep dependency changes and lockfiles together. Review the staged diff for unrelated changes, generated output, and private files.

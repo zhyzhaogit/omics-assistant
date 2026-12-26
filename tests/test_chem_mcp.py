@@ -3,6 +3,7 @@ import sys
 from unittest.mock import Mock
 
 import pytest
+
 from services.chem_mcp import (
     compute_druglikeness,
     compute_tanimoto_similarity,

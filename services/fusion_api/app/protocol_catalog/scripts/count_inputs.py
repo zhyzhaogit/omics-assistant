@@ -1,0 +1,41 @@
+"""Shared input checks embedded into the standalone executor stages."""
+
+import csv
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+
+def read_table(path):
+    sep = "\t" if Path(path).suffix.lower() == ".tsv" else ","
+    with open(path, encoding="utf-8-sig", newline="") as stream:
+        header = next(csv.reader(stream, delimiter=sep), [])
+    if len(header) < 2 or len(header) != len(set(header)) or any(not col.strip() for col in header[1:]):
+        raise ValueError("Table requires distinct column identifiers")
+    table = pd.read_csv(path, sep=sep, dtype=str, keep_default_na=False)
+    if not isinstance(table.index, pd.RangeIndex):
+        raise ValueError("Data rows must match the table header")
+    table = table.set_index(table.columns[0])
+    if table.empty or not table.index.is_unique or (table.index.str.strip() == "").any():
+        raise ValueError("Table requires distinct nonempty row identifiers")
+    return table
+
+
+def count_inputs(params):
+    counts = read_table(params["matrix_path"])
+    meta = read_table(params["metadata_path"])
+    if set(counts.index) == set(meta.index) and set(counts.columns) != set(meta.index):
+        counts = counts.T
+    if set(counts.columns) != set(meta.index):
+        raise ValueError("Count matrix and metadata identifiers must match exactly")
+    counts = counts.apply(pd.to_numeric)
+    values = counts.to_numpy()
+    if not np.isfinite(values).all() or (values < 0).any() or (values % 1 != 0).any():
+        raise ValueError("Expected finite nonnegative integer counts")
+    meta = meta.loc[counts.columns].copy()
+    condition = params["condition_col"]
+    if condition not in meta or meta[condition].str.strip().str.lower().isin({"", "na", "nan", "null", "n/a"}).any():
+        raise ValueError("Missing condition labels")
+    meta[condition] = meta[condition].str.strip()
+    return counts, meta

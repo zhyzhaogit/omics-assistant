@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from biomni.agent.orchestrator import stream_task
+from omics_assistant.agent.orchestrator import stream_task
 
 
 class FakeStreamingPythonExecutor:
@@ -40,7 +40,7 @@ def test_stream_task_runs_controlled_python_csv_task(tmp_path):
         stream_task(
             "create the controlled CSV artifact",
             workspace=tmp_path,
-            tools={"execute_python": executor, "ask_biomni_a1": lambda prompt: "A1 remains available"},
+            tools={"execute_python": executor, "ask_runtime": lambda prompt: "Runtime available"},
             session_id="sess-orch",
             run_id="run-orch",
         )
@@ -71,9 +71,7 @@ def test_stream_task_runs_controlled_python_csv_task(tmp_path):
         "mime_type": "text/csv",
         "size_bytes": 32,
     }
-    assert (
-        "ask_biomni_a1" in next(event for event in events if event.type == "plan_created").metadata["available_tools"]
-    )
+    assert "ask_runtime" in next(event for event in events if event.type == "plan_created").metadata["available_tools"]
     assert events[-2].content == "Created results/synthetic_task.csv with deterministic synthetic results."
     assert events[-1].metadata == {"ok": True}
 

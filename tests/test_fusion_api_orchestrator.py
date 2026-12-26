@@ -1,7 +1,8 @@
 import json
 
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 
 
@@ -148,7 +149,7 @@ def test_fusion_api_orchestrator_rejects_workspace_traversal_session_path(tmp_pa
 
 
 def test_fusion_api_orchestrator_failure_path_sanitizes_sse_run_detail_and_replay(tmp_path, monkeypatch):
-    from biomni.agent.orchestrator import FusionAgentOrchestrator
+    from omics_assistant.agent.orchestrator import FusionAgentOrchestrator
 
     def _raise_secret(self, message):
         raise RuntimeError("executor failed api_key=sk-secret token=abc123 password=hunter2")

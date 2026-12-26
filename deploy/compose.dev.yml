@@ -9,8 +9,8 @@ x-python-service: &python-service
     PYTHONDONTWRITEBYTECODE: "1"
   volumes: &python-volumes
     - type: bind
-      source: ../biomni
-      target: /opt/biomni-next/biomni
+      source: ../omics_assistant
+      target: /opt/biomni-next/omics_assistant
       read_only: true
     - type: bind
       source: ../services
@@ -34,10 +34,10 @@ x-python-service: &python-service
       max-file: "3"
 
 x-execution-volumes: &execution-volumes
-  - &execution-biomni
+  - &execution-omics
     type: bind
-    source: ../biomni
-    target: /opt/biomni-next/biomni
+    source: ../omics_assistant
+    target: /opt/biomni-next/omics_assistant
     read_only: true
   - &execution-services
     type: bind
@@ -50,7 +50,7 @@ x-execution-volumes: &execution-volumes
     target: /app/workspace
   - &execution-data
     type: bind
-    source: ${BIOMNI_DATA_PATH:-../../biomni-portable-deploy/app/data}
+    source: ${BIOMNI_DATA_PATH:-../.runtime/data}
     target: /app/data
     read_only: true
   - &execution-knowhow
@@ -155,11 +155,10 @@ services:
       BIOMNI_EGRESS_PROXY_URL: http://egress-proxy:3128
       NO_PROXY: localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api
     volumes:
-      - *execution-biomni
+      - *execution-omics
       - *execution-services
       - *execution-workspace
       - *execution-data
-      - *execution-knowhow
       - omics-envs:/app/envs
       - executor-r-state:/var/lib/biomni-executor
     networks:
@@ -227,15 +226,15 @@ services:
       BIOMNI_EXECUTOR_PIDS_LIMIT: ${BIOMNI_EXECUTOR_PIDS_LIMIT:-128}
       BIOMNI_EGRESS_PROXY_URL: http://egress-proxy:3128
       NO_PROXY: localhost,127.0.0.1,executor,executor-r-base,biomni-runtime,fusion-api
+      BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
       BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
       BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS: ${BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS:-60}
       BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
     volumes:
-      - *execution-biomni
+      - *execution-omics
       - *execution-services
       - *execution-workspace
       - *execution-data
-      - *execution-knowhow
       - omics-envs:/app/envs
       - executor-state:/var/lib/biomni-executor
     networks:
@@ -291,15 +290,12 @@ services:
       HOME: /tmp
       XDG_CACHE_HOME: /tmp/.cache
       BIOMNI_WORKSPACE_ROOT: /app/workspace
-      BIOMNI_PATH: /app/data
-      BIOMNI_DATA_PATH: /app/data
-      BIOMNI_LOAD_DATALAKE: ${BIOMNI_LOAD_DATALAKE:-false}
       BIOMNI_MAX_GENERATE_CALLS: ${BIOMNI_MAX_GENERATE_CALLS:-50}
-      BIOMNI_KNOW_HOW_DIR: /opt/biomni-knowhow
       BIOMNI_IMAGE_INVENTORY_PATH: /opt/omics-environment/inventory.json
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: ${BIOMNI_EXECUTOR_TIMEOUT_SECONDS:-60}
       BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
       BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
       BIOMNI_MODEL_PROFILES_JSON: ${BIOMNI_MODEL_PROFILES_JSON:-}
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
@@ -311,7 +307,7 @@ services:
       - /opt/conda/envs/biomni/bin/python
       - -m
       - uvicorn
-      - services.biomni_runtime.app.main:app
+      - services.agent_runtime.app.main:app
       - --host
       - 0.0.0.0
       - --port
@@ -355,13 +351,14 @@ services:
       BIOMNI_MODEL_PROFILES_JSON: ${BIOMNI_MODEL_PROFILES_JSON:-}
       BIOMNI_MCP_SERVERS: ${BIOMNI_MCP_SERVERS:-}
       BIOMNI_WORKSPACE_ROOT: /app/workspace
+      BIOMNI_TOOLUNIVERSE_COMMAND: ""
       BIOMNI_FUSION_DB_PATH: /app/db/fusion-dev.sqlite3
       BIOMNI_ENABLE_A1_TOKEN_STREAMING: "true"
       FUSION_WEB_DIST_PATH: /opt/biomni-src/services/fusion_web/dist
     volumes:
       - type: bind
-        source: ../biomni
-        target: /opt/biomni-next/biomni
+        source: ../omics_assistant
+        target: /opt/biomni-next/omics_assistant
         read_only: true
       - type: bind
         source: ../services
@@ -377,6 +374,7 @@ services:
       - type: bind
         source: ../.runtime/workspace
         target: /app/workspace
+      - *execution-knowhow
       - type: bind
         source: ../.runtime/db
         target: /app/db

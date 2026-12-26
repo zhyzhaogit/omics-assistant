@@ -1,5 +1,11 @@
 import type { StateCreator } from 'zustand';
-import { ApiStatusError, fusionClient, type ApiAgentEvent, type ApiRun } from '../../api/fusionClient';
+import {
+  ApiStatusError,
+  fusionClient,
+  type ApiAgentEvent,
+  type ApiRun,
+  type MessageStreamHandler,
+} from '../../api/fusionClient';
 import { AuthExpiredError } from '../../auth/authClient';
 import type { AgentEvent } from '../../domain/agentEvents';
 import { routeAgentEvent } from '../../services/agentEventRouter';
@@ -37,7 +43,6 @@ import {
   finalizeStreamingAssistant,
   isAbortError,
   isAwaitingStopConfirmation,
-  mergeLatestSequences,
   STOP_CONFIRMATION_STATUS_TEXT,
   storeRuntime,
   type OmicsStoreState,
@@ -47,7 +52,7 @@ import {
   waitForUploads,
 } from './runtimeContext';
 
-type StreamEventHandler = ((event: ApiAgentEvent) => void) & {
+type StreamEventHandler = MessageStreamHandler & {
   flush: () => void;
   cancel: () => void;
 };
@@ -68,16 +73,10 @@ export function __setReconnectDelayForTests(fn: ((ms: number) => Promise<void>) 
 
 function isNonRetryableStreamError(error: unknown): boolean {
   if (isAbortError(error)) return true;
-  if (
-    error instanceof AuthExpiredError ||
-    (error instanceof Error && error.name === 'AuthExpiredError')
-  ) {
+  if (error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError')) {
     return true;
   }
-  if (
-    error instanceof ApiStatusError &&
-    (error.status === 401 || error.status === 403 || error.status === 404)
-  ) {
+  if (error instanceof ApiStatusError && (error.status === 401 || error.status === 403 || error.status === 404)) {
     return true;
   }
   return false;
@@ -100,20 +99,13 @@ function createStreamEventHandler(
   const dirtySequences = new Map<string, number>();
 
   const cancelFrame = () => {
-    if (
-      rafId !== null &&
-      typeof window !== 'undefined' &&
-      typeof window.cancelAnimationFrame === 'function'
-    ) {
+    if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
       window.cancelAnimationFrame(rafId);
     }
     rafId = null;
   };
 
-  const applyMetaPatch = (
-    state: OmicsStoreState,
-    updates: Partial<OmicsStoreState>,
-  ): Partial<OmicsStoreState> => {
+  const applyMetaPatch = (state: OmicsStoreState, updates: Partial<OmicsStoreState>): Partial<OmicsStoreState> => {
     if (dirtySequences.size > 0) {
       let nextSeqs: Record<string, number> | null = null;
       for (const [runId, seq] of dirtySequences) {
@@ -159,10 +151,7 @@ function createStreamEventHandler(
   };
 
   const flushPendingDelta = () => {
-    if (
-      streamGeneration !== storeRuntime.activeStreamGeneration ||
-      get().activeSessionId !== sessionId
-    ) {
+    if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
       hasPendingDelta = false;
       dirtySequences.clear();
       pendingActiveRunId = null;
@@ -181,19 +170,12 @@ function createStreamEventHandler(
   };
 
   const scheduleFrameGate = () => {
-    if (
-      rafId !== null ||
-      typeof window === 'undefined' ||
-      typeof window.requestAnimationFrame !== 'function'
-    ) {
+    if (rafId !== null || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
       return;
     }
     rafId = window.requestAnimationFrame(() => {
       rafId = null;
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
+      if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
         hasPendingDelta = false;
         dirtySequences.clear();
         pendingActiveRunId = null;
@@ -205,37 +187,33 @@ function createStreamEventHandler(
     });
   };
 
-  const handler = ((event: ApiAgentEvent) => {
-    if (
-      streamGeneration !== storeRuntime.activeStreamGeneration ||
-      get().activeSessionId !== sessionId
-    ) {
-      return;
-    }
-    const eventRunId = event.run_id ?? get().activeRunId ?? undefined;
-    const eventSeq = extractEventSequence(event);
-    if (eventRunId && eventSeq !== null) {
-      const currentLast = Math.max(
-        get().lastSequenceByRun[eventRunId] ?? 0,
-        localWatermark.get(eventRunId) ?? 0,
-      );
-      if (eventSeq <= currentLast) return;
-      localWatermark.set(eventRunId, eventSeq);
-      dirtySequences.set(eventRunId, Math.max(dirtySequences.get(eventRunId) ?? 0, eventSeq));
+  const acceptRun = (runId?: string) => {
+    if (runId) {
+      pendingActiveRunId = runId;
+      const target = storeRuntime.activeStreamTarget;
+      if (target?.generation === streamGeneration && target.runId !== runId) {
+        storeRuntime.activeStreamTarget = { ...target, runId };
+      }
     }
     if (!accepted) {
       accepted = true;
       onAccepted?.();
     }
-    if (event.run_id) {
-      pendingActiveRunId = event.run_id;
-      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
-        storeRuntime.activeStreamTarget = {
-          ...storeRuntime.activeStreamTarget,
-          runId: event.run_id,
-        };
-      }
+  };
+
+  const handler = ((event: ApiAgentEvent) => {
+    if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
+      return;
     }
+    const eventRunId = event.run_id ?? get().activeRunId ?? undefined;
+    const eventSeq = extractEventSequence(event);
+    if (eventRunId && eventSeq !== null) {
+      const currentLast = Math.max(get().lastSequenceByRun[eventRunId] ?? 0, localWatermark.get(eventRunId) ?? 0);
+      if (eventSeq <= currentLast) return;
+      localWatermark.set(eventRunId, eventSeq);
+      dirtySequences.set(eventRunId, Math.max(dirtySequences.get(eventRunId) ?? 0, eventSeq));
+    }
+    acceptRun(event.run_id);
 
     if (event.type === 'assistant_delta') {
       const agentEvent = event as AgentEvent;
@@ -291,10 +269,7 @@ function createStreamEventHandler(
       },
       onPlanApprovalDecision: (agentEvent) => {
         patches.push((state) => {
-          const nextApproval = normalizePlanApprovalFromDecisionEvent(
-            agentEvent,
-            state.planApproval,
-          );
+          const nextApproval = normalizePlanApprovalFromDecisionEvent(agentEvent, state.planApproval);
           return {
             planApproval: nextApproval,
             ...(nextApproval.status === 'approved'
@@ -317,15 +292,11 @@ function createStreamEventHandler(
                 )
               : state.messages;
           const resetId = `namespace-reset-${agentEvent.run_id}`;
-          const showReset =
-            metadata.namespace_reset === true &&
-            !messages.some((message) => message.id === resetId);
+          const showReset = metadata.namespace_reset === true && !messages.some((message) => message.id === resetId);
           let telemetryUpdate: Partial<OmicsStoreState> = {};
           if (agentEvent.type === 'done') {
             const runKey =
-              agentEvent.run_id ??
-              state.activeRunId ??
-              `run-${Object.keys(state.telemetryByRun).length + 1}`;
+              agentEvent.run_id ?? state.activeRunId ?? `run-${Object.keys(state.telemetryByRun).length + 1}`;
             const parsedUsage = extractRunTelemetryFromMetadata(
               metadata,
               agentEvent.run_id ?? state.activeRunId ?? undefined,
@@ -348,10 +319,7 @@ function createStreamEventHandler(
             agentEvent.type === 'plan_approval_cancelled' ||
             agentEvent.type === 'plan_approval_expired'
           ) {
-            const nextApproval = normalizePlanApprovalFromDecisionEvent(
-              agentEvent,
-              state.planApproval,
-            );
+            const nextApproval = normalizePlanApprovalFromDecisionEvent(agentEvent, state.planApproval);
             hitlApprovalUpdate = {
               planApproval: nextApproval,
               ...(nextApproval.status === 'approved'
@@ -377,8 +345,7 @@ function createStreamEventHandler(
                   {
                     id: resetId,
                     role: 'assistant' as const,
-                    content:
-                      'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+                    content: 'Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
                   },
                 ]
               : messages,
@@ -394,12 +361,7 @@ function createStreamEventHandler(
       },
     });
 
-    if (
-      patches.length === 0 &&
-      !shouldFoldPendingDelta &&
-      dirtySequences.size === 0 &&
-      !pendingActiveRunId
-    ) {
+    if (patches.length === 0 && !shouldFoldPendingDelta && dirtySequences.size === 0 && !pendingActiveRunId) {
       return;
     }
 
@@ -419,6 +381,12 @@ function createStreamEventHandler(
       return applyMetaPatch(state, updates);
     });
   }) as StreamEventHandler;
+
+  handler.onRunId = (runId) => {
+    if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) return;
+    acceptRun(runId);
+    flushPendingDelta();
+  };
 
   handler.flush = () => {
     cancelFrame();
@@ -440,13 +408,10 @@ async function reconcileRunState(
   streamGeneration: number,
   get: StoreGet,
   set: StoreSet,
-  options: { syncMessages?: boolean; streamError?: unknown } = {},
-): Promise<void> {
-  if (
-    streamGeneration !== storeRuntime.activeStreamGeneration ||
-    get().activeSessionId !== sessionId
-  ) {
-    return;
+  options: { syncMessages?: boolean; streamError?: unknown; replayRunId?: string } = {},
+): Promise<boolean> {
+  if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
+    return false;
   }
   const [sessions, runRefresh, artifacts, planSteps, projection] = await Promise.all([
     fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
@@ -458,15 +423,11 @@ async function reconcileRunState(
     fusionClient.listPlan(sessionId).catch(() => []),
     fusionClient.getProjection(sessionId).catch(() => null),
   ]);
-  if (
-    streamGeneration !== storeRuntime.activeStreamGeneration ||
-    get().activeSessionId !== sessionId
-  ) {
-    return;
+  if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
+    return false;
   }
   const projectedRuns = projection
-    ? projection.active_run &&
-      !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
+    ? projection.active_run && !(projection.runs ?? []).some((run) => run.id === projection.active_run?.id)
       ? [projection.active_run, ...(projection.runs ?? [])]
       : (projection.runs ?? [])
     : [];
@@ -479,11 +440,18 @@ async function reconcileRunState(
   const projectedArtifacts = dedupeArtifactsByPath(artifacts.map(mapFileToArtifact));
   const refreshedActivity = restoredRunActivity(runs);
   const currentRunState = get();
+  const { replayRunId } = options;
+  const sameRun = replayRunId !== undefined && currentRunState.activeRunId === replayRunId;
+  const needsReplay =
+    sameRun &&
+    (projection?.events?.latest_sequence_by_run?.[replayRunId] ?? 0) >
+      (currentRunState.lastSequenceByRun[replayRunId] ?? 0);
+  // Keep the draft until the original run's tail is consumed, before
+  // installing terminal messages or switching to a newer active run.
+  if (needsReplay && refreshedActivity.activeRunId !== replayRunId) return true;
   const wasStopping = isAwaitingStopConfirmation(currentRunState);
   const cancellationStillPending =
-    refreshedActivity.isStreaming &&
-    refreshedActivity.activeRunId === currentRunState.activeRunId &&
-    wasStopping;
+    refreshedActivity.isStreaming && refreshedActivity.activeRunId === currentRunState.activeRunId && wasStopping;
   const awaitingApprovalRun = runs.find((run) => run.status === 'awaiting_approval');
   const runActivity = runStateConfirmed
     ? {
@@ -542,10 +510,6 @@ async function reconcileRunState(
     artifacts: projectedArtifacts.length > 0 ? projectedArtifacts : liveArtifacts,
     planSteps: planSteps.length > 0 ? planSteps.map(mapPlanStep) : livePlanSteps,
     governance: projection?.governance ?? currentRunState.governance,
-    lastSequenceByRun: mergeLatestSequences(
-      currentRunState.lastSequenceByRun,
-      projection?.events?.latest_sequence_by_run,
-    ),
     ...(projection?.plan_approval !== undefined
       ? { planApproval: normalizePlanApprovalFromApi(projection.plan_approval) }
       : {}),
@@ -557,6 +521,9 @@ async function reconcileRunState(
         ? { errorMessage: streamErrorMessage }
         : {}),
   });
+  // EOF can arrive between events. Matching cursors only mean we have caught up so far.
+  const needsLiveTail = sameRun && runActivity.activeRunId === replayRunId && !awaitingApprovalRun && !wasStopping;
+  return needsReplay || needsLiveTail;
 }
 
 export async function attachToActiveRun(
@@ -566,24 +533,19 @@ export async function attachToActiveRun(
   streamGeneration: number,
   get: StoreGet,
   set: StoreSet,
+  onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set),
 ): Promise<void> {
-  const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set);
   let afterSequence = initialAfterSequence;
   for (let attempt = 0; attempt <= RECONNECT_BACKOFF_MS.length; attempt += 1) {
-    if (
-      streamGeneration !== storeRuntime.activeStreamGeneration ||
-      get().activeSessionId !== sessionId
-    ) {
+    if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
       return;
     }
     storeRuntime.activeStreamTarget = { sessionId, runId, generation: streamGeneration };
+    let streamError: unknown;
     try {
       await fusionClient.streamRunEvents(sessionId, runId, afterSequence, {
         onOpen: () => {
-          if (
-            streamGeneration !== storeRuntime.activeStreamGeneration ||
-            get().activeSessionId !== sessionId
-          ) {
+          if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
             return;
           }
           if (!isAwaitingStopConfirmation(get()) && get().planApproval.status !== 'pending') {
@@ -592,66 +554,41 @@ export async function attachToActiveRun(
         },
         onEvent,
       });
-      onEvent.flush();
-      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
-        storeRuntime.activeStreamTarget = null;
-      }
-      await reconcileRunState(sessionId, streamGeneration, get, set, { syncMessages: true });
-      return;
     } catch (error) {
-      onEvent.flush();
-      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
-        storeRuntime.activeStreamTarget = null;
-      }
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
-        return;
-      }
       if (isAbortError(error)) return;
-      await reconcileRunState(sessionId, streamGeneration, get, set, {
-        syncMessages: true,
-        streamError: error,
-      });
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
-        return;
-      }
-      if (
-        !get().isStreaming ||
-        isNonRetryableStreamError(error) ||
-        attempt >= RECONNECT_BACKOFF_MS.length
-      ) {
-        return;
-      }
-      set({ statusText: get().locale === 'en' ? 'Reconnecting' : '正在重连' });
-      const waitFn = reconnectDelayOverride ?? defaultReconnectDelay;
-      await waitFn(RECONNECT_BACKOFF_MS[attempt]);
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
-        return;
-      }
-      afterSequence = Math.max(afterSequence, get().lastSequenceByRun[runId] ?? 0);
+      streamError = error;
     } finally {
+      onEvent.flush();
       if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
         storeRuntime.activeStreamTarget = null;
       }
     }
+    const canRetry = attempt < RECONNECT_BACKOFF_MS.length && !isNonRetryableStreamError(streamError);
+    const shouldReconnect = await reconcileRunState(sessionId, streamGeneration, get, set, {
+      syncMessages: true,
+      streamError,
+      replayRunId: canRetry ? runId : undefined,
+    });
+    if (
+      streamGeneration !== storeRuntime.activeStreamGeneration ||
+      get().activeSessionId !== sessionId ||
+      get().activeRunId !== runId ||
+      !canRetry ||
+      (!shouldReconnect && (!streamError || !get().isStreaming))
+    ) {
+      return;
+    }
+    set({ statusText: get().locale === 'en' ? 'Reconnecting' : '正在重连' });
+    const waitFn = reconnectDelayOverride ?? defaultReconnectDelay;
+    await waitFn(RECONNECT_BACKOFF_MS[attempt]);
+    if (get().activeRunId !== runId) return;
+    afterSequence = Math.max(afterSequence, get().lastSequenceByRun[runId] ?? 0);
   }
 }
 
 export type StreamSlice = Pick<
   OmicsStoreState,
-  | 'disconnectActiveStream'
-  | 'ensureRunStreamAttached'
-  | 'retryMessage'
-  | 'submitMessage'
-  | 'stopStreaming'
+  'disconnectActiveStream' | 'ensureRunStreamAttached' | 'retryMessage' | 'submitMessage' | 'stopStreaming'
 >;
 
 export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlice> = (set, get) => ({
@@ -666,8 +603,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     if (
       storeRuntime.activeStreamTarget &&
       storeRuntime.activeStreamTarget.sessionId === sessionId &&
-      (storeRuntime.activeStreamTarget.runId === runId ||
-        storeRuntime.activeStreamTarget.runId === null)
+      (storeRuntime.activeStreamTarget.runId === runId || storeRuntime.activeStreamTarget.runId === null)
     ) {
       return;
     }
@@ -750,6 +686,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       errorMessage: null,
       latestStopProof: null,
     }));
+    let onEvent: StreamEventHandler | undefined;
     try {
       if (!sessionId) {
         const session = await fusionClient.createSession(get().activeProjectId);
@@ -771,7 +708,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
           planApproval: { status: 'idle' },
         });
       }
-      const onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
+      onEvent = createStreamEventHandler(sessionId, streamGeneration, get, set, onAccepted);
       storeRuntime.activeStreamTarget = { sessionId, runId: null, generation: streamGeneration };
       const titleRefreshTimer =
         previousMessages.length === 0 && typeof window !== 'undefined'
@@ -838,7 +775,14 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
           storeRuntime.activeStreamTarget = null;
         }
       }
-      await reconcileRunState(sessionId, streamGeneration, get, set);
+      const runId = get().activeRunId;
+      const shouldReconnect = await reconcileRunState(sessionId, streamGeneration, get, set, {
+        replayRunId: runId ?? undefined,
+      });
+      if (runId && shouldReconnect) {
+        const afterSequence = get().lastSequenceByRun[runId] ?? 0;
+        void attachToActiveRun(sessionId, runId, afterSequence, streamGeneration, get, set, onEvent);
+      }
     } catch (error) {
       if (
         streamGeneration !== storeRuntime.activeStreamGeneration ||
@@ -846,8 +790,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       ) {
         return;
       }
-      const rejectedDesign =
-        Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
+      const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
       if (rejectedDesign) {
         if (selectedSkills.length > 0) {
           useUiStore.setState({ selectedSkills });
@@ -872,9 +815,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       const unconfirmedRunId = get().activeRunId;
       if (unconfirmedRunId) {
         const wasStopping = isAwaitingStopConfirmation(get());
-        const unconfirmedStatus = wasStopping
-          ? STOP_CONFIRMATION_STATUS_TEXT
-          : '等待运行结束确认';
+        const unconfirmedStatus = wasStopping ? STOP_CONFIRMATION_STATUS_TEXT : '等待运行结束确认';
         if (isAbort) {
           set((state) => ({
             messages: finalizeStreamingAssistant(state.messages),
@@ -887,8 +828,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
           return;
         }
         const authExpired =
-          error instanceof AuthExpiredError ||
-          (error instanceof Error && error.name === 'AuthExpiredError');
+          error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
         set((state) => ({
           traces: [
             ...state.traces,
@@ -908,7 +848,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         }));
         if (!authExpired && sessionId && !isNonRetryableStreamError(error)) {
           const afterSequence = get().lastSequenceByRun[unconfirmedRunId] ?? 0;
-          void attachToActiveRun(sessionId, unconfirmedRunId, afterSequence, streamGeneration, get, set);
+          void attachToActiveRun(sessionId, unconfirmedRunId, afterSequence, streamGeneration, get, set, onEvent);
         }
         return;
       }
@@ -924,8 +864,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         return;
       }
       const authExpired =
-        error instanceof AuthExpiredError ||
-        (error instanceof Error && error.name === 'AuthExpiredError');
+        error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
       const rateLimited = error instanceof ApiStatusError && error.status === 429;
       if (selectedSkills.length > 0) {
         useUiStore.setState({ selectedSkills });
@@ -961,9 +900,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     let namespaceReset = false;
     try {
       if (sessionId && !runId) {
-        runId =
-          (await fusionClient.listRuns(sessionId)).find((run) => !isTerminalRunStatus(run.status))
-            ?.id ?? null;
+        runId = (await fusionClient.listRuns(sessionId)).find((run) => !isTerminalRunStatus(run.status))?.id ?? null;
       }
       if (!sessionId || !runId) {
         set({
@@ -974,10 +911,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       }
       set({ statusText: STOP_CONFIRMATION_STATUS_TEXT, isStoppingRun: true, errorMessage: null });
       const cancellation = await fusionClient.cancelRun(sessionId, runId);
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
+      if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
         return;
       }
       if (!cancellation.terminated) {
@@ -986,10 +920,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       }
       namespaceReset = cancellation.namespace_reset;
     } catch (error) {
-      if (
-        streamGeneration !== storeRuntime.activeStreamGeneration ||
-        get().activeSessionId !== sessionId
-      ) {
+      if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
         return;
       }
       set({
@@ -1012,14 +943,10 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         accepted: true,
         terminated: true,
         namespaceReset,
-        summary: namespaceReset
-          ? '执行已安全终止，Python 会话变量已重置；磁盘文件保留。'
-          : '执行已安全终止。',
+        summary: namespaceReset ? '执行已安全终止，Python 会话变量已重置；磁盘文件保留。' : '执行已安全终止。',
         timestamp: stopTimestamp,
       };
-      const hasStopTrace = curr.traces.some(
-        (trace) => trace.eventType === 'run_cancelled' && trace.runId === runId,
-      );
+      const hasStopTrace = curr.traces.some((trace) => trace.eventType === 'run_cancelled' && trace.runId === runId);
       const nextTraces = hasStopTrace
         ? curr.traces
         : [
@@ -1049,8 +976,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
               {
                 id: resetId,
                 role: 'assistant' as const,
-                content:
-                  '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
+                content: '执行已停止，Python会话变量已重置；磁盘文件仍保留，后续分析需要重新加载输入。',
               },
             ]
           : messages,

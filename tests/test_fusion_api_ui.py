@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.main import create_app
 
 
@@ -70,7 +71,7 @@ def test_design_contract_documents_cancer_spatial_multiomics_cockpit_direction()
     assert ".theme-slate.light" in design
     assert ".theme-slate.dark" in design
     assert "@fontsource" in design
-    assert "Build Omics Assistant around the upstream Biomni A1/Python runtime" in design
+    assert "Omics Assistant is an independent workbench built on `omics_assistant`" in design
 
 
 def _read_api_sources() -> str:

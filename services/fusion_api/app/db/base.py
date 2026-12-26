@@ -23,7 +23,13 @@ from services.fusion_api.app.main_models import (
 )
 
 FUSION_SCHEMA_VERSION = 6
-RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "signoff"})
+OWNED_SESSION_EVENTS_SQL = """
+    FROM events AS e
+    JOIN sessions AS s ON s.id = e.session_id AND s.owner_user_id = e.owner_user_id
+    JOIN runs AS r ON r.id = e.run_id AND r.session_id = e.session_id AND r.owner_user_id = e.owner_user_id
+    WHERE e.session_id = ?
+"""
+RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "protocol_execution", "signoff"})
 
 
 def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
@@ -44,18 +50,18 @@ def _canonical_run_snapshot(
     if key not in RUN_SNAPSHOT_KEYS:
         raise ValueError(f"unknown run snapshot key: {key}")
     canonical = json.loads(json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
-    if key == "signoff":
+    if key in {"signoff", "protocol_execution"}:
         if canonical.get("run_id") != run_id:
-            raise ValueError("signoff snapshot run_id does not match target run")
+            raise ValueError(f"{key} snapshot run_id does not match target run")
         if canonical.get("session_id") != session_id:
-            raise ValueError("signoff snapshot session_id does not match target session")
+            raise ValueError(f"{key} snapshot session_id does not match target session")
     return canonical
 
 
 def _validate_run_snapshot_write(status: str, metadata: dict[str, Any], key: str) -> None:
     if key in metadata:
         raise ValueError(f"run snapshot already exists: {key}")
-    if key in {"input_context", "governance", "provenance"}:
+    if key != "signoff":
         if status not in {"running", "awaiting_approval"}:
             raise ValueError(f"{key} snapshot requires a running run")
         return
@@ -83,12 +89,12 @@ class FusionStorage:
     def list_sessions_for_user(
         self, user_scope: UserScope | AuthenticatedUser | str, project_id: str | None = None
     ) -> list[ChatSession]: ...
-    def get_session(self, session_id: str) -> ChatSession | None: ...
+    def get_session(self, session_id: str, *, include_traces: bool = True) -> ChatSession | None: ...
     def get_session_meta_for_user(
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> ChatSession | None: ...
     def get_session_for_user(
-        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str
+        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, *, include_traces: bool = True
     ) -> ChatSession | None: ...
     def create_session(self, session: ChatSession) -> None: ...
     def create_session_for_user(
@@ -209,8 +215,24 @@ class FusionStorage:
     ) -> list[dict[str, Any]]: ...
     def create_run(self, run: RunRecord) -> None: ...
     def update_run_status(self, session_id: str, run_id: str, *, status: str) -> RunRecord | None: ...
-    def complete_run(self, session_id: str, run_id: str, *, status: str, error_summary: str | None = None) -> None: ...
-    def cancel_run(self, session_id: str, run_id: str, *, error_summary: str | None = None) -> RunRecord | None: ...
+    def complete_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        status: str,
+        error_summary: str | None = None,
+        terminal_events: tuple[EventRecord, ...] = (),
+        assistant_message: StoredMessage | None = None,
+    ) -> None: ...
+    def cancel_run(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        error_summary: str | None = None,
+        terminal_events: tuple[EventRecord, ...] = (),
+    ) -> RunRecord | None: ...
     def append_event(self, event: EventRecord) -> None: ...
     def append_next_event(self, event: EventRecord) -> EventRecord: ...
     def list_runs(self, session_id: str) -> list[RunRecord]: ...
@@ -218,6 +240,7 @@ class FusionStorage:
         self,
         *,
         statuses: tuple[str, ...] = ("running", "awaiting_approval", "queued"),
+        session_id: str | None = None,
     ) -> list[RunRecord]: ...
     def touch_run_heartbeat(
         self,
@@ -231,21 +254,43 @@ class FusionStorage:
     def get_run_checkpoint(self, session_id: str, run_id: str) -> dict[str, Any] | None: ...
     def latest_run_statuses(self, session_ids: list[str]) -> dict[str, str | None]: ...
     def get_run(self, session_id: str, run_id: str) -> RunRecord | None: ...
+    def get_run_status(self, session_id: str, run_id: str) -> str | None: ...
+    def latest_report_run(self, session_id: str) -> RunRecord | None: ...
+    def latest_input_context(self, session_id: str) -> dict[str, Any] | None: ...
     def get_run_for_user(
         self, session_id: str, run_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> RunRecord | None: ...
     def save_run_snapshot(self, session_id: str, run_id: str, *, key: str, snapshot: dict[str, Any]) -> None: ...
     def list_events(self, session_id: str, run_id: str | None = None) -> list[EventRecord]: ...
-    def list_events_after(self, session_id: str, run_id: str, after_sequence: int) -> list[EventRecord]: ...
+    def list_events_after(
+        self,
+        session_id: str,
+        run_id: str,
+        after_sequence: int,
+        *,
+        limit: int | None = None,
+        owner_user_id: str | None = None,
+    ) -> list[EventRecord]: ...
+    def cancellation_request(self, session_id: str, run_id: str) -> EventRecord | None: ...
     def has_cancellation_request(self, session_id: str, run_id: str) -> bool: ...
     def get_event_summary(self, session_id: str) -> tuple[dict[str, int], int]: ...
     def list_events_for_user(
-        self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, run_id: str | None = None
+        self,
+        session_id: str,
+        user_scope: UserScope | AuthenticatedUser | str,
+        run_id: str | None = None,
+        *,
+        after_sequence: int | None = None,
+        limit: int | None = None,
+        exclude_deltas: bool = False,
     ) -> list[EventRecord]: ...
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None: ...
     def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None: ...
     def decide_plan_approval(
         self, session_id: str, approval_id: str, *, status: str, reason: str | None = None
+    ) -> PlanApprovalRecord | None: ...
+    def claim_checkpoint(
+        self, approval_id: str, event: EventRecord, *, feedback: str | None, worker_instance_id: str | None
     ) -> PlanApprovalRecord | None: ...
     def replace_plan_steps(self, session_id: str, steps: list[StoredPlanStep]) -> None: ...
     def update_plan_step(self, session_id: str, step_id: str, *, status: str, error: str | None = None) -> None: ...

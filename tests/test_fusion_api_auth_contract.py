@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi.routing import APIRoute
+
 from services.fusion_api.app.main import create_app
 
 SECURITY_DIR = Path("docs/security")

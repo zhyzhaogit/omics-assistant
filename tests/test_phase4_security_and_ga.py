@@ -1,4 +1,4 @@
-"""Phase 4 / v2.1.1 GA tests: security hardening, bounded HTTP timeouts/retries, network isolation, and GA convergence."""
+"""Phase 4 / v3.0.0 GA tests: security hardening, bounded HTTP timeouts/retries, network isolation, and GA convergence."""
 
 from __future__ import annotations
 
@@ -10,14 +10,14 @@ import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import biomni
 import pytest
 import requests
 import yaml
-from biomni.tool._http import DEFAULT_BIO_HTTP_TIMEOUT, get_with_retry, post_with_retry
-from biomni.tool.database import _query_rest_api
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.main import create_app as create_runtime_app
+
+import omics_assistant
+from omics_assistant.data_access import cbioportal
+from services.agent_runtime.app.main import create_app as create_runtime_app
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
 
@@ -25,23 +25,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_ga_version_across_all_first_party_services():
-    assert biomni.__version__ == "2.1.1"
+    assert omics_assistant.__version__ == "3.0.0"
 
     fusion_app = create_fusion_app()
     runtime_app = create_runtime_app()
     executor_app = create_executor_app()
 
-    assert fusion_app.version == "2.1.1"
-    assert runtime_app.version == "2.1.1"
-    assert executor_app.version == "2.1.1"
+    assert fusion_app.version == "3.0.0"
+    assert runtime_app.version == "3.0.0"
+    assert executor_app.version == "3.0.0"
 
     web_pkg = json.loads((REPO_ROOT / "services/fusion_web/package.json").read_text(encoding="utf-8"))
-    assert web_pkg["version"] == "2.1.1"
+    assert web_pkg["version"] == "3.0.0"
 
     client = TestClient(fusion_app)
     caps = client.get("/api/v1/capabilities")
     assert caps.status_code == 200
-    assert caps.json()["fusion_api"]["version"] == "2.1.1"
+    assert caps.json()["fusion_api"]["version"] == "3.0.0"
 
 
 def test_compose_network_segmentation_readonly_datalake_and_resource_limits():
@@ -86,14 +86,17 @@ def test_standalone_dockerfiles_use_non_root_uid_1000_and_lean_api_requirements(
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dep_groups = pyproject["dependency-groups"]
-    api_deps = " ".join(str(item) for item in dep_groups["api"] if isinstance(item, str)).lower()
+    assert dep_groups["api"] == ["omics-assistant"]
+    api_deps = " ".join(pyproject["project"]["dependencies"]).lower()
     for heavy_llm_pkg in ("langchain", "langgraph", "openai", "anthropic"):
         assert heavy_llm_pkg not in api_deps, (
-            f"pyproject.toml [dependency-groups.api] should stay decoupled from {heavy_llm_pkg}"
+            f"pyproject.toml [project.dependencies] should stay decoupled from {heavy_llm_pkg}"
         )
 
-    assert {"include-group": "api"} in dep_groups["runtime"]
-    runtime_deps = " ".join(str(item) for item in dep_groups["runtime"] if isinstance(item, str)).lower()
+    assert dep_groups["runtime"] == ["omics-assistant[runtime]"]
+    assert dep_groups["executor"] == ["omics-assistant[executor]"]
+    runtime_deps = " ".join(pyproject["project"]["optional-dependencies"]["runtime"]).lower()
+    assert "mcp>=" in runtime_deps
     assert "langchain-aws" in runtime_deps
 
     executor_r_deps = " ".join(str(item) for item in dep_groups["executor-r"] if isinstance(item, str)).lower()
@@ -145,7 +148,7 @@ class BlockHeavyImports:
 sys.meta_path.insert(0, BlockHeavyImports())
 from services.fusion_api.app.main import create_app
 app = create_app()
-assert app.version == "2.1.1", app.version
+assert app.version == "3.0.0", app.version
 assert len(app.openapi()["paths"]) >= 80, len(app.openapi()["paths"])
 """
     proc = subprocess.run(
@@ -158,89 +161,75 @@ assert len(app.openapi()["paths"]) >= 80, len(app.openapi()["paths"])
     assert proc.returncode == 0, f"Lean fusion-api import failed:\n{proc.stderr}"
 
 
-def test_biomni_llm_never_sources_bash_profile_or_spawns_shell():
-    llm_source = (REPO_ROOT / "biomni/llm.py").read_text(encoding="utf-8")
+def test_model_factory_never_sources_bash_profile_or_spawns_shell():
+    llm_source = (REPO_ROOT / "omics_assistant/llm.py").read_text(encoding="utf-8")
     assert "bash_profile" not in llm_source
     assert "subprocess" not in llm_source
 
 
-def test_all_biomni_tool_http_calls_have_explicit_bounded_timeouts():
-    tool_dir = REPO_ROOT / "biomni/tool"
-    offenders: list[str] = []
-    for py_file in sorted(tool_dir.glob("*.py")):
-        if py_file.name == "_http.py":
+def test_data_access_http_calls_have_bounded_timeouts_and_disable_redirects():
+    tree = ast.parse(Path(cbioportal.__file__).read_text(encoding="utf-8"))
+    methods = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            if (
-                isinstance(func, ast.Attribute)
-                and isinstance(func.value, ast.Name)
-                and func.value.id == "requests"
-                and func.attr in {"get", "post", "put", "delete", "request"}
-            ):
-                has_timeout = any(kw.arg == "timeout" for kw in node.keywords)
-                if not has_timeout:
-                    offenders.append(f"{py_file.name}:{node.lineno} requests.{func.attr}() missing timeout")
-    assert offenders == [], f"Unbounded requests calls found: {offenders}"
+        if not isinstance(node.func.value, ast.Name) or node.func.value.id != "requests":
+            continue
+        methods.add(node.func.attr)
+        options = {kw.arg: kw.value for kw in node.keywords}
+        assert ast.literal_eval(options["timeout"]) == (10, 60)
+        assert ast.literal_eval(options["allow_redirects"]) is False
+    assert methods == {"get", "post"}
 
 
-def test_http_retry_helper_recovers_from_transient_503_and_connection_errors():
-    transient_resp = MagicMock(spec=requests.Response)
-    transient_resp.status_code = 503
-    ok_resp = MagicMock(spec=requests.Response)
-    ok_resp.status_code = 200
-
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_cbioportal_recovers_from_connection_error_and_transient_http_status(status):
+    transient = MagicMock(spec=requests.Response, status_code=status)
+    transient.raise_for_status.side_effect = requests.HTTPError(response=transient)
+    ok = MagicMock(spec=requests.Response, status_code=200)
+    ok.json.return_value = {"hugoGeneSymbol": "EGFR"}
     with (
-        patch("biomni.tool._http.time.sleep") as sleep_mock,
-        patch(
-            "biomni.tool._http.requests.get",
-            side_effect=[requests.ConnectionError("reset"), transient_resp, ok_resp],
-        ) as get_mock,
+        patch.object(cbioportal.time, "sleep") as sleep,
+        patch.object(requests, "get", side_effect=[requests.ConnectionError("reset"), transient, ok]) as get,
     ):
-        resp = get_with_retry("https://api.example.org/v1/gene")
-        assert resp is ok_resp
-        assert get_mock.call_count == 3
-        for call in get_mock.call_args_list:
-            assert call.kwargs["timeout"] == DEFAULT_BIO_HTTP_TIMEOUT
-        assert sleep_mock.call_count == 2
-        transient_resp.close.assert_called_once()
+        result = cbioportal.query_cbioportal("/genes/EGFR")
+    assert result == {"success": True, "result": {"hugoGeneSymbol": "EGFR"}}
+    assert get.call_count == 3
+    assert all(call.kwargs["timeout"] == (10, 60) for call in get.call_args_list)
+    assert sleep.call_count == 2
+    transient.close.assert_called_once()
+    ok.close.assert_called_once()
 
 
-def test_http_retry_helper_raises_after_exhausting_bounded_retries():
+@pytest.mark.parametrize(("retries", "attempts"), [(-1, 1), (1, 2), (20, 3)])
+def test_cbioportal_stops_after_bounded_post_timeouts(retries, attempts):
     with (
-        patch("biomni.tool._http.time.sleep"),
-        patch("biomni.tool._http.requests.post", side_effect=requests.Timeout("read timed out")) as post_mock,
+        patch.object(cbioportal.time, "sleep") as sleep,
+        patch.object(requests, "post", side_effect=requests.Timeout("read timed out")) as post,
     ):
-        with pytest.raises(requests.Timeout):
-            post_with_retry("https://api.example.org/v1/search", max_retries=1)
-        assert post_mock.call_count == 2
+        result = cbioportal.query_cbioportal(
+            "/studies/study/clinical-data/fetch", method="POST", json_data={"ids": ["P1"]}, max_retries=retries
+        )
+    assert result == {"success": False, "error": "read timed out"}
+    assert post.call_count == attempts
+    assert sleep.call_count == attempts - 1
 
 
-def test_database_query_rest_api_uses_bounded_default_timeout_and_retries():
-    transient_resp = MagicMock(spec=requests.Response)
-    transient_resp.status_code = 502
-    transient_resp.text = "Bad Gateway"
-    transient_resp.raise_for_status.side_effect = requests.HTTPError("502 Server Error", response=transient_resp)
-    ok_resp = MagicMock(spec=requests.Response)
-    ok_resp.status_code = 200
-    ok_resp.text = '{"gene":"EGFR"}'
-    ok_resp.headers = {"content-type": "application/json"}
-    ok_resp.json.return_value = {"gene": "EGFR"}
-    ok_resp.url = "https://api.example.org/gene/EGFR"
-    ok_resp.raise_for_status.return_value = None
-
-    with (
-        patch("biomni.tool.database.time.sleep"),
-        patch("biomni.tool.database.requests.get", side_effect=[transient_resp, ok_resp]) as get_mock,
-    ):
-        result = _query_rest_api("https://api.example.org/gene/EGFR")
-        assert result["success"] is True
-        assert result["result"] == {"gene": "EGFR"}
-        assert get_mock.call_count == 2
-        assert get_mock.call_args_list[0].kwargs["timeout"] == DEFAULT_BIO_HTTP_TIMEOUT
+@pytest.mark.parametrize("status", [302, 400, 403, 404, 200])
+def test_cbioportal_does_not_retry_redirects_client_errors_or_invalid_json(status):
+    response = MagicMock(spec=requests.Response, status_code=status)
+    if status >= 400:
+        response.raise_for_status.side_effect = requests.HTTPError("client error", response=response)
+    response.json.side_effect = ValueError("invalid JSON")
+    with patch.object(requests, "get", return_value=response) as get, patch.object(cbioportal.time, "sleep") as sleep:
+        result = cbioportal.query_cbioportal("/studies")
+    assert result["success"] is False
+    get.assert_called_once()
+    assert get.call_args.kwargs["allow_redirects"] is False
+    sleep.assert_not_called()
+    response.close.assert_called_once()
+    if status != 200:
+        response.json.assert_not_called()
 
 
 def test_runtime_executor_proxy_enforces_strict_path_allowlist(monkeypatch):
@@ -269,13 +258,43 @@ def test_runtime_executor_proxy_enforces_strict_path_allowlist(monkeypatch):
     fake_opener = MagicMock()
     fake_opener.open.return_value = fake_upstream
 
-    with patch("services.biomni_runtime.app.main.urllib_request.build_opener", return_value=fake_opener):
+    with patch("services.agent_runtime.app.main.urllib_request.build_opener", return_value=fake_opener):
         ok_metrics = client.get("/executor-proxy/metrics")
         assert ok_metrics.status_code == 200
         assert ok_metrics.json()["cpu_count"] == 16
 
         ok_pkgs = client.get("/executor-proxy/envs/proj-alpha_1/packages")
         assert ok_pkgs.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_executor_proxy_forwards_each_small_chunk_before_completion(monkeypatch):
+    from http.client import HTTPResponse
+    from io import BytesIO
+
+    from starlette.requests import Request
+
+    monkeypatch.setenv("BIOMNI_EXECUTOR_URL", "http://executor:8010")
+    app = create_runtime_app()
+    route = next(route for route in app.routes if getattr(route, "path", "") == "/executor-proxy/{subpath:path}")
+    frames = [b"event: install_started\ndata: {}\n\n", b"event: install_completed\ndata: {}\n\n"]
+    body = b"".join(b"%x\r\n" % len(frame) + frame + b"\r\n" for frame in frames)
+    sock = MagicMock()
+    sock.makefile.return_value = BytesIO(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body + b"0\r\n\r\n")
+    upstream = HTTPResponse(sock)
+    upstream.begin()
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}"}
+
+    path = "envs/project/packages/stream"
+    request = Request({"type": "http", "method": "POST", "path": f"/executor-proxy/{path}", "headers": []}, receive)
+    with patch("services.agent_runtime.app.main.urllib_request.build_opener") as opener:
+        opener.return_value.open.return_value = upstream
+        response = await route.endpoint(path, request)
+        chunks = [chunk async for chunk in response.body_iterator]
+    assert chunks == frames
+    assert upstream.closed
 
 
 def test_runtime_executor_proxy_runs_off_event_loop_and_forwards_stream_http_errors(monkeypatch):
@@ -308,7 +327,7 @@ def test_runtime_executor_proxy_runs_off_event_loop_and_forwards_stream_http_err
         fake_opener.open.return_value = SlowResponse()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://runtime") as aclient:
-            with patch("services.biomni_runtime.app.main.urllib_request.build_opener", return_value=fake_opener):
+            with patch("services.agent_runtime.app.main.urllib_request.build_opener", return_value=fake_opener):
                 t0 = time.perf_counter()
                 proxy_task = asyncio.create_task(aclient.post("/executor-proxy/execute", json={"code": "1+1"}))
                 await asyncio.sleep(0.02)
@@ -330,7 +349,7 @@ def test_runtime_executor_proxy_runs_off_event_loop_and_forwards_stream_http_err
         fp=io.BytesIO(b'{"detail":"Overlay busy"}'),
     )
     client = TestClient(app)
-    with patch("services.biomni_runtime.app.main.urllib_request.build_opener", return_value=err_opener):
+    with patch("services.agent_runtime.app.main.urllib_request.build_opener", return_value=err_opener):
         stream_err = client.post(
             "/executor-proxy/envs/proj-1/packages/stream",
             json={"ecosystem": "python", "packages": ["scipy"]},

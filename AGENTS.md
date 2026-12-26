@@ -1,4 +1,4 @@
-# biomni-next 工程原则
+# 组学助手 / Omics Assistant 工程原则
 
 本条约束在本仓库工作的所有 AI 编码助手（OpenCode、Cursor、Claude Code、Codex、
 Windsurf 等），对人类贡献者同样适用。
@@ -28,9 +28,8 @@ Windsurf 等），对人类贡献者同样适用。
 ## 常用命令
 
 ```bash
-# Python 离线测试（默认门禁）。置空 DB 路径：根目录 .env 若定义了
-# BIOMNI_FUSION_DB_PATH，会被 a1.py 的 load_dotenv 注入测试进程，
-# 前缀置空可避免写坏 .runtime 里的开发库
+# 从 uv.lock 准备项目测试环境。离线测试显式置空数据库路径，避免写入开发库。
+uv sync --frozen --no-install-project --only-group dev
 BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q
 
 # 单个文件 / 单个用例
@@ -69,12 +68,12 @@ python3 scripts/backup_dev.py --dry-run && python3 scripts/backup_dev.py
 
 ## 架构速览
 
-四层服务链，每层是独立 FastAPI/Uvicorn 服务（`docker-compose.yml` 与 `deploy/compose.dev.yml`，`v2.1.0` 双网络隔离 `app-net` + `executor-net`）：
+v3 的前端、控制面、智能体和执行器由独立模块组成。`docker-compose.yml` 与 `deploy/compose.dev.yml` 使用 `app-net`、内部 `executor-net` 和代理专用 `egress-net`。
 
 ```
 fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
   → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v6/认证/Protocols/卷宗
-  → biomni_runtime  :8001                [app-net + executor-net, non-root] 原生 Tool-Calling 智能体（`native_agent/`）+ 单向受控 executor-proxy 桥
+  → agent_runtime   :8001                [app-net + executor-net, non-root] 原生 Tool-Calling 智能体（`native_agent/`）+ 单向受控 executor-proxy 桥
   → executor        :8010 (+r-base :8011) [executor-net only] 隔离的 Python/Bash/R 代码执行与只读 /metrics
 ```
 
@@ -85,15 +84,17 @@ fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
   以及拆分为聚焦模块的 `routers/`（`sessions`、`projects`、`files`、`governance`、
   `runs`、`compute`、`protocols`、`session_tools`、`project_files`、`preflight`、
   `skills`、`preferences`）与外置脚本目录 `protocol_catalog/`。
-- `services/biomni_runtime/app/main.py`：每 session 一个 `RuntimeSession`，
-  默认且无条件通过 `services/biomni_runtime/app/native_agent/`
+- `services/fusion_api/app/run_context.py` 绑定运行输入、用户技能和有权限的科研记忆。
+- `services/fusion_api/app/run_execution.py` 统一处理新对话和审批恢复的事件消费、产物校验与终态提交。
+- `services/agent_runtime/app/main.py`（Compose 服务名 `biomni-runtime`）：每 session 一个 `RuntimeSession`，
+  默认且无条件通过 `services/agent_runtime/app/native_agent/`
   （`NativeAgentAdapter`、`SkillRegistry`、`SqliteCheckpointSaver`）运行
   LangGraph 原生结构化 Tool-Calling 引擎与 L1/L2/L3 渐进式 Skill 加载；
   取消语义区分 accepted/terminated/namespace_reset。
 - `services/executor/`：进程组隔离执行；`profiles.py` 定义执行 profile
   （默认 python，R 走 r-base profile）。持久 Python worker 被取消/超时后
   namespace 重置，内存变量需重新加载。
-- `biomni/agent/`：运行时共享原语（`context_budget.py`、`events.py`、
+- `omics_assistant/agent/`：运行时共享原语（`context_budget.py`、`events.py`、
   `executor_client.py`、`failure_tracker.py`、`plan_approval.py`、
   `runtime_client.py`、`runtime_factory.py`）。
 - **事件契约**：`docs/architecture/fusion-event-contracts.md` 是前后端控制面
@@ -103,12 +104,14 @@ fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
 
 ## 开发栈要点
 
+以下约束适用于 `deploy/compose.dev.yml`。独立发行栈使用根目录 `docker-compose.yml` 和命名卷，启动与升级见 `README.md` 和 `DETAILS.md`。
+
 - Compose `pull_policy: never`：必须已有本地 `local/biomni-*` 镜像（compose
   引用 `stdlib-py31113-v1` 修复层标签）；不要 pull 或 build（涉及 14 GB 数据
   湖，不在本仓库内）。栈 `restart: "no"`，不会自动拉起。
 - `.env` 必需（compose 无后备本地密码，绝不提交）：`cp -n .env.example .env`。
   executor 容器不接收 `.env` 和 fusion 数据库，只看得到工作区与只读数据湖。
-- 后端热重载：`biomni/` 与 `services/` 只读 bind-mount 进容器，uvicorn
+- 后端热重载：`omics_assistant/` 与 `services/` 只读 bind-mount 进容器，uvicorn
   `--reload` 监视，改 Python 即时生效。前端不是——容器只挂载
   `services/fusion_web/dist`，改前端后要么宿主机跑 Vite dev，要么
   `npm run build`。

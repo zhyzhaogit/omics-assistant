@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 from fastapi.testclient import TestClient
+
 from services import chem_mcp, mcp_registry
 from services.executor.app import main as executor_main
 from services.executor.app import profiles as executor_profiles

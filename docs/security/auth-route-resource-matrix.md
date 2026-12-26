@@ -1,8 +1,8 @@
 # Omics Assistant auth route/resource matrix
 
-Status: v2.0.0 GA contract. This matrix is the authoritative authorization and owner-isolation contract across all Omics Assistant `fusion_api` routes.
+This matrix defines authorization and owner isolation for Omics Assistant `fusion_api` routes. The baseline column records the original exposure during the v2 rollout.
 
-| Method | Route | Current exposure | Target contract | Owner scope | CSRF | Notes |
+| Method | Route | Baseline | Access contract | Owner scope | CSRF | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | GET | `/health` | public | public | not user-owned | not required | Liveness/readiness only. |
 | GET | `/api/v1/auth/config` | planned | public | not user-owned | not required | Returns mode, CSRF requirement, OIDC placeholder URL, and registration flag. |
@@ -61,7 +61,7 @@ Status: v2.0.0 GA contract. This matrix is the authoritative authorization and o
 | GET | `/api/v1/sessions/{session_id}/bio/validation-primers` | public/global | protected | owner-scoped bio validation primers query | not required | Reads or designs qPCR primers for target genes in workspace. |
 | GET | `/api/v1/sessions/{session_id}/scientific-report` | public/global | protected | owner-scoped scientific report read | not required | Synthesizes governance, consensus, and critic findings. |
 | GET | `/api/v1/sessions/{session_id}/export-dossier` | public/global | protected | owner-scoped scientific research dossier ZIP export | not required | Bundles offline REPORT.html, data CSVs, and SHA-256 checksums. |
-| POST | `/api/v1/sessions/{session_id}/signoff` | public/global mutation | protected | owner-scoped scientist signoff write | CSRF required | Generates SHA-256 cryptographic attestation. |
+| POST | `/api/v1/sessions/{session_id}/signoff` | public/global mutation | protected | owner-scoped scientist signoff write | CSRF required | One review per completed run with a frozen report. Explicit self-reported name, role and decision. SHA-256 content digest. |
 | GET | `/api/v1/sessions/{session_id}/memories` | public/global | protected | owner-scoped session memories read | not required | Recalls memories for session. |
 | GET | `/api/v1/projects/{project_id}/memories` | new | protected | owner-scoped project memories read | not required | Lists project memories and optionally global approved memories. |
 | POST | `/api/v1/projects/{project_id}/memories` | public/global mutation | protected | owner-scoped project memories write | CSRF required | Creates memory in project. |
@@ -90,7 +90,7 @@ Status: v2.0.0 GA contract. This matrix is the authoritative authorization and o
 | POST | `/api/v1/instructions` | new mutation | protected | owner-scoped custom instruction create | CSRF required | Creates a user custom instruction. |
 | PATCH | `/api/v1/instructions/{instruction_id}` | new mutation | protected | owner-scoped custom instruction update | CSRF required | Updates an owned custom instruction; cross-user returns 404. |
 | DELETE | `/api/v1/instructions/{instruction_id}` | new mutation | protected | owner-scoped custom instruction delete | CSRF required | Deletes an owned custom instruction; cross-user returns 404. |
-| GET | `/api/v1/skills` | new | protected | owner-scoped skills hub list | not required | Returns built-in `biomni/know_how` skills with user enable overrides and custom `user_skills`. |
+| GET | `/api/v1/skills` | new | protected | owner-scoped skills hub list | not required | Returns built-in skills from the [shared catalog](../../services/skill_catalog.py) (default [`omics_assistant/skills/library/`](../../omics_assistant/skills/library/)), the user's enable overrides and custom `user_skills`. |
 | GET | `/api/v1/skills/builtin/{skill_id}` | new | protected | owner-scoped built-in skill read | not required | Returns built-in skill markdown content via safe catalog path validation. |
 | PATCH | `/api/v1/skills/builtin/{skill_id}` | new mutation | protected | owner-scoped built-in skill toggle | CSRF required | Persists per-user enable/disable override for a built-in skill. |
 | POST | `/api/v1/skills` | new mutation | protected | owner-scoped custom skill create | CSRF required | Creates a custom `SKILL.md` record for the current user. |

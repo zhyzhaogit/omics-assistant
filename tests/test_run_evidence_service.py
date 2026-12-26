@@ -7,22 +7,18 @@ import zipfile
 from pathlib import Path
 
 import pytest
+
 from services.fusion_api.app import run_evidence
-from services.fusion_api.app.main_models import RunRecord
+from services.fusion_api.app.main_models import ChatSession, RunRecord
+from services.fusion_api.app.storage import SQLiteFusionStorage
 
 
-class StubStorage:
-    def __init__(self, runs: list[RunRecord]):
-        self.runs = runs
-
-    def list_runs(self, session_id: str) -> list[RunRecord]:
-        return [run for run in self.runs if run.session_id == session_id]
-
-    def get_run(self, session_id: str, run_id: str) -> RunRecord | None:
-        return next(
-            (run for run in self.runs if run.session_id == session_id and run.id == run_id),
-            None,
-        )
+def _storage(runs: list[RunRecord]) -> SQLiteFusionStorage:
+    storage = SQLiteFusionStorage(":memory:")
+    storage.save_session(ChatSession(id="session-a"))
+    for run in runs:
+        storage.create_run(run)
+    return storage
 
 
 def _report(run_id: str) -> dict:
@@ -60,22 +56,25 @@ def test_selects_latest_completed_snapshotted_run_and_never_falls_back():
     discussion = _run("discussion", report=False, started_at="2026-01-02")
     failed = _run("failed", status="failed", started_at="2026-01-03")
     latest = _run("latest", started_at="2026-01-04")
-    storage = StubStorage([old, discussion, failed, latest])
+    swapped = _run("wrong-session", started_at="2026-01-05")
+    swapped.metadata["governance"]["report"]["session_id"] = "session-b"
+    storage = _storage([old, discussion, failed, latest, swapped])
+    assert run_evidence.latest_analysis_run(storage, "session-a", runs=storage.list_runs("session-a")).id == "latest"
 
     assert run_evidence.latest_analysis_run(storage, "session-a").id == "latest"
     assert run_evidence.select_analysis_run(storage, "session-a", "old").id == "old"
     for run_id in ("missing", "discussion", "failed"):
         with pytest.raises(ValueError, match="unavailable"):
             run_evidence.select_analysis_run(storage, "session-a", run_id)
-    assert run_evidence.latest_analysis_run(StubStorage([]), "session-a") is None
+    assert run_evidence.latest_analysis_run(_storage([]), "session-a") is None
     with pytest.raises(ValueError, match="unavailable"):
-        run_evidence.select_analysis_run(StubStorage([]), "session-a")
+        run_evidence.select_analysis_run(_storage([]), "session-a")
 
     malformed = _run("malformed")
     malformed.metadata["governance"]["report"]["run_id"] = "another-run"
-    assert run_evidence.latest_analysis_run(StubStorage([malformed]), "session-a") is None
+    assert run_evidence.latest_analysis_run(_storage([malformed]), "session-a") is None
     with pytest.raises(ValueError, match="unavailable"):
-        run_evidence.select_analysis_run(StubStorage([malformed]), "session-a", "malformed")
+        run_evidence.select_analysis_run(_storage([malformed]), "session-a", "malformed")
 
 
 def test_report_for_run_returns_copy_and_appends_run_signoff_without_rewriting_prefix():

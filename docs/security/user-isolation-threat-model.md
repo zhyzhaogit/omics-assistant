@@ -1,6 +1,6 @@
 # Omics Assistant user-isolation threat model
 
-Status: Phase 0 security contract. This document freezes intended behavior before backend auth, storage ownership, endpoint authorization, workspace isolation, and browser UX implementation.
+This document defines the user-isolation requirements for the workbench. The [route matrix](auth-route-resource-matrix.md) lists the access and CSRF requirements for each endpoint.
 
 ## Assets
 
@@ -27,7 +27,7 @@ Omics Assistant must treat the following as user-owned assets:
 - `oidc-placeholder` exposes only a safe redirect/configuration contract until a real provider is configured.
 - No auth tokens in localStorage; localStorage may only keep user-namespaced convenience state.
 - The browser cannot choose arbitrary workspaces in authenticated modes; the backend computes a server-computed workspace path.
-- Existing Biomni A1, runtime, and executor boundaries remain intact.
+- Fusion API checks ownership before forwarding requests to the [agent runtime](../../services/agent_runtime/). The [executor](../../services/executor/) runs code in the assigned workspace.
 
 ## Threats and controls
 
@@ -42,7 +42,7 @@ Omics Assistant must treat the following as user-owned assets:
 | User changes workspace_path in request body | workspace files, executor boundary | ignore/reject client workspace path in auth modes; server-computed workspace path only |
 | Multi-tab logout leaves active tab authenticated in UI | sessions, local state | revoke server session, BroadcastChannel logout notification, block new requests |
 
-## Phase boundaries
+## Original rollout phases
 
 Phase 0 adds only documentation and contract tests. It does not change runtime behavior.
 Phase 1 makes user ownership representable in SQLite while preserving `BIOMNI_AUTH_MODE=disabled`.

@@ -157,7 +157,7 @@ def _clone_session_record(
         if note and note.get("content"):
             storage.save_session_note_for_user(new_session_id, str(note["content"]), user)
 
-    return storage.get_session_for_user(new_session_id, user) or cloned
+    return storage.get_session_for_user(new_session_id, user, include_traces=False) or cloned
 
 
 def build_session_tools_router(

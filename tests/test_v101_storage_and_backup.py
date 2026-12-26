@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import pytest
+
 from scripts import backup_dev
 from services.fusion_api.app.main_models import ChatSession, UserSessionRecord
 from services.fusion_api.app.storage import SQLiteFusionStorage

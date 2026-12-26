@@ -1,6 +1,7 @@
 import sys
 
 import pytest
+
 from scripts import smoke_dev_stack as smoke
 
 

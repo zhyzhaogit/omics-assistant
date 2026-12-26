@@ -1,0 +1,39 @@
+{
+	"schema_version": 1,
+	"installation_mode": "bundles_and_documents",
+	"documents": [
+		{
+			"id": "verify-analysis-outputs",
+			"path": "verification/verify-analysis-outputs/SKILL.md",
+			"sha256": "2b4296a32e3f567779d2c309f896d0619b720ec666abc3133732472484a7c963",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "verify-research-claims",
+			"path": "verification/verify-research-claims/SKILL.md",
+			"sha256": "2b38f8fff838b6fdf7a5d10800cd615632947e98c5a72490850dc993515b57a5",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "evidence-synthesis-meta-analysis",
+			"path": "verification/evidence-synthesis-meta-analysis/SKILL.md",
+			"sha256": "f0d5932e9fe98766e6eb12442ce0a8e4f473675dd7fa2690dfb72645b2405fac",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		}
+	]
+}

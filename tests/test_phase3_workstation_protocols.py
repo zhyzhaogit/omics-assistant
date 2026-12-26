@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from typing import TYPE_CHECKING, Any
 
-from biomni.agent.events import AgentEvent
-from biomni.agent.executor_client import ExecutorClient
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.native_agent import NativeAgentAdapter
-from services.biomni_runtime.app.native_agent.skills import SkillRegistry
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.executor_client import ExecutorClient
+from services.agent_runtime.app.native_agent import NativeAgentAdapter
+from services.agent_runtime.app.native_agent.skills import SkillRegistry
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import StoredFile
@@ -274,23 +276,29 @@ def test_executor_metrics_and_executable_protocol_end_to_end(tmp_path: Path, mon
     )
     assert launch.status_code == 200, launch.text
     l_body = launch.json()
-    assert l_body["status"] == "completed"
     sess_id = l_body["session_id"]
     run_id = l_body["run_id"]
 
-    # Verify plan DAG steps completed, artifacts archived with SHA-256, qPCR primers ready, and report generated
+    # A consensus requires a real R stage. No protocol generates validation primers.
     plan = client.get(f"/api/v1/sessions/{sess_id}/plan").json()
     assert len(plan["steps"]) == 3
-    assert all(s["status"] == "completed" for s in plan["steps"])
 
     arts = client.get(f"/api/v1/sessions/{sess_id}/artifacts").json()["artifacts"]
     art_names = {a["name"] for a in arts}
-    assert "consensus_de_results.csv" in art_names
-    assert bool({"consensus_volcano.png", "consensus_volcano.svg"} & art_names)
 
     primers = client.get(f"/api/v1/sessions/{sess_id}/bio/validation-primers").json()
-    assert primers["status"] == "READY"
-    assert primers["total"] >= 1
+    assert primers["status"] == "NOT_RUN"
+    assert primers["total"] == 0
+    assert "validation_primers.json" not in art_names
+    assert plan["steps"][0]["status"] == "completed"
+    if shutil.which("Rscript") is None:
+        assert l_body["status"] == "failed"
+        assert plan["steps"][1]["status"] == "failed"
+        assert "consensus_de_results.csv" not in art_names
+        return
+    assert l_body["status"] == "completed"
+    assert all(s["status"] == "completed" for s in plan["steps"])
+    assert {"consensus_de_results.csv", "consensus_volcano.png", "r_de_results.csv"} <= art_names
 
     rep = client.get(f"/api/v1/sessions/{sess_id}/scientific-report?run_id={run_id}")
     assert rep.status_code == 200
@@ -353,7 +361,7 @@ def test_tabular_explorer_handles_latin1_duplicate_headers_and_blank_csv(tmp_pat
 
 
 def test_model_profiles_malformed_json_graceful_fallback_and_env_key_indirection(tmp_path: Path, monkeypatch) -> None:
-    from biomni.model_profiles import resolve_model_profile
+    from omics_assistant.model_profiles import resolve_model_profile
 
     monkeypatch.setenv("BIOMNI_MODEL_PROFILES_JSON", "{broken-json-array")
     app = create_app(workspace_root=str(tmp_path))

@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
-
+from omics_assistant.memory import GovernedMemoryService, MemoryRecallQuery
 from services.fusion_api.app.follow_ups import build_follow_up_suggestions
 from services.fusion_api.app.governance_pipeline import current_session_contract
 from services.fusion_api.app.run_evidence import latest_analysis_run, report_for_run
@@ -26,7 +25,7 @@ def build_session_projection(
     runs = storage.list_runs(session.id)
     latest_sequence_by_run, event_count = storage.get_event_summary(session.id)
     plan_approval = storage.get_plan_approval(session.id)
-    analysis_run = latest_analysis_run(storage, session.id)
+    analysis_run = latest_analysis_run(storage, session.id, runs=runs)
     analysis = analysis_run.metadata["governance"] if analysis_run else None
     signoff = None
     warnings = []
@@ -37,7 +36,7 @@ def build_session_projection(
             warnings.append(str(exc))
     note = storage.get_session_note_for_user(session.id, session.owner_user_id)
     feedback_map = storage.list_message_feedback_for_user(session.id, session.owner_user_id)
-    follow_ups = build_follow_up_suggestions(storage, session)
+    follow_ups = build_follow_up_suggestions(storage, session, runs=runs)
     return {
         "session": session.to_dict(),
         "messages": [message.to_dict() for message in session.messages],

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+
 from scripts.smoke.fusion_ui import (
     FusionUiSmokeFailure,
     FusionUiSmokeResult,

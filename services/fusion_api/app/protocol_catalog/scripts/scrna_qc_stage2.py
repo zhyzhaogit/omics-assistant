@@ -1,19 +1,21 @@
-
 import json
 from math import erfc, sqrt
 from pathlib import Path
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 params = json.loads(Path(".protocol_params.json").read_text(encoding="utf-8"))
-cond_col = str(params.get("condition_col") or "condition")
-donor_col = str(params.get("donor_col") or "donor_id")
+cond_col = params["condition_col"]
+donor_col = params["donor_col"]
 
-counts = pd.read_csv("results/scrna_filtered_counts.csv", index_col=0)
-obs = pd.read_csv("results/scrna_filtered_obs.csv", index_col=0)
+counts = pd.read_csv("results/scrna_filtered_counts.csv", dtype=str, keep_default_na=False)
+counts = counts.set_index(counts.columns[0]).apply(pd.to_numeric)
+obs = pd.read_csv("results/scrna_filtered_obs.csv", dtype=str, keep_default_na=False)
+obs = obs.set_index(obs.columns[0])
 
 lib = np.maximum(counts.sum(axis=0).values, 1.0)
 log_norm = np.log1p((counts.values / lib) * 1e4)
@@ -21,21 +23,18 @@ centered = log_norm - log_norm.mean(axis=1, keepdims=True)
 u, s, vt = np.linalg.svd(centered.T, full_matrices=False)
 pc1, pc2 = u[:, 0] * s[0], (u[:, 1] * s[1] if u.shape[1] > 1 else np.zeros(len(obs)))
 
-# Donor-level pseudobulk aggregation to prevent cell-level pseudoreplication
-if donor_col in obs.columns and obs[donor_col].nunique() >= 4:
-    grp_keys = obs[donor_col].astype(str) + "||" + obs[cond_col].astype(str)
-    pb_counts = counts.T.groupby(grp_keys).sum().T
-    pb_cond = pd.Series([k.split("||", 1)[1] for k in pb_counts.columns], index=pb_counts.columns)
-    pb_lib = np.maximum(pb_counts.sum(axis=0).values, 1.0)
-    expr = np.log2((pb_counts.values / pb_lib) * 1e6 + 1.0)
-    cond_levels = sorted(pb_cond.unique())
-    m_a = (pb_cond == cond_levels[-1]).values
-    m_b = (pb_cond == cond_levels[0]).values
-else:
-    cond_levels = sorted(obs[cond_col].astype(str).unique())
-    expr = np.log2((counts.values / lib) * 1e4 + 1.0)
-    m_a = (obs[cond_col].astype(str) == cond_levels[-1]).values
-    m_b = (obs[cond_col].astype(str) == cond_levels[0]).values
+if not counts.columns.equals(obs.index):
+    raise ValueError("Filtered cells and metadata are misaligned")
+donors = obs[[donor_col, cond_col]].drop_duplicates()
+replication = donors.groupby(cond_col).size()
+if donors.eq("").any().any() or donors[donor_col].duplicated().any() or len(replication) != 2 or replication.min() < 2:
+    raise ValueError("Two independent donor groups with replication are required")
+pb_counts = counts.T.groupby(obs[donor_col]).sum().T
+pb_cond = donors.set_index(donor_col).loc[pb_counts.columns, cond_col]
+expr = np.log2(pb_counts.values / pb_counts.sum(axis=0).values * 1e6 + 1.0)
+cond_levels = sorted(pb_cond.unique())
+m_a = (pb_cond == cond_levels[1]).values
+m_b = (pb_cond == cond_levels[0]).values
 
 rows = []
 for idx, gene in enumerate(counts.index.astype(str)):
@@ -54,7 +53,7 @@ res["padj"] = padj
 res.to_csv("results/scrna_pseudobulk_de_results.csv", index=False)
 
 fig, ax = plt.subplots(figsize=(6.8, 4.8), dpi=160)
-for lvl, color in zip(sorted(obs[cond_col].astype(str).unique()), ["#0E5A4D", "#D97706", "#2563EB", "#7C3AED"]):
+for lvl, color in zip(cond_levels, ["#0E5A4D", "#D97706"], strict=True):
     m = (obs[cond_col].astype(str) == lvl).values
     ax.scatter(pc1[m], pc2[m], s=32, alpha=0.82, label=lvl, color=color)
 ax.set_xlabel("PC1")
@@ -64,4 +63,6 @@ ax.legend(frameon=False, fontsize=8)
 fig.tight_layout()
 fig.savefig("results/scrna_embedding_qc.png")
 plt.close(fig)
-print(f"Identified {int((res['padj'] < 0.05).sum())} donor-pseudobulk marker genes (FDR < 0.05).")
+print(
+    f"Donor pseudobulk logCPM ({cond_levels[1]} vs {cond_levels[0]}): {int((res['padj'] < 0.05).sum())} genes with BH-adjusted p < 0.05."
+)

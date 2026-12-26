@@ -1,13 +1,27 @@
-# 文档索引
+# 组学助手（Omics Assistant）v3 文档索引
+
+从[项目说明](../README.md)了解工作台，从[架构说明](../DETAILS.md)查看服务分工和发行范围。
 
 ## 架构与设计契约
 
 - [核心事件契约](architecture/fusion-event-contracts.md) — 前后端控制面 SSE 事件与任务状态机权威定义
-- [产品UI设计规范](../DESIGN.md) — Web 工作台界面原则与交互约束
+- [用户隔离威胁模型](security/user-isolation-threat-model.md) · [路由与资源权限矩阵](security/auth-route-resource-matrix.md)
+- [产品 UI 设计规范](../DESIGN.md) — Web 工作台界面原则与交互约束
 - [品牌与命名边界](product-rebrand-2026-10-19.md) — 组学助手（Omics Assistant）与上游 Biomni 的标识边界
 - [开发部署说明](../deploy/README.md) — 本地开发栈（`deploy/compose.dev.yml`）、备份与领域评测说明
 - [ToolUniverse 集成说明](tooluniverse-integration.md) — 可选外部公开查询工具边界
 - [UAT 浏览器验收场景](uat-scenarios.md) — 端到端科研用户测试场景
+- [交接记录模板](handoff-record-template.md) · [旧版 Shadow 栈运维说明](fusion-shadow-runbook.md)
+
+## 运行时与技能
+
+- 运行时入口位于 [`services/agent_runtime/app/main.py`](../services/agent_runtime/app/main.py)，由 [Native Agent](../services/agent_runtime/app/native_agent/) 处理工具调用。Compose 服务名沿用 `biomni-runtime`。
+- [技能目录加载器](../services/skill_catalog.py)默认读取 [`omics_assistant/skills/library/`](../omics_assistant/skills/library/)，[清单](../omics_assistant/skills/library/catalog.json)记录内置文档的来源和版本。`BIOMNI_KNOW_HOW_DIR` 可覆盖默认目录。
+
+## 上游声明与旧版资料
+
+[NOTICE](../NOTICE) 和[许可说明](../license_info.md)记录上游 Biomni 的来源、修改和许可边界。
+旧版 Python 包的 Sphinx 构建、配置、依赖冲突和 MCP 教程可在 Git 标签 `v2.1.1` 的 `docs/` 下查阅。
 
 ## 验收与工程记录（2026-10 ~ 2026-12）
 

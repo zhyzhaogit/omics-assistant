@@ -5,10 +5,10 @@ import json
 import zipfile
 
 import pytest
-from biomni.report import ScientificReportGenerator
+
+from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.governance_pipeline import ensure_session_contract
 from services.fusion_api.app.main_models import RunRecord
-
 from tests.test_confirmed_study_design import _client, _send
 from tests.test_governance_pipeline import _storage_with_session
 
@@ -95,7 +95,7 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     assert storage.get_research_contract("study") == saved
 
     queries, distilled = [], []
-    from biomni.memory import GovernedMemoryService
+    from omics_assistant.memory import GovernedMemoryService
 
     monkeypatch.setattr(GovernedMemoryService, "recall_memories", lambda self, query: queries.append(query) or [])
     assert client.get("/api/v1/sessions/study/memories").status_code == 200
@@ -106,7 +106,15 @@ def test_current_comparison_used_consistently_without_rewriting_history(tmp_path
     monkeypatch.setattr(GovernedMemoryService, "distill_from_session", lambda self, **kwargs: distilled.append(kwargs))
     later_session_claim = {"claim_id": "claim-later", "statement": "Mutable session claim", "status": "SUPPORTED"}
     storage.save_claim("study", later_session_claim)
-    response = client.post("/api/v1/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Test Scientist"})
+    response = client.post(
+        "/api/v1/sessions/study/signoff",
+        json={
+            "run_id": run_id,
+            "signer_name": "Test Scientist",
+            "signer_role": "Reviewer",
+            "decision": "APPROVED_FOR_PUBLICATION",
+        },
+    )
     assert response.status_code == 200
     assert len(distilled) == 1
     assert distilled[0]["contract"]["comparison"] == expected

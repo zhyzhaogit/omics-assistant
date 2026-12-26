@@ -26,3 +26,9 @@ scratch
 tmp
 docs/_build
 docs/build
+biomni
+biomni_env
+tutorials
+figs
+build
+dist

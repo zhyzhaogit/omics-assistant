@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import apply_schema_v3, apply_schema_v4, create_schema_v2

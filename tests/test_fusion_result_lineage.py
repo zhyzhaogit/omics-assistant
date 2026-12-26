@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.governance_pipeline import finalize_session_governance
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord

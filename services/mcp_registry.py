@@ -93,7 +93,7 @@ def parse_mcp_servers_config(raw: str | None) -> dict[str, McpServerSpec]:
                 not isinstance(tool, str) or not tool.strip() for tool in allowed_raw
             ):
                 raise ValueError(f"Invalid allowed_tools for {name}")
-            allowed_tools = tuple(tool.strip() for tool in allowed_raw)
+            allowed_tools = tuple(dict.fromkeys(tool.strip() for tool in allowed_raw))
 
         timeout_raw = entry.get("timeout_seconds", 30.0)
         if isinstance(timeout_raw, bool) or not isinstance(timeout_raw, (int, float)):
@@ -548,7 +548,7 @@ def describe_mcp_registry_for_prompt() -> str:
         return ""
     lines = []
     for spec in registry.values():
-        tools_text = ", ".join(spec.allowed_tools) if spec.allowed_tools else "any"
+        tools_text = "any" if spec.allowed_tools is None else ", ".join(spec.allowed_tools) or "none"
         desc = f" — {spec.description}" if spec.description else ""
         lines.append(f"`{spec.name}` (tools: {tools_text}{desc})")
     return (
