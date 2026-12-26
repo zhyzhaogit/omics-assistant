@@ -4,11 +4,13 @@
 
 Omics Assistant is an independent, self-hosted workbench for omics research. Upload study files, inspect the design, and follow Python, Bash, or R execution from a project workspace. Review the code, tables, figures, and run records together before sharing a report.
 
-The [v3.0.0](omics_assistant/version.py) standalone build uses the agent, skill catalog and execution services maintained in this repository.
+The [v3.1.0](omics_assistant/version.py) standalone build uses the agent, skill catalog and execution services maintained in this repository.
 
 ## Quick start from source
 
 Use a fresh v3 checkout, a running Docker engine with the Compose plugin, and network access for the first build. Run the commands from the directory containing [docker-compose.yml](docker-compose.yml). For an existing installation, read the [upgrade notes](DETAILS.md#moving-to-v3) first.
+
+The release archive `omics-assistant-v3.1.0.zip` includes Compose files for the full workbench. The wheel and Python source distribution package the individual service modules.
 
 ### 1. Configure local login and a model
 
@@ -17,6 +19,8 @@ cp -n .env.example .env
 ```
 
 Edit `.env` locally. The copy command preserves an existing file. Keep credentials out of Git and issue reports.
+
+**Running a second instance on the same host** — Compose uses `omics-assistant` as the default project name. Reusing that name shares the existing services and volumes. Set an unused project name and port in the second checkout's `.env`, for example `COMPOSE_PROJECT_NAME=omics-trial` and `BIOMNI_DEV_PORT=18012`. Run the start, status and stop commands from that checkout and use its port in both URLs.
 
 - Keep `BIOMNI_AUTH_MODE=local`. Choose `BIOMNI_LOCAL_USERNAME` and set a nonempty `BIOMNI_LOCAL_PASSWORD`. The template enables self-registration. Set `BIOMNI_ALLOW_REGISTER=false` for a private account.
 - In `.env`, enable one provider from the [template](.env.example). Set `BIOMNI_SOURCE`, `BIOMNI_LLM_MODEL`, and the provider credentials. Choose a model that supports tool calls. For an OpenAI-compatible endpoint, use `BIOMNI_SOURCE=Custom`, `BIOMNI_CUSTOM_BASE_URL`, and `BIOMNI_CUSTOM_API_KEY`.
@@ -50,7 +54,7 @@ The database, workspace, project packages, and executor state use named volumes.
 
 - **Projects and tasks** — Use chat or the guided study form to inspect uploads and specify comparisons. Check sample independence, pairing, and batch effects before approving a plan. Model requests can send research context to the configured provider.
 - **Protocols** — Open `/app/protocols` for staged workflows. The bulk RNA protocol compares a Python normal approximation and an R pooled two-sample t-test on `log2(CPM + 1)` for independent groups. Installing additional R packages does not change the protocol. See [methods and input limits](DETAILS.md#protocol-methods).
-- **Skills** — The [default catalog](omics_assistant/skills/library/catalog.json) contains three first-party document skills. `verify-analysis-outputs` guides checks against inputs and artifacts. `verify-research-claims` guides source review. `evidence-synthesis-meta-analysis` covers pooled effect estimates and uncertainty. Offline catalog checks cover document identity and retrieval. Users can add their own instructions in `/app/skills`.
+- **Skills** — Search 93 first-party guides in English or Chinese at `/app/skills`. Review input requirements, versions and references, add your own instructions, and select guides in the composer or let the assistant search. Run dossiers identify the text and resources actually delivered. See the [mapping of all 92 historical entries](docs/skill-coverage.tsv) and [validation results](docs/skill-validation.md).
 - **Review** — Inspect execution traces, reports, and scientist sign-off. Share a revocable read-only snapshot or export a dossier. SHA-256 checksums let you compare archived files with the manifest. Review the [scope of replay](DETAILS.md#run-evidence) before interpreting a verification result.
 
 ## Moving from Biomni

@@ -6,7 +6,8 @@ Start with a feature branch from `main`. For a bug report, include the commit, a
 
 - Use [omics_assistant/](omics_assistant/) for shared Python modules and [services/](services/) for the web app, API, agent runtime, and executors. Treat the upstream `biomni/` directory as read-only. For naming, attribution, and distribution boundaries, see [migration notes](DETAILS.md#moving-to-v3), [NOTICE](NOTICE), and [license information](license_info.md).
 - For an event change, update the [event contract](docs/architecture/fusion-event-contracts.md) first. Check the API against the [OpenAPI snapshot](tests/fixtures/fusion_openapi_snapshot.json) and regenerate the frontend types using the Web job in CI.
-- For a bundled skill, update its document and [catalog record](omics_assistant/skills/library/catalog.json) together. Check the source, version, declared license, digest, and test status. For a protocol change, keep the catalog labels, stage scripts, input validation, and [method descriptions](DETAILS.md#protocol-methods) aligned.
+- For a bundled skill, review its entry in the [coverage table](docs/skill-coverage.tsv) and update the guide's version, attribution, license and examples. Run `.venv/bin/python scripts/build_skill_catalog.py`, inspect the [catalog diff](omics_assistant/skills/library/catalog.json), then run the same command with `--check`. Include bilingual queries and independent answer keys for the tested scope. See the [validation report](docs/skill-validation.md).
+- For a protocol change, keep the catalog labels, stage scripts, input validation, and [method descriptions](DETAILS.md#protocol-methods) aligned.
 
 ## Local checks
 
