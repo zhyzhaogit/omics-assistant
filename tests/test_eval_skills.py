@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from copy import deepcopy
 from dataclasses import replace
 from http.client import IncompleteRead
 
@@ -161,10 +162,18 @@ def test_search_without_read_and_cross_run_provenance():
     assert not ev.evidence(events, trial, {})["known"]
 
 
+def trial_ids(trial):
+    return {field: f"{field}-{trial.key}" for field in ("user_id", "session_id", "run_id")}
+
+
 def test_first_and_all_repetitions_preserved_even_if_last_succeeds():
     trials = [t for t in ev.schedule(1) if t.phase == "auto"]
     results = {
-        t.key: {"correct": t.case.name != "km" or t.repeat == 3 or t.arm == "baseline", "evidence": {"known": True}}
+        t.key: {
+            **trial_ids(t),
+            "correct": t.case.name != "km" or t.repeat == 3 or t.arm == "baseline",
+            "evidence": {"known": True},
+        }
         for t in trials
     }
     summary = ev.report(trials, results)
@@ -176,7 +185,11 @@ def test_first_and_all_repetitions_preserved_even_if_last_succeeds():
 def test_unrelated_gate_counts_bodies_not_search_results():
     trials = [t for t in ev.schedule(1) if t.phase == "unrelated"]
     results = {
-        t.key: {"correct": True, "evidence": {"known": True, "matches": [META], "bodies": [META] if i < 2 else []}}
+        t.key: {
+            **trial_ids(t),
+            "correct": True,
+            "evidence": {"known": True, "matches": [META], "bodies": [META] if i < 2 else []},
+        }
         for i, t in enumerate(trials)
     }
     assert ev.report(trials, results)["passed"]
@@ -269,6 +282,8 @@ def simulated(monkeypatch):
             if self.error == "timeout":
                 raise TimeoutError("deadline")
             events = events_for(skills)
+            run_id = f"run-{self.username}"
+            events[0]["metadata"]["provenance"]["run_id"] = run_id
             events[1]["content"] = self.case.answer or "finished"
             inputs = []
             if self.upload:
@@ -294,7 +309,7 @@ def simulated(monkeypatch):
                     "language": "python",
                     "code_sha256": ev.digest(b"example"),
                     "environment": "Python 3.11.0",
-                    "run_id": "run",
+                    "run_id": run_id,
                 }
                 prefix.extend(skill_pair("search_skills", "search"))
                 events[0]["metadata"]["provenance"]["retrieval"]["searches"] = [{"ids": [], "tool_call_id": "search"}]
@@ -326,7 +341,7 @@ def simulated(monkeypatch):
                 item = {
                     "id": name,
                     "name": name,
-                    "path": f".artifacts/run/{sha}/{name}",
+                    "path": f".artifacts/{run_id}/{sha}/{name}",
                     "sha256": sha,
                     "size_bytes": len(content.encode()),
                     "mime_type": "text/csv",
@@ -335,7 +350,7 @@ def simulated(monkeypatch):
                 prefix.append({"type": "artifact_created", "metadata": item})
             events = prefix + events
             for event in events:
-                event.update(session_id=self.username, run_id="run")
+                event.update(session_id=self.username, run_id=run_id)
             if self.error == "cancel":
                 events[-1]["metadata"]["ok"] = False
             for event in events:
@@ -450,7 +465,9 @@ def test_reference_requires_version_path_and_bytes_and_does_not_replace_body():
 
 def test_disabled_correct_answer_cannot_hide_target_leak():
     trials = [t for t in ev.schedule(2) if t.phase == "disabled"]
-    results = {t.key: {"correct": True, "evidence": {"known": True, "target_seen": False}} for t in trials}
+    results = {
+        t.key: {**trial_ids(t), "correct": True, "evidence": {"known": True, "target_seen": False}} for t in trials
+    }
     assert ev.report(trials, results)["passed"]
     results[trials[0].key]["evidence"]["target_seen"] = True
     report = ev.report(trials, results)
@@ -460,7 +477,8 @@ def test_disabled_correct_answer_cannot_hide_target_leak():
 def test_automatic_new_tasks_require_15_total_even_when_each_has_two():
     trials = [t for t in ev.schedule(310) if t.phase == "auto" and t.arm == "candidate"]
     results = {
-        t.key: {"correct": t.repeat != 3 or t.case.target in ev.BASELINE, "evidence": {"known": True}} for t in trials
+        t.key: {**trial_ids(t), "correct": t.repeat != 3 or t.case.target in ev.BASELINE, "evidence": {"known": True}}
+        for t in trials
     }
     assert not ev.report(trials, results)["gates"]["new_tasks"]
     for t in trials:
@@ -472,7 +490,9 @@ def test_automatic_new_tasks_require_15_total_even_when_each_has_two():
 @pytest.mark.parametrize("phase", ["auto", "disabled", "unrelated"])
 def test_infrastructure_failure_blocks_even_outside_accuracy_thresholds(phase):
     trials = [t for t in ev.schedule(310) if t.phase == phase]
-    results = {t.key: {"correct": True, "evidence": {"known": True, "target_seen": False}} for t in trials}
+    results = {
+        t.key: {**trial_ids(t), "correct": True, "evidence": {"known": True, "target_seen": False}} for t in trials
+    }
     failed = next(t for t in trials if t.phase != "auto" or t.case.name == "books")
     results[failed.key].update(correct=False, failure="HTTP 503", invalid_trial=True)
     summary = ev.report(trials, results)
@@ -642,3 +662,65 @@ def test_tool_result_must_link_to_the_original_execution(tmp_path, simulated, ca
     completion["metadata"]["tool_call_id"] = "wrong"
     with pytest.raises(ValueError, match="execution tool call"):
         ev.score_events(trial, config, events, result, directory)
+
+
+def test_retry_must_close_the_correct_call_before_counting_its_result(tmp_path, simulated):
+    assert ev.main([*args(tmp_path), "--phase", "selected", "--limit", "1"]) == 1
+    (directory,) = (path for path in tmp_path.iterdir() if path.is_dir())
+    trial = next(t for t in ev.schedule(310) if t.key == directory.name)
+    config = json.loads((tmp_path / "manifest.json").read_text())
+    result = json.loads((directory / "result.json").read_text())
+    result["original"] = result.copy()
+    events = list(map(json.loads, (directory / "events.jsonl").read_text().splitlines()))
+    start = next(i for i, e in enumerate(events) if e["type"] == "execution_started") - 1
+    failed = deepcopy(events[start : start + 4])
+    failed[0]["metadata"]["tool_call_id"] = "first"
+    for event in failed[1:]:
+        event["metadata"]["action_id"] = "first-action"
+    failed[2]["metadata"].update(ok=False, exit_code=1)
+    failed[3]["metadata"].update(ok=False, tool_call_id="first")
+    retry = events[:start] + failed + events[start:]
+    ev.score_events(trial, config, retry, result, directory)
+    retry[start + 7]["metadata"]["tool_call_id"] = "first"
+    with pytest.raises(ValueError, match="execution tool call"):
+        ev.score_events(trial, config, retry, result, directory)
+    unfinished = events[:start] + failed[:1] + events[start:]
+    with pytest.raises(ValueError, match="unfinished execution"):
+        ev.score_events(trial, config, unfinished, result, directory)
+    early = sorted(events, key=lambda e: e["type"] != "artifact_created")
+    with pytest.raises(ValueError, match="before successful execution"):
+        ev.score_events(trial, config, early, result, directory)
+
+
+@pytest.mark.parametrize("field", ["user_id", "session_id", "run_id"])
+def test_reusing_one_trial_identity_invalidates_both_slots(field):
+    trials = [t for t in ev.schedule(310) if t.phase == "selected"]
+    results = {
+        t.key: {**trial_ids(t), "correct": True, "evidence": {"known": True, "target_verified": True}} for t in trials
+    }
+    keys = [t.key for t in trials if t.case.name == "km"]
+    results[keys[1]][field] = results[keys[0]][field]
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and set(summary["violations"]) == set(keys[:2])
+    assert summary["by_task"]["km"]["selected-candidate"]["correct_with_target"] == 1
+    results[keys[1]][field] = ""
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and set(summary["violations"]) == {keys[1]}
+
+
+def test_result_and_delivery_must_coincide_to_count_as_verified_and_correct():
+    trials = [t for t in ev.schedule(310) if t.phase == "auto" and t.arm == "candidate"]
+    results = {
+        t.key: {
+            **trial_ids(t),
+            "correct": t.repeat != 2,
+            "evidence": {"known": True, "target_verified": t.repeat != 1 and bool(t.case.target)},
+        }
+        for t in trials
+    }
+    summary = ev.report(trials, results)
+    row = summary["by_task"]["km"]["auto-candidate"]
+    assert row["correct"] == row["verified"] == 2 and row["correct_with_target"] == 1
+    assert summary["totals"]["auto-candidate"]["correct_with_target"] == 12
+    results["auto-candidate-km-3"]["evidence"]["invalid"] = ["unmatched read"]
+    assert ev.report(trials, results)["by_task"]["km"]["auto-candidate"]["correct_with_target"] == 0

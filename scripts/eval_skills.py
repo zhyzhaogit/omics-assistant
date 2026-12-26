@@ -377,6 +377,8 @@ def execution_receipt(events, inputs, artifacts, result, *, require_km: bool):
     if require_km and receipt.get("method") != "kaplan_meier/v1":
         raise ValueError("missing Kaplan-Meier method")
     # The API receipt pairs action IDs. SSE additionally links each action back to the model tool call.
+    successful = {call["action_id"] for call in receipt["calls"] if call["ok"]}
+    seen_calls = set()
     tool_starts = {}
     action_starts = {}
     action_ends = {}
@@ -387,19 +389,30 @@ def execution_receipt(events, inputs, artifacts, result, *, require_km: bool):
             action_starts[meta["action_id"]] = index
         elif event["type"] == "execution_completed":
             action_ends[meta["action_id"]] = index
-        elif meta.get("tool_name") == "execute_code":
-            call_id = meta["tool_call_id"]
+        elif event["type"] == "artifact_created":
+            if successful.isdisjoint(action_ends):
+                raise ValueError("artifact published before successful execution")
+        elif event["type"] in ("tool_call_started", "tool_result") and meta.get("tool_name") == "execute_code":
+            call_id = meta.get("tool_call_id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                raise ValueError("invalid execution tool call ID")
             if event["type"] == "tool_call_started":
-                if not call_id or call_id in tool_starts:
-                    raise ValueError("invalid execution tool call ID")
+                if call_id in seen_calls:
+                    raise ValueError("duplicate execution tool call ID")
+                seen_calls.add(call_id)
                 tool_starts[call_id] = index
-            elif event["type"] == "tool_result" and meta.get("action_id"):
-                action = meta["action_id"]
-                if call_id not in tool_starts or action not in action_starts:
-                    raise ValueError("unmatched execution tool call or action")
-                if not tool_starts[call_id] < action_starts[action] < action_ends[action] < index:
-                    raise ValueError("out-of-order execution")
-                completed.append((action, meta["ok"]))
+                continue
+            action = meta.get("action_id")
+            start = tool_starts.pop(call_id, None)
+            if start is None or action not in action_starts or action not in action_ends:
+                raise ValueError("unmatched execution tool call or action")
+            if not start < action_starts[action] < action_ends[action] < index:
+                raise ValueError("out-of-order execution")
+            if type(meta.get("ok")) is not bool:
+                raise ValueError("invalid execution tool result")
+            completed.append((action, meta["ok"]))
+    if tool_starts:
+        raise ValueError("unfinished execution tool call")
     if completed != [(c["action_id"], c["ok"]) for c in receipt["calls"]]:
         raise ValueError("tool results disagree with execution receipt")
 
@@ -568,11 +581,30 @@ def attempt(trial: Trial, out: Path, config: dict) -> dict:
     return result
 
 
+def identity_violations(trials: list[Trial], results: dict) -> dict[str, str]:
+    """Each submission needs a fresh account, session and run within its deployment."""
+    owners = {}
+    violations = {}
+    for trial in trials:
+        if trial.key not in results:
+            continue
+        for field in ("user_id", "session_id", "run_id"):
+            value = results[trial.key].get(field)
+            if not isinstance(value, str) or not value.strip():
+                violations.setdefault(trial.key, f"missing {field}")
+                continue
+            prior = owners.setdefault((trial.version, field, value), trial.key)
+            if prior != trial.key:
+                violations.setdefault(prior, f"reused {field}")
+                violations.setdefault(trial.key, f"reused {field}")
+    return violations
+
+
 def report(trials: list[Trial], results: dict) -> dict:
     tasks = defaultdict(dict)
     failures = {}
     pending = []
-    violations = {}
+    violations = identity_violations(trials, results)
     for trial in trials:
         group = f"{trial.phase}-{trial.arm}"
         row = tasks[trial.case.name].setdefault(
@@ -583,6 +615,7 @@ def report(trials: list[Trial], results: dict) -> dict:
                 "first": None,
                 "attempts": 0,
                 "verified": 0,
+                "correct_with_target": 0,
                 "matched": 0,
                 "matched_only": 0,
                 "body_loaded": 0,
@@ -594,16 +627,20 @@ def report(trials: list[Trial], results: dict) -> dict:
             pending.append(trial.key)
             continue
         result = results[trial.key]
-        ok = result["correct"]
+        ok = result["correct"] is True and trial.key not in violations
         if not ok:
-            failures[trial.key] = result.get("failure", "interrupted")
+            failures[trial.key] = result.get("failure", violations.get(trial.key, "interrupted"))
         if trial.repeat == 1:
             row["first"] = ok
         row["attempts"] += 1
         row["correct"] += ok
         ev = result["evidence"]
         row["unknown"] += not ev["known"]
-        row["verified"] += ev.get("target_verified", False)
+        verified = (
+            ev.get("target_verified") is True and ev["known"] and not ev.get("invalid") and trial.key not in violations
+        )
+        row["verified"] += verified
+        row["correct_with_target"] += ok and verified
         row["target_seen"] += ev.get("target_seen", False)
         loaded = bool(ev.get("bodies") or ev.get("resources"))
         matched = trial.case.target in ev.get("matches", []) if trial.case.target else bool(ev.get("matches"))
@@ -678,6 +715,7 @@ def report(trials: list[Trial], results: dict) -> dict:
                 "attempts",
                 "correct",
                 "verified",
+                "correct_with_target",
                 "matched",
                 "matched_only",
                 "body_loaded",
@@ -916,6 +954,9 @@ def selftest() -> int:
             raise ValueError("empty result accepted")
     synthetic = {
         t.key: {
+            "user_id": f"user-{t.key}",
+            "session_id": f"session-{t.key}",
+            "run_id": f"run-{t.key}",
             "correct": True,
             "evidence": {
                 "known": True,
