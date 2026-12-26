@@ -15,7 +15,9 @@ const storageValues = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
   value: {
-    get length() { return storageValues.size; },
+    get length() {
+      return storageValues.size;
+    },
     clear: () => storageValues.clear(),
     getItem: (key: string) => storageValues.get(key) ?? null,
     key: (index: number) => [...storageValues.keys()][index] ?? null,
@@ -155,7 +157,8 @@ describe('App Step 1 routing and global orchestration', () => {
   it('renders /app/projects/:id/tasks, /tasks/:taskId, /app/skills, and /app/settings cleanly', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha/tasks/session-1');
     const { unmount } = render(<App />);
-    expect(await screen.findByRole('button', { name: '发送' }, { timeout: 5000 })).toBeInTheDocument();
+    await act(() => vi.dynamicImportSettled());
+    expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
     expect(document.getElementById('center-pane')).not.toBeNull();
     expect(document.getElementById('right-pane')).not.toBeNull();
     unmount();
