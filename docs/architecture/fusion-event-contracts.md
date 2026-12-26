@@ -321,9 +321,11 @@ Run execution is decoupled from HTTP SSE connection lifetime:
 
 ### Event history and run identity
 
-The message and run streams return `X-Run-Id`. Store the last processed sequence with its `session_id` and `run_id`. Sequences can repeat across runs. Reconnect using the original pair and cursor.
+The message and run streams return `X-Run-Id`. Bind the submitted run when its response headers arrive, before reading its body. Store the last processed sequence with its `session_id` and `run_id`. Sequences can repeat across runs. Reconnect using the original pair and cursor. If the body ends before the first event, resume with `after_sequence=0`.
 
 Only advance the reconnect cursor when the client has consumed the corresponding events. The projection's `latest_sequence_by_run` reports how far the server has persisted events. A higher server value signals a gap to replay, including any assistant text written during the disconnect.
+
+If a message or replay stream ends while the same run is still running, resubscribe with the existing retry budget even when the two sequences match. Use the run's GET stream for recovery. A deliberate disconnect, a session change, or an authorization failure ends automatic reconnection.
 
 [`GET /api/v1/sessions/{session_id}/events`](../../services/fusion_api/app/routers/sessions.py) accepts `limit` (1–1000, default 200), `exclude_deltas` and `after_sequence` (default 0). Keep the filters fixed and pass `pagination.next_after_sequence` to the next page while `pagination.has_more` is true.
 

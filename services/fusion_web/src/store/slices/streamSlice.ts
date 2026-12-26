@@ -1,5 +1,11 @@
 import type { StateCreator } from 'zustand';
-import { ApiStatusError, fusionClient, type ApiAgentEvent, type ApiRun } from '../../api/fusionClient';
+import {
+  ApiStatusError,
+  fusionClient,
+  type ApiAgentEvent,
+  type ApiRun,
+  type MessageStreamHandler,
+} from '../../api/fusionClient';
 import { AuthExpiredError } from '../../auth/authClient';
 import type { AgentEvent } from '../../domain/agentEvents';
 import { routeAgentEvent } from '../../services/agentEventRouter';
@@ -46,7 +52,7 @@ import {
   waitForUploads,
 } from './runtimeContext';
 
-type StreamEventHandler = ((event: ApiAgentEvent) => void) & {
+type StreamEventHandler = MessageStreamHandler & {
   flush: () => void;
   cancel: () => void;
 };
@@ -181,6 +187,20 @@ function createStreamEventHandler(
     });
   };
 
+  const acceptRun = (runId?: string) => {
+    if (runId) {
+      pendingActiveRunId = runId;
+      const target = storeRuntime.activeStreamTarget;
+      if (target?.generation === streamGeneration && target.runId !== runId) {
+        storeRuntime.activeStreamTarget = { ...target, runId };
+      }
+    }
+    if (!accepted) {
+      accepted = true;
+      onAccepted?.();
+    }
+  };
+
   const handler = ((event: ApiAgentEvent) => {
     if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
       return;
@@ -193,19 +213,7 @@ function createStreamEventHandler(
       localWatermark.set(eventRunId, eventSeq);
       dirtySequences.set(eventRunId, Math.max(dirtySequences.get(eventRunId) ?? 0, eventSeq));
     }
-    if (!accepted) {
-      accepted = true;
-      onAccepted?.();
-    }
-    if (event.run_id) {
-      pendingActiveRunId = event.run_id;
-      if (storeRuntime.activeStreamTarget?.generation === streamGeneration) {
-        storeRuntime.activeStreamTarget = {
-          ...storeRuntime.activeStreamTarget,
-          runId: event.run_id,
-        };
-      }
-    }
+    acceptRun(event.run_id);
 
     if (event.type === 'assistant_delta') {
       const agentEvent = event as AgentEvent;
@@ -374,6 +382,12 @@ function createStreamEventHandler(
     });
   }) as StreamEventHandler;
 
+  handler.onRunId = (runId) => {
+    if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) return;
+    acceptRun(runId);
+    flushPendingDelta();
+  };
+
   handler.flush = () => {
     cancelFrame();
     flushPendingDelta();
@@ -427,9 +441,9 @@ async function reconcileRunState(
   const refreshedActivity = restoredRunActivity(runs);
   const currentRunState = get();
   const { replayRunId } = options;
+  const sameRun = replayRunId !== undefined && currentRunState.activeRunId === replayRunId;
   const needsReplay =
-    replayRunId !== undefined &&
-    currentRunState.activeRunId === replayRunId &&
+    sameRun &&
     (projection?.events?.latest_sequence_by_run?.[replayRunId] ?? 0) >
       (currentRunState.lastSequenceByRun[replayRunId] ?? 0);
   // Keep the draft until the original run's tail is consumed, before
@@ -507,7 +521,9 @@ async function reconcileRunState(
         ? { errorMessage: streamErrorMessage }
         : {}),
   });
-  return needsReplay;
+  // EOF can arrive between events. Matching cursors only mean we have caught up so far.
+  const needsLiveTail = sameRun && runActivity.activeRunId === replayRunId && !awaitingApprovalRun && !wasStopping;
+  return needsReplay || needsLiveTail;
 }
 
 export async function attachToActiveRun(
@@ -548,7 +564,7 @@ export async function attachToActiveRun(
       }
     }
     const canRetry = attempt < RECONNECT_BACKOFF_MS.length && !isNonRetryableStreamError(streamError);
-    const needsReplay = await reconcileRunState(sessionId, streamGeneration, get, set, {
+    const shouldReconnect = await reconcileRunState(sessionId, streamGeneration, get, set, {
       syncMessages: true,
       streamError,
       replayRunId: canRetry ? runId : undefined,
@@ -558,7 +574,7 @@ export async function attachToActiveRun(
       get().activeSessionId !== sessionId ||
       get().activeRunId !== runId ||
       !canRetry ||
-      (!needsReplay && (!streamError || !get().isStreaming))
+      (!shouldReconnect && (!streamError || !get().isStreaming))
     ) {
       return;
     }
@@ -760,10 +776,10 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         }
       }
       const runId = get().activeRunId;
-      const needsReplay = await reconcileRunState(sessionId, streamGeneration, get, set, {
+      const shouldReconnect = await reconcileRunState(sessionId, streamGeneration, get, set, {
         replayRunId: runId ?? undefined,
       });
-      if (runId && needsReplay) {
+      if (runId && shouldReconnect) {
         const afterSequence = get().lastSequenceByRun[runId] ?? 0;
         void attachToActiveRun(sessionId, runId, afterSequence, streamGeneration, get, set, onEvent);
       }

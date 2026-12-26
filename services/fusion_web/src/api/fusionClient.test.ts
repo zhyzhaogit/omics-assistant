@@ -8,6 +8,18 @@ function okEventStream(): Response {
 describe('FusionClient.streamMessage', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('binds the run header before the first event even if the body fails', async () => {
+    const headers = { 'X-Run-Id': 'run-started', 'Content-Type': 'text/event-stream' };
+    const response = new Response(null, { headers });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    const onEvent = Object.assign(vi.fn<() => void>(), { onRunId: vi.fn() });
+    await expect(new FusionClient().streamMessage('session-1', 'hello', [], onEvent)).rejects.toThrow(
+      'response body is unavailable',
+    );
+    expect(onEvent.onRunId).toHaveBeenCalledWith('run-started');
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
   it('serializes an explicit study design under design_context', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okEventStream());
     vi.stubGlobal('fetch', fetchMock);
@@ -24,7 +36,7 @@ describe('FusionClient.streamMessage', () => {
       'session-1',
       'compare',
       ['uploads/counts.csv'],
-      vi.fn(),
+      () => {},
       undefined,
       designContext,
     );
@@ -41,7 +53,7 @@ describe('FusionClient.streamMessage', () => {
     const fetchMock = vi.fn().mockResolvedValue(okEventStream());
     vi.stubGlobal('fetch', fetchMock);
 
-    await new FusionClient('http://example.test').streamMessage('session-1', 'hello', [], vi.fn());
+    await new FusionClient('http://example.test').streamMessage('session-1', 'hello', [], () => {});
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ message: 'hello', files: [] });
@@ -55,7 +67,7 @@ describe('FusionClient.streamMessage', () => {
       'session-1',
       'Inspect counts before DESeq2',
       ['uploads/counts.csv'],
-      vi.fn(),
+      () => {},
       undefined,
       undefined,
       'plan',

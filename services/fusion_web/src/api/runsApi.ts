@@ -17,6 +17,7 @@ import type {
   ApiPlanApproval,
   ApiPlanApprovalDecision,
   ApiRun,
+  MessageStreamHandler,
   OpenApiChatMessageRequest,
   OpenApiPlanApprovalDecisionRequest,
   RunStreamCallbacks,
@@ -26,9 +27,7 @@ export function createRunsApi(http: FusionHttpClient) {
   return {
     async listRuns(sessionId: string): Promise<ApiRun[]> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/sessions/{session_id}/runs', { session_id: sessionId })),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/runs', { session_id: sessionId }))),
         'Run list',
       );
       return requireArray<ApiRun>(await readJson(response), 'runs');
@@ -53,9 +52,7 @@ export function createRunsApi(http: FusionHttpClient) {
     async getPlanApproval(sessionId: string): Promise<ApiPlanApproval> {
       const response = await requireOk(
         await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/plan-approval', { session_id: sessionId }),
-          ),
+          http.url(buildApiPath('/api/v1/sessions/{session_id}/plan-approval', { session_id: sessionId })),
         ),
         'Plan approval load',
       );
@@ -98,7 +95,7 @@ export function createRunsApi(http: FusionHttpClient) {
       sessionId: string,
       message: string,
       files: string[],
-      onEvent: (event: ApiAgentEvent) => void,
+      onEvent: MessageStreamHandler,
       signal?: AbortSignal,
       designContext?: StudyDesignContext,
       executionMode?: ExecutionMode,
@@ -120,21 +117,21 @@ export function createRunsApi(http: FusionHttpClient) {
         ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
         ...(modelProfileId ? { model_profile_id: modelProfileId } : {}),
       };
-      const response = await requireOk(
-        await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/messages', { session_id: sessionId }),
-          ),
-          {
-            method: 'POST',
-            headers: { ...jsonHeaders, Accept: 'text/event-stream' },
-            body: JSON.stringify(body),
-            signal: streamSignal,
-          },
-        ),
-        'SSE request',
-      );
       try {
+        const response = await requireOk(
+          await http.fetch(
+            http.url(buildApiPath('/api/v1/sessions/{session_id}/messages', { session_id: sessionId })),
+            {
+              method: 'POST',
+              headers: { ...jsonHeaders, Accept: 'text/event-stream' },
+              body: JSON.stringify(body),
+              signal: streamSignal,
+            },
+          ),
+          'SSE request',
+        );
+        const runId = response.headers.get('X-Run-Id')?.trim();
+        if (runId && !streamSignal?.aborted) onEvent.onRunId?.(runId);
         await streamSseResponse<ApiAgentEvent>(response, onEvent, streamSignal);
       } finally {
         if (controller) releaseActiveFusionStream(controller);
@@ -147,8 +144,7 @@ export function createRunsApi(http: FusionHttpClient) {
       afterSequence: number,
       callbacks: RunStreamCallbacks,
     ): Promise<void> {
-      const safeAfterSequence =
-        Number.isFinite(afterSequence) && afterSequence > 0 ? Math.floor(afterSequence) : 0;
+      const safeAfterSequence = Number.isFinite(afterSequence) && afterSequence > 0 ? Math.floor(afterSequence) : 0;
       const controller = callbacks.signal ? null : new AbortController();
       const streamSignal = callbacks.signal ?? controller?.signal;
       if (controller) {
@@ -159,24 +155,24 @@ export function createRunsApi(http: FusionHttpClient) {
         headers['Last-Event-ID'] = String(safeAfterSequence);
       }
       const params = new URLSearchParams({ after_sequence: String(safeAfterSequence) });
-      const response = await requireOk(
-        await http.fetch(
-          http.url(
-            `${buildApiPath('/api/v1/sessions/{session_id}/runs/{run_id}/stream', {
-              session_id: sessionId,
-              run_id: runId,
-            })}?${params.toString()}`,
-          ),
-          {
-            method: 'GET',
-            headers,
-            signal: streamSignal,
-          },
-        ),
-        'Run SSE stream',
-      );
-      callbacks.onOpen?.();
       try {
+        const response = await requireOk(
+          await http.fetch(
+            http.url(
+              `${buildApiPath('/api/v1/sessions/{session_id}/runs/{run_id}/stream', {
+                session_id: sessionId,
+                run_id: runId,
+              })}?${params.toString()}`,
+            ),
+            {
+              method: 'GET',
+              headers,
+              signal: streamSignal,
+            },
+          ),
+          'Run SSE stream',
+        );
+        callbacks.onOpen?.();
         await streamSseResponse<ApiAgentEvent>(response, callbacks.onEvent, streamSignal);
       } finally {
         if (controller) releaseActiveFusionStream(controller);

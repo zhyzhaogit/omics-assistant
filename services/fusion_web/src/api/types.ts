@@ -446,6 +446,11 @@ export interface ApiAgentEvent {
   timestamp?: string;
 }
 
+export interface MessageStreamHandler {
+  (event: ApiAgentEvent): void;
+  onRunId?: (runId: string) => void;
+}
+
 export interface RunStreamCallbacks {
   onEvent: (event: ApiAgentEvent) => void;
   onOpen?: () => void;

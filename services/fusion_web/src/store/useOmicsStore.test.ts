@@ -46,7 +46,7 @@ import {
 } from './useOmicsStore';
 import { useUiStore } from './uiStore';
 import { clearActiveSessionId, persistActiveSessionId } from './storeHelpers';
-import { ApiStatusError } from '../api/fusionClient';
+import { ApiStatusError, FusionClient } from '../api/fusionClient';
 
 const storageValues = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
@@ -2575,6 +2575,100 @@ describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example
     expect(state.cloudFiles.map((f) => f.filename)).toEqual(['counts.csv']);
     expect(state.artifacts.map((a) => a.filename)).toEqual(['volcano.png']);
     expect(useUiStore.getState().toasts.some((toast) => toast.variant === 'success')).toBe(true);
+  });
+
+  it.each([
+    { prefix: '', cursor: 0 },
+    { prefix: 'A', cursor: 1 },
+  ])('resumes an accepted POST after an early EOF at cursor $cursor', async ({ prefix, cursor }) => {
+    const run = { id: 'run-early', session_id: 'sess-p3' };
+    const first = { type: 'assistant_delta', run_id: run.id, sequence: 1, content: prefix };
+    const response = new Response(prefix ? `data: ${JSON.stringify(first)}\n\n` : '', {
+      headers: { 'X-Run-Id': run.id, 'Content-Type': 'text/event-stream' },
+    });
+    const fetch = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetch);
+    const accepted = vi.fn();
+    try {
+      useOmicsStore.setState({ lastSequenceByRun: {} });
+      client.streamMessage.mockImplementationOnce(new FusionClient('http://example.test').streamMessage);
+      client.getProjection
+        .mockResolvedValueOnce({
+          runs: [{ ...run, status: 'running' }],
+          events: { latest_sequence_by_run: { [run.id]: cursor } },
+        })
+        .mockResolvedValueOnce({
+          runs: [{ ...run, status: 'completed' }],
+          events: { latest_sequence_by_run: { [run.id]: cursor + 2 } },
+        });
+      client.streamRunEvents.mockImplementationOnce(async (_sid, runId, _after, { onEvent }) => {
+        onEvent({ type: 'assistant_delta', run_id: runId, sequence: cursor + 1, content: 'B' });
+        onEvent({ type: 'done', run_id: runId, sequence: cursor + 2, metadata: { ok: true } });
+      });
+      await useOmicsStore.getState().submitMessage('Analyze', undefined, accepted);
+      expect(client.streamRunEvents).toHaveBeenCalledWith(run.session_id, run.id, cursor, expect.any(Object));
+      await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(accepted).toHaveBeenCalledTimes(1);
+      expect(useOmicsStore.getState().messages.map((message) => message.content)).toEqual(['Analyze', prefix + 'B']);
+    } finally {
+      vi.unstubAllGlobals();
+      client.streamRunEvents.mockReset();
+      client.getProjection.mockReset();
+    }
+  });
+
+  it('backs off and tails a running GET after EOF even when the server cursor matches', async () => {
+    const delay = vi.fn().mockResolvedValue(undefined);
+    __setReconnectDelayForTests(delay);
+    try {
+      const run = { id: 'run-equal', session_id: 'sess-p3' };
+      useOmicsStore.setState({ activeRunId: run.id, isStreaming: true, lastSequenceByRun: { [run.id]: 4 } });
+      client.streamRunEvents
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(async (_sid, id, _, { onEvent }) => {
+          onEvent({ type: 'done', run_id: id, sequence: 5, metadata: { ok: true } });
+        });
+      client.getProjection
+        .mockResolvedValueOnce({
+          runs: [{ ...run, status: 'running' }],
+          events: { latest_sequence_by_run: { [run.id]: 4 } },
+        })
+        .mockResolvedValueOnce({
+          runs: [{ ...run, status: 'completed' }],
+          events: { latest_sequence_by_run: { [run.id]: 5 } },
+        });
+      useOmicsStore.getState().ensureRunStreamAttached(run.session_id, run.id);
+      await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
+      expect(delay.mock.calls).toEqual([[1000]]);
+      expect(client.streamRunEvents.mock.calls.map((call) => call.slice(0, 3))).toEqual([
+        [run.session_id, run.id, 4],
+        [run.session_id, run.id, 4],
+      ]);
+    } finally {
+      __setReconnectDelayForTests(null);
+      client.streamRunEvents.mockReset();
+      client.getProjection.mockReset();
+    }
+  });
+
+  it('stops retrying an empty response after a deliberate disconnect during backoff', async () => {
+    const run = { id: 'run-leave', session_id: 'sess-p3', status: 'running' };
+    const delay = vi.fn(async () => useOmicsStore.getState().disconnectActiveStream());
+    __setReconnectDelayForTests(delay);
+    try {
+      useOmicsStore.setState({ activeRunId: run.id, isStreaming: true, lastSequenceByRun: {} });
+      client.streamRunEvents.mockResolvedValue(undefined);
+      client.getProjection.mockResolvedValue({ runs: [run], events: { latest_sequence_by_run: {} } });
+      useOmicsStore.getState().ensureRunStreamAttached(run.session_id, run.id);
+      await vi.waitFor(() => expect(delay).toHaveBeenCalledTimes(1));
+      expect(client.streamRunEvents).toHaveBeenCalledTimes(1);
+      expect(client.cancelRun).not.toHaveBeenCalled();
+    } finally {
+      __setReconnectDelayForTests(null);
+      client.streamRunEvents.mockReset();
+      client.getProjection.mockReset();
+    }
   });
 
   it.each([
