@@ -1576,6 +1576,10 @@ export interface components {
              * @default false
              */
             orchestrator: boolean;
+            /** Selected Custom Skill Ids */
+            selected_custom_skill_ids?: {
+                [key: string]: string;
+            };
             /** Selected Skills */
             selected_skills?: string[];
             /**

@@ -16,6 +16,7 @@ _LICENSE = re.compile(r"^license:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
 _FRONTMATTER_NAME = re.compile(r"^name:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
 _FRONTMATTER_DESC = re.compile(r"^description:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
 _SHORT_DESC = re.compile(r"^\*\*Short Description\*\*:\s*(.+)$", re.MULTILINE | re.IGNORECASE)
+_GUIDE_FIELD = re.compile(r"^(aliases|scope|requirements|version|test_status):[ \t]*(.*)$", re.MULTILINE)
 _MAX_DESCRIPTION_CHARS = 240
 
 
@@ -56,6 +57,12 @@ def declared_license(content: str) -> dict:
     return {"status": "declared" if declaration else "unknown", "declaration": declaration}
 
 
+def guide_fields(content: str) -> dict[str, str]:
+    """Read the single-line fields used by the bundled guides and catalog checks."""
+    header, _ = _split_document(content)
+    return {key: value.strip().strip("\"'") for key, value in _GUIDE_FIELD.findall(header)}
+
+
 def _format_category_label(raw: str) -> str:
     return " ".join(part.capitalize() for part in raw.replace("_", "-").split("-") if part)
 
@@ -69,7 +76,10 @@ def _list_bundle_subfiles(bundle_root: Path, subdir: str) -> list[str]:
         if item.is_symlink() or not item.is_file():
             continue
         rel = item.relative_to(bundle_root)
-        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+        # The reader decodes URL escapes. Do not advertise ambiguous literal filenames.
+        if unquote(rel.as_posix()) != rel.as_posix() or any(
+            part.startswith(".") or part == "__pycache__" for part in rel.parts
+        ):
             continue
         files.append(rel.as_posix())
     return files
@@ -114,7 +124,7 @@ def document_record(
     }
 
 
-def audit_catalog(directory: Path, *, include_content: bool = False) -> dict:
+def audit_catalog(directory: Path, *, include_content: bool = False, only_ids: set[str] | None = None) -> dict:
     """Read actual bytes across standalone *.md files and directory-bundle skills (**/SKILL.md)."""
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -130,17 +140,32 @@ def audit_catalog(directory: Path, *, include_content: bool = False) -> dict:
         ):
             raise ValueError("Unsupported skill catalog")
         for record in manifest["documents"]:
-            if not isinstance(record, dict) or not isinstance(record.get("id"), str) or record["id"] in stored:
+            if not isinstance(record, dict) or not isinstance(record.get("id"), str):
+                raise ValueError("Invalid skill catalog record")
+            if only_ids is not None and record["id"] not in only_ids:
+                continue
+            if record["id"] in stored:
                 raise ValueError("Invalid or duplicate skill catalog record")
+            source = record.get("source")
+            if source is not None and (
+                not isinstance(source, dict)
+                or any(
+                    key in source and not isinstance(source[key], str)
+                    for key in ("author", "origin", "version", "test_status")
+                )
+            ):
+                raise ValueError(f"Invalid attribution for skill {record['id']}")
             if not isinstance(record.get("references", []), list):
                 raise ValueError("Invalid skill catalog references")
             stored[record["id"]] = record
     documents = []
-    seen_ids: set[str] = set()
+    seen_ids: dict[str, str] = {}
 
     def add_document(relative: str, skill_id: str, bundle_root: Path | None = None) -> dict:
-        if skill_id in seen_ids or skill_id.startswith("custom:"):
-            raise ValueError(f"Duplicate or reserved skill ID: {skill_id}")
+        if skill_id in seen_ids:
+            raise ValueError(f"Duplicate skill ID {skill_id}: {seen_ids[skill_id]} and {relative}")
+        if skill_id.startswith("custom:"):
+            raise ValueError(f"Invalid reserved skill ID: {skill_id}")
         path = safe_file(directory, relative)
         if path.relative_to(directory).as_posix() != relative:
             raise ValueError(f"Invalid skill filename: {relative}")
@@ -163,17 +188,21 @@ def audit_catalog(directory: Path, *, include_content: bool = False) -> dict:
                 record["provenance_status"] = "content_changed"
         if include_content:
             record["content"] = data.decode("utf-8")
-        seen_ids.add(skill_id)
+        seen_ids[skill_id] = relative
         documents.append(record)
         return record
 
     for path in sorted(directory.glob("*.md")):
+        if only_ids is not None and path.stem not in only_ids:
+            continue
         if path.stem.isupper() or path.name.startswith(".") or not path.is_file():
             continue
         add_document(path.name, path.stem)
 
     has_bundles = False
     for skill_md in sorted(directory.rglob("SKILL.md")):
+        if only_ids is not None and skill_md.parent.name not in only_ids:
+            continue
         if skill_md.is_symlink() or not skill_md.is_file():
             continue
         rel_skill = skill_md.relative_to(directory)
@@ -243,16 +272,15 @@ def _extract_skill_summary(doc_id: str, content: str) -> dict[str, str]:
     return {"name": name or doc_id, "description": description}
 
 
-def load_skill_documents(directory: Path | None = None) -> dict[str, dict]:
+def load_skill_documents(directory: Path | None = None, *, only_ids: set[str] | None = None) -> dict[str, dict]:
     """Build a fresh run or API snapshot from the same bytes used for the audit."""
     root = directory if directory is not None else skill_catalog_root()
-    if not root.exists():
-        return {}
     documents = {}
-    for record in audit_catalog(root, include_content=True)["documents"]:
+    for record in audit_catalog(root, include_content=True, only_ids=only_ids)["documents"]:
         skill_id = record["id"]
         content = record["content"]
         _, body = _split_document(content)
+        fields = guide_fields(content)
         source = record["source"] or {}
         metadata = {
             "source": "builtin",
@@ -262,12 +290,17 @@ def load_skill_documents(directory: Path | None = None) -> dict[str, dict]:
             "version": source.get("version"),
             "test_status": source.get("test_status", "unknown"),
             "provenance": source.get("origin"),
+            "aliases": [s.strip() for s in fields.get("aliases", "").split(",") if s.strip()],
+            "scope": fields.get("scope", ""),
+            "requirements": fields.get("requirements", ""),
         }
         bundle = record.get("bundle_dir")
         documents[skill_id] = {
             "id": skill_id,
             **_extract_skill_summary(skill_id, content),
             "category": record.get("category", "General"),
+            "catalog_source": source,
+            "document_path": record["path"],
             "content": content,
             "content_without_metadata": body,
             "filepath": str(root / record["path"]),

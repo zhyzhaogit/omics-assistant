@@ -35,6 +35,30 @@ _INTERRUPTED = {
 }
 
 
+def _check_evidence_identity(event: AgentEvent, sid: str, rid: str) -> AgentEvent:
+    """Check the original receipt before normalizing IDs for the event stream."""
+    metadata = event.metadata or {}
+    snapshot = metadata.get("provenance")
+    same_snapshot = not isinstance(snapshot, dict) or (
+        snapshot.get("session_id") in (None, sid) and snapshot.get("run_id") in (None, rid)
+    )
+    if same_snapshot and event.session_id in (None, sid) and metadata.get("session_id") in (None, sid):
+        if event.run_id in (None, rid) and metadata.get("run_id") in (None, rid):
+            if event.type in {"execution_started", "execution_completed"} and metadata.get("run_id") is None:
+                return replace(event, metadata={**metadata, "unverified_run_id": True})
+            return event
+        # A runtime may use its own ID for progress. Preserve that display event
+        # without letting the normalized identifier authenticate an execution.
+        if event.type == "execution_started" and event.run_id and event.run_id == metadata.get("run_id"):
+            return replace(event, metadata={**metadata, "unverified_run_id": True})
+    return error_event(
+        "runtime_evidence_identity_mismatch",
+        "Runtime evidence identity does not match the current session and run.",
+        session_id=sid,
+        run_id=rid,
+    )
+
+
 def termination_event(request: EventRecord, acknowledgement: dict[str, bool]) -> AgentEvent:
     source = request.metadata.get("cancelled_by") or "user"
     reason = "Cancelled by user." if source == "user" else request.payload.get("content")
@@ -174,10 +198,18 @@ class RunWorker:
     def __call__(self, cancel_event: threading.Event) -> None:
         state = RunOutcome()
         sid, rid = self.session.id, self.run_id
+        if not self.resumed:
+            # Initial input/skill preparation returns a lazy event iterator. A local
+            # failure here has no running computation to cancel or await proof for.
+            try:
+                stream = self.open_stream()
+            except Exception as exc:
+                self.fail_start(exc)
+                return
         try:
             if self.resumed:
                 self.storage.touch_run_heartbeat(sid, rid, worker_instance_id=self.worker_instance_id)
-            stream = self.open_stream()
+                stream = self.open_stream()
             if not cancel_event.is_set() and self.storage.get_run_status(sid, rid) != "cancelled":
                 self._consume(stream, cancel_event, state)
             current = self.storage.get_run(sid, rid)
@@ -246,6 +278,26 @@ class RunWorker:
     def _consume(self, stream: RunStream, cancel_event: threading.Event, state: RunOutcome) -> None:
         sid, rid = self.session.id, self.run_id
         suppress_noise = stream.checkpoint.get("suppress_lifecycle_noise", False)
+        context = stream.checkpoint.get("task_context") or {}
+        invalid = context.get("invalid_selected_skills")
+        if invalid and not self.resumed:
+            reasons = {"disabled": "已禁用", "unavailable": "不可用", "empty_id": "空标识"}
+            details = "、".join(f"{item['id'] or '（空）'}（{reasons[item['reason']]}）" for item in invalid)
+            selected = context["selected_skill_ids"]
+            self._append(
+                AgentEvent(
+                    type="trace",
+                    session_id=sid,
+                    run_id=rid,
+                    content=f"以下技能未加载：{details}。" + ("" if selected else "本次未预加载任何技能。"),
+                    metadata={
+                        "phase": "skill_selection_warning",
+                        "invalid_selected_skills": invalid,
+                        "selected_skill_ids": selected,
+                    },
+                )
+            )
+        reported = []
         last_heartbeat = 0.0
         for raw in self.deps.stream_with_runtime_heartbeats(
             stream.events,
@@ -262,15 +314,36 @@ class RunWorker:
                 last_heartbeat = now
             if self._cancelled(state):
                 break
+            if raw.type in {
+                "enter_plan_mode",
+                "execution_started",
+                "execution_completed",
+                "artifact_created",
+            } or self.deps.is_runtime_provenance_event(raw):
+                raw = _check_evidence_identity(raw, sid, rid)
             # Validate retry identity against the actual receipt before normalizing event IDs for the UI.
             same_run = (raw.metadata or {}).get("run_id") == rid
             event = self.deps.event_with_run_id(self.deps.sanitize_runtime_event(raw), rid)
             if self.deps.is_runtime_provenance_event(event):
                 event = self._provenance(event)
+                provenance = event.metadata.get("provenance")
+                if provenance in reported:
+                    continue
+                reported.append(provenance)
+                if self.resumed:
+                    event.metadata.update(resumed=True, approval_id=stream.checkpoint.get("approval_id"))
             if suppress_noise and self.deps.is_lifecycle_noise_event(event):
                 continue
             if event.type == "done":
                 state.observe_done(event, cancellation_requested=self.storage.has_cancellation_request(sid, rid))
+                continue
+            if event.type == "enter_plan_mode":
+                # The runtime can request a second decision before the first
+                # HTTP acknowledgement has been committed by the control plane.
+                with self.manager.cancel_guard(rid):
+                    if self.storage.has_cancellation_request(sid, rid) or self._cancelled(state):
+                        break
+                    self._observe(event, stream.checkpoint, state)
                 continue
             _apply_plan_event(self.storage, sid, event)
             if event.type == "artifact_created":
@@ -281,6 +354,17 @@ class RunWorker:
             self._observe(event, stream.checkpoint, state)
             error = state.error_summary if event.type in {"error", "failure_converged"} else None
             self._append(event, error_summary=error)
+
+        # An earlier checkpoint's environment cannot attest to a silent resume.
+        if self.resumed and not reported and state.pending_done is not None:
+            self._append(
+                AgentEvent(
+                    type="trace",
+                    session_id=sid,
+                    run_id=rid,
+                    metadata={"phase": "runtime_provenance", "resumed": True, "provenance_status": "not_reported"},
+                )
+            )
 
     def _provenance(self, event: AgentEvent) -> AgentEvent:
         sid, rid = self.session.id, self.run_id
@@ -321,11 +405,11 @@ class RunWorker:
         sid, rid = self.session.id, self.run_id
         metadata = event.metadata or {}
         if event.type == "enter_plan_mode":
-            self.storage.update_run_status(sid, rid, status="awaiting_approval")
-            self.storage.save_run_checkpoint(
+            _apply_plan_event(
+                self.storage,
                 sid,
-                rid,
-                {
+                event,
+                checkpoint={
                     **checkpoint,
                     "approval_id": metadata.get("approval_id"),
                     "approval_kind": metadata.get("approval_kind") or "plan",
@@ -336,6 +420,7 @@ class RunWorker:
                     "package_request": metadata.get("package_request"),
                 },
             )
+            self.manager.notify(rid)
         elif event.type == "trace" and metadata.get("phase") == "plan_rejected_terminated":
             state.plan_rejected = True
             state.ok = False

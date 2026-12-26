@@ -8,6 +8,25 @@ describe('MarkdownRenderer', () => {
     vi.restoreAllMocks();
   });
 
+  it('renders only HTTPS citations in static guides and never embeds remote resources or opens artifacts', () => {
+    const content = [
+      '[Source](https://example.org/paper)',
+      '[Relative](references/table.md) [local](/results/x.csv) [network](//example.org/a)',
+      '[unsafe](javascript:alert%281%29) [http](http://example.org) [credentials](https://name@example.org)',
+      '![tracking](https://example.org/tracker.png) <img src="https://example.org/pixel">',
+      '`summary.csv` and [`other.csv`](other.csv)',
+    ].join('\n\n');
+    const { container } = render(<MarkdownRenderer content={content} staticGuide density="preview" />);
+    const link = screen.getByRole('link');
+    expect(link.getAttribute('href')).toBe('https://example.org/paper');
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(container.querySelector('img, [src], iframe, button')).toBeNull();
+    expect(screen.queryByTestId('artifact-file-pill')).toBeNull();
+    expect(container.textContent).toContain('Relative');
+    expect(container.textContent).toContain('other.csv');
+  });
+
   it('renders multiline code blocks collapsed by default in chat density', () => {
     const markdown = `
 Here is the code:
@@ -116,9 +135,12 @@ After execution
   });
 
   it.each([
-    'https://example.org/summary.csv', '//example.org/summary.csv',
-    '/api/v1/sessions/other/artifacts/artifact-original/content', '#summary.csv',
-    'mailto:help@example.org', '../summary.csv',
+    'https://example.org/summary.csv',
+    '//example.org/summary.csv',
+    '/api/v1/sessions/other/artifacts/artifact-original/content',
+    '#summary.csv',
+    'mailto:help@example.org',
+    '../summary.csv',
   ])('preserves %s as an ordinary link rather than opening a local namesake', (href) => {
     const previewSpy = vi.fn();
     useOmicsStore.setState({ previewArtifactByName: previewSpy });
@@ -130,7 +152,10 @@ After execution
 
   it('does not turn an inline-code external link label into a nested file button', () => {
     render(<MarkdownRenderer content="[`summary.csv`](https://example.org/summary.csv)" />);
-    expect(screen.getByRole('link', { name: 'summary.csv' })).toHaveAttribute('href', 'https://example.org/summary.csv');
+    expect(screen.getByRole('link', { name: 'summary.csv' })).toHaveAttribute(
+      'href',
+      'https://example.org/summary.csv',
+    );
     expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
   });
 
@@ -224,7 +249,8 @@ ls -la
   });
 
   it('converts unclosed or truncated <observation> tags to collapsible details block without leaking raw XML', () => {
-    const raw = '模型输出结果：\n<observation>The output is too long to be added to context. Truncated output: gene log2fc padj';
+    const raw =
+      '模型输出结果：\n<observation>The output is too long to be added to context. Truncated output: gene log2fc padj';
     const { container } = render(<MarkdownRenderer content={raw} density="chat" />);
 
     expect(screen.getByTestId('collapsible-code-block')).toBeInTheDocument();

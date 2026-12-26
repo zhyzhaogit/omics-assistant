@@ -1,10 +1,4 @@
-import {
-  buildApiPath,
-  jsonHeaders,
-  readJson,
-  requireOk,
-  type FusionHttpClient,
-} from './http';
+import { buildApiPath, jsonHeaders, readJson, requireOk, type FusionHttpClient } from './http';
 import type {
   ApiCapabilities,
   ApiChemInspection,
@@ -13,6 +7,7 @@ import type {
   ApiProtocolItem,
   ApiProtocolLaunchResponse,
   ApiSearchResult,
+  ApiSkillCatalog,
   ApiSkillItem,
   ApiTemplate,
   ApiUserPreferences,
@@ -38,10 +33,7 @@ export function createPlatformApi(http: FusionHttpClient) {
     },
 
     async listTemplates(): Promise<ApiTemplate[]> {
-      const response = await requireOk(
-        await http.fetch(http.url(buildApiPath('/api/v1/templates'))),
-        'Template list',
-      );
+      const response = await requireOk(await http.fetch(http.url(buildApiPath('/api/v1/templates'))), 'Template list');
       const data = await readJson(response);
       return Array.isArray(data.templates) ? (data.templates as ApiTemplate[]) : [];
     },
@@ -71,10 +63,9 @@ export function createPlatformApi(http: FusionHttpClient) {
 
     async deleteTemplate(templateId: string): Promise<void> {
       await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/templates/{template_id}', { template_id: templateId })),
-          { method: 'DELETE' },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/templates/{template_id}', { template_id: templateId })), {
+          method: 'DELETE',
+        }),
         'Delete template',
       );
     },
@@ -107,9 +98,7 @@ export function createPlatformApi(http: FusionHttpClient) {
       };
     },
 
-    async updatePreferences(
-      patch: Partial<Omit<ApiUserPreferences, 'updated_at'>>,
-    ): Promise<ApiUserPreferences> {
+    async updatePreferences(patch: Partial<Omit<ApiUserPreferences, 'updated_at'>>): Promise<ApiUserPreferences> {
       const body: OpenApiUserPreferencesUpdateRequest = patch;
       const response = await requireOk(
         await http.fetch(http.url(buildApiPath('/api/v1/preferences')), {
@@ -177,41 +166,27 @@ export function createPlatformApi(http: FusionHttpClient) {
       );
     },
 
-    async listSkills(): Promise<{ builtin_skills: ApiSkillItem[]; user_skills: ApiSkillItem[] }> {
-      const response = await requireOk(
-        await http.fetch(http.url(buildApiPath('/api/v1/skills'))),
-        'Skills load',
-      );
-      return (await readJson(response)) as unknown as {
-        builtin_skills: ApiSkillItem[];
-        user_skills: ApiSkillItem[];
-      };
+    async listSkills(): Promise<ApiSkillCatalog> {
+      const response = await requireOk(await http.fetch(http.url(buildApiPath('/api/v1/skills'))), 'Skills load');
+      return (await readJson(response)) as unknown as ApiSkillCatalog;
     },
 
     async getBuiltinSkill(skillId: string): Promise<ApiSkillItem> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/skills/builtin/{skill_id}', { skill_id: skillId })),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/skills/builtin/{skill_id}', { skill_id: skillId }))),
         'Built-in skill load',
       );
       return (await readJson(response)).skill as ApiSkillItem;
     },
 
-    async toggleBuiltinSkill(
-      skillId: string,
-      enabled: boolean,
-    ): Promise<{ id: string; enabled: boolean }> {
+    async toggleBuiltinSkill(skillId: string, enabled: boolean): Promise<{ id: string; enabled: boolean }> {
       const body: OpenApiBuiltinSkillToggleRequest = { enabled };
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/skills/builtin/{skill_id}', { skill_id: skillId })),
-          {
-            method: 'PATCH',
-            headers: jsonHeaders,
-            body: JSON.stringify(body),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/skills/builtin/{skill_id}', { skill_id: skillId })), {
+          method: 'PATCH',
+          headers: jsonHeaders,
+          body: JSON.stringify(body),
+        }),
         'Built-in skill toggle',
       );
       return (await readJson(response)) as unknown as { id: string; enabled: boolean };
@@ -225,8 +200,8 @@ export function createPlatformApi(http: FusionHttpClient) {
       content: string;
       enabled?: boolean;
     }): Promise<ApiSkillItem> {
-      const body: Partial<OpenApiUserSkillCreateRequest> &
-        Pick<OpenApiUserSkillCreateRequest, 'name' | 'content'> = payload;
+      const body: Partial<OpenApiUserSkillCreateRequest> & Pick<OpenApiUserSkillCreateRequest, 'name' | 'content'> =
+        payload;
       const response = await requireOk(
         await http.fetch(http.url(buildApiPath('/api/v1/skills')), {
           method: 'POST',
@@ -251,14 +226,11 @@ export function createPlatformApi(http: FusionHttpClient) {
     ): Promise<ApiSkillItem> {
       const body: OpenApiUserSkillUpdateRequest = patch;
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/skills/{skill_id}', { skill_id: skillId })),
-          {
-            method: 'PATCH',
-            headers: jsonHeaders,
-            body: JSON.stringify(body),
-          },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/skills/{skill_id}', { skill_id: skillId })), {
+          method: 'PATCH',
+          headers: jsonHeaders,
+          body: JSON.stringify(body),
+        }),
         'Skill update',
       );
       return (await readJson(response)).skill as ApiSkillItem;
@@ -266,10 +238,9 @@ export function createPlatformApi(http: FusionHttpClient) {
 
     async deleteSkill(skillId: string): Promise<void> {
       await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/skills/{skill_id}', { skill_id: skillId })),
-          { method: 'DELETE' },
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/skills/{skill_id}', { skill_id: skillId })), {
+          method: 'DELETE',
+        }),
         'Skill delete',
       );
     },
@@ -318,9 +289,7 @@ export function createPlatformApi(http: FusionHttpClient) {
       const body: Partial<OpenApiProtocolLaunchRequest> = payload;
       const response = await requireOk(
         await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/protocols/{protocol_id}/launch', { protocol_id: protocolId }),
-          ),
+          http.url(buildApiPath('/api/v1/protocols/{protocol_id}/launch', { protocol_id: protocolId })),
           {
             method: 'POST',
             headers: jsonHeaders,

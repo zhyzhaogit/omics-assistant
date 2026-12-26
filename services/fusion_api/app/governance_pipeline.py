@@ -36,6 +36,7 @@ from services.fusion_api.app.main_models import StoredFile
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG, stage_scripts
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
 from services.fusion_api.app.protocol_catalog.scripts.count_inputs import count_inputs
+from services.fusion_api.app.run_evidence import chat_execution_receipt
 
 if TYPE_CHECKING:
     from services.fusion_api.app.main_models import ChatSession, EventRecord, RunRecord
@@ -1018,6 +1019,10 @@ def finalize_session_governance(
         )
     else:
         matrix_path, metadata_path = _workspace_csv_inputs(workspace_dir, session.files)
+    chat_execution = None
+    if run and input_context is not None and not protocol_id:
+        chat_execution = chat_execution_receipt(run, run_events, session.files, artifacts)
+    km_chat = chat_execution is not None and chat_execution.get("method") == "kaplan_meier/v1"
     modality = contract.get("modality") or "unspecified"
     sample_count = 0
     feature_count = 0
@@ -1181,6 +1186,34 @@ def finalize_session_governance(
                             gate_type="computational",
                         )
                     )
+    elif (
+        km_chat
+        and modality == "unspecified"
+        and metadata_path is not None
+        and "cohort.csv" not in chat_execution["missing"]
+    ):
+        # Summarise only the registered cohort. Outcome verification belongs to offline replay.
+        try:
+            cohort = _read_metadata(metadata_path, "group", "patient")
+            patients = cohort.index.astype("string").str.strip()
+            if (
+                cohort.index.name != "patient"
+                or list(cohort.columns) != ["group", "time_months", "event"]
+                or cohort.empty
+                or patients.isna().any()
+                or (patients == "").any()
+                or not patients.is_unique
+                or cohort["group"].isna().any()
+                or cohort["group"].str.strip().eq("").any()
+            ):
+                raise ValueError("invalid cohort")
+            sample_count = len(cohort)
+            groups = cohort["group"].value_counts().to_dict()
+        except (ValueError, OSError, IndexError, pd.errors.ParserError):
+            chat_execution["missing"].append("cohort_schema")
+        validation_results.append(
+            _not_run_validation("kaplan_meier_replay", "报告仅登记队列与归档产物。风险集和中位生存期需用卷宗独立复算。")
+        )
     elif metadata_path is not None and modality == "clinical_survival":
         try:
             metadata_frame = (
@@ -1345,7 +1378,7 @@ def finalize_session_governance(
                 details={"status": "FAILED"},
             ).to_dict()
         )
-    else:
+    elif not km_chat or target_result is not None:
         validation_results.append(
             _not_run_validation(
                 "dual_engine_consensus_concordance",
@@ -1374,7 +1407,9 @@ def finalize_session_governance(
                 message="Cox padj verified against Benjamini-Hochberg (BH) correction of raw p_value.",
             ).to_dict()
         )
-    elif not any(item["check_name"] == "multiple_testing_control" for item in validation_results):
+    elif (not km_chat or target_result is not None) and not any(
+        item["check_name"] == "multiple_testing_control" for item in validation_results
+    ):
         if effect_summary is None:
             message = "Multiple-testing control was not verified because no usable result was produced."
         elif "p_threshold" in effect_summary:
@@ -1564,6 +1599,8 @@ def finalize_session_governance(
         "consensus_metrics": consensus_metrics,
         "artifacts": [artifact.to_dict() for artifact in artifacts],
     }
+    if chat_execution is not None:
+        evidence["chat_execution"] = chat_execution
     if input_context is not None or protocol_id:
         # Render once from these exact registered outputs, not live filename searches.
         report = (
@@ -1577,6 +1614,7 @@ def finalize_session_governance(
                 consensus_metrics=consensus_metrics,
                 critic_review=evidence["critic_review"],
                 de_results=de_results if claim else None,
+                chat_execution=chat_execution,
             )
             .to_dict()
         )

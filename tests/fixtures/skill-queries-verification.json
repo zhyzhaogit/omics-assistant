@@ -1,0 +1,14 @@
+{
+	"verify-analysis-outputs": [
+		"帮我核对图表和导出的统计表，样本数对不上。",
+		"跑完模型后想做一次结果复核，报告和 CSV 金额要逐项核算。",
+		"Can you reconcile the report totals with the exported tables?",
+		"Please recompute the main reported numbers from my input and check figures."
+	],
+	"verify-research-claims": [
+		"我想核对原文是否支持稿件里的因果结论。",
+		"这段主张的原始出处是什么，哪些地方证据不足？",
+		"Please fact check the claims against primary sources.",
+		"Could you check citations and flag unsupported conclusions in this paper?"
+	]
+}

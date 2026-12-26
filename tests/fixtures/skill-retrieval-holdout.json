@@ -1,0 +1,374 @@
+{
+	"evidence-synthesis-meta-analysis": [
+		"两篇论文可能用了同一批患者，能帮我检查随机效应荟萃分析的合并风险比和异质性吗？",
+		"Could duplicate cohorts explain the narrow confidence interval in our meta analysis of six studies?"
+	],
+	"survival-analysis-clinical": [
+		"随访到两年时生存率仍有六成，能帮我核对 Kaplan Meier 风险集和中位生存期的写法吗？",
+		"Can you check whether censoring explains why our Kaplan Meier curve never reaches median survival?"
+	],
+	"bulk-omics-clustering": [
+		"把表达矩阵的样本列打乱后簇编号变了，能看下层次聚类里哪些样本还在同一簇吗？",
+		"Did the bulk expression clusters actually change when I reordered the samples in the heatmap?"
+	],
+	"bulk-rnaseq-counts-to-de-deseq2": [
+		"我有配对的转录组原始计数表，能帮我核对 DESeq2 的对照方向和校正后显著性吗？",
+		"Can you check whether my paired RNA counts and sample sheet support the contrast reported by DESeq2?"
+	],
+	"functional-enrichment-from-degs": [
+		"差异基因的 GO 富集用了全基因组作背景，能按实际检测范围复核超几何检验吗？",
+		"Could you recalculate the adjusted enrichment probabilities for these GO terms using the expressed genes as background?"
+	],
+	"scrnaseq-scanpy-core-analysis": [
+		"这份 Scanpy 质控摘要只报了细胞数，能帮我算出过滤后每组还有多少独立供体吗？",
+		"Does the Scanpy summary count thousands of cells from three donors as independent replicates?"
+	],
+	"experimental-design-statistics": [
+		"处理组和对照组分两批测完，能帮我审查研究设计里批次效应和分组能否区分吗？",
+		"Can you review our study design for missing pairs and tell whether the replicate count reflects independent subjects?"
+	],
+	"clinical-trial-design-simulation": [
+		"临床试验的功效模拟做了一千次，能按给定随机种子复核成功比例和蒙特卡洛误差吗？",
+		"Can you check the denominator for simulated trial power when some iterations failed to converge?"
+	],
+	"disease-progression-longitudinal": [
+		"病程量表每季度记录一次，能帮我查纵向随访表里漏访和重复访视对人数统计的影响吗？",
+		"How many distinct participants contributed repeated disease severity scores after the baseline visit?"
+	],
+	"pharmacovigilance-ae-signal-detection": [
+		"不良事件自发报告里有多次追报，能复核去重后的报告比值比及其区间吗？",
+		"Could follow up reports for the same case inflate the disproportionality signal in this pharmacovigilance summary?"
+	],
+	"real-world-evidence": [
+		"这项真实世界队列做了倾向评分加权，能帮我看加权后两组的标准化差异和失访情况吗？",
+		"Does this observational registry study document covariate balance and residual confounding after matching?"
+	],
+	"adme-ml-modeling": [
+		"ADME 预测模型在外部测试集上误差特别小，能核对数据来源和训练集重叠吗？",
+		"Can you audit the reported error interval and split overlap in this published ADME machine learning benchmark?"
+	],
+	"binding-affinity-ml-model": [
+		"这张亲和力预测表混用了两种浓度单位，能复核留出组的均方根误差吗？",
+		"Are the binding affinity model errors in the published holdout table comparable across measurement units?"
+	],
+	"cell-therapy-qc-scorecard": [
+		"两篇细胞治疗论文的质控合格率差很多，能核实各自按批次还是按病例统计吗？",
+		"Can you check whether missing entries in the published cell therapy quality scorecards affect the reported pass rates?"
+	],
+	"molecular-property-admet": [
+		"这份 ADMET 实测性质汇总表合并了三个数据库，能帮我核查单位和缺失值来源吗？",
+		"Which measured molecular properties in this ADMET appendix lack a traceable reference dataset?"
+	],
+	"off-target-safety-pharmacology": [
+		"安全药理综述把脱靶数据空白写成阴性，能帮我回查原文有没有实际测量记录吗？",
+		"Can you check which off target safety findings in this review come from comparable study types?"
+	],
+	"pkpd-pharmacometrics": [
+		"药代药效报告里同一时间点出现两行观测，能帮我核对 PKPD 拟合残差摘要吗？",
+		"Could duplicate observation times or inconsistent units explain the residual summary in this pharmacometric report?"
+	],
+	"single-cell-disease-evidence": [
+		"几篇疾病单细胞图谱论文可能共用了供体，能帮我核实这些关联有多少独立队列支持吗？",
+		"Does the published single cell evidence for this disease association include independent donor replication?"
+	],
+	"cancer-cohort-genomics": [
+		"肿瘤队列有些患者同时提供了原发和复发样本，能按患者复核突变频率分母吗？",
+		"How many patients in this cancer genomics cohort have usable mutation data after accounting for multiple specimens?"
+	],
+	"coexpression-network": [
+		"表达网络里有个模块被离群样本拉得很明显，能核对 WGCNA 共表达模块的稳定性吗？",
+		"Do the correlations in this coexpression module keep their sign when the outlying sample is excluded?"
+	],
+	"consensus-disease-signature": [
+		"三个疾病队列报出的表达特征不太一致，能检查共同基因的效应方向和队列异质性吗？",
+		"Is the consensus disease expression signature supported by independent cohorts after accounting for reused samples?"
+	],
+	"direction-of-effect-concordance": [
+		"两张效应表的参照组正好相反，能统一方向后重算符号一致率并列出排除项吗？",
+		"What fraction of effects agree in sign after reversing the second contrast and excluding missing estimates?"
+	],
+	"elastic-net-biomarker-panel": [
+		"同一受试者的两次采样分到了训练和验证集，能帮我检查弹性网标志物面板的数据泄漏吗？",
+		"Does the external validation error for our elastic net biomarker panel reflect a split by participant?"
+	],
+	"lipidomics-summary-stats": [
+		"脂质组报告里总数比明细还大，能查一下脂质类别是否重复计数以及校正值是否齐全吗？",
+		"Can you reconcile the lipid class totals and missing abundance values in our lipidomics summary?"
+	],
+	"microbiome-analysis": [
+		"这份匿名微生物组丰度表按组汇总了样本，能核查群落多样性统计的分母吗？",
+		"Do the sample totals in this anonymized microbiome abundance summary match the reported diversity statistics?"
+	],
+	"multi-omics-integration": [
+		"转录组和蛋白组联表后多了几行，能找出多组学样本交集里的重复键和缺失模态吗？",
+		"Which samples have both omics measurements once duplicate identifiers in the merged table are resolved?"
+	],
+	"proteomics-diff-exp": [
+		"蛋白质组定量表有不少缺测，能按蛋白复核差异分析的有效样本数和校正值吗？",
+		"Can you check the fold change direction and adjusted significance for proteins with incomplete quantification?"
+	],
+	"serum-proteomics-treatment-response": [
+		"血清蛋白组治疗前后有几人漏访，能核对响应分析实际用了多少完整配对吗？",
+		"Were repeated serum protein measurements from the same participant paired correctly in the treatment response summary?"
+	],
+	"signature-response-enrichment": [
+		"响应特征列表里有重复基因，能帮我核对上下调特征集的富集背景和多重检验数吗？",
+		"Does the response signature enrichment report count duplicate features in both directional sets?"
+	],
+	"literature-deep-review": [
+		"系统综述的 PRISMA 流程图和纳入表差了三篇，能追溯排除原因和重复队列吗？",
+		"Can you trace conflicting findings in our systematic review to the original studies and reconcile the inclusion counts?"
+	],
+	"literature-preclinical": [
+		"这篇综述把临床前结果推广到了患者，能回查原始研究的证据等级和适用范围吗？",
+		"Which claims in this preclinical review are directly supported by the cited studies?"
+	],
+	"literature-review": [
+		"组会前想做个快速文献综述，能把这几篇论文的主要发现和只能查到摘要的部分标出来吗？",
+		"Could you prepare a rapid literature review of these five papers with a primary citation for each finding?"
+	],
+	"methods-landscape-review": [
+		"两篇方法评测的排行榜顺序相反，能从基准数据集、软件版本和指标方向比较一下吗？",
+		"Can you review which methods in these benchmark papers were evaluated on the same task and metric?"
+	],
+	"single-cell-annotation-review": [
+		"单细胞注释表有两套互相冲突的标签，能查明各自的参考来源和低置信度类别吗？",
+		"Which cell type annotations in this atlas remain uncertain because the reference labels disagree?"
+	],
+	"clinicaltrials-landscape": [
+		"这批临床试验注册快照有跨页重复，能按登记号核对截止日各招募状态的数量吗？",
+		"Can you reconcile recruitment status counts across the archived pages of this ClinicalTrials.gov search?"
+	],
+	"tissue-coverage-comparison": [
+		"两个公共表达图谱对脑组织的划分不同，能按版本比较各自的组织样本覆盖率吗？",
+		"How comparable are the tissue definitions and sample coverage in these two public expression atlases?"
+	],
+	"drug-bioactivity-chembl": [
+		"公开的 ChEMBL 活性记录里有不少小于号，能检查去重后是否还保留原始单位和关系符吗？",
+		"Can you audit duplicate bioactivity records and missing pages in this archived ChEMBL export?"
+	],
+	"indication-evidence-review": [
+		"综述列出的新适应证有些只见于注册记录，能逐项核对研究阶段和已发表结果吗？",
+		"Which indications in this review have published findings linked to the cited trial registration numbers?"
+	],
+	"knowledge-graph-target-reasoning": [
+		"知识图谱里的疾病关联边只给了文献编号，能抽查原文是否支持这些关系吗？",
+		"Can you trace the evidence behind these knowledge graph edges and flag relations with missing citations?"
+	],
+	"screening-output-integrity": [
+		"匿名筛选结果分块导出后总数对不上，能核查各块的重复记录和遗漏行吗？",
+		"Do the batch totals in this anonymized screening output reconcile with the full results table?"
+	],
+	"structure-evidence-review": [
+		"论文列出的 PDB 结构记录有版本更新，能核实哪些有观测证据、哪些来自预测吗？",
+		"Can you verify the accession and evidence type behind each structure cited in this paper?"
+	],
+	"open-targets": [
+		"Open Targets 的公开证据查询在翻页时断了，能核对记录标识和版本并注明已取到的范围吗？",
+		"Can you verify which Open Targets evidence records were retrieved before pagination stopped in this release?"
+	],
+	"protein-human-mouse-struct-collector": [
+		"人和小鼠的结构资料索引有几条交叉引用疑似串了物种，能按公开访问号核对吗？",
+		"Do the human and mouse entries in this published protein structure index link to the correct species records?"
+	],
+	"structure-model-report-review": [
+		"这份 AlphaFold 预测报告没写模型版本，能从公开出处核对版本和置信度说明吗？",
+		"Does the published structure prediction report explain the uncertainty behind its pLDDT values?"
+	],
+	"target-tractability-druggability": [
+		"两份靶点可成药性综述的评级不一致，能追溯证据日期和各自引用的资料等级吗？",
+		"Can you check why the published tractability assessments disagree and identify missing source fields?"
+	],
+	"clinical-variant-allelic-series": [
+		"人类等位变异系列里几条 ClinVar 记录的解释有冲突，能按数据库版本核对变异标识吗？",
+		"Which variants in this human allelic series have conflicting evidence across ClinVar releases?"
+	],
+	"fine-mapping-susie": [
+		"这份 SuSiE 精细定位摘要的位点顺序变过，能核对可信集覆盖率和参考版本吗？",
+		"Are the reported credible sets in these fine mapping results aligned with the variant order in the summary table?"
+	],
+	"genetic-constraint-gating": [
+		"gnomAD 约束表把缺失的 LOEUF 都填成了零，能按参考版本核对覆盖情况和真实零值吗？",
+		"How many genetic constraint scores are unavailable because the reference release lacks coverage?"
+	],
+	"gwas-to-function-twas": [
+		"这份 GWAS 和 TWAS 联合解读用了两套汇总表，能核对效应方向和样本重叠声明吗？",
+		"Are the genome builds consistent across the association and transcriptome evidence in this TWAS report?"
+	],
+	"mendelian-randomization-twosamplemr": [
+		"双样本孟德尔随机化报告少了几个工具变量，能核对效应对齐和敏感性分析结果吗？",
+		"Does this Mendelian randomization study disclose sample overlap between the exposure and outcome datasets?"
+	],
+	"polygenic-risk-score-prs-catalog": [
+		"这篇多基因风险评分研究引用了 PGS Catalog，能核查权重版本和外部验证人群吗？",
+		"Which populations were represented in the independent validation of this published polygenic score?"
+	],
+	"bulk-rnaseq-differential-expression-multi-method": [
+		"同一组转录组数据用 DESeq2 和 edgeR 得到的差异基因数不同，能核对方向和显著交集吗？",
+		"Can you compare the limma and edgeR expression results for the same contrast and flag genes missing from either table?"
+	],
+	"cell-cell-communication": [
+		"论文里的细胞通讯结果只列了配体受体关联，能查明供体分组和独立验证证据吗？",
+		"Does this published cell communication analysis distinguish statistical associations from experimental confirmation?"
+	],
+	"chip-atlas-diff-analysis": [
+		"公共 ChIP 数据的组间差异峰表没写参照组，能帮我核实比较方向和基因组版本吗？",
+		"Can you check whether both groups in this public ChIP Atlas differential analysis have comparable data coverage?"
+	],
+	"chip-atlas-peak-enrichment": [
+		"ChIP Atlas 的区域富集报告用了不同背景区间，能复核显著性校正的范围吗？",
+		"Which background regions and reference build were used for the adjusted peak enrichment results in this public report?"
+	],
+	"chip-atlas-target-genes": [
+		"公共 ChIP 峰对应的基因注释有空行，能按注释版本核对映射失败比例吗？",
+		"Can you audit the missing gene assignments in this ChIP Atlas annotation export against its documented release?"
+	],
+	"deconvolution-bulk-rnaseq": [
+		"组织表达反卷积的细胞比例加起来超过百分之百，能核对参考集和拟合残差吗？",
+		"Are the cell fractions in this bulk RNA deconvolution report consistent with the stated sum constraint?"
+	],
+	"flow-cytometry-analysis": [
+		"流式细胞术汇总表里子群比例对不上，能查一下每批的父群分母和事件总数吗？",
+		"Do the child population counts in this cytometry report reconcile with their parent gates across batches?"
+	],
+	"genetic-variant-annotation": [
+		"人类变异注释表里同时出现 GRCh37 和 GRCh38，能核查注释来源和未匹配记录吗？",
+		"Which rows in this human variant annotation export use an incompatible genome build?"
+	],
+	"regulatory-network-report-review": [
+		"转录调控网络报告里样本维度和附表不一致，能帮我核对调控子活性结果的稳定性说明吗？",
+		"Does this published regulon activity matrix match the sample dimensions and reference release stated in the report?"
+	],
+	"immune-repertoire-airr": [
+		"匿名 AIRR 免疫组库汇总里有些样本的克隆频率之和偏低，能查下缺失率吗？",
+		"Do the clonotype frequency totals in this anonymized immune repertoire summary account for missing samples?"
+	],
+	"omics-dataset-retrieval": [
+		"我按 GEO 访问号导出的组学数据集清单比网页少了十个样本，能核实下载状态和使用条款吗？",
+		"Can you check whether a truncated repository response explains the sample count for this public omics accession?"
+	],
+	"published-tree-figure-review": [
+		"论文系统发育树上的分支标签和图注有出入，能核对原始出处和自举支持率的表述吗？",
+		"Does the published phylogenetic tree legend accurately describe the branch support values and source labels?"
+	],
+	"rgcca-multiblock": [
+		"RGCCA 多数据块分析里有一块样本顺序不同，能检查矩阵维度和交叉验证分组吗？",
+		"Were participants kept in the same validation fold across all blocks in this generalized canonical correlation analysis?"
+	],
+	"rna-count-output-review": [
+		"RNA 测序计数文件比样本清单少一列，能对照质控摘要和参考版本查一下吗？",
+		"Do the sample names in this featureCounts output match the RNA sequencing quality report?"
+	],
+	"scatac-multiome-analysis": [
+		"单细胞多组学的 RNA 和 ATAC 汇总数不同，能按供体核对共有细胞数和丢失比例吗？",
+		"How many cells retain both accessibility and expression measurements in this single cell multiome summary?"
+	],
+	"scrna-trajectory-inference": [
+		"单细胞轨迹图的拟时序方向和正文相反，能核对起点约定和各供体覆盖吗？",
+		"Does this pseudotime report show how uncertain the cell ordering is across donors?"
+	],
+	"scrnaseq-seurat-core-analysis": [
+		"同一份单细胞数据在 R 里跑出的 Seurat 统计有差异，能核对包版本和各组保留的细胞数吗？",
+		"Can you check the R session details behind the per group cell counts in this Seurat summary?"
+	],
+	"signature-reversal-lincs": [
+		"LINCS 公共表达谱摘要里负相关的符号似乎反了，能核实版本和未映射条目吗？",
+		"Does the published LINCS signature reversal summary document the correlation direction and missing identifiers?"
+	],
+	"single-cell-census-query": [
+		"同一条件在 CELLxGENE Census 的两次查询结果不同，能按版本核对组织和供体数吗？",
+		"Can you reconcile cell and donor counts for this saved tissue query across two Census releases?"
+	],
+	"spatial-transcriptomics": [
+		"空间转录组表合并切片后出现重复点位，能核对每条观测和坐标的对应关系吗？",
+		"Do any spots in this spatial expression table share coordinates because the section labels were lost?"
+	],
+	"tissue-expression-specificity": [
+		"组织表达特异性评分特别高，能帮我查参考人群里哪些组织样本太少或完全缺失吗？",
+		"Could sparse tissue coverage in the reference population explain this reported expression specificity score?"
+	],
+	"upstream-regulator-analysis": [
+		"上游调控因子报告把预测写成了已验证，能帮我核实引用中有没有独立证据吗？",
+		"Which upstream regulator claims in this report are supported by the cited studies beyond computational inference?"
+	],
+	"human-variant-output-review": [
+		"人类变异检测结果的样本数与清单不符，能核对 VCF 汇总里的缺失比例和参考版本吗？",
+		"Does the human variant call summary report missingness for every sample in the study manifest?"
+	],
+	"cell-model-validation-review": [
+		"虚拟细胞模型论文声称能跨队列泛化，能复核独立验证集划分和预测误差吗？",
+		"Does the published cell model evaluation support its claimed scope given the reported test split and prediction errors?"
+	],
+	"first-in-class-oncology-digest": [
+		"我在整理肿瘤领域首创新药文献摘要，能核对研究阶段并找出同一研究的重复报道吗？",
+		"Can you trace the publication dates and study phases behind this digest of first in class oncology research?"
+	],
+	"heart-conference-monitor": [
+		"心血管年会的摘要后来发了全文，能按会议截止日期核对哪些研究被重复收录了吗？",
+		"Which entries in this cardiology conference roundup were still abstracts at the reporting cutoff?"
+	],
+	"author-workbench-guides": [
+		"我给组学助手写了份新技能指南，能按项目样例检查目录结构、独立命名和作者署名吗？",
+		"Does my new Omics Assistant skill guide follow the project conventions for identifiers, folders and attribution?"
+	],
+	"review-run-reproducibility": [
+		"我想复现组学助手里上个月的任务，能从运行卷宗核对历史输入引用和复算数值吗？",
+		"Can you use the saved run dossier to check whether my rerun used the original inputs and reproduced the results?"
+	],
+	"compare-analysis-scorecards": [
+		"组学助手两版方法评分卡的分数变了，能核实比较任务是否一致以及失败记录是否保留吗？",
+		"Do these two internal analysis scorecards document changes and failed cases for the same evaluation task?"
+	],
+	"antibody-study-report-review": [
+		"抗体研究报告的置信区间很窄，能回查原文里样本分母和不确定性的说明吗？",
+		"Can you trace the sample size behind the uncertainty estimates in this published antibody study?"
+	],
+	"binding-study-citation-review": [
+		"综述中关于结合亲和力的结论只引了一张图，能核对原论文图表是否支持这句话吗？",
+		"Where in the cited binding study is the reported interaction claim documented?"
+	],
+	"cell-therapy-literature-review": [
+		"细胞治疗综述引用了一组长期随访数据，能核实原始研究出处和作者写明的局限吗？",
+		"Does the cited cell therapy paper describe the limitations of the follow up data quoted in this review?"
+	],
+	"generative-model-benchmark-review": [
+		"分子生成模型的基准论文用了公开验证集，能核查训练数据重叠和性能声明的依据吗？",
+		"Does this published generative model benchmark disclose overlap with its validation corpus?"
+	],
+	"antigen-study-population-review": [
+		"抗原研究把单中心样本的观察推广到了整个人群，能核查已发表报告的人群来源和证据等级吗？",
+		"Which study populations are represented in the evidence cited by this antigen review?"
+	],
+	"degradation-study-claims-review": [
+		"蛋白降解研究综述的结论和原始表格看起来有出入，能帮我逐条核实引用吗？",
+		"Does the original results table support the protein degradation claim quoted in this paper?"
+	],
+	"model-organism-study-review": [
+		"模式生物研究的图注和补充材料用了不同样本数，能追溯分母并核实结论范围吗？",
+		"Can you trace the figure denominators in this published model organism study to their source data?"
+	],
+	"assay-table-record-audit": [
+		"历史微孔板读数汇总表有跳号，能核对记录编号、缺失项和原始台账出处吗？",
+		"Which entries in this archived assay table have missing plate identifiers or lack a source record?"
+	],
+	"assay-publication-source-review": [
+		"综述引用一篇检测方法论文来支持适用范围，能核实原文实际覆盖了哪些研究对象吗？",
+		"Does the cited assay publication provide primary evidence for the scope claimed in this review?"
+	],
+	"screen-study-evidence-review": [
+		"发表的筛选研究在摘要和附表中给了不同样本量，能核对分母和作者披露的局限吗？",
+		"Which source in this screening study accounts for the difference between the reported and analyzed sample totals?"
+	],
+	"editing-literature-evidence-review": [
+		"这篇基因编辑历史综述的引用链缺了几处，能核对公开论文的出处和报告完整性吗？",
+		"Are the historical genome editing studies cited in this review fully documented in the public record?"
+	],
+	"verify-research-claims": [
+		"研究简报里有几条定量结论只引用了二手资料，能逐条查证并标出缺少原始依据的说法吗？",
+		"Can you fact check the numerical claims in this research brief against the primary references and flag gaps?"
+	],
+	"verify-analysis-outputs": [
+		"分析交付包里的汇总百分比和明细对不上，能检查产物清单并按有效样本数复算吗？",
+		"Can you verify that the analysis outputs are complete and reproduce the reported proportions from the sample totals?"
+	]
+}

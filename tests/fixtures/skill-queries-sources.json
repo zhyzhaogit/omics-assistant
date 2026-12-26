@@ -1,0 +1,116 @@
+{
+	"clinicaltrials-landscape": [
+		"上月底到底有多少项试验还在招募？导出的各页有重号。",
+		"临床试验登记下载到一半断了，能确认哪些研究已完成？",
+		"How many distinct NCT records were still recruiting at the cutoff?",
+		"Did the registry export lose a page or just repeat a trial?"
+	],
+	"tissue-coverage-comparison": [
+		"两套表达图谱对同一组织给的样本数为什么差一倍？",
+		"GTEx 的几个亚区和 HPA 整器官那行能直接比吗？",
+		"Which tissues have comparable donor coverage across these expression atlases?",
+		"Do missing GTEx samples explain the discrepancy with the HPA tissue summary?"
+	],
+	"drug-bioactivity-chembl": [
+		"ChEMBL 导出里带大于号的值也算进了均值，帮我查错。",
+		"公开活性表换了单位又多了几行，哪些是重复返回的？",
+		"Can you check whether the ChEMBL export preserved inequalities after unit conversion?",
+		"Are repeated bioactivity IDs retries or separate measurements?"
+	],
+	"indication-evidence-review": [
+		"综述里提到的新适应证，原论文真的报告了这组患者的结局吗？",
+		"这项适应症证据究竟停在注册阶段还是已经公布结果？",
+		"Does the paper report outcomes for the proposed indication or only for the pooled cohort?",
+		"Which repurposing claims have trial results beyond a registered hypothesis?"
+	],
+	"knowledge-graph-target-reasoning": [
+		"这条知识图谱的边能追到论文里的哪句话？",
+		"两个库的三元组方向相反，是谁把原文读反了？",
+		"Do the cited papers support the direction of these graph edges?",
+		"How many independent sources sit behind this knowledge graph path?"
+	],
+	"screening-output-integrity": [
+		"筛选结果合并前后总行数一样，怎么确认没漏掉编号？",
+		"这几批结果的均值为什么拼起来和全表对不上？",
+		"Can you reconcile the screening shards with the final file and locate dropped IDs?",
+		"Did a retried batch duplicate rows in the merged screening report?"
+	],
+	"structure-evidence-review": [
+		"论文结构图里哪些部分有实验档案，哪些只是作者补画的？",
+		"引用的 PDB 条目后来修订过，图注对应哪一版？",
+		"Does this structure figure mix experimental records and computed models?",
+		"Which PDB revision was available when the paper appeared?"
+	],
+	"open-targets": [
+		"Open Targets 显示的证据条数比下载的多，是不是少翻了一页？",
+		"这个疾病在平台两次查询里 ID 相同，为什么返回的关联记录不同？",
+		"Did our Open Targets GraphQL export stop before the last evidence page?",
+		"Check whether these disease association pages came from the same Open Targets release."
+	],
+	"protein-human-mouse-struct-collector": [
+		"人鼠结构清单里，同一个 PDB 为什么会出现两次？",
+		"帮我核实这批 UniProt 访问号到底来自人还是小鼠。",
+		"Can you separate mouse and human entries when a PDB record contains both species?",
+		"Do the SIFTS chain mappings agree with the source organism in our index?"
+	],
+	"structure-model-report-review": [
+		"预测报告只给了平均置信度，能支持整张结构图都可靠吗？",
+		"AlphaFold 的分数和误差图看起来不一致，论文解释合理吗？",
+		"Does a high mean pLDDT justify the global confidence claim in this report?",
+		"Which uncertainties did the model summary omit when discussing PAE?"
+	],
+	"target-tractability-druggability": [
+		"两份成药性报告给的等级相反，依据是不是来自同一篇文章？",
+		"可研究性标签是后来才加的，能还原当时已有的证据吗？",
+		"Which tractability labels have a dated primary source behind them?",
+		"Do these druggability buckets conflict or use different grading rules?"
+	],
+	"clinical-variant-allelic-series": [
+		"同一变异在 ClinVar 里有三种说法，哪些真的是同病分歧？",
+		"这份等位变异系列有没有把同一提交的历史版算了两次？",
+		"Do these ClinVar submissions disagree for the same condition?",
+		"Why does one VCV link to several RCVs in our allelic series?"
+	],
+	"fine-mapping-susie": [
+		"SuSiE 表里的 95% 可信集真的覆盖到这么多吗？",
+		"精细定位结果看着正常，但 LD 矩阵前两列好像换过位置。",
+		"Can I recover the reported credible set coverage from these per-effect probabilities?",
+		"Does the LD ordering match the variant list used in this fine mapping report?"
+	],
+	"genetic-constraint-gating": [
+		"这份 gnomAD 约束表里哪些零值其实是没测到？",
+		"换了参考版本，原来的 LOEUF 分界还能直接套吗？",
+		"Is a zero observed count being mistaken for a missing constraint estimate?",
+		"Why did the gnomAD constraint scores change across releases despite similar ratios?"
+	],
+	"gwas-to-function-twas": [
+		"这张表达关联表跟 GWAS 方向相反，是性状编码的问题吗？",
+		"两份 TWAS 结果用的是同一批关联样本，能算独立重复吗？",
+		"Does this transcriptome-wide association study reuse the discovery GWAS cohort?",
+		"Can you reconcile the trait coding and Z signs across these TWAS summaries?"
+	],
+	"mendelian-randomization-twosamplemr": [
+		"双样本孟德尔随机化中有几项对齐后变号了，帮我核对比值。",
+		"MR 留一法删掉一个工具后结论反转，报告还算稳健吗？",
+		"Were exposure and outcome alleles harmonised consistently in this TwoSampleMR report?",
+		"Does the MR sensitivity appendix account for overlapping samples and dropped instruments?"
+	],
+	"polygenic-risk-score-prs-catalog": [
+		"这个多基因评分换了权重文件，论文中的外部验证还对应吗？",
+		"PRS 在哪几类人群真正独立验证过，哪些只有内部拆分？",
+		"Was this polygenic score tested outside the cohort used to tune it?",
+		"Which PGS Catalog weight release matches the published calibration results?"
+	],
+	"first-in-class-oncology-digest": [
+		"帮我把这批肿瘤早期论文写成简报，辨别哪些真的声称同类首个。",
+		"肿瘤药的首次人体摘要和后来的扩展队列是不是重复报道？",
+		"Which oncology papers actually claim first in class rather than first in human?",
+		"Can you remove duplicate cancer trial updates from this early phase digest?"
+	],
+	"heart-conference-monitor": [
+		"心血管年会上这些报告到年底有几篇已经正式发表？",
+		"ESC 的议程和摘要增刊有重名条目，帮我跟论文对一遍。",
+		"Which cardiology congress abstracts had a full paper by the cutoff date?",
+		"Was this late breaking heart conference presentation published twice or listed in two places?"
+	]
+}

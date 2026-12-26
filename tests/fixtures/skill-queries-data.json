@@ -1,0 +1,92 @@
+{
+	"clinical-trial-design-simulation": [
+		"这份试验模拟换个种子就差两个百分点，波动算大吗？",
+		"报告里的把握度把没收敛的那几轮也算进去了，帮我重算一下。",
+		"Could the swing in estimated power come from running too few simulated trials?",
+		"Can you reproduce the rejection count from the recorded seed and check how failed runs were treated?"
+	],
+	"disease-progression-longitudinal": [
+		"病程表中有些人隔了一次又回来，能算成失访吗？",
+		"每次复诊的均分都下降了，同一批患者实际改善了多少？",
+		"Are these 240 visits really 240 independent people in the progression study?",
+		"Can you reconcile the follow-up counts and tell whether the change was paired?"
+	],
+	"pharmacovigilance-ae-signal-detection": [
+		"同一例不良事件后来补报了两次，药物警戒表里的信号会被放大吗？",
+		"自发上报中某个症状占比翻倍，能算发生率上升吗？",
+		"Please check the PRR interval after follow-up reports were merged into the original cases.",
+		"Does this spontaneous reporting imbalance establish that the medicine caused the event?"
+	],
+	"real-world-evidence": [
+		"真实世界队列匹配掉了哪些人，剩下两组还可比吗？",
+		"这项观察研究加权后看着很平衡，失访差异和没量到的混杂怎么写？",
+		"Did propensity matching improve baseline balance in this registry cohort?",
+		"Can missing severity data and unequal censoring bias this real-world comparison?"
+	],
+	"adme-ml-modeling": [
+		"药代性质预测的外部测试集里，会不会有训练时见过的记录？",
+		"帮我看看这份 ADME 评测把各折波动写成误差置信区间是否合理。",
+		"How many supposedly unseen ADME test entries overlap with development data?",
+		"Does the reported uncertainty for clearance prediction account for related series in the holdout?"
+	],
+	"binding-affinity-ml-model": [
+		"结合常数表从纳摩尔改成 pKd 后，论文的误差还能直接对照吗？",
+		"亲和力预测里配对全是新的，是否意味着两边的编号都没见过？",
+		"Can you check the affinity RMSE against the published sum of squared errors?",
+		"Was this binding benchmark evaluated on unseen partners or just new pairs of familiar ones?"
+	],
+	"cell-therapy-qc-scorecard": [
+		"这篇细胞治疗质控报告只列可评价批次，九成这个数覆盖全部批次吗？",
+		"两篇细胞产品质量表一篇按批一篇按复测次数，哪些栏能并排看？",
+		"What fraction of lots actually contributed to the published cell therapy QC score?",
+		"Can you separate missing batch results from the category percentages in these cell product reports?"
+	],
+	"molecular-property-admet": [
+		"这张 ADMET 实测性质表里有小于号和空格，统计缺失时怎么分？",
+		"分子性质数据库和原论文的单位不同，帮我核对是否重复收录。",
+		"Are the measured property values in these two databases independent observations or copies?",
+		"Can you audit the ADMET unit conversions while retaining upper limits and unreported entries?"
+	],
+	"off-target-safety-pharmacology": [
+		"脱靶安全药理汇总里空着的几项，原文是没查还是查了没发现？",
+		"次级药理和功能观察被合在一张安全表里，帮我标出哪些结果可比。",
+		"Which off-target safety findings are backed by measurements rather than predictions?",
+		"Can you trace the missing safety pharmacology entries back to their reports and flag repeated citations?"
+	],
+	"pkpd-pharmacometrics": [
+		"药代曲线表里 60 分钟和 1 小时都出现了，拟合误差算重了吗？",
+		"药效模型的总体残差接近零，分时段看有没有正负抵消？",
+		"Can you reconcile the PK/PD residual summaries across the reported time windows?",
+		"Why does the average concentration minus the fitted value disagree with CWRES in this report?"
+	],
+	"single-cell-disease-evidence": [
+		"这几篇单细胞疾病论文反复用了同一批供体，到底有多少独立的人？",
+		"病例组细胞很多却只来自两个人，论文里的关联能推到人群吗？",
+		"Did these single-cell disease papers reuse donors from the same cohort?",
+		"Does the published cell-level association hold up when patients are the independent units?"
+	],
+	"literature-deep-review": [
+		"系统综述从检索到纳入少了几篇，帮我逐步对一下筛选数字。",
+		"几篇论文共用队列却得出相反结果，能按原表和随访时长梳理吗？",
+		"Can you reconcile our PRISMA counts and link companion papers to independent studies?",
+		"Which conflicting findings survive after matching cohort overlap, comparators and follow-up windows?"
+	],
+	"literature-preclinical": [
+		"临床前论文的图注 n 比正文多三倍，是重复读数造成的吗？",
+		"这篇动物研究只报了替代指标，综述说对人有效有依据吗？",
+		"Can you audit the experimental unit and unexplained exclusions in this preclinical paper?",
+		"How far do these published animal findings support the authors’ claims about people?"
+	],
+	"literature-review": [
+		"只拿到几篇摘要，能给个短综述并标出哪些说法还要看全文吗？",
+		"帮我把这段文献速览里的百分比逐条追到最初发表的表格。",
+		"Could you give me a quick evidence summary and flag claims supported only by abstracts?",
+		"Which original paper actually reports each number in this short review?"
+	],
+	"methods-landscape-review": [
+		"这两篇方法论文的排行榜用的测试集版本不同，名次能直接比吗？",
+		"把同一任务上各工具的分数方向统一后，哪几个基准结论会翻转？",
+		"Can you compare these methods on shared benchmark tasks and account for failed runs?",
+		"Did the leaderboard change because the software improved or because the evaluation split changed?"
+	]
+}

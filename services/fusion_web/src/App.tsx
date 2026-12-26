@@ -1,13 +1,14 @@
-import { Suspense, useEffect } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { AuthGate, AuthProvider, useAuth } from "./components/auth/AuthProvider";
-import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { ActionDialog } from "./components/ui/ActionDialog";
-import { ToastHost } from "./components/common/ToastHost";
-import { WorkbenchLayout } from "./components/layout/WorkbenchLayout";
-import { useOmicsStore } from "./store/useOmicsStore";
-import { applyThemeToHtml, useUiStore } from "./store/uiStore";
-import { fusionClient } from "./api/fusionClient";
+import { Suspense, useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthGate, AuthProvider, useAuth } from './components/auth/AuthProvider';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { ActionDialog } from './components/ui/ActionDialog';
+import { ToastHost } from './components/common/ToastHost';
+import { WorkbenchLayout } from './components/layout/WorkbenchLayout';
+import { useOmicsStore } from './store/useOmicsStore';
+import { applyThemeToHtml, useUiStore } from './store/uiStore';
+import { translate } from './i18n';
+import { fusionClient } from './api/fusionClient';
 import {
   AllTasksPage,
   LazyModalsHost,
@@ -17,7 +18,7 @@ import {
   SettingsPage,
   SkillsPage,
   TaskDetailPage,
-} from "./lazyViews";
+} from './lazyViews';
 
 function WorkbenchRoutes() {
   const location = useLocation();
@@ -33,6 +34,10 @@ function WorkbenchRoutes() {
   useEffect(() => {
     if (!user) return;
     const ui = useUiStore.getState();
+    if (ui.uiPrefsUserId && ui.uiPrefsUserId !== user.id && ui.selectedSkills.length) {
+      useOmicsStore.setState({ composerDraft: '', composerPrefill: null });
+      ui.pushToast(translate(useOmicsStore.getState().locale, 'skillsAccountChanged'));
+    }
     ui.hydrateUiPrefs(user.id);
     const refreshed = useUiStore.getState();
     applyThemeToHtml(refreshed.themeMode, refreshed.colorScheme);
@@ -57,23 +62,23 @@ function WorkbenchRoutes() {
   // (lifted here so SearchCommandModal stays lazy-loaded until opened).
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ".") {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === '.') {
         event.preventDefault();
         toggleFocusMode();
-      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+      } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setSearchOpen(!useUiStore.getState().searchOpen);
       }
     }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [setSearchOpen, toggleFocusMode]);
 
   const isSkillsOrSettings =
-    location.pathname.startsWith("/app/skills") ||
-    location.pathname.startsWith("/app/protocols") ||
-    location.pathname.startsWith("/app/settings");
-  const defaultProjectId = activeProjectId || projects[0]?.id || "default";
+    location.pathname.startsWith('/app/skills') ||
+    location.pathname.startsWith('/app/protocols') ||
+    location.pathname.startsWith('/app/settings');
+  const defaultProjectId = activeProjectId || projects[0]?.id || 'default';
   const defaultProjectUrl = `/app/projects/${encodeURIComponent(defaultProjectId)}`;
 
   return (

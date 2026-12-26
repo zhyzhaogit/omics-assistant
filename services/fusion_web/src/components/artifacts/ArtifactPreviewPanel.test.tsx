@@ -29,7 +29,8 @@ describe('ArtifactPreviewPanel', () => {
     useOmicsStore.setState({ activeSessionId: 'has-real-session' });
     render(<ArtifactPreviewPanel preview={degPreview} expanded />);
     fireEvent.click(screen.getByRole('button', { name: '交互火山图' }));
-    await screen.findAllByText('CURRENT_GENE');
+    const studio = await screen.findByTestId('volcano-studio', {}, { timeout: 5000 });
+    expect(studio).toHaveTextContent('CURRENT_GENE');
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.queryByText(/Dexamethasone vs Control/)).not.toBeInTheDocument();
     expect(screen.queryByText('双引擎共识高置信')).not.toBeInTheDocument();

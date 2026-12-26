@@ -1,0 +1,44 @@
+{
+	"bulk-omics-clustering": [
+		"能用表达谱聚类看看哪些样本自然分到一起吗？",
+		"热图的列换了顺序，怎么确认样本分群还是一样的？",
+		"Can you cluster samples by similarity across their expression profiles?",
+		"Does this dendrogram give the same groups if I shuffle the columns?"
+	],
+	"bulk-rnaseq-counts-to-de-deseq2": [
+		"有原始计数和分组表，想看处理组相对对照的差异表达。",
+		"这张 FPKM 表能直接拿来做负二项差异基因检验吗？",
+		"Which genes change between paired groups using raw counts?",
+		"Could you check the fold change direction and padj in my RNA-seq comparison?"
+	],
+	"functional-enrichment-from-degs": [
+		"用受检基因做背景，哪些通路在上调列表里富集？",
+		"差异基因和几个功能集合有重叠，超几何检验的分母怎么选？",
+		"Which pathways are over-represented among these significant genes?",
+		"Can you check GO enrichment against the genes actually tested?"
+	],
+	"scrnaseq-scanpy-core-analysis": [
+		"单细胞质控后两组各剩多少个独立供体？",
+		"去掉双细胞和线粒体比例过高的细胞后，还能按人汇总吗？",
+		"How many donors survive the single-cell QC filters in each condition?",
+		"Can we check for pseudoreplication before comparing pseudobulk counts?"
+	],
+	"evidence-synthesis-meta-analysis": [
+		"这几篇研究的均数差能合并吗，异质性有多大？",
+		"森林图里好像有重复队列，会影响随机效应的权重吗？",
+		"What is the pooled estimate across independent trials with different standard errors?",
+		"Can six studies support a publication bias test alongside the forest plot?"
+	],
+	"survival-analysis-clinical": [
+		"随访表有删失，两组的中位生存期都到了吗？",
+		"同月既有事件又有人失访，生存曲线的在险人数怎么算？",
+		"Can you estimate median survival with right censoring in each arm?",
+		"How many patients were at risk just before each step of the KM curve?"
+	],
+	"experimental-design-statistics": [
+		"这个研究设计里批次和组别能分开估计吗？",
+		"样本表里有技术重复，能帮我核查配对和独立样本数吗？",
+		"Are the batch effects confounded with condition in this design matrix?",
+		"How many biological replicates have both visits for a paired comparison?"
+	]
+}

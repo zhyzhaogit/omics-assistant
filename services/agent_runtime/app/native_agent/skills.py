@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any, Protocol
 
 from services.skill_catalog import load_skill_documents, safe_file, skill_catalog_root
+from services.skill_snapshot import run_documents
 
-_TOKEN_RE = re.compile(r"[a-z0-9\u4e00-\u9fff]+")
+_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+_COMMON = frozenset(
+    "an and are as at be between by can could do does for from has have how in into is it its may my of on or our "
+    "should than that the these this to two was we were what when which will with would you your".split()
+)
 _MAX_L1_DESC_CHARS = 120
 _MAX_L2_BODY_CHARS = 32_000
 _MAX_L3_FILE_CHARS = 64_000
@@ -16,8 +23,30 @@ _MAX_L3_FILE_BYTES = _MAX_L3_FILE_CHARS * 4 + 1
 _MAX_L1_CATALOG_ITEMS = 120
 
 
-def _tokenize(text: str) -> set[str]:
-    return {tok for tok in _TOKEN_RE.findall(text.lower()) if len(tok) >= 2 or "\u4e00" <= tok <= "\u9fff"}
+def _normalize(text: str) -> str:
+    return " ".join(_TOKEN_RE.findall(unicodedata.normalize("NFKC", text).casefold()))
+
+
+def _terms(text: str) -> set[str]:
+    """Keep English words whole and allow matching inside unsegmented Chinese questions."""
+    words = set()
+    for word in text.split():
+        if word in _COMMON or (len(word) < 2 and word != "r"):
+            continue
+        if word.isascii():
+            # Match "donor" with "donors" while keeping e.g. "analysis" and "omics" intact.
+            if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is", "ics")):
+                word = word[:-1]
+            words.add(word)
+        else:
+            words.update(word[i : i + 2] for i in range(len(word) - 1))
+    return words
+
+
+def _matches_phrase(phrase: str, query: str) -> bool:
+    if phrase.isascii():
+        return f" {phrase} " in f" {query} "
+    return phrase in query
 
 
 def _compact_desc(text: Any, *, max_chars: int = _MAX_L1_DESC_CHARS) -> str:
@@ -42,10 +71,12 @@ class SkillRegistry:
     def build_run_view(self, task_context: dict[str, Any] | None = None) -> tuple[RunSkillView, list[dict[str, Any]]]:
         """Construct an immutable per-run skill view without mutating shared base docs."""
         # The runtime shares registries across runs. A new install takes effect on the next run.
-        try:
-            documents = self._loader.documents if self._loader else load_skill_documents(Path(self.know_how_dir))
-        except (ValueError, OSError):
-            documents = {}
+        documents = run_documents.get()
+        if documents is None:
+            try:
+                documents = self._loader.documents if self._loader else load_skill_documents(Path(self.know_how_dir))
+            except (ValueError, OSError):
+                documents = {}
         if not task_context:
             return RunSkillView(documents, self.know_how_dir), []
 
@@ -88,7 +119,7 @@ class SkillRegistry:
             filtered[sid] = doc_entry
             custom_docs.append(doc_entry)
 
-        if selected_order:
+        if selected_order or task_context.get("skill_selection_explicit"):
             preloaded = [filtered[sid] for sid in selected_order if sid in filtered]
         else:
             preloaded = custom_docs
@@ -107,6 +138,14 @@ class RunSkillView:
         """Render a compact L1 index (ID, category, short description, resource flags)."""
         if not self.documents:
             return ""
+        if len(self.documents) > 12 and max_items == _MAX_L1_CATALOG_ITEMS:
+            counts = Counter(str(doc.get("category") or "general") for doc in self.documents.values())
+            summary = ", ".join(f"{cat} ({n})" for cat, n in sorted(counts.items()))
+            return (
+                f"{len(self.documents)} enabled guides: {summary}.\n"
+                "Use search_skills with Chinese or English method names and data types, then read_skill for the "
+                "matching method. Only load relevant guides. A guide does not attest to an installed package."
+            )
         lines: list[str] = []
         for doc_id in sorted(self.documents)[:max_items]:
             doc = self.documents[doc_id]
@@ -126,8 +165,9 @@ class RunSkillView:
     def search(self, query: str, *, category: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
         """Rank active skills by lexical overlap against ID, name, category, and description (L1)."""
         capped_limit = max(1, min(int(limit or 8), 25))
-        q_norm = (query or "").strip().lower()
-        q_tokens = _tokenize(q_norm)
+        raw_query = (query or "").strip().casefold()
+        q_norm = _normalize(raw_query)
+        q_tokens = _terms(q_norm)
         cat_norm = (category or "").strip().lower()
         scored: list[tuple[float, str, dict[str, Any]]] = []
 
@@ -137,30 +177,29 @@ class RunSkillView:
                 continue
             name = str(doc.get("name") or doc_id)
             desc = str(doc.get("description") or "")
-            if not q_norm:
+            if not raw_query:
                 scored.append((1.0, doc_id, doc))
                 continue
-            score = 0.0
-            id_lower = doc_id.lower()
-            name_lower = name.lower()
-            desc_lower = desc.lower()
-            if q_norm == id_lower:
-                score += 100.0
-            elif q_norm in id_lower:
-                score += 40.0
-            if q_norm in name_lower:
-                score += 25.0
-            if q_norm in desc_lower:
-                score += 12.0
-            for tok in q_tokens:
-                if tok in id_lower:
-                    score += 8.0
-                if tok in name_lower:
-                    score += 5.0
-                if tok in doc_cat.lower():
-                    score += 3.0
-                if tok in desc_lower:
-                    score += 2.0
+            if raw_query == doc_id.casefold():
+                scored.append((10000.0, doc_id, doc))
+                continue
+            if not q_norm:
+                continue
+            aliases = {_normalize(label) for label in doc.get("metadata", {}).get("aliases", [])}
+            aliases.discard("")
+            phrases = [label for label in aliases if _matches_phrase(label, q_norm)]
+            title = _normalize(f"{doc_id} {name}")
+            summary = _normalize(desc)
+            score = 80.0 if q_norm in aliases else 0.0
+            score += sum(10 + min(len(label), 18) for label in phrases)
+            if _matches_phrase(q_norm, title):
+                score += 30.0
+            if _matches_phrase(q_norm, summary):
+                score += 10.0
+            score += 5 * len(q_tokens & _terms(title))
+            score += 3 * len(q_tokens & _terms(" ".join(aliases)))
+            score += 2 * len(q_tokens & _terms(summary))
+            score += len(q_tokens & _terms(_normalize(doc_cat)))
             if score > 0:
                 scored.append((score, doc_id, doc))
 
@@ -173,6 +212,8 @@ class RunSkillView:
                     "name": str(doc.get("name") or doc_id),
                     "category": str(doc.get("category") or "general"),
                     "description": _compact_desc(doc.get("description") or "", max_chars=240),
+                    "scope": doc.get("metadata", {}).get("scope", ""),
+                    "requirements": doc.get("metadata", {}).get("requirements", ""),
                     "scripts": list(doc.get("scripts") or []),
                     "references": list(doc.get("references") or []),
                     "assets": list(doc.get("assets") or []),
@@ -187,6 +228,11 @@ class RunSkillView:
         Returns ``(text_for_model, doc_for_provenance)``. On validation or lookup
         failure, returns an explanatory message with ``doc_for_provenance=None``.
         """
+        import hashlib
+
+        from services.agent_runtime.app.provenance import skill_delivery
+        from services.skill_snapshot import frozen_resource
+
         sid = (skill_id or "").strip()
         if not sid:
             return "ERROR: skill_id is required.", None
@@ -202,9 +248,12 @@ class RunSkillView:
 
         rel = (resource_path or "").strip()
         if not rel:
-            body = str(doc.get("content_without_metadata") or doc.get("content") or "").strip()
-            if len(body) > _MAX_L2_BODY_CHARS:
-                body = body[:_MAX_L2_BODY_CHARS] + "\n... [SKILL.md truncated; inspect specific L3 files if needed]"
+            body = str(doc.get("content_without_metadata", doc.get("content", ""))).strip()
+            truncated = len(body) > _MAX_L2_BODY_CHARS
+            body = body[:_MAX_L2_BODY_CHARS]
+            provenance_doc = skill_delivery(doc, "read", body, truncated=truncated)
+            if truncated:
+                body += "\n... [SKILL.md truncated; inspect specific L3 files if needed]"
             subfiles_lines: list[str] = []
             for key, label in (("scripts", "scripts"), ("references", "references"), ("assets", "assets")):
                 entries = doc.get(key)
@@ -212,7 +261,8 @@ class RunSkillView:
                     shown = ", ".join(entries[:25])
                     more = f" (+{len(entries) - 25} more)" if len(entries) > 25 else ""
                     subfiles_lines.append(f"- {label}: {shown}{more}")
-            header = f"# Skill: {doc.get('name') or sid} (`{sid}`)"
+            header = f"# Skill: {doc.get('name') or sid} (`{sid}`)\n\n"
+            provenance_doc["_body_span"] = (len(header), len(header) + min(len(body), _MAX_L2_BODY_CHARS))
             if subfiles_lines:
                 bundle_section = (
                     "\n\n## Available Bundle Resources (L3 — load via `read_skill(skill_id, resource_path)`)\n"
@@ -220,13 +270,7 @@ class RunSkillView:
                 )
             else:
                 bundle_section = ""
-            provenance_doc = {
-                "id": doc["id"],
-                "name": doc["name"],
-                "content": str(doc.get("content_without_metadata", doc.get("content", ""))),
-                "metadata": doc.get("metadata") or {},
-            }
-            return f"{header}\n\n{body}{bundle_section}", provenance_doc
+            return f"{header}{body}{bundle_section}", provenance_doc
 
         skill_dir_raw = doc.get("skill_dir")
         if not skill_dir_raw:
@@ -234,36 +278,41 @@ class RunSkillView:
         if not any(rel in doc.get(key, []) for key in ("scripts", "references", "assets")):
             return f"ERROR: Unknown resource `{rel}` for skill `{sid}`.", None
         try:
-            root = Path(self.know_how_dir)
-            relative = Path(skill_dir_raw).relative_to(root)
-            bundle_root = safe_file(root, relative.as_posix()) if relative.parts else root
-            target = safe_file(bundle_root, rel)
-            if target.relative_to(bundle_root).as_posix() != rel:
-                return f"ERROR: Invalid resource path `{rel}`.", None
-        except ValueError as exc:
-            return f"ERROR: {exc}", None
-        if not target.is_file():
-            return f"ERROR: Resource `{rel}` was not found inside skill `{sid}`.", None
-        try:
-            file_size = target.stat().st_size
-            with target.open("rb") as fh:
-                raw_bytes = fh.read(_MAX_L3_FILE_BYTES)
-            if b"\x00" in raw_bytes[:1024]:
-                return f"ERROR: Resource `{rel}` in skill `{sid}` appears to be binary ({file_size} bytes).", None
-            byte_truncated = len(raw_bytes) >= _MAX_L3_FILE_BYTES or file_size > len(raw_bytes)
-            text = raw_bytes.decode("utf-8", errors="replace")
-        except OSError as exc:
-            return f"ERROR: Unable to read `{rel}` in skill `{sid}`: {exc}", None
+            frozen = frozen_resource(doc, rel)
+            if frozen is not None:
+                raw_bytes, file_size, resource_sha256 = frozen
+            else:
+                root = Path(self.know_how_dir)
+                relative = Path(skill_dir_raw).relative_to(root)
+                bundle_root = safe_file(root, relative.as_posix()) if relative.parts else root
+                target = safe_file(bundle_root, rel)
+                if target.relative_to(bundle_root).as_posix() != rel:
+                    return f"ERROR: Invalid resource path `{rel}`.", None
+                if not target.is_file():
+                    return f"ERROR: Resource `{rel}` was not found inside skill `{sid}`.", None
+                with target.open("rb") as fh:
+                    raw_bytes = fh.read(_MAX_L3_FILE_BYTES)
+                    digest = hashlib.sha256(raw_bytes)
+                    while chunk := fh.read(_MAX_L3_FILE_BYTES):
+                        digest.update(chunk)
+                    file_size = fh.tell()
+                    resource_sha256 = digest.hexdigest()
+        except (ValueError, OSError):
+            return f"ERROR: Unable to read `{rel}` in skill `{sid}`.", None
+        if b"\x00" in raw_bytes[:1024]:
+            return f"ERROR: Resource `{rel}` in skill `{sid}` appears to be binary ({file_size} bytes).", None
+        byte_truncated = file_size > len(raw_bytes)
+        text = raw_bytes.decode("utf-8", errors="replace")
+        provenance_doc = skill_delivery(
+            doc, "resource", text[:_MAX_L3_FILE_CHARS], truncated=byte_truncated or len(text) > _MAX_L3_FILE_CHARS
+        )
+        provenance_doc.update(resource_path=rel, resource_sha256=resource_sha256)
         if len(text) > _MAX_L3_FILE_CHARS:
             text = (
                 text[:_MAX_L3_FILE_CHARS] + f"\n... [truncated at {_MAX_L3_FILE_CHARS} chars; file {file_size} bytes]"
             )
         elif byte_truncated:
             text = text + f"\n... [truncated; file {file_size} bytes]"
-        provenance_doc = {
-            "id": doc["id"],
-            "name": doc["name"],
-            "content": str(doc.get("content_without_metadata", doc.get("content", ""))),
-            "metadata": doc.get("metadata") or {},
-        }
-        return f"# Skill Resource: `{sid}` / `{rel}`\n\n{text}", provenance_doc
+        header = f"# Skill Resource: `{sid}` / `{rel}`\n\n"
+        provenance_doc["_body_span"] = (len(header), len(header) + min(len(text), _MAX_L3_FILE_CHARS))
+        return header + text, provenance_doc

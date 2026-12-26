@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import threading
@@ -97,39 +98,91 @@ def extract_text_content(content: Any) -> str:
     return ""
 
 
+def _compact_used_searches(messages: list[BaseMessage], max_chars: int) -> None:
+    """Keep ranked IDs after a later model turn successfully reads a search match."""
+    completed = set()
+    selected = set()
+    for index in reversed(range(len(messages))):
+        message = messages[index]
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                if call["name"] == "read_skill" and call.get("id") in completed:
+                    skill_id = call["args"].get("skill_id")
+                    if isinstance(skill_id, str):
+                        selected.add(skill_id)
+            continue
+        if not isinstance(message, ToolMessage) or message.status != "success":
+            continue
+        if message.name == "read_skill":
+            completed.add(message.tool_call_id)
+            continue
+        if message.name != "search_skills" or not selected or len(message.content) <= max_chars:
+            continue
+        try:
+            ids = [item["id"] for item in json.loads(message.content)["matches"]]
+            if selected.isdisjoint(ids):
+                continue
+        except (ValueError, TypeError, KeyError):
+            continue
+        summary = json.dumps({"matched_ids": ids}, ensure_ascii=False, separators=(",", ":"))
+        if len(summary) < len(message.content):
+            messages[index] = message.model_copy(update={"content": summary})
+
+
 def compact_tool_messages(
     messages: list[BaseMessage],
     *,
     keep_recent: int = HISTORICAL_OBSERVATION_KEEP_RECENT,
     max_chars: int = HISTORICAL_OBSERVATION_MAX_CHARS,
 ) -> list[BaseMessage]:
-    """Head+tail compact older bulky ToolMessage bodies without breaking tool_call pairing."""
+    """Reduce repeated context in the model input, preserving the checkpoint and tool pairs."""
+    compacted = list(messages)
+    _compact_used_searches(compacted, max_chars)
     tool_indices = [idx for idx, msg in enumerate(messages) if isinstance(msg, ToolMessage)]
     if len(tool_indices) <= keep_recent:
-        return list(messages)
-    prune_set = set(tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices)
-    compacted: list[BaseMessage] = []
-    for idx, msg in enumerate(messages):
-        if idx not in prune_set or not isinstance(msg, ToolMessage):
-            compacted.append(msg)
-            continue
+        return compacted
+    for idx in tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices:
+        msg = compacted[idx]
         text = extract_text_content(msg.content)
         if len(text) <= max_chars:
-            compacted.append(msg)
             continue
         head = text[:HISTORICAL_OBSERVATION_HEAD_CHARS]
         tail = text[-HISTORICAL_OBSERVATION_TAIL_CHARS:]
         omitted = max(0, len(text) - len(head) - len(tail))
         new_text = f"{head}\n... [earlier tool output compacted: {omitted} chars omitted] ...\n{tail}"
-        compacted.append(
-            ToolMessage(
-                content=new_text,
-                tool_call_id=msg.tool_call_id,
-                name=msg.name,
-                status=getattr(msg, "status", "success"),
-            )
-        )
+        compacted[idx] = msg.model_copy(update={"content": new_text})
     return compacted
+
+
+def _record_skill_inputs(ctx: RunToolContext, original: list[BaseMessage], prepared: list[BaseMessage]) -> None:
+    """Commit new reads once, at the boundary where they reach the model."""
+    pending = ctx.pending_skill_reads
+    if not pending or ctx.provenance_tracker is None:
+        return
+    delivered = []
+    # Only the last tool batch is new. Earlier reads have already been accounted for.
+    for index in range(len(original) - 1, -1, -1):
+        message = original[index]
+        if not isinstance(message, ToolMessage):
+            break
+        if message.name != "read_skill" or message.status != "success":
+            continue
+        doc = pending.pop(message.tool_call_id, None)
+        if doc is None:
+            continue
+        if prepared[index] is not message:
+            # Intersect the retained head/tail with the document, excluding wrappers and notices.
+            start, end = doc["_body_span"]
+            text = extract_text_content(message.content)
+            head = text[start : min(end, HISTORICAL_OBSERVATION_HEAD_CHARS)]
+            tail = text[max(start, len(text) - HISTORICAL_OBSERVATION_TAIL_CHARS) : end]
+            doc["delivered_sha256"] = hashlib.sha256((head + tail).encode()).hexdigest()
+            doc["truncated"] = doc["truncated"] or len(head) + len(tail) < end - start
+            if not head and not tail:
+                doc["delivery"] = "omitted"
+        delivered.append(doc)
+    ctx.provenance_tracker.record_loaded_skills(delivered[::-1], ctx.skill_view.documents, ctx.skill_view.know_how_dir)
+    ctx.pending_skill_reads = None
 
 
 def _build_conversation_messages(
@@ -313,6 +366,7 @@ def stream_native_agent_events(
                 ctx.terminal_error = err
                 emit(err)
                 return {"messages": []}
+            _record_skill_inputs(ctx, state["messages"], prepared)
             candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
             usage.record(candidate)
             invalid_calls = list(getattr(candidate, "invalid_tool_calls", None) or [])
@@ -402,6 +456,7 @@ def stream_native_agent_events(
         last = state["messages"][-1]
         if not isinstance(last, AIMessage) or not last.tool_calls:
             return {"messages": []}
+        ctx.pending_skill_reads = {}
         outputs: list[BaseMessage] = []
         for call in last.tool_calls:
             if ctx.cancel_event.is_set():

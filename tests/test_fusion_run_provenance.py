@@ -8,7 +8,7 @@ class _Runtime:
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id, "workspace_path": workspace_path}
 
-    def stream_message(self, session_id, message, *, files=None):
+    def stream_message(self, session_id, message, *, files=None, run_id=None):
         yield AgentEvent(
             type="trace",
             session_id=session_id,
@@ -17,7 +17,7 @@ class _Runtime:
                 "phase": "runtime_provenance",
                 "provenance": {
                     "schema_version": 1,
-                    "run_id": "runtime-run-id-is-rebound",
+                    "run_id": run_id,
                     "retrieval": {"status": "known", "skills": []},
                     "environment": {"model": {"provider": "OpenAI", "model": "gpt-4o"}},
                 },
@@ -46,6 +46,24 @@ def test_fusion_persists_runtime_provenance_in_run_snapshot_and_refreshes_from_s
     )
     persisted = refreshed.get(f"/api/v1/sessions/sess-provenance/runs/{run['id']}").json()["run"]
     assert persisted["metadata"]["provenance"] == run["metadata"]["provenance"]
+
+
+def test_fusion_rejects_foreign_provenance_before_normalizing_public_ids(tmp_path):
+    class MismatchedRuntime(_Runtime):
+        def stream_message(self, session_id, message, *, run_id, **kwargs):
+            for event in super().stream_message(session_id, message, run_id="another-run"):
+                event.run_id = run_id
+                yield event
+
+    client = TestClient(create_app(runtime_client_factory=MismatchedRuntime, workspace_root=str(tmp_path)))
+    client.post("/api/v1/sessions", json={"session_id": "mismatch"})
+    client.post("/api/v1/sessions/mismatch/messages", json={"message": "hello"})
+    run = client.get("/api/v1/sessions/mismatch/runs").json()["runs"][0]
+    assert run["status"] == "failed"
+    assert "provenance" not in run["metadata"]
+    events = client.get(f"/api/v1/sessions/mismatch/runs/{run['id']}").json()["events"]
+    assert any(e["metadata"].get("error_code") == "runtime_evidence_identity_mismatch" for e in events)
+    assert "another-run" not in str(events)
 
 
 def test_fusion_rejects_duplicate_runtime_provenance_without_overwriting_snapshot(tmp_path):

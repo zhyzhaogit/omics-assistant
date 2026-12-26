@@ -293,6 +293,7 @@ def test_fusion_api_normalizes_runtime_internal_run_id_in_event_metadata(tmp_pat
     assert execution["run_id"] == run["id"]
     assert execution["metadata"]["run_id"] == run["id"]
     assert execution["payload"]["metadata"]["run_id"] == run["id"]
+    assert execution["metadata"]["unverified_run_id"] is True
 
 
 class RecoveringExecutorRuntimeClient:

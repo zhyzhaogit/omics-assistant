@@ -16,13 +16,22 @@ from omics_assistant.report import markdown_to_academic_html
 from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
+from services.fusion_api.app.runtime_provenance import _normalize_environment, _normalize_project_env
 
 if TYPE_CHECKING:
-    from services.fusion_api.app.main_models import RunRecord
+    from services.fusion_api.app.main_models import EventRecord, RunRecord, StoredFile
     from services.fusion_api.app.storage import FusionStorage
 
 MAX_DOSSIER_BYTES = 100 * 1024 * 1024
+_KM_TABLES = ("km_risk.csv", "km_median_survival.csv")
+_KM_PARAMETERS = {"group": "group", "time": "time_months", "event": "event", "id": "patient"}
+_ACTION_ID = re.compile(r"[\w.-]{1,128}")
 _DEMO_NOTICE = "> **数据来源：模拟数据（Synthetic demo）**。仅供演示。"
+_EXECUTOR_LABELS = {
+    "python": r"Python \d+\.\d+\.[\w.+-]+",
+    "r": r"/(?:[\w.-]+/)*Rscript",
+    "bash": r"/(?:[\w.-]+/)*bash",
+}
 
 
 def latest_analysis_run(
@@ -149,42 +158,41 @@ def _read_artifact(workspace: Path, archive_root: Path, artifact: dict[str, Any]
     return zip_path, data, included
 
 
+def _environment_fields(provenance: dict) -> dict:
+    """Project only public runtime identities and package records, never raw trace metadata."""
+    runtime = _normalize_environment(provenance.get("environment")) or {}
+    project = _normalize_project_env(provenance.get("project_env")) or {}
+    for eco in ("python", "r"):
+        if eco in project:
+            # Only package constraints are public. Exclude URLs, paths and installer arguments.
+            project[eco]["requested"] = [
+                spec for spec in project[eco]["requested"] if re.fullmatch(r"[\w][\w.*+!<>=~,\[\]-]*", spec)
+            ]
+    fields = {
+        "image": runtime.pop("execution_environments", {}),
+        "runtime": runtime,
+        "project_env": {eco: project[eco] for eco in ("python", "r") if eco in project},
+    }
+    if "env_id" in project:
+        fields["project_id"] = project["env_id"]
+    return fields
+
+
 def _build_environment_lock(run: RunRecord) -> dict[str, Any]:
     provenance = run.metadata.get("provenance") if isinstance(run.metadata.get("provenance"), dict) else {}
+    if provenance.get("run_id") not in (None, run.id) or provenance.get("session_id") not in (None, run.session_id):
+        raise ValueError("environment identity does not match analysis run")
     input_context = run.metadata.get("input_context") if isinstance(run.metadata.get("input_context"), dict) else {}
-    raw_project_env = provenance.get("project_env") if isinstance(provenance.get("project_env"), dict) else {}
-    environment = provenance.get("environment") if isinstance(provenance.get("environment"), dict) else {}
     contract = input_context.get("contract") if isinstance(input_context.get("contract"), dict) else {}
-    project_id = raw_project_env.get("env_id") or input_context.get("project_id") or contract.get("project_id")
-    runtime_identity: dict[str, Any] = {}
-    for key in ("python", "model", "dependencies", "runtime_code"):
-        if key in environment:
-            runtime_identity[key] = deepcopy(environment[key])
-    image_identity = (
-        deepcopy(environment["execution_environments"])
-        if isinstance(environment.get("execution_environments"), dict)
-        else {}
-    )
-    project_env_summary: dict[str, Any] = {}
-    for eco in ("python", "r"):
-        eco_data = raw_project_env.get(eco)
-        if isinstance(eco_data, dict):
-            project_env_summary[eco] = {
-                "packages": deepcopy(eco_data.get("packages")) if isinstance(eco_data.get("packages"), list) else [],
-                "requested": deepcopy(eco_data.get("requested")) if isinstance(eco_data.get("requested"), list) else [],
-                "ready": eco_data.get("ready") is True,
-                "generation": eco_data["generation"] if type(eco_data.get("generation")) is int else 0,
-            }
     lock: dict[str, Any] = {
         "schema_version": 1,
         "run_id": run.id,
         "session_id": run.session_id,
-        "runtime": runtime_identity,
-        "image": image_identity,
-        "project_env": project_env_summary,
+        **_environment_fields(provenance),
     }
+    project_id = input_context.get("project_id") or contract.get("project_id")
     if isinstance(project_id, str) and project_id:
-        lock["project_id"] = project_id
+        lock.setdefault("project_id", project_id)
     return lock
 
 
@@ -226,6 +234,267 @@ def _protocol_environment(value: Any) -> dict[str, Any]:
                 and re.fullmatch(pattern, version)
             }
     return result
+
+
+def _references(records: list[dict]) -> list[dict]:
+    return [{key: record.get(key) for key in ("id", "path", "size_bytes", "sha256")} for record in records]
+
+
+def _chat_skill_record(skill: dict) -> dict:
+    fields = ("id", "delivery", "tool_call_id", "content_sha256", "delivered_sha256", "truncated")
+    record = {key: skill[key] for key in fields if key in skill}
+    if skill["id"].startswith("custom:"):
+        return record
+    for key in ("document_path", "document_sha256", "resource_path", "resource_sha256", "source_status"):
+        if key in skill:
+            record[key] = skill[key]
+    if skill.get("source_status") == "known":
+        for section, keys in (("source", ("version", "author", "origin")), ("license", ("status", "declaration"))):
+            values = skill.get(section, {})
+            if isinstance(values, dict):
+                selected = {key: values[key] for key in keys if isinstance(values.get(key), str)}
+                if selected:
+                    record[section] = selected
+    return record
+
+
+def _chat_provenance(run: RunRecord, events: list[EventRecord]) -> dict[str, list[dict]]:
+    snapshots = []
+    for event in events:
+        meta = event.metadata
+        if (
+            event.type != "trace"
+            or meta.get("phase") != "runtime_provenance"
+            or event.session_id != run.session_id
+            or event.run_id != run.id
+            or meta.get("unverified_run_id")
+            or any(
+                source.get("run_id") not in (None, run.id) or source.get("session_id") not in (None, run.session_id)
+                for source in (event.payload, meta)
+            )
+        ):
+            continue
+        snapshot = meta.get("provenance")
+        if not isinstance(snapshot, dict) or meta.get("provenance_status") == "not_reported":
+            snapshot = {}
+        elif snapshot.get("run_id") != run.id or snapshot.get("session_id") not in (None, run.session_id):
+            continue
+        snapshots.append((event.sequence, meta.get("resumed") is True, snapshot))
+
+    # The write-once snapshot normally duplicates the first valid trace.
+    first = run.metadata.get("provenance")
+    if (
+        isinstance(first, dict)
+        and first.get("run_id") == run.id
+        and first.get("session_id") in (None, run.session_id)
+        and not any(snapshot == first for _, _, snapshot in snapshots)
+    ):
+        snapshots.insert(0, (None, False, first))
+
+    evidence = {"skills": [], "omitted": [], "searches": [], "environment_stages": []}
+    ecosystems = set()
+    for sequence, resumed, snapshot in snapshots:
+        stage = _environment_fields(snapshot)
+        project = stage["project_env"]
+        ecosystems.update(project)
+        missing = [] if any(stage["runtime"].values()) else ["runtime"]
+        for eco in sorted(ecosystems):
+            if "generation" not in project.get(eco, {}):
+                missing.append(f"project_env.{eco}.generation")
+        stage.update(sequence=sequence, resumed=resumed, missing=missing)
+        evidence["environment_stages"].append(stage)
+        retrieval = snapshot.get("retrieval", {})
+        for field in ("skills", "omitted"):
+            for skill in retrieval.get(field, []):
+                record = _chat_skill_record(skill)
+                if record not in evidence[field]:
+                    evidence[field].append(record)
+        for search in retrieval.get("searches", []):
+            match = {"tool_call_id": search.get("tool_call_id"), "ids": search["ids"]}
+            if match not in evidence["searches"]:
+                evidence["searches"].append(match)
+    return evidence
+
+
+def _chat_missing(receipt: dict) -> set[str]:
+    """Recheck frozen evidence at export, even if the recorded missing list is empty."""
+    missing = set()
+    for role in ("inputs", "outputs"):
+        records = receipt[role]
+        if not records or any(not isinstance(item.get("id"), str) or not item["id"].strip() for item in records):
+            missing.add(role)
+    if not any(item["size_bytes"] for item in receipt["outputs"]):
+        missing.add("outputs")
+    if receipt.get("method") == "kaplan_meier/v1":
+        if receipt.get("parameters") != _KM_PARAMETERS:
+            missing.add("parameters")
+        inputs = receipt["inputs"]
+        if len(inputs) != 1 or inputs[0]["path"] != "uploads/cohort.csv" or not inputs[0]["size_bytes"]:
+            missing.add("cohort.csv")
+        for name in _KM_TABLES:
+            matches = [item for item in receipt["outputs"] if Path(item["path"]).name == name]
+            if len(matches) != 1 or not matches[0]["size_bytes"]:
+                missing.add(name)
+    if "environment_stages" in receipt:
+        stages = receipt["environment_stages"]
+        if (
+            not isinstance(stages, list)
+            or not stages
+            or any(
+                not isinstance(stage, dict) or stage.get("missing") != [] or not stage.get("runtime")
+                for stage in stages
+            )
+        ):
+            missing.add("environment_stages")
+    calls = receipt.get("calls")
+    if not isinstance(calls, list) or not calls or not all(isinstance(call, dict) for call in calls):
+        missing.add("successful_execution")
+        return missing
+    seen = set()
+    for call in calls:
+        action = call.get("action_id")
+        if (
+            not isinstance(action, str)
+            or not _ACTION_ID.fullmatch(action)
+            or action in seen
+            or call.get("unverified_run_id")
+        ):
+            missing.add("execution_identity")
+        else:
+            seen.add(action)
+        if not isinstance(call.get("language"), str) or call["language"] not in _EXECUTOR_LABELS:
+            missing.add("language")
+        if not isinstance(call.get("environment"), str) or not call["environment"].strip():
+            missing.add("environment")
+        if not isinstance(call.get("code_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", call["code_sha256"]):
+            missing.add("code_sha256")
+        if type(call.get("ok")) is not bool:
+            missing.add("successful_execution")
+    if calls[-1].get("ok") is not True:
+        missing.add("successful_execution")
+    return missing
+
+
+def chat_execution_receipt(
+    run: RunRecord, events: list[EventRecord], inputs: list[StoredFile], artifacts: list[StoredFile]
+) -> dict[str, Any]:
+    """Bind run-level evidence. An execution does not establish which files it read or wrote."""
+    missing = set()
+    calls: dict[str, dict] = {}
+    for event in events:
+        if event.type not in ("execution_started", "execution_completed"):
+            continue
+        meta = event.metadata
+        action = meta.get("action_id")
+        if (
+            event.session_id != run.session_id
+            or event.run_id != run.id
+            or event.payload.get("session_id") not in (None, run.session_id)
+            or event.payload.get("run_id") not in (None, run.id)
+            or meta.get("run_id") != run.id
+            or meta.get("unverified_run_id")
+            or not isinstance(action, str)
+            or not _ACTION_ID.fullmatch(action)
+        ):
+            missing.add("execution_identity")
+            continue
+        if event.type == "execution_started":
+            code = event.payload.get("content")
+            if action in calls or not isinstance(code, str) or not code.strip():
+                missing.add("execution_started")
+                continue
+            digest = sha256(code.encode()).hexdigest()
+            if digest != meta.get("code_sha256"):
+                missing.add("code_sha256")
+            language = meta.get("language")
+            environment = meta.get("environment")
+            if not isinstance(language, str) or language not in _EXECUTOR_LABELS:
+                missing.add("language")
+                continue
+            if not isinstance(environment, str) or not re.fullmatch(_EXECUTOR_LABELS[language], environment):
+                missing.add("environment")
+                environment = None
+            calls[action] = {
+                "action_id": action,
+                "language": language,
+                "environment": environment,
+                "code_sha256": digest,
+            }
+            continue
+        call = calls.get(action)
+        if not call or "ok" in call or any(meta.get(k) != call[k] for k in ("language", "code_sha256", "environment")):
+            missing.add("execution_completed")
+            continue
+        call["ok"] = (
+            meta.get("ok") is True
+            and type(meta.get("exit_code")) is int
+            and meta["exit_code"] == 0
+            and meta.get("cancelled") is False
+            and meta.get("timed_out") is False
+        )
+    receipt = {
+        "session_id": run.session_id,
+        "run_id": run.id,
+        "inputs": _references([item.to_dict() for item in inputs]),
+        "outputs": _references([item.to_dict() for item in artifacts]),
+        "calls": list(calls.values()),
+        **_chat_provenance(run, events),
+    }
+    # The table contract selects a verifier. It makes no claim about the implementation used.
+    if any(Path(item.path).name in _KM_TABLES for item in artifacts):
+        receipt["method"] = "kaplan_meier/v1"
+        receipt["parameters"] = _KM_PARAMETERS.copy()
+    receipt["missing"] = sorted(missing | _chat_missing(receipt))
+    return receipt
+
+
+def _chat_evidence(
+    run: RunRecord, workspace: Path, files: dict[str, bytes], total: int, lock: dict
+) -> tuple[dict, int]:
+    governance = run.metadata["governance"]
+    receipt = governance["chat_execution"]
+    if (
+        not isinstance(receipt, dict)
+        or not run.id.strip()
+        or not run.session_id.strip()
+        or receipt.get("run_id") != run.id
+        or receipt.get("session_id") != run.session_id
+    ):
+        raise ValueError("chat execution identity does not match analysis run")
+    inputs = run.metadata["input_context"]["inputs"]
+    if receipt.get("inputs") != _references(inputs) or receipt.get("outputs") != _references(governance["artifacts"]):
+        raise ValueError("chat execution file references disagree with snapshot")
+    calls = receipt.get("calls")
+    lock["chat_execution"] = [
+        {"action_id": call.get("action_id"), "environment": call.get("environment")}
+        for call in (calls if isinstance(calls, list) else [])
+        if isinstance(call, dict)
+    ]
+    if "environment_stages" in receipt:
+        lock["environment_stages"] = _public_metadata(receipt["environment_stages"])
+    recorded = receipt.get("missing")
+    if not isinstance(recorded, list) or not all(isinstance(item, str) for item in recorded):
+        recorded = ["chat_execution"]
+    missing = sorted(set(recorded) | _chat_missing(receipt))
+    supported = receipt.get("method") == "kaplan_meier/v1"
+    if supported and "cohort.csv" not in missing and "inputs" not in missing:
+        if total + inputs[0]["size_bytes"] > MAX_DOSSIER_BYTES:
+            raise ValueError("dossier exceeds size budget")
+        if not (workspace / "uploads/cohort.csv").exists():
+            missing.append("cohort.csv")
+        else:
+            _, data, _ = _read_artifact(workspace, workspace / "uploads", inputs[0])
+            total = _add_with_budget(files, "inputs/cohort.csv", data, total)
+    evidence = {"source": "chat", "status": "incomplete" if missing else "complete", "missing": missing}
+    if supported:
+        evidence["replay_status"] = "incomplete" if missing else "ready"
+        evidence["replay_scope"] = receipt["method"]
+    else:
+        evidence["replay_status"] = "unsupported"
+        evidence["replay_missing"] = ["verifier", "input_files"]
+        if not receipt.get("parameters"):
+            evidence["replay_missing"].append("parameters")
+    return evidence, total
 
 
 def _protocol_evidence(
@@ -412,7 +681,12 @@ def build_run_dossier(run: RunRecord, workspace_dir: str | Path) -> bytes:
         included.append(item)
 
     lock = _public_metadata(_build_environment_lock(run))
-    reproducibility, total = _protocol_evidence(run, workspace, files, total, lock)
+    if not run.metadata.get("protocol_id") and "chat_execution" in governance:
+        reproducibility, total = _chat_evidence(run, workspace, files, total, lock)
+    else:
+        reproducibility, total = _protocol_evidence(run, workspace, files, total, lock)
+        if run.metadata.get("protocol_id"):
+            reproducibility["source"] = "protocol"
     for name, data in files.items():
         if not name.startswith("artifacts/"):
             included.append({"path": name, "size_bytes": len(data), "sha256": sha256(data).hexdigest()})

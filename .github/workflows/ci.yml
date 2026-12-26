@@ -32,10 +32,13 @@ jobs:
           BIOMNI_FUSION_DB_PATH: ""
           PYTHONPATH: ${{ github.workspace }}
         run: uv run --no-sync pytest -q -m "not live and not e2e"
-      - name: Run domain eval selftest
+      - name: Verify first-party skill catalog and offline evaluation fixtures
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: uv run --no-sync python scripts/eval_domain.py --selftest
+        run: |
+          uv run --no-sync python scripts/build_skill_catalog.py --check
+          uv run --no-sync python scripts/eval_domain.py --selftest
+          uv run --no-sync python scripts/eval_skills.py --selftest
       - uses: actions/download-artifact@v4
         with:
           name: fusion-web-dist

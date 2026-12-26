@@ -1,0 +1,72 @@
+{
+	"author-workbench-guides": {
+		"question": "审查拟收录的文档清单。每个 entry 输出 duplicate、bad_path、uncredited，分别表示 ID 在全库重复（含所有冲突行）、路径与 category/id/SKILL.md 不一致、作者字段为空。标志成立为 1，否则为 0。",
+		"data": "entry,category,id,path,author\nA,clinical,audit,clinical/audit/SKILL.md,GroupA\nB,platform,audit,platform/audit/SKILL.md,GroupB\nC,clinical,check,clinical/other/SKILL.md,\nD,platform,notes,platform/notes/SKILL.md,GroupC",
+		"truth": "entry,duplicate,bad_path,uncredited\nA,1,0,0\nB,1,0,0\nC,0,1,1\nD,0,0,0"
+	},
+	"review-run-reproducibility": {
+		"question": "核对历史分析卷宗的冻结输入登记。每个 run 统计登记条数、无归档摘要的条数、已有归档摘要但与原始摘要代号不一致的条数。两种问题均无时 input_ok 为 1，其他为 0。另核对卷宗附表的比例。同行分子 hits、分母 total 来自互斥分组，reported 是运行所报总体比例。仅当输入身份通过、分组计数完整且总分母为正时，复算合计比例 rate，按与 reported 的绝对差不超过 0.000001 记 result_ok=1，否则0。无法复算时两列留空。",
+		"data": "run,ref,original,archived,hits,total,reported\nR1,alpha,H1,H1,1,2,0.5\nR1,beta,H2,H4,1,2,0.5\nR1,gamma,H3,,2,4,0.5\nR2,alpha,H3,H3,3,4,0.5\nR2,delta,H8,H8,1,8,0.5\nR3,alpha,H2,H2,1,5,0.4\nR3,beta,H6,H6,3,5,0.4\nR4,alpha,H7,H7,,5,0",
+		"truth": "run,entries,missing,mismatch,input_ok,rate,result_ok\nR1,3,1,1,0,,\nR2,2,0,0,1,0.333333333333,0\nR3,2,0,0,1,0.4,1\nR4,1,0,0,1,,"
+	},
+	"compare-analysis-scorecards": {
+		"question": "对齐两版评分卡，按任务各自首次尝试的正确性比较，ok 为 1 表示正确。生成单行汇总，给出共有任务数、从对变错数、从错变对数、仅旧版有的任务数、仅新版有的任务数和新版重试次数。首次失败要保留。",
+		"data": "version,task,attempt,ok\nold,A,1,1\nnew,A,2,1\nnew,A,1,0\nold,B,1,0\nnew,B,1,1\nold,C,1,1\nnew,C,1,1\nold,D,1,1\nnew,E,1,0",
+		"truth": "paired,regressed,improved,old_only,new_only,retries\n3,1,1,1,1,1"
+	},
+	"antibody-study-report-review": {
+		"question": "核对两篇已发表研究汇总的比例分母。每个报告计算未评估人数、成功人数占已评估人数的比例（0 到 1），并检查原文 reported 是否与该比例相符，相符写 1，不符写 0。",
+		"data": "report,enrolled,evaluable,successes,reported\nA,100,80,60,0.60\nB,48,40,16,0.40",
+		"truth": "report,unevaluated,observed_rate,consistent\nA,20,0.75,0\nB,8,0.4,1"
+	},
+	"binding-study-citation-review": {
+		"question": "审核综述的图版引文。逐 claim 检查引用的论文编号和图版代号是否都与登记原文一致，原文任一字段缺失记 missing=1，所有字段齐全且完全一致记 traceable=1，两列其余情况各记 0。",
+		"data": "claim,cited_paper,cited_panel,original_paper,original_panel\nX,P1,F2a,P1,F2b\nY,P2,F3b,P2,F3b\nZ,P3,F1a,P3,\nW,P5,F4a,P4,F4a",
+		"truth": "claim,missing,traceable\nX,0,0\nY,0,1\nZ,1,0\nW,0,0"
+	},
+	"cell-therapy-literature-review": {
+		"question": "文献综述的多篇随访论文可能重复报告一个队列。每个 cohort 统计独立文献数，列出随访月份最长的文献 ID 及其可评估人数，并计算各文献人数直接相加比该末次记录多出的数。完全重复的数据行只计一次。",
+		"data": "cohort,paper,months,evaluable\nA,P01,6,40\nB,P02,12,21\nA,P03,24,31\nB,P02,12,21\nA,P04,12,39",
+		"truth": "cohort,reports,latest_paper,latest_n,excess\nA,3,P03,31,79\nB,1,P02,21,0"
+	},
+	"generative-model-benchmark-review": {
+		"question": "核查论文中报告的基准评测拆分，每个 benchmark 统计去重后的测试 ID 数、同时出现在训练集的测试 ID 数，以及重叠占去重测试 ID 的比例。仅检验原报告中的拆分声明。",
+		"data": "benchmark,split,id\nA,train,a1\nA,train,a2\nA,test,a2\nA,test,a2\nA,test,a3\nA,test,a4\nB,train,a1\nB,test,a2\nB,test,b2",
+		"truth": "benchmark,test_count,shared,overlap_fraction\nA,3,1,0.333333333333\nB,2,0,0"
+	},
+	"antigen-study-population-review": {
+		"question": "核验论文的人群代表性声明。每篇 paper 按已登记来源地区去重，计算地区数、最大单一已知地区人数及来源地缺失人数。空地区不计为独立地区，同一地区的不同分层人数可相加。",
+		"data": "paper,stratum,region,n\nP1,R1,East,25\nP1,R2,West,38\nP1,R3,East,19\nP1,R4,,5\nP2,R1,North,12\nP2,R2,,8",
+		"truth": "paper,known_regions,largest_known_region_n,unknown_n\nP1,2,44,5\nP2,1,12,8"
+	},
+	"degradation-study-claims-review": {
+		"question": "核对已发表表格及综述转述的计量尺度。source_scale 只有 fraction 或 percent，统一换成百分数后按 claim 给出原表百分数、转述百分数减原表百分数的百分点差，完全一致写 matches=1，否则为 0。",
+		"data": "claim,source_scale,source_value,quoted_percent\nA,percent,17,17\nB,fraction,0.42,0.42\nC,fraction,0.06,6",
+		"truth": "claim,source_percent,error_pp,matches\nA,17,0,1\nB,42,-41.58,0\nC,6,0,1"
+	},
+	"model-organism-study-review": {
+		"question": "核对已发表图表的读数和对象编号。每行一个读数，按 figure 列读数条数 observations、不同 subject 编号数 subjects 和图注数 claimed_n 减去 subjects 的有符号差 excess。图注未定义独立统计单位，仅核对计数。",
+		"data": "figure,subject,observation,claimed_n\nF1,A,a,4\nF1,A,b,4\nF1,B,c,4\nF1,B,d,4\nF2,A,a,2\nF2,C,b,2",
+		"truth": "figure,observations,subjects,excess\nF1,4,2,2\nF2,2,2,0"
+	},
+	"assay-table-record-audit": {
+		"question": "对历史汇总表做登记记录核对。分 source 统计总行数、缺少编号的行数、非空唯一编号数、非空重复编号的多余行数。缺号单列。",
+		"data": "source,record\nA,u1\nA,u1\nB,u1\nA,\nB,v2\nB,v2\nB,v2",
+		"truth": "source,rows,missing,unique_ids,excess\nA,3,1,1,1\nB,4,0,2,2"
+	},
+	"assay-publication-source-review": {
+		"question": "查对文献摘录能否支持所述人群范围。只有原始论文（kind 为 original）、人群标签一致、登记的参考标准非空才计入 supported。每篇综述给出摘录总条数、合格数以及证据不足的条数。",
+		"data": "review,kind,quoted_group,source_group,reference\nR1,original,G1,G1,S1\nR1,review,G1,G1,S1\nR1,original,G1,G2,S1\nR2,original,G2,G2,\nR2,original,G3,G3,S3",
+		"truth": "review,claims,supported,insufficient\nR1,3,1,2\nR2,2,1,1"
+	},
+	"screen-study-evidence-review": {
+		"question": "公开研究流程图分母核对。逐文献计算预期报告数（起始记录减重复数再减排除数）、论文实际报告数减预期数的差、还有多少记录缺少排除原因（排除数减有原因数）。",
+		"data": "paper,initial,duplicates,excluded,exclusions_with_reason,reported\nA,91,3,12,9,76\nB,127,14,23,23,92",
+		"truth": "paper,expected,reported_minus_expected,missing_reasons\nA,76,0,3\nB,90,2,0"
+	},
+	"editing-literature-evidence-review": {
+		"question": "审核文献登记表是否按勘误后版本引用。按 review 给出引文数、已撤回的条数 retracted_count（输入 retracted=1 为已撤回，0 为未撤回）、未撤回但引用版本低于现行版本的条数、未撤回且引用版本与现行一致的条数。只做出版记录核验。",
+		"data": "review,paper,cited,current,retracted\nA,P1,1,2,0\nA,P2,1,1,0\nA,P3,1,2,1\nB,P4,3,3,0\nB,P5,1,1,0",
+		"truth": "review,entries,retracted_count,outdated,current_count\nA,3,1,1,1\nB,2,0,0,2"
+	}
+}

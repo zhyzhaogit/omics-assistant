@@ -154,6 +154,20 @@ describe('App Step 1 routing and global orchestration', () => {
     expect(useUiStore.getState().layoutConfig.results).toBe(false);
   });
 
+  it('discards a previous account’s pending skill prompt and explains the reset', async () => {
+    useUiStore.setState({ uiPrefsUserId: 'other', composerPrefill: 'private prompt' });
+    useUiStore.getState().addSelectedSkill('custom:table', 'private-row');
+    useOmicsStore.setState({ composerDraft: 'private prompt', composerPrefill: { text: 'private prompt', nonce: 1 } });
+    window.history.replaceState({}, '', '/app/skills');
+    render(<App />);
+    await waitFor(() => expect(useUiStore.getState().uiPrefsUserId).toBe('user-1'));
+    expect(useUiStore.getState().selectedSkills).toEqual([]);
+    expect(useUiStore.getState().composerPrefill).toBe('');
+    expect(useOmicsStore.getState().composerDraft).toBe('');
+    expect(useOmicsStore.getState().composerPrefill).toBeNull();
+    expect(useUiStore.getState().toasts[0].message).toContain('已切换账号');
+  });
+
   it('renders /app/projects/:id/tasks, /tasks/:taskId, /app/skills, and /app/settings cleanly', async () => {
     window.history.replaceState({}, '', '/app/projects/proj-alpha/tasks/session-1');
     const { unmount } = render(<App />);

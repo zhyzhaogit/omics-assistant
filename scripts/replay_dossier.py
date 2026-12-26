@@ -1,4 +1,4 @@
-"""Offline verification of clinical baseline and dual-engine agreement using the standard library.
+"""Offline verification of clinical baseline, Kaplan-Meier tables and dual-engine agreement.
 
 Usage: python scripts/replay_dossier.py DOSSIER.zip
 Checksums establish internal consistency. The caller supplies a trusted source for
@@ -23,6 +23,12 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 from zlib import error as ZlibError
 
 MAX_BYTES = 100 * 1024 * 1024
+# Mirror the executor's labels here so the standalone verifier needs no service imports.
+_EXECUTOR_LABELS = {
+    "python": r"Python \d+\.\d+\.[\w.+-]+",
+    "r": r"/(?:[\w.-]+/)*Rscript",
+    "bash": r"/(?:[\w.-]+/)*bash",
+}
 # Review the calculation before changing these pins. Stage 1 includes count_inputs.py for bulk runs.
 BASELINE_SCRIPT = "a66621d42460cef17ea2f57aff2f88bb4de8015cefe72fcac98148824d9bb249"
 DUAL_SCRIPTS = (
@@ -78,7 +84,12 @@ def _read_archive(path: Path) -> tuple[dict[str, bytes], dict]:
             raise ValueError("inventory mismatch")
     lock = json.loads(files["environment_lock.json"], object_pairs_hook=_unique_object)
     for key in ("run_id", "session_id"):
-        if not metadata[key] or metadata[key] != lock[key] or metadata[key] != metadata["governance"]["report"][key]:
+        if (
+            not isinstance(metadata[key], str)
+            or not metadata[key].strip()
+            or metadata[key] != lock[key]
+            or metadata[key] != metadata["governance"]["report"][key]
+        ):
             raise ValueError("identity mismatch")
     artifacts = {}
     for record in metadata["governance"]["artifacts"]:
@@ -325,11 +336,195 @@ def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict 
                 raise ValueError("agreement mismatch")
 
 
+def _km_rows(data: bytes, columns: list[str]):
+    reader = _rows(data)
+    if reader.fieldnames != columns:
+        raise ValueError("invalid survival columns")
+    for row in reader:
+        if None in row or None in row.values() or not row["group"].strip():
+            raise ValueError("invalid survival row")
+        yield row
+
+
+def _check_km(source: bytes, risk: bytes, medians: bytes) -> None:
+    patients = set()
+    counts = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    for row in _km_rows(source, ["patient", "group", "time_months", "event"]):
+        patient = row["patient"].strip()
+        time = float(row["time_months"])
+        if not patient or patient in patients or not math.isfinite(time) or time < 0 or row["event"] not in ("0", "1"):
+            raise ValueError("invalid survival observation")
+        patients.add(patient)
+        counts[row["group"]][time][int(row["event"])] += 1
+    if not patients:
+        raise ValueError("empty cohort")
+
+    expected = {}
+    median = {}
+    for group, times in counts.items():
+        at_risk = sum(sum(pair) for pair in times.values())
+        survival = 1.0
+        median[group] = None
+        for time, (censored, events) in sorted(times.items()):
+            # Censoring at t removes patients only after all events at t.
+            survival *= (at_risk - events) / at_risk
+            expected[group, time] = (at_risk, events, censored, survival)
+            if median[group] is None and (survival <= 0.5 or math.isclose(survival, 0.5, rel_tol=1e-14)):
+                median[group] = time
+            at_risk -= censored + events
+
+    for row in _km_rows(risk, ["group", "time_months", "at_risk", "events", "censored", "survival"]):
+        n, events, censored, survival = expected.pop((row["group"], float(row["time_months"])))
+        probability = float(row["survival"])
+        counts_in_row = (row["at_risk"], row["events"], row["censored"])
+        if (
+            not all(value.isascii() and value.isdecimal() for value in counts_in_row)
+            or tuple(map(int, counts_in_row)) != (n, events, censored)
+            or not 0 <= probability <= 1
+            # Half a six-decimal unit plus binary roundoff at the tie (e.g. 3/128).
+            or not math.isclose(probability, survival, rel_tol=0, abs_tol=5e-7 + 1e-15)
+        ):
+            raise ValueError("risk table mismatch")
+    for row in _km_rows(medians, ["group", "median_survival_months"]):
+        value = row["median_survival_months"]
+        target = median.pop(row["group"])
+        if target is None:
+            if value != "":
+                raise ValueError("median was not reached")
+        elif float(value) != target:
+            raise ValueError("median mismatch")
+    if expected or median:
+        raise ValueError("missing survival results")
+
+
+def _check_chat_snapshots(metadata: dict, cohort: dict, tables: list[dict]) -> None:
+    """Check redundant frozen references when present in the dossier."""
+    context = metadata["input_context"]
+    if "available_inputs" in context:
+        registered = [item for item in context["available_inputs"] if item["id"] == cohort["id"]]
+        if len(registered) != 1 or any(registered[0][key] != value for key, value in cohort.items()):
+            raise ValueError("cohort registration mismatch")
+    admission = (context.get("manifest") or {}).get("file_hashes", {})
+    final = (metadata["governance"].get("manifest") or {}).get("file_hashes", {})
+    for hashes in (admission, final):
+        if "cohort.csv" in hashes and hashes["cohort.csv"] != cohort["sha256"]:
+            raise ValueError("cohort manifest mismatch")
+    for table in tables:
+        name = Path(table["path"]).name
+        if name in final and final[name] != table["sha256"]:
+            raise ValueError("result manifest mismatch")
+
+
+def _replay_chat(files: dict, metadata: dict) -> dict:
+    governance = metadata["governance"]
+    receipt = governance.get("chat_execution")
+    evidence = metadata["reproducibility"]
+    if (
+        not receipt
+        or evidence.get("status") != "complete"
+        or evidence.get("missing") != []
+        or receipt.get("missing") != []
+    ):
+        return {"status": "incomplete"}
+    if any(receipt[key] != metadata[key] for key in ("run_id", "session_id")):
+        raise ValueError("chat identity mismatch")
+    if receipt.get("method") != "kaplan_meier/v1":
+        return {"status": "unsupported"}
+    if evidence.get("replay_missing", []) != [] or evidence.get("replay_status", "ready") != "ready":
+        return {"status": "incomplete"}
+    if "replay_status" in evidence and not evidence.get("replay_scope"):
+        return {"status": "incomplete"}
+    if "replay_scope" in evidence and evidence["replay_scope"] != receipt["method"]:
+        raise ValueError("replay scope mismatch")
+    if not receipt.get("parameters"):
+        return {"status": "incomplete"}
+    if receipt.get("parameters") != {"group": "group", "time": "time_months", "event": "event", "id": "patient"}:
+        return {"status": "unsupported"}
+    calls = receipt.get("calls")
+    lock = json.loads(files["environment_lock.json"], object_pairs_hook=_unique_object)
+    if "environment_stages" in receipt or "environment_stages" in lock:
+        stages = receipt.get("environment_stages")
+        if (
+            not isinstance(stages, list)
+            or not stages
+            or any(
+                not isinstance(stage, dict) or stage.get("missing") != [] or not stage.get("runtime")
+                for stage in stages
+            )
+        ):
+            return {"status": "incomplete"}
+        if stages != lock.get("environment_stages"):
+            raise ValueError("environment stages disagree with lock")
+    if (
+        not isinstance(calls, list)
+        or not calls
+        or not lock.get("chat_execution")
+        or not receipt.get("inputs")
+        or not receipt.get("outputs")
+    ):
+        return {"status": "incomplete"}
+    environments = []
+    for call in calls:
+        if (
+            not isinstance(call, dict)
+            or not isinstance(call.get("action_id"), str)
+            or not re.fullmatch(r"[\w.-]{1,128}", call["action_id"])
+            or call.get("unverified_run_id")
+            or not isinstance(call.get("environment"), str)
+            or not call["environment"].strip()
+            or not isinstance(call.get("language"), str)
+            or call.get("language") not in _EXECUTOR_LABELS
+            or not isinstance(call.get("code_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", call["code_sha256"])
+            or type(call.get("ok")) is not bool
+        ):
+            return {"status": "incomplete"}
+        if not re.fullmatch(_EXECUTOR_LABELS[call["language"]], call["environment"]):
+            raise ValueError("execution environment mismatch")
+        environments.append({key: call[key] for key in ("action_id", "environment")})
+    if len({call["action_id"] for call in calls}) != len(calls) or environments != lock["chat_execution"]:
+        raise ValueError("chat calls disagree with environment lock")
+    if not calls[-1]["ok"]:
+        return {"status": "incomplete"}
+    for role, records in (("inputs", metadata["input_context"]["inputs"]), ("outputs", governance["artifacts"])):
+        if any(not isinstance(item.get("id"), str) or not item["id"].strip() for item in receipt[role]):
+            return {"status": "incomplete"}
+        if receipt[role] != [{k: item[k] for k in ("id", "path", "size_bytes", "sha256")} for item in records]:
+            raise ValueError("chat file reference mismatch")
+    (record,) = receipt["inputs"]
+    source = files.get("inputs/cohort.csv")
+    if not source:
+        return {"status": "incomplete"}
+    if (
+        record["path"] != "uploads/cohort.csv"
+        or record["size_bytes"] != len(source)
+        or record["sha256"] != sha256(source).hexdigest()
+    ):
+        raise ValueError("cohort mismatch")
+    tables = []
+    for name in ("km_risk.csv", "km_median_survival.csv"):
+        matches = [item for item in receipt["outputs"] if Path(item["path"]).name == name]
+        if len(matches) != 1 or not matches[0]["size_bytes"]:
+            return {"status": "incomplete"}
+        tables.append(matches[0])
+    _check_chat_snapshots(metadata, record, tables)
+    prefix = f".artifacts/{metadata['run_id']}/"
+    _check_km(source, *(files["artifacts/" + table["path"].removeprefix(prefix)] for table in tables))
+    return {
+        "status": "verified",
+        "scope": "kaplan_meier/v1",
+        "verified": ["km_risk.csv", "km_median_survival.csv"],
+        "not_checked": ["baseline", "model_fit", "generating_code"],
+    }
+
+
 def replay_dossier(path: Path) -> dict:
     """Report only the audited calculation, withholding all private row values."""
     try:
         files, metadata = _read_archive(path)
         evidence = metadata["reproducibility"]
+        if evidence.get("source") == "chat":
+            return _replay_chat(files, metadata)
         protocol = evidence.get("protocol_id")
         if protocol not in ("clinical_survival_cox_km", "dual_engine_consensus_deg"):
             return {"status": "unsupported"}

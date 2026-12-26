@@ -6,6 +6,7 @@ import {
   type ApiRun,
   type MessageStreamHandler,
 } from '../../api/fusionClient';
+import { translate } from '../../i18n';
 import { AuthExpiredError } from '../../auth/authClient';
 import type { AgentEvent } from '../../domain/agentEvents';
 import { routeAgentEvent } from '../../services/agentEventRouter';
@@ -279,6 +280,19 @@ function createStreamEventHandler(
         });
       },
       onTrace: (agentEvent) => {
+        const meta = agentEvent.metadata;
+        if (meta?.phase === 'skill_selection_warning' && Array.isArray(meta.invalid_selected_skills)) {
+          const locale = get().locale;
+          const names = meta.invalid_selected_skills.map(({ id, reason }) => {
+            const label = translate(locale, reason === 'disabled' ? 'skillsDisabledLabel' : 'skillsUnavailable');
+            return `${id} (${label})`;
+          });
+          const allSkipped = Array.isArray(meta.selected_skill_ids) && meta.selected_skill_ids.length === 0;
+          const message = translate(locale, allSkipped ? 'skillsAllSkipped' : 'skillsSkipped', {
+            names: names.join(', '),
+          });
+          useUiStore.getState().pushToast(message);
+        }
         patches.push((state) => {
           const metadata = agentEvent.metadata ?? {};
           const isHeartbeat = metadata.phase === 'runtime_heartbeat';
@@ -622,12 +636,20 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     const trimmed = message.trim();
     if (!trimmed) return;
     const requestGeneration = storeRuntime.activeStreamGeneration;
+    const { selectedSkills, selectedCustomIds, uiPrefsUserId, selectedModelProfileId } = useUiStore.getState();
     const requestProjectId = get().activeProjectId;
     if (uploadsForContext(requestProjectId, requestGeneration).length > 0) {
       const uploadsSucceeded = await waitForUploads(requestProjectId, requestGeneration);
       if (!uploadsSucceeded || requestGeneration !== storeRuntime.activeStreamGeneration) return;
     }
-    if (get().isStreaming) return;
+    const currentUi = useUiStore.getState();
+    if (
+      get().isStreaming ||
+      currentUi.uiPrefsUserId !== uiPrefsUserId ||
+      currentUi.selectedSkills !== selectedSkills ||
+      currentUi.selectedCustomIds !== selectedCustomIds
+    )
+      return;
     const previousMessages = get().messages;
     const previousSessions = get().sessions;
     const previousComposerDraft = get().composerDraft;
@@ -641,8 +663,6 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     const executionMode = get().executionMode;
     const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
     let sessionId = get().activeSessionId;
-    const selectedSkills = useUiStore.getState().selectedSkills;
-    const selectedModelProfileId = useUiStore.getState().selectedModelProfileId;
     const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -691,6 +711,10 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       if (!sessionId) {
         const session = await fusionClient.createSession(get().activeProjectId);
         if (streamGeneration !== storeRuntime.activeStreamGeneration) return;
+        if (uiPrefsUserId !== useUiStore.getState().uiPrefsUserId) {
+          set({ isStreaming: false, statusText: 'Ready' });
+          return;
+        }
         sessionId = session.id;
         persistActiveSessionId(session.id);
         if (session.project_id) persistActiveProjectId(session.project_id);
@@ -730,9 +754,9 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
                 .catch(() => {});
             }, 7500)
           : null;
-      useUiStore.getState().clearSelectedSkills();
+      if (useUiStore.getState().selectedSkills === selectedSkills) useUiStore.getState().clearSelectedSkills();
       try {
-        if (selectedModelProfileId) {
+        if (selectedModelProfileId || selectedSkills.length) {
           await fusionClient.streamMessage(
             sessionId,
             outgoingMessage,
@@ -743,17 +767,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
             executionMode,
             selectedSkills.length > 0 ? selectedSkills : undefined,
             selectedModelProfileId,
-          );
-        } else if (selectedSkills.length > 0) {
-          await fusionClient.streamMessage(
-            sessionId,
-            outgoingMessage,
-            messageFiles,
-            onEvent,
-            undefined,
-            designContext,
-            executionMode,
-            selectedSkills,
+            selectedCustomIds,
           );
         } else {
           await fusionClient.streamMessage(
@@ -790,11 +804,15 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       ) {
         return;
       }
+      const ui = useUiStore.getState();
+      const restoreSkills = () => {
+        if (selectedSkills.length && ui.uiPrefsUserId === uiPrefsUserId && !ui.selectedSkills.length) {
+          useUiStore.setState({ selectedSkills, selectedCustomIds });
+        }
+      };
       const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
       if (rejectedDesign) {
-        if (selectedSkills.length > 0) {
-          useUiStore.setState({ selectedSkills });
-        }
+        restoreSkills();
         set({
           messages: previousMessages,
           sessions: previousSessions,
@@ -866,9 +884,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       const authExpired =
         error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
       const rateLimited = error instanceof ApiStatusError && error.status === 429;
-      if (selectedSkills.length > 0) {
-        useUiStore.setState({ selectedSkills });
-      }
+      restoreSkills();
       set((state) => ({
         traces: [
           ...state.traces,

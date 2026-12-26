@@ -1,0 +1,74 @@
+{
+	"rgcca-multiblock": [
+		"几张组学表的受试者都齐了，但第二张次序变过，原来的块间相关还可信吗？",
+		"多块模型把同一个人的两次随访分到训练和测试了，报告里的验证分数怎么解释？",
+		"Do the score and weight dimensions make sense for three blocks with different feature counts?",
+		"Could repeated visits across folds explain the strong held-out performance of this multiblock model?"
+	],
+	"rna-count-output-review": [
+		"计数表多了一列，能帮我查是注释字段还是重复算了一份文库吗？",
+		"质控报告说分到了八百万个片段，为什么各基因加起来比这个数大？",
+		"Can you reconcile the assigned totals with the column sums in our RNA count export?",
+		"Two libraries used different annotation releases. Does the sample sheet still match the matrix headers?"
+	],
+	"scatac-multiome-analysis": [
+		"同一批细胞核的表达和可及性各剩一批，两个方向各丢了多少？",
+		"合并多份文库后条码重名，会不会让双模态匹配人数虚高？",
+		"How many nuclei survived both RNA and ATAC filters for each donor?",
+		"Why is the fraction of unmatched barcodes different on the two sides of a multiome report?"
+	],
+	"scrna-trajectory-inference": [
+		"这张拟时序图换了起点，原先说的早晚顺序还能用吗？",
+		"轨迹末端全来自一个供体，能否把分支稳定性和覆盖情况分开讲？",
+		"Should cells with infinite pseudotime count as the last stage in this report?",
+		"The branch disappears in some resamples. What denominator belongs under ordering stability?"
+	],
+	"scrnaseq-seurat-core-analysis": [
+		"同一个 Seurat 对象里，默认层和全对象差两百个细胞，是过滤掉的吗？",
+		"帮我对照 R 会话记录和单细胞分组小计，看看有没有漏算未知身份。",
+		"Is the active identity in this Seurat report a cluster label or the study arm?",
+		"Can we verify the retained cells by group when SeuratObject is missing from the current R session?"
+	],
+	"signature-reversal-lincs": [
+		"这份公共表达谱报告的负分能直接读成逆转了百分之多少吗？",
+		"上下调两边丢掉的标识差很多，怎么解释 LINCS 给出的相反方向？",
+		"Does a negative CMap tau mean a percentage change or a position in a reference distribution?",
+		"Can we compare these L1000 summaries when the query contrast was flipped between releases?"
+	],
+	"single-cell-census-query": [
+		"两次查单细胞普查库都选了稳定版，为什么同一组织返回的数不同？",
+		"公开细胞图谱中两个部位有相同捐献者，能帮我核对总人数吗？",
+		"How many distinct donors are represented across tissues in this CELLxGENE export?",
+		"Did the Census totals include duplicate cells from secondary datasets or only primary records?"
+	],
+	"spatial-transcriptomics": [
+		"两张切片叠在一起后点位数翻倍，是因为条码在每张片上重新编号吗？",
+		"组织外的点也算进了坐标总数，怎么核对空间表达表有没有漏行？",
+		"Why do several Visium spots land on the same pixel only in the thumbnail?",
+		"Do the tissue positions match the observations one to one within each capture area?"
+	],
+	"tissue-expression-specificity": [
+		"参考图谱只列了几个部位，就能说这项表达只出现在某个组织吗？",
+		"GTEx 里有些组织供体特别少，怎样限制这张倍数表的结论？",
+		"Can the reported median TPM ratio support a tissue-specific claim when half the panel is missing?",
+		"Were anatomical subregions and pooled tissues counted consistently in this expression atlas?"
+	],
+	"upstream-regulator-analysis": [
+		"报告把上游预测写成已经证实，引用的那张图真的测了同一个终点吗？",
+		"调控网络的两篇支持文献用了同一批数据，独立证据还剩几份？",
+		"Does the overlap p-value in this IPA table support the claimed direction of activation?",
+		"Can you trace this regulator claim back to the original figure and check for circular citations?"
+	],
+	"human-variant-output-review": [
+		"人类变异质控表里按人平均和按全部位点算出来的缺失率为何不同？",
+		"两个 VCF 汇总格式一样，参考组装却不一样，能直接合并位点小计吗？",
+		"Do partially missing genotypes count against the reported call rate in this human cohort?",
+		"Can you reconcile the sample manifest with the columns in the variant QC summary?"
+	],
+	"cell-model-validation-review": [
+		"文章说细胞模型能推广到新人，但留出的只是同一批人的其他细胞，结论站得住吗？",
+		"论文分组报告了预测误差，帮我复核整体验证成绩有没有错误地取平均。",
+		"Was the test cohort really independent when the authors picked the best cell model?",
+		"How should the reported subgroup RMSE values combine when the evaluation groups differ in size?"
+	]
+}

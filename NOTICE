@@ -26,7 +26,7 @@ memory, critic and report modules from the biomni namespace. These include
 Fusion runtime and executor clients, plan approval, evidence validation,
 scientific review, governed memory and report export. The v3 package
 updates imports, runtime settings and report review records. Its skill
-catalog lists three first-party documents by Omics Assistant.
+catalog identifies first-party guides and resources by Omics Assistant.
 
 Retain applicable upstream copyright, attribution, license, and modification
 notices with the corresponding source. The Biomni name identifies the origin

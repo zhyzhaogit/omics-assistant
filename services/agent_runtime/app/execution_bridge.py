@@ -25,6 +25,9 @@ def _normalize_event(
         raw_metadata = getattr(raw, "metadata", None)
     metadata = dict(raw_metadata) if isinstance(raw_metadata, dict) else {}
     metadata["action_id"] = action_id
+    if event_type == "execution_started" and not metadata.get("run_id"):
+        # An inferred display ID must not authenticate the original executor receipt.
+        metadata["unverified_run_id"] = True
     metadata.setdefault("run_id", run_id)
     metadata["language"] = metadata.get("language") or language
     metadata["profile_id"] = metadata.get("profile_id") or profile_id

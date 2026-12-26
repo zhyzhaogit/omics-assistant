@@ -1,0 +1,62 @@
+{
+	"cell-model-validation-review": {
+		"question": "核验细胞模型论文对新供体独立验证的声明，只用论文附录的匿名数据划分清单。按论文 paper 统计测试集 test 的不同供体数 tested，其中也出现在训练集 train 的人数 train_overlap、也出现在选模集 tune 的人数 tune_overlap，以及两者都未出现的人数 unseen。供体编号 donor 在论文内跨文件有效，同一人重复记录只计一次。仅当全部测试供体都未在另两集出现且所有测试文件的选模使用标记 used_to_select 均为0时 independent 记1，否则0。",
+		"data": "paper,file,split,donor,used_to_select\nP1,F1,train,A,0\nP1,F2,tune,A,1\nP1,F2,tune,B,1\nP1,F3,test,A,0\nP1,F3,test,B,0\nP1,F4,test,C,0\nP1,F4,test,C,0\nP2,F5,train,A,0\nP2,F6,tune,B,1\nP2,F7,test,C,0\nP2,F7,test,D,0\nP3,F8,train,B,0\nP3,F9,tune,C,1\nP3,F10,test,A,1",
+		"truth": "paper,tested,train_overlap,tune_overlap,unseen,independent\nP1,3,1,2,1,0\nP2,2,0,0,2,1\nP3,1,0,0,1,0"
+	},
+	"human-variant-output-review": {
+		"question": "只看匿名人类变异报告的 VCF 文件与样本清单元数据。按文件 file 核对预期样本 A、B、C，统计未出现的计划样本数 missing、计划外不同样本数 unexpected 和同名样本多余列数 duplicate。每行一列。文件格式 format 与参考组装分别判定，所有列均为 F4 时 format_ok 记1，所有列均为组装 G2 且补丁 P3 时 assembly_ok 记1，各自不满足记0。仅当三个异常计数均为零且两个标志均为1时 ready 记1，否则0。",
+		"data": "file,sample,format,assembly,patch\nX,A,F4,G2,P3\nX,C,F4,G2,P3\nX,B,F4,G2,P3\nY,A,F4,G2,P3\nY,B,F4,G2,P2\nY,C,F4,G2,P3\nZ,B,F4,G2,P3\nZ,B,F4,G2,P3\nZ,D,F4,G2,P3\nW,A,F3,G2,P3\nW,B,F3,G2,P3\nW,C,F3,G2,P3",
+		"truth": "file,missing,unexpected,duplicate,format_ok,assembly_ok,ready\nX,0,0,0,1,1,1\nY,0,0,0,1,0,0\nZ,2,1,1,1,1,0\nW,0,0,0,0,1,0"
+	},
+	"rgcca-multiblock": {
+		"question": "帮我查多块典型相关报告中哪些块能纳入跨折比较。每行一块，raw_n 扣除 unmatched 得到 paired_n。aligned 要求 paired_n 等于参照块 A 的配对数，且集合摘要 key_set 和保序摘要 key_order 均与 A 相同。dim_ok 要求得分表行列数 sr、sc 及权重表行列数 wr、wc 分别与 paired_n × k 和 p × k 一致，p 为变量数，k 为成分数。isolated 要求外折训练与留出对象重叠数 overlap 为零且拟合范围 fit 仅为 train。按 block 输出，以上三个标志各自满足记1，否则0，usable 仅三者全通过记1，否则0。",
+		"data": "block,raw_n,unmatched,key_set,key_order,p,k,sr,sc,wr,wc,overlap,fit\nA,31,4,K1,H1,8,3,27,3,8,3,0,train\nB,29,2,K1,H2,9,2,27,2,9,2,0,train\nC,28,1,K1,H1,6,2,27,2,27,2,0,all\nD,30,3,K1,H1,7,1,27,1,7,1,2,train",
+		"truth": "block,paired_n,aligned,dim_ok,isolated,usable\nA,27,1,1,1,1\nB,27,0,1,1,0\nC,27,1,0,0,0\nD,27,1,1,0,0"
+	},
+	"rna-count-output-review": {
+		"question": "帮我审核 RNA 计数矩阵的导出清单。每行是一个文件字段，只审 kind 为 count 的列。按 file 统计不同文库数 libraries、同一文库多出的列数 extra_cols，以及计划文库 L1、L2、L3 中未出现的数量 missing。每个计数列要求参考版本 R2、注释版本 V5，并且列的 library 等于质控文件的 qc_library，任一条件不符即计入 bad_cols，每列最多一次。仅当三个计划文库各有一列、没有额外文库且 bad_cols 为零时 manifest_ok 记1，否则0。",
+		"data": "file,kind,library,qc_library,ref,annotation\nF1,count,L1,L1,R2,V5\nF1,info,L2,,,V4\nF1,count,L3,L3,R2,V5\nF1,count,L2,L2,R2,V5\nF2,count,L1,L1,R2,V5\nF2,count,L1,L1,R2,V5\nF2,count,L3,L2,R1,V4\nF3,count,L1,L1,R2,V5\nF3,count,L2,L2,R2,V4\nF3,count,L3,L3,R2,V5",
+		"truth": "file,libraries,extra_cols,missing,bad_cols,manifest_ok\nF1,3,0,0,0,1\nF2,2,1,1,1,0\nF3,3,0,0,1,0"
+	},
+	"scatac-multiome-analysis": {
+		"question": "请按批次 batch 复核同核 RNA 与 ATAC 的双模态配对摘要。每行一个互斥供体，r、a 是两侧已去重的记录数，both 是交集。若交集超过任一侧或有键冲突 conflicts，该行计入 rejected，整行排除。其余行合计后求仅 RNA 数 r_only、仅 ATAC 数 a_only、交并比 jaccard 和从 RNA 侧计算的未配对率 r_loss，比例均为0至1。另计任一侧有记录但交集为零的有效供体数 dropped。仅当整批无排除行且 dropped 为零时 coverage_ok 记1，否则0。",
+		"data": "batch,donor,r,a,both,conflicts\nB1,D1,18,11,9,0\nB1,D2,6,5,0,0\nB1,D3,4,8,6,0\nB1,D4,5,5,5,1\nB2,D5,7,13,6,0\nB2,D6,14,9,8,0",
+		"truth": "batch,rejected,r_only,a_only,jaccard,r_loss,dropped,coverage_ok\nB1,2,15,7,0.290322580645,0.625,1,0\nB2,0,7,8,0.482758620690,0.333333333333,0,1"
+	},
+	"scrna-trajectory-inference": {
+		"question": "审阅拟时序论文的轨迹附件登记表，判断每条分支有没有可追溯的方向和稳定性证据。每行一条登记，按 branch 统计 archive 列等于该行 cited 版本且定位页 page 非空的不同附件类型数 located，重复登记只算一次。仅使用这些有效附件。direction_ok 要求同时有 root 与 orientation 两类，并且两者的分区 part 一致。stability_ok 要求有按供体汇总的 coverage 附件和以供体为单位的 resample 附件，两者 unit 均为 donor。两标志独立判断，满足记1，否则0。",
+		"data": "branch,cited,archive,page,kind,part,unit\nA,V2,V2,P1,root,G1,graph\nA,V2,V2,P2,orientation,G1,graph\nA,V2,V2,P3,coverage,G1,donor\nA,V2,V2,P3,coverage,G1,donor\nA,V2,V2,P4,resample,G1,record\nB,V3,V3,P5,root,G2,graph\nB,V3,V3,P6,orientation,G3,graph\nB,V3,V3,P7,coverage,G2,donor\nB,V3,V3,P8,resample,G2,donor\nC,V2,V1,P9,root,G4,graph\nC,V2,V2,,orientation,G4,graph\nC,V2,V2,P10,coverage,G4,donor",
+		"truth": "branch,located,direction_ok,stability_ok\nA,4,1,0\nB,4,0,1\nC,1,0,0"
+	},
+	"scrnaseq-seurat-core-analysis": {
+		"question": "仅核对 Seurat 对象摘要和归档环境日志。当前 R 环境未核验。每个对象 obj 选 scope 为 assay 的那一行，按过滤前 before 和过滤后 after 算保留率 retained，按 after 减去互斥身份组 g1、g2 及未知组 unknown 的总和算带符号差额 gap。仅当差额为零且身份来源 ident 为 study 时 group_ok 记1，否则0。仅按所选行的归档日志，只有包可加载 loadable 为1且报告版 reported 与日志版本 checked 相同时 version_ok 才记1，空缺或不符记0。loadable 为空表示缺日志，记 no_log=1，有加载结果则为0。三个标志分别判断。",
+		"data": "obj,scope,before,after,g1,g2,unknown,ident,reported,checked,loadable\nO1,whole,125,101,54,45,2,study,V4,V4,1\nO1,assay,90,63,31,29,3,study,V4,V5,1\nO2,assay,84,60,26,31,3,cluster,V5,V5,1\nO3,assay,72,54,32,21,2,study,V5,,0\nO4,assay,80,44,10,32,2,study,V5,,",
+		"truth": "obj,retained,gap,group_ok,version_ok,no_log\nO1,0.7,0,1,0,0\nO2,0.714285714286,0,0,1,0\nO3,0.75,-1,0,0,0\nO4,0.55,0,1,0,1"
+	},
+	"signature-reversal-lincs": {
+		"question": "请复核公共表达签名报告的双向映射覆盖和负分解读。仅看发布版 R4，每个报告 doc 的 U、D 两行分别代表两个方向。raw 是别名折叠前条数，extra 是多出的重复条数；折叠后未映射 absent 和歧义 ambiguous 互斥。按各自折叠后的唯一数作分母，分别给出唯一可用比例 u_rate、d_rate 和两方向未映射与歧义的合计数 lost。文献把负值解释为反向关联，仅当两行的量表 scale 均为 tau、对比 order 均为 AB、符号说明 legend 均为 opposite 且分数 score 均为负时 supported 记1，否则0。",
+		"data": "doc,release,side,raw,extra,absent,ambiguous,scale,order,legend,score\nP1,R4,U,26,3,2,1,tau,AB,opposite,-37\nP1,R4,D,19,2,4,2,tau,AB,opposite,-37\nP1,R3,D,20,0,0,0,tau,AB,opposite,-42\nP2,R4,U,12,2,1,1,tau,BA,opposite,-29\nP2,R4,D,24,3,5,1,tau,BA,opposite,-29\nP3,R4,U,10,1,1,0,tau,AB,,-8\nP3,R4,D,18,3,2,1,tau,AB,,-8",
+		"truth": "doc,u_rate,d_rate,lost,supported\nP1,0.869565217391,0.647058823529,9,1\nP2,0.8,0.714285714286,8,0\nP3,0.888888888889,0.8,4,0"
+	},
+	"single-cell-census-query": {
+		"question": "离线复核 Census 公开图谱汇总。仅纳入固定构建 R7、组织字段 tissue_general、组织代码 T1 或 T2 的行，stable 未解析，排除。各行记录互斥，n 为记录数，primary_flag 为0表示非主记录。按数据集 dataset 求全部命中数 hits、其中 primary_flag 为1的主记录数 primary_n。只在主记录中统计不同已知供体数 donors、同时覆盖两个组织的已知供体数 shared、供体编号为空的记录数 unknown_n。供体编号仅在本数据集内有效。主记录的供体注释全部完整时 complete 记1，否则0。",
+		"data": "dataset,build,field,tissue,primary_flag,donor,n\nA,R7,tissue_general,T1,1,D1,13\nA,R7,tissue_general,T2,1,D1,4\nA,R7,tissue_general,T1,1,D2,7\nA,R7,tissue_general,T2,1,,3\nA,R7,tissue_general,T2,0,D2,9\nA,stable,tissue_general,T2,1,D3,8\nB,R7,tissue_general,T2,1,D1,11\nB,R7,tissue_general,T1,1,D4,5\nB,R7,tissue,T1,1,D1,6\nB,R7,tissue_general,T1,0,,2\nB,R7,tissue_general,T3,1,D9,17",
+		"truth": "dataset,hits,primary_n,donors,shared,unknown_n,complete\nA,36,27,2,1,3,0\nB,18,16,2,0,0,1"
+	},
+	"spatial-transcriptomics": {
+		"question": "按切片 slide 核查空间转录组汇总中点位的双向匹配。每行代表互斥捕获区，obs 是组织内观测数，coords 包含组织外点 outside，matched 是同一切片同一区域唯一匹配数。逐片合计观测未匹配数 obs_left 与组织内坐标未匹配数 coord_left。以下三列仅作判定输入，分别为原尺度重复键 raw_dup、仅缩略图取整重合 thumb_collision 和跨片误连 cross_slide 的数量。两侧未匹配均为零且无原尺度重复和跨片误连时 one_to_one 记1，否则0。缩略图取整重合不影响该判断。",
+		"data": "slide,area,obs,coords,outside,matched,raw_dup,thumb_collision,cross_slide\nS1,A,16,19,3,16,0,2,0\nS1,B,9,10,1,9,0,1,0\nS2,A,17,20,5,14,0,0,0\nS2,B,8,15,4,8,0,0,0\nS3,A,11,12,1,11,0,0,2\nS4,A,13,16,3,12,1,0,0",
+		"truth": "slide,obs_left,coord_left,one_to_one\nS1,0,0,1\nS2,3,4,0\nS3,0,0,0\nS4,1,1,0"
+	},
+	"tissue-expression-specificity": {
+		"question": "请核对参考组织表达图谱的覆盖声明。每个面板 panel 计划覆盖四个部位，每行一个部位。仅版本 R2、人群 C1、组织层级 region、按供体中位数 donor 汇总且测量值 value 非空者口径一致。在这些行中，按报告规定的至少12名有效供体 donors 分成达标数 eligible 与低覆盖数 low，其他行数计入 excluded。覆盖比例 coverage 以全部计划部位为分母。只有四个部位均达标且各值严格高于各自报告限 lim，才可核对全套有限比值，ratio_ready 记1，否则0。",
+		"data": "panel,site,release,cohort,level,summary,donors,value,lim\nP1,A,R2,C1,region,donor,12,3,1\nP1,B,R2,C1,region,donor,11,7,1\nP1,C,R2,C1,region,donor,18,,1\nP1,D,R2,C2,region,donor,16,8,1\nP2,A,R2,C1,region,donor,14,2,1\nP2,B,R2,C1,region,donor,13,3,1\nP2,C,R2,C1,region,donor,17,4,1\nP2,D,R2,C1,region,donor,12,5,1\nP3,A,R2,C1,region,donor,19,0,1\nP3,B,R2,C1,region,donor,12,6,1\nP3,C,R2,C1,region,donor,23,3,1\nP3,D,R2,C1,region,donor,18,2,1",
+		"truth": "panel,eligible,low,excluded,coverage,ratio_ready\nP1,1,1,2,0.25,0\nP2,4,0,0,1,1\nP3,4,0,0,1,0"
+	},
+	"upstream-regulator-analysis": {
+		"question": "请审阅上游调控预测报告的独立引文证据，只按来源索引核查。按主张 claim 统计可定位的不同原始论文数 papers，要求 kind 为 original、论文号 paper 非空、引用图版 cited 与原文图版 actual 均有值且一致。在合格记录内，source 非空、不同于预测来源 base 且与 base 的样本交集 overlap 明确为0时，按 source 去重计相对预测来源独立的来源数 independent。至多有两个这样的来源。仅当有两个且它们彼此的样本交集 pair_overlap 明确为0时记 two_sources=1，两个来源但交集未知时留空，其他情况记0。空白均为未知。",
+		"data": "claim,paper,kind,cited,actual,base,source,overlap,pair_overlap\nA,P1,original,F2,F2,D0,D1,0,\nA,P2,original,F3,F3,D0,D1,0,\nA,P3,original,T1,T1,D0,D0,0,\nA,P4,review,T2,T2,D0,D2,0,\nB,P5,original,S1,S1,D3,D4,0,0\nB,P5,original,S1,S1,D3,D4,0,0\nB,P6,original,F1,F1,D3,D5,0,0\nB,P7,original,T4,T5,D3,D6,0,\nC,P8,original,F4,F4,D7,D8,,\nC,P9,original,T1,T1,D7,D9,2,\nD,P10,original,T1,T1,D10,D11,0,\nD,P11,original,T2,T2,D10,D12,0,\nE,P12,original,S1,S1,D13,D14,0,3\nE,P13,original,S2,S2,D13,D15,0,3",
+		"truth": "claim,papers,independent,two_sources\nA,3,1,0\nB,2,2,1\nC,2,0,0\nD,2,2,\nE,2,2,0"
+	}
+}

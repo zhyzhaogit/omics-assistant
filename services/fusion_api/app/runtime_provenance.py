@@ -43,6 +43,24 @@ def _normalize_retrieval(value: Any) -> dict[str, Any] | None:
     if value["status"] == "not_reported" and skills:
         return None
     result: dict[str, Any] = {"status": value["status"], "skills": skills}
+    if value["status"] == "known":
+        omitted = value.get("omitted", [])
+        searches = value.get("searches", [])
+        if not isinstance(omitted, list) or not isinstance(searches, list):
+            return None
+        for entry in omitted:
+            normalized = _normalize_skill(entry)
+            if not normalized or normalized.get("delivery") != "omitted":
+                return None
+            result.setdefault("omitted", []).append(normalized)
+        for search in searches:
+            if not isinstance(search, dict) or not isinstance(search.get("ids"), list):
+                return None
+            ids = search["ids"]
+            call_id = search.get("tool_call_id")
+            if not all(isinstance(sid, str) for sid in ids) or not isinstance(call_id, (str, type(None))):
+                return None
+            result.setdefault("searches", []).append({"tool_call_id": call_id, "ids": ids})
     if value["status"] == "not_reported":
         reason = value.get("reason")
         if reason in {
@@ -53,6 +71,7 @@ def _normalize_retrieval(value: Any) -> dict[str, Any] | None:
             "adapter_factory_error",
             "unsupported_retrieval_result",
             "provenance_capture_error",
+            "skill_verification_failed",
         }:
             result["reason"] = reason
     return result
@@ -72,9 +91,26 @@ def _normalize_skill(value: Any) -> dict[str, Any] | None:
         "content_sha256": content_sha256.lower(),
         "source_status": "known" if value.get("source_status") == "known" else "not_reported",
     }
-    document_sha256 = value.get("document_sha256")
-    if isinstance(document_sha256, str) and _SHA256_RE.fullmatch(document_sha256):
-        result["document_sha256"] = document_sha256.lower()
+    if value.get("source_status") == "custom" and doc_id.startswith("custom:"):
+        result["source_status"] = "custom"
+    for key in ("document_sha256", "delivered_sha256", "resource_sha256"):
+        digest = value.get(key)
+        if isinstance(digest, str) and _SHA256_RE.fullmatch(digest):
+            result[key] = digest.lower()
+    for key in ("document_path", "resource_path"):
+        path = value.get(key)
+        if (
+            isinstance(path, str)
+            and not re.search(r"[\\:\x00-\x1f]", path)
+            and all(part not in {"", ".", ".."} for part in path.split("/"))
+        ):
+            result[key] = path
+    if value.get("delivery") in ("preload", "read", "resource", "omitted"):
+        result["delivery"] = value["delivery"]
+    if isinstance(value.get("truncated"), bool):
+        result["truncated"] = value["truncated"]
+    if isinstance(value.get("tool_call_id"), str):
+        result["tool_call_id"] = value["tool_call_id"]
     if result["source_status"] == "known":
         for key in ("source", "license"):
             item = value.get(key)
@@ -212,5 +248,5 @@ def _safe_scalar_mapping(value: dict[str, Any]) -> dict[str, Any]:
         str(key): item
         for key, item in value.items()
         if isinstance(item, (str, int, float, bool, type(None)))
-        and not any(part in str(key).lower() for part in _BLOCKED_KEY_PARTS)
+        and not any(part in str(key).lower() for part in (*_BLOCKED_KEY_PARTS, "body"))
     }

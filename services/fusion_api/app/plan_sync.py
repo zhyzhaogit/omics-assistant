@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from services.fusion_api.app.main_models import ChatSession, PlanApprovalRecord, StoredPlanStep
+from services.fusion_api.app.main_models import ChatSession, EventRecord, PlanApprovalRecord, StoredPlanStep
 
 if TYPE_CHECKING:
     from omics_assistant.agent.events import AgentEvent
@@ -19,7 +19,9 @@ def _active_plan_steps(session: ChatSession) -> list[StoredPlanStep]:
     return [step for step in session.plan_steps if step.archived_at is None]
 
 
-def _apply_plan_event(storage: FusionStorage, session_id: str, event: AgentEvent) -> None:
+def _apply_plan_event(
+    storage: FusionStorage, session_id: str, event: AgentEvent, *, checkpoint: dict[str, Any] | None = None
+) -> None:
     if event.type == "todo_write":
         _apply_todo_write_event(storage, session_id, event)
         return
@@ -46,7 +48,12 @@ def _apply_plan_event(storage: FusionStorage, session_id: str, event: AgentEvent
         return
     if event.type == "enter_plan_mode":
         approval = _approval_from_event(session_id, event)
-        if approval is not None:
+        if checkpoint is not None:
+            if approval is None:
+                raise ValueError("Missing approval or run ID")
+            record = EventRecord.from_event(session_id, approval.run_id, event)
+            storage.request_plan_approval(approval, record, checkpoint)
+        elif approval is not None:
             storage.save_plan_approval(approval)
 
 

@@ -145,11 +145,18 @@ def build_task_context(
     request: ChatMessageRequest,
     input_context: dict[str, Any],
     model_profile: ModelProfile | None,
+    *,
+    builtin_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Use only the session owner's preferences and enabled skills."""
     owner = session.owner_user_id
     preferences = storage.get_user_preferences(owner)
     overrides = storage.get_user_skill_overrides(owner)
+    user_skills = storage.list_user_skills(owner)
+    requested = list(dict.fromkeys(sid.strip() for sid in request.selected_skills))
+    bindings = {
+        sid: request.selected_custom_skill_ids[sid] for sid in requested if sid in request.selected_custom_skill_ids
+    }
     custom_skills = [
         {
             "id": f"custom:{item['slug']}",
@@ -157,13 +164,21 @@ def build_task_context(
             "description": item["description"],
             "content": item["content"],
         }
-        for item in storage.list_user_skills(owner)
+        for item in user_skills
         if item.get("enabled")
+        and item["content"].strip()
+        and bindings.get(f"custom:{item['slug']}", item["id"]) == item["id"]
     ]
-    requested = [sid.strip() for sid in request.selected_skills if sid.strip()]
+    disabled = {sid for sid, active in overrides.items() if not active}
+    disabled.update(f"custom:{item['slug']}" for item in user_skills if not item.get("enabled"))
     enabled = {skill["id"] for skill in custom_skills}
-    if any(not sid.startswith("custom:") for sid in requested):
-        enabled.update(enabled_builtin_skill_ids(overrides))
+    if any(sid and not sid.startswith("custom:") for sid in requested):
+        enabled.update(enabled_builtin_skill_ids(overrides) if builtin_ids is None else builtin_ids - disabled)
+    invalid = []
+    for sid in requested:
+        if sid not in enabled:
+            reason = "disabled" if sid in disabled else "unavailable"
+            invalid.append({"id": sid, "reason": reason if sid else "empty_id"})
     contract = input_context["contract"]
     try:
         memories = _recall_memories(storage, session, contract)
@@ -192,7 +207,9 @@ def build_task_context(
         ],
         "disabled_builtin_skill_ids": sorted(sid for sid, active in overrides.items() if not active),
         "custom_skills": custom_skills,
-        "selected_skill_ids": list(dict.fromkeys(sid for sid in requested if sid in enabled)),
+        "skill_selection_explicit": bool(requested),
+        "invalid_selected_skills": invalid,
+        "selected_skill_ids": [sid for sid in requested if sid in enabled],
         "recalled_memories": memories,
     }
     if model_profile is not None:

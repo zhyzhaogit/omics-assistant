@@ -48,6 +48,7 @@ class ChatMessageRequest(BaseModel):
     mode: str | None = None
     execution_mode: Literal["run", "plan"] = "run"
     selected_skills: list[str] = Field(default_factory=list, max_length=20)
+    selected_custom_skill_ids: dict[str, str] = Field(default_factory=dict, max_length=20)
     model_profile_id: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="before")

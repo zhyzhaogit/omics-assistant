@@ -28,26 +28,16 @@ import {
   Upload,
   Zap,
 } from 'lucide-react';
-import {
-  isAwaitingStopConfirmation,
-  type PromptTemplate,
-  useOmicsStore,
-} from '../../store/useOmicsStore';
-import { fusionClient, type ApiSkillItem } from '../../api/fusionClient';
+import { isAwaitingStopConfirmation, type PromptTemplate, useOmicsStore } from '../../store/useOmicsStore';
+import { fusionClient, type ApiSkillCatalog } from '../../api/fusionClient';
+import { MAX_SELECTED_SKILLS, searchSkills, skillChoices } from '../../lib/skills';
+import { SkillMetadata } from '../common/SkillMetadata';
 import { useUiStore } from '../../store/uiStore';
 import { getEffectiveContextTokens } from '../../store/storeHelpers';
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
-import {
-  OMICS_CHIP_MIME,
-  type DraggedOmicsChip,
-} from '../layout/ProjectSidebar';
-import {
-  detectMentionTrigger,
-  formatCompactCount,
-  fuzzyScore,
-  type MentionCandidate,
-} from './composerUtils';
+import { OMICS_CHIP_MIME, type DraggedOmicsChip } from '../layout/ProjectSidebar';
+import { detectMentionTrigger, formatCompactCount, fuzzyScore, type MentionCandidate } from './composerUtils';
 import { MentionPopover } from './MentionPopover';
 import { TemplateCommandPopover } from './TemplateCommandPopover';
 import { ComposerAttachmentChips } from './ComposerAttachmentChips';
@@ -106,16 +96,10 @@ export function PromptComposer({
   const startNewSession = useOmicsStore((state) => state.startNewSession);
   const stopStreaming = useOmicsStore((state) => state.stopStreaming);
   const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
-  const recallPreviousComposerHistory = useOmicsStore(
-    (state) => state.recallPreviousComposerHistory,
-  );
-  const recallNextComposerHistory = useOmicsStore(
-    (state) => state.recallNextComposerHistory,
-  );
+  const recallPreviousComposerHistory = useOmicsStore((state) => state.recallPreviousComposerHistory);
+  const recallNextComposerHistory = useOmicsStore((state) => state.recallNextComposerHistory);
   const composerHistory = useOmicsStore((state) => state.composerHistory);
-  const isBrowsingComposerHistory = useOmicsStore(
-    (state) => state.composerHistoryCursor !== null,
-  );
+  const isBrowsingComposerHistory = useOmicsStore((state) => state.composerHistoryCursor !== null);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const isStopping = useOmicsStore(isAwaitingStopConfirmation);
   const latestStopProof = useOmicsStore((state) => state.latestStopProof);
@@ -133,34 +117,43 @@ export function PromptComposer({
   const modelProfiles = capabilities?.runtime?.model_profiles ?? [];
 
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
-  const [availableSkills, setAvailableSkills] = useState<ApiSkillItem[]>([]);
-  const [loadingSkills, setLoadingSkills] = useState(false);
-
-  const loadEnabledSkills = async () => {
-    setLoadingSkills(true);
-    try {
-      const res = await fusionClient.listSkills();
-      const builtins = res.builtin_skills.filter((item) => item.enabled);
-      const custom = res.user_skills
-        .filter((item) => item.enabled)
-        .map((item) => ({ ...item, id: `custom:${item.slug}` }));
-      setAvailableSkills([...custom, ...builtins]);
-    } catch {
-      setAvailableSkills([]);
-    } finally {
-      setLoadingSkills(false);
-    }
-  };
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [catalog, setCatalog] = useState<ApiSkillCatalog | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const owner = useUiStore((state) => state.uiPrefsUserId);
+  const pickerVisible = addMenuOpen && skillPickerOpen;
+  const skillListRef = useRef<HTMLDivElement>(null);
+  const needCatalog = pickerVisible || selectedSkills.length > 0;
 
   useEffect(() => {
-    if (selectedSkills.length === 0) return;
-    const missingName = selectedSkills.some((id) => !availableSkills.some((item) => item.id === id));
-    if (missingName && !loadingSkills) {
-      void loadEnabledSkills();
+    if (!pickerVisible) {
+      setSkillQuery('');
+      if (needCatalog && catalog) return;
     }
-    // Only fetch when selection introduces an unresolved skill id.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSkills]);
+    setCatalog(null);
+    setLoadFailed(false);
+    if (!needCatalog) return;
+    let active = true;
+    void fusionClient
+      .listSkills()
+      .then((res) => {
+        if (active) setCatalog(res);
+      })
+      .catch(() => {
+        if (active) setLoadFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner, pickerVisible, needCatalog]);
+
+  const choices = useMemo(() => (catalog ? skillChoices(catalog) : []), [catalog]);
+  const enabledSkills = choices.filter((skill) => skill.enabled);
+  const availableSkills = pickerVisible ? searchSkills(enabledSkills, skillQuery) : [];
+  useEffect(() => {
+    if (skillListRef.current) skillListRef.current.scrollTop = 0;
+  }, [skillQuery]);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const [cursorPos, setCursorPos] = useState<number>(draft.length);
@@ -170,7 +163,6 @@ export function PromptComposer({
   const [newTemplateTitle, setNewTemplateTitle] = useState('');
   const [newTemplatePrompt, setNewTemplatePrompt] = useState('');
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [runMenuOpen, setRunMenuOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const prevSlashOpenRef = useRef(false);
@@ -225,10 +217,7 @@ export function PromptComposer({
     return allMentionCandidates
       .map((candidate) => ({
         candidate,
-        score: Math.max(
-          fuzzyScore(query, candidate.name),
-          fuzzyScore(query, candidate.path),
-        ),
+        score: Math.max(fuzzyScore(query, candidate.name), fuzzyScore(query, candidate.path)),
       }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
@@ -266,9 +255,7 @@ export function PromptComposer({
   );
 
   const mergedTemplates = useMemo<PromptTemplate[]>(() => {
-    const existingKeys = new Set(
-      templates.map((item) => `${item.id}::${item.title.trim().toLowerCase()}`),
-    );
+    const existingKeys = new Set(templates.map((item) => `${item.id}::${item.title.trim().toLowerCase()}`));
     const existingTitles = new Set(templates.map((item) => item.title.trim().toLowerCase()));
     const extras = builtInSlashTemplates.filter(
       (item) =>
@@ -445,8 +432,7 @@ export function PromptComposer({
     if (!mentionTrigger) return;
     const before = draft.slice(0, mentionTrigger.start);
     const after = draft.slice(mentionTrigger.end);
-    const normalizedBefore =
-      before.endsWith(' ') && after.startsWith(' ') ? before.slice(0, -1) : before;
+    const normalizedBefore = before.endsWith(' ') && after.startsWith(' ') ? before.slice(0, -1) : before;
     const nextDraft = `${normalizedBefore}${after}`;
     const nextCursor = normalizedBefore.length;
     historyBrowsingRef.current = false;
@@ -634,15 +620,10 @@ export function PromptComposer({
         }
         if (event.key === 'ArrowUp') {
           event.preventDefault();
-          setActiveIndex(
-            (prev) => (prev - 1 + filteredMentions.length) % filteredMentions.length,
-          );
+          setActiveIndex((prev) => (prev - 1 + filteredMentions.length) % filteredMentions.length);
           return;
         }
-        if (
-          (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
-          event.key === 'Tab'
-        ) {
+        if ((event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) || event.key === 'Tab') {
           event.preventDefault();
           const chosen = filteredMentions[activeIndex] ?? filteredMentions[0];
           if (chosen) handleSelectMention(chosen);
@@ -665,15 +646,10 @@ export function PromptComposer({
         }
         if (event.key === 'ArrowUp') {
           event.preventDefault();
-          setActiveIndex(
-            (prev) => (prev - 1 + filteredTemplates.length) % filteredTemplates.length,
-          );
+          setActiveIndex((prev) => (prev - 1 + filteredTemplates.length) % filteredTemplates.length);
           return;
         }
-        if (
-          (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) ||
-          event.key === 'Tab'
-        ) {
+        if ((event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) || event.key === 'Tab') {
           event.preventDefault();
           const chosen = filteredTemplates[activeIndex] ?? filteredTemplates[0];
           if (chosen) handleSelectTemplate(chosen);
@@ -730,10 +706,7 @@ export function PromptComposer({
           !event.currentTarget.value.includes('\n')))
     ) {
       event.preventDefault();
-      if (
-        composerHistory.length > 0 &&
-        event.currentTarget.value === composerHistory[composerHistory.length - 1]
-      ) {
+      if (composerHistory.length > 0 && event.currentTarget.value === composerHistory[composerHistory.length - 1]) {
         historyBrowsingRef.current = false;
       }
       recallNextComposerHistory();
@@ -741,8 +714,7 @@ export function PromptComposer({
   }
 
   const resolvedPlaceholder =
-    placeholder ??
-    (variant === 'home' ? t('composerPlaceholderHome') : t('composerPlaceholderFollowUp'));
+    placeholder ?? (variant === 'home' ? t('composerPlaceholderHome') : t('composerPlaceholderFollowUp'));
 
   return (
     <form className={cn('w-full', className)} onSubmit={handleSubmit}>
@@ -754,13 +726,8 @@ export function PromptComposer({
           className="mb-2 flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[12px] text-foreground"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <Minimize2
-              className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300"
-              aria-hidden="true"
-            />
-            <span className="truncate font-medium">
-              {t('compactionBarMessage', { percent: contextPercent })}
-            </span>
+            <Minimize2 className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+            <span className="truncate font-medium">{t('compactionBarMessage', { percent: contextPercent })}</span>
           </div>
           <button
             type="button"
@@ -769,12 +736,8 @@ export function PromptComposer({
             onClick={() => void compactCurrentSession()}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-amber-500/40 bg-card px-2.5 py-1 text-[11.5px] font-medium text-foreground transition hover:bg-amber-500/15 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isCompactingContext ? (
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-            ) : null}
-            <span>
-              {isCompactingContext ? t('compactionActionBusy') : t('compactionAction')}
-            </span>
+            {isCompactingContext ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+            <span>{isCompactingContext ? t('compactionActionBusy') : t('compactionAction')}</span>
           </button>
         </div>
       ) : null}
@@ -811,9 +774,7 @@ export function PromptComposer({
         {isDraggingOver ? (
           <div className="pointer-events-none absolute inset-1 z-40 flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-card/90 text-center backdrop-blur-xs">
             <Upload className="h-5 w-5 text-primary-text" aria-hidden="true" />
-            <span className="mt-1 text-[12.5px] font-medium text-foreground">
-              {t('composerDragOverlayTitle')}
-            </span>
+            <span className="mt-1 text-[12.5px] font-medium text-foreground">{t('composerDragOverlayTitle')}</span>
           </div>
         ) : null}
 
@@ -861,7 +822,9 @@ export function PromptComposer({
 
         <ComposerAttachmentChips
           selectedSkills={selectedSkills}
-          availableSkills={availableSkills}
+          availableSkills={catalog ? choices : undefined}
+          catalogError={catalog?.catalog_error}
+          loadFailed={loadFailed}
           onToggleSkill={toggleSelectedSkill}
           artifactAnchors={artifactAnchors}
           onRemoveArtifactAnchor={removeArtifactAnchor}
@@ -927,7 +890,7 @@ export function PromptComposer({
                 <div
                   role="menu"
                   className={cn(
-                    'oa-box absolute left-0 z-40 w-60 rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
+                    'oa-box absolute left-0 z-40 max-h-[65vh] w-96 max-w-[85vw] overflow-y-auto rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
                     popoverVert,
                   )}
                 >
@@ -990,13 +953,8 @@ export function PromptComposer({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      setSkillPickerOpen((prev) => {
-                        const next = !prev;
-                        if (next) void loadEnabledSkills();
-                        return next;
-                      });
-                    }}
+                    aria-expanded={skillPickerOpen}
+                    onClick={() => setSkillPickerOpen(!skillPickerOpen)}
                     className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-sidebar-accent"
                   >
                     <span className="flex items-center gap-2.5">
@@ -1004,15 +962,45 @@ export function PromptComposer({
                       <span>{t('composerPickSkill')}</span>
                     </span>
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      {selectedSkills.length > 0 ? selectedSkills.length : '+'}
+                      {selectedSkills.length}/{MAX_SELECTED_SKILLS}
                     </span>
                   </button>
                   {skillPickerOpen ? (
-                    <div className="max-h-44 overflow-y-auto border-y border-border/15 bg-sidebar/40 py-1">
-                      {loadingSkills ? (
+                    <div
+                      ref={skillListRef}
+                      className="max-h-64 overflow-y-auto overscroll-contain border-y border-border/15 bg-sidebar/40 py-1"
+                    >
+                      <div className="sticky top-0 bg-popover px-3 py-1">
+                        <input
+                          type="search"
+                          aria-label={t('skillsPickSearch')}
+                          placeholder={t('skillsPickSearch')}
+                          value={skillQuery}
+                          onChange={(event) => setSkillQuery(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') event.preventDefault();
+                          }}
+                          className="w-full rounded-md border border-border/30 bg-background px-2 py-1 text-xs"
+                        />
+                        {selectedSkills.length >= MAX_SELECTED_SKILLS && (
+                          <p role="status">{t('skillsLimit', { count: MAX_SELECTED_SKILLS })}</p>
+                        )}
+                      </div>
+                      {catalog?.catalog_error && (
+                        <p role="alert" className="px-3">
+                          {t('skillsCatalogError', { message: catalog.catalog_error })}
+                        </p>
+                      )}
+                      {loadFailed ? (
+                        <p role="alert" className="px-3">
+                          {t('skillsLoadFailed')}
+                        </p>
+                      ) : !catalog ? (
                         <div className="px-3 py-2 text-[11.5px] text-muted-foreground">{t('commonLoading')}</div>
                       ) : availableSkills.length === 0 ? (
-                        <div className="px-3 py-2 text-[11.5px] text-muted-foreground">{t('composerNoEnabledSkills')}</div>
+                        <div className="px-3 py-2 text-[11.5px] text-muted-foreground">
+                          {t(enabledSkills.length ? 'skillsNoMatches' : 'composerNoEnabledSkills')}
+                        </div>
                       ) : (
                         availableSkills.map((skill) => {
                           const picked = selectedSkills.includes(skill.id);
@@ -1020,10 +1008,21 @@ export function PromptComposer({
                             <button
                               key={skill.id}
                               type="button"
-                              onClick={() => toggleSelectedSkill(skill.id)}
-                              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-sidebar-accent"
+                              aria-pressed={picked}
+                              disabled={!picked && selectedSkills.length >= MAX_SELECTED_SKILLS}
+                              onClick={() => toggleSelectedSkill(skill.id, skill.customId)}
+                              className="flex w-full scroll-mt-20 items-center justify-between gap-2 border-b border-border/15 px-3 py-2 text-left text-[12px] hover:bg-sidebar-accent aria-pressed:bg-accent disabled:opacity-60"
                             >
-                              <span className="truncate">{skill.name}</span>
+                              <span className="min-w-0">
+                                <span className="block break-words font-medium">{skill.name}</span>
+                                <span
+                                  className="line-clamp-2 break-words text-muted-foreground"
+                                  title={skill.description}
+                                >
+                                  {skill.category} · {skill.description}
+                                </span>
+                                {!skill.customId && <SkillMetadata skill={skill} />}
+                              </span>
                               {picked ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" /> : null}
                             </button>
                           );
@@ -1060,9 +1059,7 @@ export function PromptComposer({
                 }}
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-sidebar-accent',
-                  executionMode === 'plan'
-                    ? 'bg-accent text-foreground'
-                    : 'text-foreground/80 hover:text-foreground',
+                  executionMode === 'plan' ? 'bg-accent text-foreground' : 'text-foreground/80 hover:text-foreground',
                 )}
               >
                 <SlidersHorizontal className="h-[16px] w-[16px]" strokeWidth={1.7} aria-hidden="true" />
@@ -1094,9 +1091,7 @@ export function PromptComposer({
                         {t('composerRunModeDesc')}
                       </p>
                     </div>
-                    {executionMode === 'run' ? (
-                      <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    ) : null}
+                    {executionMode === 'run' ? <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : null}
                   </button>
 
                   <button
@@ -1119,9 +1114,7 @@ export function PromptComposer({
                         {t('composerPlanModeDesc')}
                       </p>
                     </div>
-                    {executionMode === 'plan' ? (
-                      <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                    ) : null}
+                    {executionMode === 'plan' ? <Check className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : null}
                   </button>
                 </div>
               ) : null}
@@ -1191,11 +1184,7 @@ export function PromptComposer({
               <select
                 data-testid="composer-model-profile-select"
                 aria-label={t('composerModelProfileAria')}
-                value={
-                  selectedModelProfileId ||
-                  modelProfiles.find((p) => p.default)?.id ||
-                  modelProfiles[0].id
-                }
+                value={selectedModelProfileId || modelProfiles.find((p) => p.default)?.id || modelProfiles[0].id}
                 onChange={(e) => {
                   const chosen = e.target.value;
                   const defId = modelProfiles.find((p) => p.default)?.id ?? modelProfiles[0].id;

@@ -272,6 +272,7 @@ class RunToolContext:
     todo_steps: list[dict[str, str]] = field(default_factory=list)
     tool_call_count: int = 0
     active_tool_call_id: str | None = None
+    pending_skill_reads: dict[str, dict[str, Any]] | None = None
     execute_tool_result_emitted: bool = False
     used_approval_ids: set[str] = field(default_factory=set)
 
@@ -1010,6 +1011,8 @@ def build_core_tools(ctx: RunToolContext) -> list[StructuredTool]:
 
     def search_skills(query: str = "", category: str | None = None, limit: int = 8) -> str:
         matches = ctx.skill_view.search(query, category=category, limit=limit)
+        if ctx.provenance_tracker is not None:
+            ctx.provenance_tracker.record_skill_matches(matches, ctx.active_tool_call_id)
         if not matches:
             return json.dumps({"matches": [], "note": "No matching skills found."}, ensure_ascii=False)
         return json.dumps({"matches": matches}, ensure_ascii=False, indent=2)
@@ -1017,6 +1020,12 @@ def build_core_tools(ctx: RunToolContext) -> list[StructuredTool]:
     def read_skill(skill_id: str, resource_path: str | None = None) -> str:
         text, provenance_doc = ctx.skill_view.read(skill_id, resource_path=resource_path)
         if provenance_doc is not None and ctx.provenance_tracker is not None:
+            if ctx.active_tool_call_id:
+                provenance_doc["tool_call_id"] = ctx.active_tool_call_id
+                if ctx.pending_skill_reads is not None:
+                    # The graph can compact several parallel results before their first model turn.
+                    ctx.pending_skill_reads[ctx.active_tool_call_id] = provenance_doc
+                    return text
             ctx.provenance_tracker.record_loaded_skills(
                 [provenance_doc],
                 ctx.skill_view.documents,

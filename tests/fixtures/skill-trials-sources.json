@@ -1,0 +1,97 @@
+{
+	"clinical-variant-allelic-series": {
+		"question": "请核对匿名 ClinVar 提交分类是否存在同条件分歧。组装和解释对象固定，先保留公开日 day 不晚于 25 的记录，再按提交号 scv 取最高版本 rev。按变异号 v、疾病号 d 和分类体系 sys 分组，每组列当前提交数 n、不同分类码 cls 的种数 kinds。至少两种分类记 conflict=1，否则为0。",
+		"data": "v,d,sys,scv,rev,day,cls\nV1,D1,G,S1,1,5,3\nV1,D1,G,S1,2,18,1\nV1,D1,G,S2,1,14,1\nV1,D1,G,S2,2,27,2\nV1,D1,T,S3,1,7,2\nV1,D2,G,S4,1,9,2\nV1,D2,G,S5,1,25,3",
+		"truth": "v,d,sys,n,kinds,conflict\nV1,D1,G,2,1,0\nV1,D1,T,1,1,0\nV1,D2,G,2,2,1"
+	},
+	"clinicaltrials-landscape": {
+		"question": "核对三份临床试验登记快照。每份 snap 的页码从1连续，more=1表示还有下一页，0表示末页。仅统计 NCT 后恰好8位数字的登记号，同号均同版。按快照列合法唯一研究数 studies、同号整体状态 overall 有冲突的研究数 conflicts、整体状态一致为 R 的研究数 recruiting，忽略中心状态 site。仅当末页已收到、所有行编号合法且无冲突时 complete=1，否则0。",
+		"data": "snap,page,more,id,overall,site\nA,1,1,NCT00000101,R,N\nA,1,1,NCT00000102,N,R\nA,2,0,NCT00000102,N,R\nA,2,0,NCT00000103,R,R\nB,1,1,NCT00000201,R,N\nB,1,1,NCT00000201,N,N\nB,1,1,NCT00000202,N,R\nB,1,1,NCT123,R,R\nC,1,1,NCT00000301,R,R",
+		"truth": "snap,studies,conflicts,recruiting,complete\nA,3,0,2,1\nB,2,1,0,0\nC,1,0,1,0"
+	},
+	"drug-bioactivity-chembl": {
+		"question": "审阅同版 ChEMBL 匿名活动记录。按终点 type 分组，先折叠完全相同的重传行，报多余行数 repeats。若同一 activity_id 剩下多种记录则 conflict=1，否则0。列去重后不同编号数 ids。冲突组暂停统计，exact、bounds 和 mean_u 均留空。其余组分别数关系符 rel 为等号的记录 exact 和只有上下界的记录 bounds，exact 与 bounds 按去重后记录数计，仅等号记录按抽象单位 1 kU=1000 U 换算后求均值 mean_u，不同编号即使同值也保留。",
+		"data": "type,activity_id,rel,value,unit\nT1,A,=,0.012,kU\nT1,B,=,12,U\nT1,B,=,12,U\nT1,C,>,0.04,kU\nT1,D,=,30,U\nT1,E,<,5,U\nT2,F,=,7,U\nT2,F,=,8,U\nT2,G,>,4,U",
+		"truth": "type,repeats,ids,conflict,exact,bounds,mean_u\nT1,1,5,0,3,2,18\nT2,0,2,1,,,"
+	},
+	"fine-mapping-susie": {
+		"question": "请审查已有 SuSiE 精细定位可信集。每个效应 e 的单效应权重 alpha 完整且无空模型，member=1 表示入集，pip 是跨效应指标。按 idx 从1起比较统计表键 key 与 LD 两轴 r、c，输出首次任一轴错位的 idx 为 first_bad，均一致填0。轴一致时求成员 alpha 之和 mass，达到或超过0.9记 pass_flag=1，否则0。错位时 mass 留空且 pass_flag=0。每效应一行。",
+		"data": "e,idx,key,r,c,alpha,pip,member\nE1,1,A,A,A,0.52,0.78,1\nE1,2,B,B,B,0.35,0.51,1\nE1,3,C,C,C,0.13,0.4,0\nE2,1,D,D,D,0.1,0.3,0\nE2,2,E,E,E,0.47,0.5,1\nE2,3,F,F,F,0.43,0.6,1\nE3,1,G,G,G,0.6,0.7,1\nE3,2,H,H,I,0.32,0.4,1\nE3,3,I,I,H,0.08,0.1,0",
+		"truth": "e,first_bad,mass,pass_flag\nE1,0,0.87,0\nE2,0,0.9,1\nE3,2,,0"
+	},
+	"first-in-class-oncology-digest": {
+		"question": "审核肿瘤研究文摘的首次表述。只取首次上线日 online 在第10至30日（含）内的报道，忽略卷期日 issue。按登记号 reg 统计不同报道号 pub 数 reports 和不同队列号 cohort 数 cohorts。各队列互斥，同队列更新覆盖旧版，取数据截止日 cut 最大的分析人数 n 再跨队列相加为 people。若窗内至少一篇原文明确自称同类首个（claim=C）则 class_stated=1，否则0，H 仅指首次人体、X 为无声明。",
+		"data": "reg,pub,cohort,online,issue,cut,n,claim\nR1,A,Q1,10,17,5,18,H\nR1,B,Q1,24,41,16,27,X\nR1,C,Q2,30,42,21,13,H\nR1,D,Q2,31,40,28,20,C\nR2,E,Q1,9,16,6,41,H\nR2,F,Q1,20,33,12,45,C\nR2,F,Q1,20,33,12,45,C",
+		"truth": "reg,reports,cohorts,people,class_stated\nR1,3,2,40,0\nR2,1,1,45,1"
+	},
+	"genetic-constraint-gating": {
+		"question": "复核同版 gnomAD 遗传约束摘要。按批号 batch 分别统计观测 obs 或期望 exp 缺失的行数 missing、覆盖率 cov 低于0.9的行数 low、exp 已知且非正的行数 bad_exp，三类可重叠。三类均未命中才有效，报有效行数 n、有效行中 obs 为0的行数 zeros 及有效行 obs/exp 的算术平均 mean_ratio，无有效行留空。仅当存在有效行且每条有效行都给出上界 loeuf 时 upper_ready=1，否则0。",
+		"data": "batch,obs,exp,cov,loeuf\nB1,0,5,0.9,0.52\nB1,3,4,1,1.2\nB1,,0,0.6,\nB2,2,8,0.95,\nB2,1,,1,1\nB2,0,3,0.7,0.8\nB3,1,0,1,",
+		"truth": "batch,missing,low,bad_exp,n,zeros,mean_ratio,upper_ready\nB1,1,1,1,2,1,0.375,1\nB2,1,1,0,1,0,0.25,0\nB3,0,0,1,0,0,,0"
+	},
+	"gwas-to-function-twas": {
+		"question": "请按记录 id 复核已发表 TWAS 汇总相对指定 GWAS 性状的方向。单位一致，sign=1 同向、-1 整体反号、0 编码不明。仅 sign 非0且权重版本 ver 非空时 aligned=1，否则0。可对齐时给出统一方向的效应 b、按升序写出的区间 lo、hi 和 Wald 值 z（标准误 se 不变），不可对齐时这四格留空。另独立标记是否复用同一 GWAS，used 与 ref 版本相同记 shared=1，否则0。",
+		"data": "id,ver,sign,beta,lower,upper,se,used,ref\nA,W2,-1,0.75,0.15,1.35,0.3,G2,G2\nB,W1,1,-0.25,-0.6,0.1,0.15,G3,G2\nC,W1,0,0.8,0.2,1.4,0.3,G2,G2\nD,,1,0.6,0.1,1.1,0.25,G1,G2",
+		"truth": "id,aligned,b,lo,hi,z,shared\nA,1,-0.75,-1.35,-0.15,-2.5,1\nB,1,-0.25,-0.6,0.1,-1.666666666667,0\nC,0,,,,,1\nD,0,,,,,0"
+	},
+	"heart-conference-monitor": {
+		"question": "请核对心血管会议摘要的全文发表情况。按会议年份 yr 与摘要号 aid 定位，agenda 和 supplement 为同一摘要的不同载体。按年列唯一摘要数 abstracts。仅 kind=paper、登记号 link 与摘要登记号 reg 一致、数据截止标识 cut 与摘要 base 一致且首次上线日 day 不晚于第60日才算匹配。列有匹配全文的摘要数 matched 及其占全部摘要的比例 rate（0到1）。年内任一摘要存在登记号与截止标识均匹配但晚于第60日上线的论文记 late=1，否则0。",
+		"data": "yr,aid,reg,base,kind,link,cut,day\n2023,A,R1,T1,agenda,,,5\n2023,A,R1,T1,supplement,R1,T1,10\n2023,A,R1,T1,paper,R1,T2,50\n2023,B,R2,T3,agenda,,,7\n2023,B,R2,T3,paper,R2,T3,60\n2023,C,R3,T4,agenda,,,8\n2023,C,R3,T4,paper,R3,T4,62\n2024,A,R4,T5,agenda,,,3\n2024,A,R4,T5,paper,R5,T5,47",
+		"truth": "yr,abstracts,matched,rate,late\n2023,3,1,0.333333333333,1\n2024,1,0,0,0"
+	},
+	"indication-evidence-review": {
+		"question": "按陈述编号 claim 审核适应证综述的引文能否支持“指定队列预设主要终点已有结果”。每行是一个引用位置，仅限登记版本 ver=2、阶段 phase=II、队列 cohort 等于所需 want、终点 ep 等于预设 primary_ep、kind=result 且披露日 day 不晚于第40日的记录。列符合条件的不同论文号 paper 数 papers、其中有表号 tab 的不同论文数 located。至少一篇能定位到表则 supported=1，否则0。",
+		"data": "claim,paper,ver,phase,cohort,want,ep,primary_ep,kind,day,tab\nA,P1,2,II,Q1,Q1,E1,E1,result,35,T1\nA,P1,2,II,Q1,Q1,E1,E1,result,35,T2\nA,P2,2,II,Q1,Q1,E1,E1,result,40,\nB,P3,2,II,Q2,Q2,E2,E1,result,25,T3\nB,P4,2,II,Q2,Q2,E1,E1,plan,20,T1\nB,P5,2,II,Q2,Q2,E1,E1,result,41,T2\nC,P6,1,II,Q3,Q3,E1,E1,result,30,T2\nC,P7,2,II,Q3,Q3,E1,E1,result,30,\nC,P8,2,II,MIX,Q3,E1,E1,result,29,T1",
+		"truth": "claim,papers,located,supported\nA,2,1,1\nB,0,0,0\nC,1,0,0"
+	},
+	"knowledge-graph-target-reasoning": {
+		"question": "请逐条核查匿名知识图谱有向边的原始引文。每行给出图中起点 src、终点 dst 和谓词 pred，对照文中 a、b、verb。仅论文号 paper 和原文位置 loc 都有值的引文可核读。三字段依次相同且否定标志 neg=0 记直接支持，相同且 neg=1 记直接反证。按边 edge 报可核读行数 readable、直接支持的不同论文数 pro、直接反证的不同论文数 con。仅 pro 大于0且 con 为0时 clear=1，否则0。",
+		"data": "edge,src,dst,pred,paper,loc,a,b,verb,neg\nE1,X,Y,P,P1,T1,X,Y,P,0\nE1,X,Y,P,P1,T2,X,Y,P,0\nE1,X,Y,P,P2,T1,Y,X,P,1\nE2,Y,Z,Q,P3,T1,Y,Z,Q,0\nE2,Y,Z,Q,P4,T2,Y,Z,Q,1\nE3,X,Z,P,P5,T3,X,Z,Q,0\nE3,X,Z,P,P6,,X,Z,P,0",
+		"truth": "edge,readable,pro,con,clear\nE1,3,1,0,1\nE2,2,1,1,0\nE3,1,0,0,0"
+	},
+	"mendelian-randomization-twosamplemr": {
+		"question": "请复核双样本孟德尔随机化 MR 汇总中的对齐和排除数。各批先按编号 id 折叠完全重复行，列多余行数 repeats。方向码 dir 为1同向、-1已确认互换、0不确定。结局效应 y 缺失、dir 为0或暴露效应 x 为0任一成立即排除，按唯一编号计 excluded。列保留数 kept 和保留项比值 dir×y/x 的算术平均 avg_ratio，仅作对账。每批按同一算术平均口径逐一剔除保留项，复算留一均值，与该项所附报告值 loo 相差超过 0.000001 的项数记 loo_errors。任一复算留一均值与全量 avg_ratio 严格异号记 reversal=1，否则0。排除项的 loo 忽略。",
+		"data": "batch,id,x,y,dir,loo\nA,K1,0.4,0.3,-1,2\nA,K1,0.4,0.3,-1,2\nA,K2,0.3,0.6,1,-0.75\nA,K3,0.1,,0,\nA,K4,0,0.2,1,\nB,K1,-0.5,-0.2,1,0.8\nB,K2,0.25,-0.2,-1,0.4\nB,K3,0.1,0.2,0,-0.4\nC,K1,1,-3,1,-3\nC,K2,1,1,1,-3",
+		"truth": "batch,repeats,excluded,kept,avg_ratio,reversal,loo_errors\nA,1,2,2,0.625,1,0\nB,0,1,2,0.6,0,0\nC,0,0,2,-1,1,1"
+	},
+	"open-targets": {
+		"question": "离线审查 Open Targets 公开关联证据的 GraphQL 分页导出。每个批次 batch 请求版本 V3、实体对 K1、页码0和1各两条，声明共4条。仅版本 ver 和实体对 pair 正确、局部错误 err=0 且证据键 key 非空的行合格。列合格行中不同证据键数 keys_seen、不同论文号数 papers、合格行数减不同证据键数 repeats。每页恰有两行、全部合格且唯一证据键数等于声明总数才记 complete=1，否则0。",
+		"data": "batch,page,ver,pair,err,key,paper\nA,0,V3,K1,0,E1,P1\nA,0,V3,K1,0,E2,P1\nA,1,V3,K1,0,E3,P2\nA,1,V3,K1,0,E4,P3\nB,0,V3,K1,0,E1,P1\nB,0,V3,K1,0,E2,P1\nB,1,V3,K1,0,E1,P1\nB,1,V3,K1,1,,P2\nC,0,V3,K1,0,E5,P4\nC,0,V3,K1,0,E6,P5\nC,1,V4,K1,0,E7,P6\nC,1,V3,K2,0,E8,P7",
+		"truth": "batch,keys_seen,papers,repeats,complete\nA,4,3,0,1\nB,2,1,1,0\nC,2,2,0,0"
+	},
+	"polygenic-risk-score-prs-catalog": {
+		"question": "审计公开多基因评分的外部验证记录。每个评分 score 仅纳入实际权重摘要 used 与公布摘要 ref 相同、同一结局、时窗 years 为5、外部队列 ext=1 且与开发集的重叠人数 overlap 明确为0的记录，空白表示未知。各行结局已统一。合格项按队列 cohort 去重，列合格队列数 cohorts 和有校准斜率 slope 的队列数 calibrated。每个评分至多两支合格队列。合计人数 people 在无合格队列时记0，单队列取 n，两队列仅在其相互重叠人数 pair_overlap 明确为0时相加，其他情况留空。仅有合格队列且全部报告斜率时记 complete=1，否则0。",
+		"data": "score,cohort,used,ref,years,ext,overlap,n,auc,slope,pair_overlap\nP1,C1,H1,H1,5,1,0,120,0.72,0.95,0\nP1,C1,H1,H1,5,1,0,120,0.72,0.95,0\nP1,C2,H1,H1,5,1,0,75,0.8,,0\nP1,C3,H2,H1,5,1,0,60,0.7,1,\nP2,C4,H3,H3,5,1,,110,0.6,1,\nP2,C5,H3,H3,5,1,0,90,0.65,1.1,\nP2,C6,H3,H3,3,1,0,40,0.7,,\nP3,C7,H4,H4,5,0,0,80,0.71,1,\nP4,C8,H5,H5,5,1,0,50,0.7,1,\nP4,C9,H5,H5,5,1,0,30,0.68,0.9,",
+		"truth": "score,cohorts,people,calibrated,complete\nP1,2,195,1,0\nP2,1,90,1,1\nP3,0,0,0,0\nP4,2,,2,1"
+	},
+	"protein-human-mouse-struct-collector": {
+		"question": "核对已发表人鼠结构索引的物种归属，仅看匿名档案元数据。按条目 entry 和实体 entity 归并不同链 chain。仅当实体所有行的来源分类号 origin 与访问号物种 tax 相等且均为同一个分类号、访问号 acc 全部非空且各行相同时可归属；忽略宿主 host。逐条目列人源实体数 human（9606）、鼠源实体数 mouse（10090）、无法归属的实体数 unknown。两种来源都确认时 mixed=1，否则0。",
+		"data": "entry,entity,chain,origin,tax,acc,host\nJ1,E1,A,9606,9606,U1,10090\nJ1,E1,B,9606,9606,U1,10090\nJ1,E2,C,10090,10090,U2,10090\nJ1,E3,D,9606,10090,U3,9606\nJ2,E1,A,10090,10090,U4,9606\nJ2,E2,B,9606,9606,,9606\nJ2,E3,C,9606,9606,U5,9606\nJ2,E3,D,9606,9606,U6,9606",
+		"truth": "entry,human,mouse,unknown,mixed\nJ1,1,1,1,1\nJ2,0,1,2,0"
+	},
+	"screening-output-integrity": {
+		"question": "核对已交付筛选统计表的分块清单。每批 batch 内按分块 shard 与文件摘要 digest 折叠重传，列多余文件数 retries。各块互斥，同块同摘要的统计一致。每块应交行数 expected 应等于有效 good、失败 failed、未处理 pending 之和，列不符块数 bad。若 bad 为0且有效总数大于0，记 usable=1，按有效数加权合并块均值 avg 得 mean_value，零有效块不计。其余 usable=0，mean_value 留空。",
+		"data": "batch,shard,digest,expected,good,failed,pending,avg\nA,S1,H1,9,5,3,1,7\nA,S2,H2,6,2,4,0,2\nA,S1,H1,9,5,3,1,7\nA,S3,H3,3,0,1,2,\nB,S1,H4,7,4,1,1,6\nB,S2,H5,3,3,1,0,9\nC,S1,H6,4,0,4,0,",
+		"truth": "batch,retries,bad,usable,mean_value\nA,1,0,1,5.571428571429\nB,0,2,0,\nC,0,0,0,"
+	},
+	"structure-evidence-review": {
+		"question": "仅凭结构论文图注与 PDB 条目修订记录核验历史引文，类型码 M、P 分别表示档案模型和计算预测。每个图号 fig 只有一项引文，每行是该条目的一个历史版本。取公开日 day 不晚于论文日 pub 的最高修订号 rev 为 available，若没有填0。引用号 cited 等于可用版本且非0记 version_ok=1，否则0。仅版本通过且图注类型 caption 与该版档案类型 kind 一致时 type_ok=1，否则0。每图一行。",
+		"data": "fig,pub,cited,caption,rev,day,kind\nF1,17,2,M,1,4,M\nF1,17,2,M,2,17,M\nF1,17,2,M,3,21,P\nF2,19,1,M,1,10,M\nF2,19,1,M,2,13,P\nF3,9,1,M,1,10,M\nF4,20,2,P,1,12,P\nF4,20,2,P,2,14,M",
+		"truth": "fig,available,version_ok,type_ok\nF1,2,1,1\nF2,2,0,0\nF3,0,0,0\nF4,2,1,0"
+	},
+	"structure-model-report-review": {
+		"question": "只查公开结构预测报告的版本和图例元数据。每篇报告 doc 声明版本 V2，每行引用一个不同图版。先列版本 ver 缺失或不同的图版数 wrong_ver。仅对版本匹配项核对图例：指标 pLDDT 需单位 score 且汇总字段 stat 与引文所称 claim 相同，指标 PAE 需单位 angstrom 且对齐参照 axis 非空。列合格图版数 valid、版本匹配但图例不合格数 bad_legend。全部图版合格且两类指标齐备才记 complete=1，否则0。",
+		"data": "doc,fig,ver,metric,unit,stat,claim,axis\nA,F1,V2,pLDDT,score,median,median,\nA,F2,V2,PAE,angstrom,,,X\nB,F1,V2,pLDDT,score,mean,median,\nB,F2,V2,PAE,angstrom,,,\nB,F3,V1,PAE,angstrom,,,Y\nC,F1,V2,pLDDT,score,mean,mean,\nC,F2,,PAE,angstrom,,,X\nD,F1,V2,pLDDT,score,median,median,",
+		"truth": "doc,wrong_ver,valid,bad_legend,complete\nA,0,2,0,1\nB,1,0,2,0\nC,1,1,0,0\nD,0,1,0,0"
+	},
+	"target-tractability-druggability": {
+		"question": "审计已发布成药性与可研究性标签的来源台账。只看同一类别、词典 ver=3 且原文日 pub 和收录日 added 均不晚于第50日的记录。按条目 item 列符合条件但缺论文号 paper 或原文位置 loc 的行数 unresolved。其余符合条件的行按原文去重，分别列支持（code=1）和明确反对（code=-1）的独立论文数 support、oppose，两类都非零时 conflict=1，否则0。",
+		"data": "item,ver,pub,added,paper,loc,code\nA,3,10,30,P1,T1,1\nA,3,10,35,P1,T2,1\nA,3,40,50,P2,T3,-1\nA,3,20,40,P3,,1\nB,2,10,20,P4,T4,-1\nB,3,30,51,P5,T3,-1\nB,3,32,49,P6,T1,1\nB,3,14,21,,T2,-1\nC,3,19,25,P7,T2,-1",
+		"truth": "item,unresolved,support,oppose,conflict\nA,1,1,1,1\nB,1,1,0,0\nC,0,0,1,0"
+	},
+	"tissue-coverage-comparison": {
+		"question": "对账两份组织图谱的互斥标本。每行一个组织 tissue，l_、r_ 代表左右来源。仅两侧层级 level 均已知且相同、两侧应有标本数 n 均为正时可比。有效数为非零 pos 加零值 zero，覆盖率分母为 n。每侧一行，source 填 L、R。列共同可比组织数 k、其按标本加权覆盖率 pooled 和组织等权覆盖率 macro（0至1）。另列两侧层级均已知但相异的组织数 mismatch（两行相同）。收录标记 present 为1表示确认收录，0确认未收录，空为未知。存在本侧为1且对侧为0的组织记 exclusive=1，否则0。",
+		"data": "tissue,l_level,l_n,l_pos,l_zero,r_level,r_n,r_pos,r_zero,l_present,r_present\nT1,W,8,4,2,W,6,4,1,1,1\nT2,S,4,1,0,S,9,3,0,1,1\nT3,W,5,4,0,,,,,1,0\nT4,W,3,0,0,S,8,5,1,1,1\nT5,,,,,W,6,4,1,,1",
+		"truth": "source,k,pooled,macro,mismatch,exclusive\nL,2,0.583333333333,0.5,1,1\nR,2,0.533333333333,0.583333333333,1,0"
+	}
+}

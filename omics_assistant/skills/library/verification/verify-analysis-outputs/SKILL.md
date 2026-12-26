@@ -1,10 +1,13 @@
 ---
 name: verify-analysis-outputs
-description: Reconcile report numbers, exported tables and figures with the inputs and run records.
+description: 分析产物复核。Reconcile report numbers, exported tables and figures with the inputs and run records.
 license: Apache-2.0
-version: 1.0.0
+version: 1.1.0
 test_status: offline-catalog-tested
 provenance: Omics Assistant original
+scope: review
+requirements: 原始输入、已导出的统计表和报告或图件
+aliases: 产物核验,结果复核,核对图表,核对产物,结果一致性,复算结果,样本数对不上,重新核算,核对结果,verify outputs,verify results,validate outputs,output audit,check figures,reconcile,exported tables,reported numbers,recompute
 ---
 # Verify analysis outputs
 

@@ -1,0 +1,77 @@
+{
+	"clinical-trial-design-simulation": {
+		"question": "复核已有试验模拟的情景汇总。逐个 scenario 统计有判定次数 n（成功 wins 加未成功 losses），计算有效重复中的成功比例 rate 和按独立重复计算的蒙特卡洛标准误 mcse。失败 failed、未运行 skipped 只参与计划数核账。无判定时两项估计留空。仅四类次数之和等于计划数且报称的比例 claimed 可核实并准确时 supported=1，否则 0。",
+		"data": "scenario,planned,wins,losses,failed,skipped,claimed\n1,72,36,24,8,4,0.6\n2,50,14,26,10,0,0.28\n3,8,0,0,6,2,0\n4,63,36,24,2,0,0.6",
+		"truth": "scenario,n,rate,mcse,supported\n1,60,0.6,0.063245553203,1\n2,40,0.35,0.075415515645,0\n3,0,,,0\n4,60,0.6,0.063245553203,0"
+	},
+	"disease-progression-longitudinal": {
+		"question": "核对病程随访表，每行是一种互斥访视模式，people 为人数，基线 b、中期 m、末期 f 的 1 表示到访、0 表示缺访，末期空白表示尚未到期。按队列 cohort 列独立人数 n、实际总人次 visits、基线和末期均到的配对人数 paired、中期缺访后末期回访人数 returned、已到期人群的末期缺访率 missing_rate（0 到 1）。报告的末期配对人数 claimed 与复算相符记 supported=1，否则 0。",
+		"data": "cohort,people,b,m,f,claimed\n1,4,1,1,1,7\n1,3,1,0,1,7\n1,2,1,1,0,7\n1,1,1,1,,7\n2,3,1,1,1,5\n2,2,0,1,1,5\n2,1,1,0,0,5",
+		"truth": "cohort,n,visits,paired,returned,missing_rate,supported\n1,10,24,7,3,0.222222222222,1\n2,6,14,3,0,0.166666666667,0"
+	},
+	"pharmacovigilance-ae-signal-detection": {
+		"question": "核查自发不良事件报告汇总。按时期 period 从原始行数 raw 扣除互斥的撤回行和多余更新行，得到唯一病例数 n。四格 a、b 是关注组有、无事件的报告数，c、d 是其余组有、无事件的报告数。仅当四格合计与 n 相等且各格为正时 supported=1，按独立报告复算报告比例比 prr 和对数正态近似 95% 区间 low、high（用 1.96）；否则 supported=0 且三项留空。",
+		"data": "period,raw,withdrawn,updates,a,b,c,d\n1,390,7,23,45,135,30,150\n2,331,6,15,32,128,40,110\n3,203,1,2,0,90,25,85\n4,206,1,2,20,70,25,85",
+		"truth": "period,n,prr,low,high,supported\n1,360,1.5,0.992290697471,2.267480694654,1\n2,310,0.75,0.498730899453,1.127862742446,1\n3,200,,,,0\n4,203,,,,0"
+	},
+	"real-world-evidence": {
+		"question": "核对真实世界队列的纳入流水和基线平衡。每项研究 study 列候选人数扣除两次互斥排除后的人数 n，以及匹配前后标准化均差 smd_before、smd_after。gap 均为甲减乙的有符号均值差，两次都固定采用匹配前两组标准差 sd_a、sd_b 的均方根作分母。仅当 n 等于报告入组数 enrolled 且标准化差异绝对值严格缩小时 supported=1，否则 0。",
+		"data": "study,candidates,exclude1,exclude2,enrolled,sd_a,sd_b,gap_before,gap_after\n1,95,7,8,80,7,1,-2,1\n2,64,6,3,55,2,2,1,-1\n3,82,9,3,71,3,3,2,0",
+		"truth": "study,n,smd_before,smd_after,supported\n1,80,-0.4,0.2,1\n2,55,0.5,-0.5,0\n3,70,0.666666666667,0,0"
+	},
+	"adme-ml-modeling": {
+		"question": "按药代性质模型论文的评测摘要核查文件隔离与误差。stage 为1、2、3依次表示训练、调参、最终测试。按报告 report 列已知测试来源文件号 source 的去重数 n、其中在训练或调参出现的来源数 overlap、测试缺号行数 missing。仅 n>0 且 overlap、missing 均为0时记 supported=1，否则0。测试行按整行去重，含缺号组。按互斥组有效数 cases、同尺度绝对误差和 abs_sum 复算微平均 MAE micro_mae 和组等权 MAE macro_mae。原报微平均 MAE 区间端点 lo、hi 齐全时列宽度 width，缺端点留空。误差仅描述表内记录。",
+		"data": "report,stage,source,cases,abs_sum,lo,hi\n1,1,61,,,,\n1,2,62,,,,\n1,3,62,6,3,0.4,1.6\n1,3,63,2,5,0.4,1.6\n1,3,63,2,5,0.4,1.6\n2,1,71,,,,\n2,2,72,,,,\n2,3,73,7,14,1.5,2.25\n3,1,81,,,,\n3,3,82,4,8,,\n3,3,,1,1,,",
+		"truth": "report,n,overlap,missing,supported,micro_mae,macro_mae,width\n1,2,1,0,0,1,1.5,1.2\n2,1,0,0,1,2,2,0.75\n3,1,0,1,0,1.8,1.5,"
+	},
+	"binding-affinity-ml-model": {
+		"question": "审阅亲和力预测论文的留出评测附件。side 为1、2表示左、右侧审计，3为配对摘要。按折 fold 列唯一文件数 n、版本 version 与论文 required 一致的文件数 current_files，以及同版文件覆盖的不同侧数 sides（只计1和2）。两侧都有同版附件记材料齐备 supported=1，否则0。两侧同版附件任一缺失或未注明训练集共享编号数 shared 时 held_out 留空。齐备时两侧均为0记1，否则记0。仅 held_out=1 且有同版配对摘要、单位 unit 与论文 required_unit 相同时，按有效对数 pairs 和平方误差和 sse 复算 rmse，其他留空。",
+		"data": "fold,file_id,side,version,required,shared,unit,required_unit,pairs,sse\n1,10,1,6,6,0,,,,\n1,10,1,6,6,0,,,,\n1,11,2,5,6,0,,,,\n1,12,3,6,6,,U,U,4,9\n2,20,2,7,7,0,,,,\n2,21,1,7,7,0,,,,\n3,30,3,4,4,,U,U,2,2\n4,40,1,5,5,0,,,,\n4,41,2,5,5,2,,,,\n4,42,3,5,5,,U,U,4,1\n5,50,1,4,4,0,,,,\n5,51,2,4,4,0,,,,\n5,52,3,4,4,,V,U,4,4\n6,60,1,8,8,0,,,,\n6,61,2,8,8,0,,,,\n6,62,3,8,8,,U,U,8,18",
+		"truth": "fold,n,current_files,sides,supported,held_out,rmse\n1,3,2,1,0,,\n2,2,2,2,1,1,\n3,1,1,0,0,,\n4,3,3,2,1,0,\n5,3,3,2,1,1,\n6,3,3,2,1,1,1.5"
+	},
+	"cell-therapy-qc-scorecard": {
+		"question": "只核对已发表细胞治疗质控表的脚注索引。每个条目 item 在多份报告出现。相同文献号 paper 和表号 tab 去重。按条目列来源表数 n、明确写明以批次为分母的表数 batches（unit=1 为批次，2 为记录）、缺指标定义版本 definition 的表数 missing。至少两份来源表、均按批次且定义版本齐全一致，才支持分母与定义一致的说法，supported=1，否则 0。",
+		"data": "item,paper,tab,unit,definition\n1,21,3,1,9\n1,21,3,1,9\n1,22,4,1,9\n2,23,1,1,6\n2,24,2,2,6\n3,25,1,1,\n3,26,2,1,4\n4,27,3,1,4\n4,28,3,1,5",
+		"truth": "item,n,batches,missing,supported\n1,2,2,0,1\n2,2,1,0,0\n3,2,2,1,0\n4,2,2,0,0"
+	},
+	"molecular-property-admet": {
+		"question": "核查分子性质数据库摘录的原表引用链。按字段 field 统计不同数据库发行版数 releases（库号 db 和版本 version 联合去重）、能定位的原表数 n（原论文 paper 与表号 tab 均有值，按两者组合去重）、缺原文定位的原始行数 missing。只有至少两篇不同原论文有可定位原表时，才支持有多篇原文出处，supported=1，否则 0。仅审阅可定位的原表元数据。同一原表的副本只计一次，列单位 unit 缺报表数 missing_unit、关系符 rel 为 < 或 > 的界限表数 bounded、单位与字段字典要求 required 相同且关系符为 = 的表数 exact。",
+		"data": "field,db,version,paper,tab,unit,required,rel\n1,1,7,51,2,U,U,=\n1,2,7,51,2,U,U,=\n1,1,8,51,3,U,U,<\n2,1,7,61,1,,V,=\n2,1,7,62,2,U,V,=\n2,2,9,63,,V,V,=\n3,1,9,,,U,U,=",
+		"truth": "field,releases,n,missing,supported,missing_unit,bounded,exact\n1,3,2,0,0,0,1,1\n2,2,2,1,1,1,0,0\n3,1,0,1,0,0,0,0"
+	},
+	"off-target-safety-pharmacology": {
+		"question": "复核安全药理资料包的引文覆盖。表内列出了每个资料包 pack 的全部预定条目 item。kind 为 1 表示原始报告，2 表示综述，3 表示预测摘要，空表示没有引文。仅原始报告号 ref 与原表 tab 都能定位且 kind=1 才计覆盖。按包列预定条目数 n、被覆盖的条目数 covered、覆盖率 rate（0 到 1）与可定位的原始报告去重数 papers。全部条目有原始出处记 supported=1，否则 0。",
+		"data": "pack,item,kind,ref,tab\n1,11,1,81,2\n1,11,2,81,2\n1,12,3,82,1\n1,13,,,\n2,21,1,83,1\n2,22,1,83,2\n3,31,1,84,",
+		"truth": "pack,n,covered,rate,papers,supported\n1,3,1,0.333333333333,1,0\n2,2,2,1,1,1\n3,1,0,0,0,0"
+	},
+	"pkpd-pharmacometrics": {
+		"question": "核对药代药效拟合附件中残差摘要的重复导出。按报告 report，将同一来源表 tab、同一拟合版本 version、同一时间窗终点的文件视为重复，时间单位 unit=1 为分钟，2 为小时，起点一致。列原始文件数 rows、去重后摘要数 n、多余导出数 excess。残差定义 scale 为 1 表示原尺度，2 表示加权，空为未注明。仅版本相同且所有摘要尺度已注明并一致时 supported=1，否则 0。",
+		"data": "report,file_id,tab,version,end_time,unit,scale\n1,41,6,3,90,1,1\n1,42,6,3,1.5,2,1\n1,43,7,3,90,1,1\n2,44,8,3,2,2,1\n2,45,8,4,120,1,1\n3,46,9,5,30,1,1\n3,47,9,5,45,1,2\n4,48,10,6,15,1,",
+		"truth": "report,rows,n,excess,supported\n1,3,2,1,1\n2,2,2,0,0\n3,2,2,0,0\n4,1,1,0,0"
+	},
+	"single-cell-disease-evidence": {
+		"question": "审阅单细胞疾病研究的队列引用索引，每篇论文只涉及一个队列，alias 为文中别名，registry 为统一登记号。逐条结论 claim 核对论文去重数 papers、已定位的不同登记号数 n、缺登记号的论文数 missing，以及有登记号的论文数减 n 得到的重复引用数 excess。只有每篇均有登记号且至少来自两个不同登记号时，多登记号出处才算齐备，supported=1，否则 0。另核对独立供体数 donors。同一登记号对应同一批供体，n_donor 为去重人数。仅有一个登记号时取该人数，两个时将两人数相加再扣两队列共有供体数 shared。任一论文缺登记号或人数，或有两队列却缺交集时留空。本表每条结论至多两个登记号。",
+		"data": "claim,paper,alias,registry,n_donor,shared\n1,31,101,9,12,\n1,32,102,9,12,\n1,32,102,9,12,\n2,33,103,10,11,3\n2,34,104,11,9,3\n2,35,105,10,11,3\n3,36,106,12,15,2\n3,37,107,13,19,2\n3,38,108,,4,\n4,41,109,14,8,\n4,42,110,15,11,",
+		"truth": "claim,papers,n,missing,excess,supported,donors\n1,2,1,0,1,0,12\n2,3,2,0,1,1,17\n3,3,2,1,0,0,\n4,2,2,0,0,1,"
+	},
+	"literature-deep-review": {
+		"question": "请核查系统综述的筛选记录。每条检索路径 route 内，按论文号 paper 去重，stage 为 1 初筛排除、2 未取到全文、3 全文排除、4 纳入。列去重前多余记录数 excess、实际审阅全文数 reviewed、纳入论文数 included 及纳入论文中已知的不同研究登记号数 n。study 是原文交叉核查后的统一研究号，空白表示归属待核。列纳入的不同已知研究数 studies。仅在纳入论文的登记号和研究号均齐全，两种编号一一对应，且 n、studies 同时等于报告的独立研究数 claimed 时 supported=1，否则0。",
+		"data": "route,paper,stage,registry,claimed,study\n1,11,1,,2,\n1,12,2,,2,\n1,13,3,,2,\n1,14,4,71,2,A\n1,14,4,71,2,A\n1,15,4,71,2,A\n1,16,4,72,2,B\n2,21,4,81,2,C\n2,22,4,81,2,C\n3,31,4,91,1,D\n3,32,4,,1,D\n4,41,4,101,2,E\n4,42,4,102,2,E\n5,51,4,111,1,F\n5,52,4,111,1,",
+		"truth": "route,excess,reviewed,included,n,supported,studies\n1,1,4,3,2,1,2\n2,0,2,2,1,0,1\n3,0,2,2,1,0,1\n4,0,2,2,2,0,1\n5,0,2,2,1,0,1"
+	},
+	"literature-preclinical": {
+		"question": "核对临床前论文图注的证据卡。每篇 paper 按图号 fig 去重。unit_code 和 error_code 分别记录独立统计单位与误差线定义，空表示未报告。列图数 n、缺统计单位的图数 missing_unit、缺误差线定义的图数 missing_error 和两项都齐的图数 complete。全部图都有两项说明才可确认这两项图注信息齐全，supported=1，否则 0。",
+		"data": "paper,fig,unit_code,error_code\n1,1,7,2\n1,1,7,2\n1,2,7,3\n2,1,,2\n2,2,,\n2,3,8,1\n3,1,7,",
+		"truth": "paper,n,missing_unit,missing_error,complete,supported\n1,2,0,0,2,1\n2,3,2,1,1,0\n3,1,0,1,0,0"
+	},
+	"literature-review": {
+		"question": "给快速文献综述做逐条断言的出处核验。同一 claim 下同一原论文 paper 只保留版本号 version 最大的一行，保留后再剔除已撤稿的论文（withdrawn=1 为撤稿，0 为有效）。access 为 1 仅摘要、2 全文，locator 为正文定位编号。列最新版本已撤稿的论文数 removed、有效论文数 n、其中仅摘要数 abstracts 和全文且有正文定位的论文数 located。只核查同人群、同时间点的比例断言。可定位全文中按原表分子 events 和分母 total 复算百分数，等于综述所引百分数 quoted_pct 的论文计入 matches。至少一篇吻合记 supported=1，否则0。",
+		"data": "claim,paper,version,withdrawn,access,locator,events,total,quoted_pct\n1,11,2,1,2,6,3,10,30\n1,11,1,0,2,5,3,10,30\n1,12,1,0,1,,,,30\n2,21,1,0,1,,,,40\n2,21,3,0,2,9,6,15,40\n2,22,1,0,2,,4,10,40\n3,31,1,0,2,,5,10,50\n4,41,1,0,2,3,4,25,25",
+		"truth": "claim,removed,n,abstracts,located,supported,matches\n1,1,1,1,0,0,0\n2,0,2,0,1,1,1\n3,0,1,0,0,0,0\n4,0,1,0,1,0,0"
+	},
+	"methods-landscape-review": {
+		"question": "审查方法学综述中两份基准附件的可比性。每行是一个任务 task，a 和 b 分别指两份附件。对照数据版本 version、测试划分 split、指标定义 metric 和平均方式 average。按任务列两侧都填了的字段对数 n、其中取值不同的对数 conflicts、至少一侧缺失的对数 missing。四对均齐全且一致才支持在这些口径上直接对照，supported=1，否则 0。",
+		"data": "task,version_a,version_b,split_a,split_b,metric_a,metric_b,average_a,average_b\n1,3,3,21,21,7,7,1,1\n2,3,4,21,22,7,7,1,1\n3,4,4,23,23,7,7,1,2\n4,5,5,,24,8,8,,",
+		"truth": "task,n,conflicts,missing,supported\n1,4,0,0,1\n2,4,2,0,0\n3,4,1,0,0\n4,2,0,2,0"
+	}
+}

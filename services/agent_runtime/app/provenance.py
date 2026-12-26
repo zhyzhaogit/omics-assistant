@@ -7,7 +7,7 @@ import platform
 import re
 import threading
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from omics_assistant import __version__
@@ -129,6 +129,18 @@ def _reported_service_identity(record: Any, *, captured_at: Any) -> dict[str, An
     return result
 
 
+def skill_delivery(doc: dict[str, Any], mode: str, fragment: str, *, truncated: bool) -> dict[str, Any]:
+    """Hash just the delivered document text, excluding headers and truncation notices."""
+    return {
+        "id": doc["id"],
+        "name": doc["name"],
+        "content": doc.get("content_without_metadata", doc.get("content", "")),
+        "delivery": mode,
+        "delivered_sha256": hashlib.sha256(fragment.encode("utf-8")).hexdigest(),
+        "truncated": truncated,
+    }
+
+
 class RunProvenanceTracker:
     def __init__(self, *, environment: dict[str, Any] | None = None) -> None:
         self._environment_provider = runtime_environment_identity if environment is None else None
@@ -163,6 +175,13 @@ class RunProvenanceTracker:
         with self._lock:
             self._retrieval = {"status": "not_reported", "reason": reason, "skills": []}
 
+    def record_skill_matches(self, matches: list[dict[str, Any]], call_id: str | None) -> None:
+        with self._lock:
+            entry = {"tool_call_id": call_id, "ids": [match["id"] for match in matches]}
+            searches = self._retrieval.setdefault("searches", [])
+            if entry not in searches:
+                searches.append(entry)
+
     def record_loaded_skills(
         self,
         loaded_docs: list[dict[str, Any]],
@@ -180,25 +199,6 @@ class RunProvenanceTracker:
         for doc in loaded_docs:
             if not isinstance(doc, dict):
                 continue
-            metadata = doc.get("metadata")
-            if (
-                isinstance(doc.get("id"), str)
-                and isinstance(doc.get("name"), str)
-                and isinstance(doc.get("content"), str)
-                and isinstance(metadata, dict)
-                and metadata.get("source") == "custom"
-                and doc["id"] in documents
-            ):
-                # Custom per-run skills do not live on disk under know_how_root.
-                new_items.append(
-                    {
-                        "id": doc["id"],
-                        "name": doc["name"],
-                        "content_sha256": hashlib.sha256(doc["content"].encode("utf-8")).hexdigest(),
-                        "source_status": "custom",
-                    }
-                )
-                continue
             item = _skill_evidence(doc, documents, root)
             if item is not None:
                 new_items.append(item)
@@ -207,15 +207,13 @@ class RunProvenanceTracker:
                 if replace or self._retrieval.get("status") != "known":
                     self._retrieval = {"status": "not_reported", "reason": "skill_verification_failed", "skills": []}
                 return
-            existing: list[dict[str, Any]] = (
-                [] if replace or self._retrieval.get("status") != "known" else list(self._retrieval.get("skills") or [])
-            )
-            seen = {item["id"] for item in existing if isinstance(item, dict) and isinstance(item.get("id"), str)}
+            if replace or self._retrieval.get("status") != "known":
+                self._retrieval = {"status": "known", "skills": []}
             for item in new_items:
-                if item["id"] not in seen:
-                    existing.append(item)
-                    seen.add(item["id"])
-            self._retrieval = {"status": "known", "skills": existing}
+                key = "omitted" if item.get("delivery") == "omitted" else "skills"
+                entries = self._retrieval.setdefault(key, [])
+                if item not in entries:
+                    entries.append(item)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -253,65 +251,52 @@ def _skill_evidence(selected_doc: Any, documents: dict[str, Any], root: Path | N
         "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         "source_status": "not_reported",
     }
-    filepath = source_doc.get("filepath")
-    trusted = _trusted_document(filepath, root, source_doc)
-    if trusted is None:
+    for key in ("delivery", "delivered_sha256", "truncated", "tool_call_id", "resource_path", "resource_sha256"):
+        if key in selected_doc:
+            result[key] = selected_doc[key]
+    metadata = source_doc.get("metadata") or {}
+    if doc_id.startswith("custom:") and metadata.get("source") == "custom":
+        result["source_status"] = "custom"
         return result
-    path, document_sha256 = trusted
-    result["document_sha256"] = document_sha256
-    catalog = _catalog_evidence(root, path, document_sha256)
-    if catalog is not None:
-        result.update(catalog)
+    if not isinstance(source_doc.get("content"), str):
+        return result
+    if "_resources" in source_doc:
+        # The API may mount the exact same library at a different location.
+        relative = source_doc.get("document_path")
+        if not isinstance(relative, str) or not relative or "\\" in relative:
+            return result
+        path = PurePosixPath(relative)
+        if path.is_absolute() or ".." in path.parts or path.as_posix() != relative:
+            return result
+    else:
+        filepath = source_doc.get("filepath")
+        if not root or not isinstance(filepath, str) or not filepath:
+            return result
+        try:
+            relative = Path(filepath).absolute().relative_to(root).as_posix()
+        except (ValueError, OSError):
+            return result
+    # The run view owns the original bytes even if a later installation replaces the file.
+    document_sha256 = hashlib.sha256(source_doc["content"].encode("utf-8")).hexdigest()
+    if metadata.get("sha256") != document_sha256:
+        return result
+    result.update(document_path=relative, document_sha256=document_sha256)
+    if metadata.get("provenance_status") != "recorded":
+        return result
+    source = source_doc.get("catalog_source")
+    # The catalog reader verified the digest and path at the time of the read.
+    # Reopening the live directory here could misattribute a suspended run.
+    if source_doc.get("document_path") == relative and isinstance(source, dict) and source:
+        result.update(
+            source_status="known",
+            source=_redacted_mapping(source),
+            license=_redacted_mapping(metadata.get("license", {})),
+        )
     return result
 
 
-def _trusted_document(filepath: Any, root: Path | None, source_doc: dict[str, Any]) -> tuple[Path, str] | None:
-    if root is None or not isinstance(filepath, str) or not filepath:
-        return None
-    try:
-        path = Path(filepath).resolve()
-        path.relative_to(root)
-        payload = path.read_bytes()
-        decoded = payload.decode("utf-8")
-    except (OSError, UnicodeError, ValueError):
-        return None
-    if source_doc.get("content") != decoded:
-        return None
-    return path, hashlib.sha256(payload).hexdigest()
-
-
-def _catalog_evidence(root: Path, path: Path, document_sha256: str) -> dict[str, Any] | None:
-    try:
-        from services.skill_catalog import audit_catalog
-
-        catalog = audit_catalog(root)
-    except (ImportError, OSError, ValueError, TypeError):
-        return None
-    documents = catalog.get("documents") if isinstance(catalog, dict) else None
-    if not isinstance(documents, list):
-        return None
-    relative = path.relative_to(root).as_posix()
-    item = next(
-        (
-            candidate
-            for candidate in documents
-            if isinstance(candidate, dict)
-            and candidate.get("path") == relative
-            and candidate.get("sha256") == document_sha256
-        ),
-        None,
-    )
-    if not isinstance(item, dict) or not isinstance(item.get("source"), dict):
-        return None
-    return {
-        "source_status": "known",
-        "source": _redacted_mapping(item["source"]),
-        "license": _redacted_mapping(item.get("license")) if isinstance(item.get("license"), dict) else None,
-    }
-
-
 def _redacted_mapping(value: dict[str, Any]) -> dict[str, Any]:
-    blocked = ("key", "token", "password", "secret", "credential")
+    blocked = ("key", "token", "password", "secret", "credential", "prompt", "content", "body")
     return {
         str(key): item
         for key, item in value.items()

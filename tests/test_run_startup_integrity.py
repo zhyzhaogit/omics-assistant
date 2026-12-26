@@ -81,6 +81,43 @@ def test_message_start_failure_is_replayable_and_releases_session(tmp_path, monk
         assert storage.get_run_status("chat", retry[-1]["run_id"]) == "completed"
 
 
+@pytest.mark.parametrize("reason", ["resource_read", "wire_size", "io_size"])
+def test_skill_freeze_failure_finishes_before_dispatch_and_allows_retry(tmp_path, monkeypatch, reason):
+    root = tmp_path / "library"
+    refs = root / "review" / "references"
+    refs.mkdir(parents=True)
+    (refs.parent / "SKILL.md").write_text("# Review")
+    resource = refs / "notes.txt"
+    resource.write_text("Read the table.")
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(root))
+    runtime = Mock()
+    runtime.stream_message.return_value = _answer()
+    with _client(tmp_path, runtime) as client:
+        storage = client.app.state.storage
+        storage.save_session(ChatSession(id="chat", workspace_path="chat"))
+        with monkeypatch.context() as patch:
+            if reason == "resource_read":
+                patch.setattr("services.skill_snapshot._freeze_resource", Mock(side_effect=OSError(str(resource))))
+            elif reason == "wire_size":
+                patch.setattr("services.skill_snapshot.MAX_SNAPSHOT_BYTES", 10)
+            else:
+                with resource.open("wb") as stream:
+                    stream.truncate(9 * 1024 * 1024)
+            response = client.post(f"{SESSION}/messages", json={"message": "check"})
+        assert str(root) not in response.text
+        assert "worker_start_failed" in response.text
+        if reason == "io_size":
+            assert "read limit" in response.text
+        [run] = storage.list_runs("chat")
+        _assert_failed(storage, run, "worker_start_failed")
+        assert not storage.has_cancellation_request("chat", run.id)
+        runtime.stream_message.assert_not_called()
+        runtime.cancel_run.assert_not_called()
+        resource.write_text("Ready")
+        retry = _events(client.post(f"{SESSION}/messages", json={"message": "try again"}))
+        assert retry[-1]["metadata"]["ok"] is True
+
+
 @pytest.mark.parametrize("phase", ["start", "enter", "disconnected", "invalid_ack"])
 def test_restart_resume_failure_preserves_original_approval_for_retry(tmp_path, monkeypatch, phase):
     runtime = Mock()
