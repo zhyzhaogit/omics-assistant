@@ -19,6 +19,8 @@ export type OpenApiCreateChatSessionRequest = ApiSchema<'CreateChatSessionReques
 export type OpenApiUpdateChatSessionRequest = ApiSchema<'UpdateChatSessionRequest'>;
 export type OpenApiPlanApprovalDecisionRequest = ApiSchema<'PlanApprovalDecisionRequest'>;
 export type OpenApiScientistSignoffRequest = ApiSchema<'ScientistSignoffRequest'>;
+export type ScientistSignoffRequest = Omit<OpenApiScientistSignoffRequest, 'review_notes'> &
+  Partial<Pick<OpenApiScientistSignoffRequest, 'review_notes'>>;
 export type OpenApiStudyPreflightRequest = ApiSchema<'StudyPreflightRequest'>;
 export type OpenApiProtocolLaunchRequest = ApiSchema<'ProtocolLaunchRequest'>;
 export type OpenApiChemInspectRequest = ApiSchema<'ChemInspectRequest'>;
@@ -590,7 +592,7 @@ export interface ApiCapabilities {
   };
   runtime?: {
     service?: string;
-    a1_available?: boolean | null;
+    engine?: 'native';
     availability_status?: string;
     model?: string | null;
     model_profiles?: ApiModelProfile[];

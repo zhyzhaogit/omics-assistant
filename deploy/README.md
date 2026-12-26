@@ -6,7 +6,7 @@ keep them unchanged to preserve existing state. See
 [the rebrand boundary](../docs/product-rebrand-2026-10-19.md).
 
 This stack reuses the existing `local/biomni-*` images. It does not build or
-copy the 14 GB data lake. Only `biomni/` and `services/` are mounted read-only
+copy the 14 GB data lake. Only `omics_assistant/` and `services/` are mounted read-only
 under `/opt/biomni-next`; secrets and `.runtime/` are not exposed through the
 source mount. Development writes go to the ignored `.runtime/workspace`
 directory, and the API database has a separate `.runtime/db` mount.

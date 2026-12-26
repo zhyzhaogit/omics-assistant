@@ -1,7 +1,8 @@
 import json
 
 import pytest
-from biomni.agent.events import (
+
+from omics_assistant.agent.events import (
     AgentEvent,
     artifact_created,
     enter_plan_mode,

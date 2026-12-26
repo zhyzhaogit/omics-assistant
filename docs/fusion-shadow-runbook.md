@@ -1,63 +1,21 @@
-# Biomni Fusion Shadow Runtime Runbook
+# Omics Assistant legacy Shadow stack
 
-This stack is additive. It does not replace the existing Gradio service on port 7860.
+The [Shadow Compose file](../docker-compose.fusion.yml) supports legacy automation under the `legacy-shadow` profile. Keep this stack stopped while the portable stack is running. For normal development, follow the [development deployment guide](../deploy/README.md).
 
-## Services
+## Services and workspace
 
-- Existing service: `biomni` on `7860`, unchanged.
-- Shadow runtime service: `biomni-runtime-shadow` on `8001`.
+| Service | Health check location |
+| --- | --- |
+| `fusion-api` | Host `127.0.0.1:8002/health` |
+| `biomni-runtime` | Inside the runtime container at `127.0.0.1:8001/health` |
+| `executor` | Host `127.0.0.1:8010/health` |
+| `executor-r-base` | Host `127.0.0.1:8011/health` |
 
-## Build and start
-
-```bash
-cd /path/to/biomni
-sg docker -c 'docker compose -f docker-compose.fusion.yml build biomni-runtime'
-sg docker -c 'docker compose -f docker-compose.fusion.yml up -d biomni-runtime'
-```
-
-## Health check
-
-```bash
-curl -sS http://127.0.0.1:8001/health
-curl -sS -I http://127.0.0.1:7860 | head -5
-```
-
-Expected runtime response:
-
-```json
-{"status":"ok","service":"biomni-runtime"}
-```
-
-The 7860 check confirms the legacy fallback is still reachable.
-
-## Stop shadow stack only
-
-```bash
-cd /path/to/biomni
-sg docker -c 'docker compose -f docker-compose.fusion.yml down'
-```
-
-## Notes
-
-- `/path/to/biomni/data` is mounted read-only into the runtime service.
-- `/path/to/biomni/workspace` is mounted read-write for session workspace output.
-- The runtime uses existing `BIOMNI_*` environment variables from `.env`.
-- `OPENAI_API_KEY` may still be used by lower-level OpenAI-compatible SDKs, but this runtime preserves Biomni's custom endpoint variables.
+The services mount `BIOMNI_SHADOW_WORKSPACE` (default `.runtime/legacy-shadow-workspace`) at `/app/workspace`. Fusion API stores its SQLite database at `/app/workspace/fusion.sqlite3`. The runtime mounts its data directory read-only.
 
 ## Full product smoke check
 
-Use the full product smoke preset before claiming the shadow stack is ready for user testing. It exercises the Fusion upload path, executor service, executor streaming path, R executor profile, SSE persistence, artifact listing/preview/content, and the React UI route.
-
-```bash
-cd /path/to/biomni/src
-uv run --with playwright --with fastapi --with httpx \
-  python -m services.fusion_api.app.smoke_stack \
-  --fusion-url http://127.0.0.1:8002 \
-  --executor-url http://127.0.0.1:8010 \
-  --r-base-url http://127.0.0.1:8011 \
-  --workspace-root /path/to/biomni/workspace \
-  --full-product
-```
+The [Shadow smoke script](../scripts/smoke/fusion_stack.py) replaces the former `smoke_stack` entry point. Set `--workspace-root` to the host path of the Shadow workspace. The `--full-product` preset checks upload, executor execution, the executor streaming path, the R profile, SSE persistence, artifact access and the React UI.
 
 Expected result: all seven checks are `true`:
 
@@ -73,23 +31,8 @@ Expected result: all seven checks are `true`:
 }
 ```
 
-## Safe Docker space cleanup
+## Docker space audit
 
-When disk pressure is high, prefer build-cache cleanup first. It does not remove running containers, named images, or volumes, but later image builds may be slower.
+The [read-only audit](../services/fusion_api/app/docker_space_audit.py) entry point is `python3 -m services.fusion_api.app.docker_space_audit`. Its report includes `No deletion has been performed` and `Requires confirmation`. It lists cleanup candidates such as `docker builder prune -af` for review.
 
-```bash
-docker system df
-docker builder prune -af
-docker image prune -f
-```
-
-Do not prune volumes unless the workspace/database retention impact has been explicitly reviewed. Do not remove running biomni, biomni-runtime-shadow, biomni-fusion-api-shadow, biomni-executor-shadow, or biomni-executor-r-base-shadow containers during shadow validation.
-
-Before proposing image/container removal, generate a non-destructive audit report:
-
-```bash
-cd /path/to/biomni/src
-python3 -m services.fusion_api.app.docker_space_audit
-```
-
-The audit is read-only and should state `No deletion has been performed` and `Requires confirmation` before listing stopped containers or unused images.
+Do not prune volumes. Do not remove running biomni or Shadow containers during validation.

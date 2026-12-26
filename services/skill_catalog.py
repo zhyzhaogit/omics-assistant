@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
+DEFAULT_SKILL_DIR = Path(__file__).resolve().parents[1] / "omics_assistant" / "skills" / "library"
 CATALOG_NAME = "catalog.json"
 _REFERENCE = re.compile(r"(?<![\w/])(?:\./)?(?:scripts|references|assets|resources)/[^\s`\"'<>\)\]\}]+")
 _LICENSE = re.compile(r"^license:\s*([^\n]+)$", re.MULTILINE | re.IGNORECASE)
@@ -17,13 +19,18 @@ _SHORT_DESC = re.compile(r"^\*\*Short Description\*\*:\s*(.+)$", re.MULTILINE | 
 _MAX_DESCRIPTION_CHARS = 240
 
 
+def skill_catalog_root() -> Path:
+    configured = os.environ.get("BIOMNI_KNOW_HOW_DIR", "").strip()
+    return Path(configured) if configured else DEFAULT_SKILL_DIR
+
+
 def safe_file(root: Path, relative: str) -> Path:
     """Reject symlinks as well as lexical and resolved path escapes."""
-    parts = PurePosixPath(unquote(relative)).parts
-    if not parts or PurePosixPath(relative).is_absolute() or any(part in {"..", ""} for part in parts):
+    decoded = PurePosixPath(unquote(relative))
+    if root.is_symlink() or not decoded.parts or decoded.is_absolute() or ".." in decoded.parts:
         raise ValueError(f"Unsafe skill path: {relative}")
     path = root
-    for part in parts:
+    for part in decoded.parts:
         path = path / part
         if path.is_symlink():
             raise ValueError(f"Unsafe skill symlink: {relative}")
@@ -32,9 +39,18 @@ def safe_file(root: Path, relative: str) -> Path:
     return path
 
 
+def _split_document(content: str) -> tuple[str, str]:
+    normalized = content.replace("\r\n", "\n")
+    if normalized.startswith("---\n"):
+        metadata, delimiter, body = normalized[4:].partition("\n---\n")
+        if delimiter:
+            return metadata, body.strip()
+    return "", content.strip()
+
+
 def declared_license(content: str) -> dict:
     """Record an explicit metadata declaration, not software licenses in prose."""
-    metadata = content.split("---", 2)[1] if content.startswith("---\n") and content.count("---") >= 2 else ""
+    metadata, _ = _split_document(content)
     match = _LICENSE.search(metadata)
     declaration = match.group(1).strip().strip("\"'") if match else None
     return {"status": "declared" if declaration else "unknown", "declaration": declaration}
@@ -98,7 +114,7 @@ def document_record(
     }
 
 
-def audit_catalog(directory: Path) -> dict:
+def audit_catalog(directory: Path, *, include_content: bool = False) -> dict:
     """Read actual bytes across standalone *.md files and directory-bundle skills (**/SKILL.md)."""
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -107,33 +123,54 @@ def audit_catalog(directory: Path) -> dict:
     stored = {}
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("schema_version") != 1 or not isinstance(manifest.get("documents"), list):
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("schema_version") != 1
+            or not isinstance(manifest.get("documents"), list)
+        ):
             raise ValueError("Unsupported skill catalog")
         for record in manifest["documents"]:
             if not isinstance(record, dict) or not isinstance(record.get("id"), str) or record["id"] in stored:
                 raise ValueError("Invalid or duplicate skill catalog record")
+            if not isinstance(record.get("references", []), list):
+                raise ValueError("Invalid skill catalog references")
             stored[record["id"]] = record
     documents = []
     seen_ids: set[str] = set()
 
-    for path in sorted(directory.glob("*.md")):
-        if path.stem.isupper():
-            continue
-        record = document_record(directory, path.name)
-        previous = stored.get(record["id"])
+    def add_document(relative: str, skill_id: str, bundle_root: Path | None = None) -> dict:
+        if skill_id in seen_ids or skill_id.startswith("custom:"):
+            raise ValueError(f"Duplicate or reserved skill ID: {skill_id}")
+        path = safe_file(directory, relative)
+        if path.relative_to(directory).as_posix() != relative:
+            raise ValueError(f"Invalid skill filename: {relative}")
+        data = path.read_bytes()
+        record = document_record(directory, relative, data=data, doc_id=skill_id, bundle_root=bundle_root)
+        previous = stored.get(skill_id)
         if previous:
-            if previous.get("sha256") == record["sha256"] and previous.get("path") == record["path"]:
-                record["source"] = previous.get("source")
-                record["provenance_status"] = "recorded"
+            if previous.get("sha256") == record["sha256"] and previous.get("path") == relative:
+                if isinstance(previous.get("source"), dict):
+                    record["source"] = previous["source"]
+                    record["provenance_status"] = "recorded"
                 source_refs = {
-                    item["path"]: item.get("source_present", "unknown") for item in previous.get("references", [])
+                    item["path"]: item.get("source_present", "unknown")
+                    for item in previous.get("references", [])
+                    if isinstance(item, dict) and isinstance(item.get("path"), str)
                 }
                 for reference in record["references"]:
                     reference["source_present"] = source_refs.get(reference["path"], "unknown")
             else:
                 record["provenance_status"] = "content_changed"
-        seen_ids.add(record["id"])
+        if include_content:
+            record["content"] = data.decode("utf-8")
+        seen_ids.add(skill_id)
         documents.append(record)
+        return record
+
+    for path in sorted(directory.glob("*.md")):
+        if path.stem.isupper() or path.name.startswith(".") or not path.is_file():
+            continue
+        add_document(path.name, path.stem)
 
     has_bundles = False
     for skill_md in sorted(directory.rglob("SKILL.md")):
@@ -144,25 +181,14 @@ def audit_catalog(directory: Path) -> dict:
             continue
         bundle_root = skill_md.parent
         skill_id = bundle_root.name
-        if not skill_id or skill_id in seen_ids:
-            continue
         rel_bundle = bundle_root.relative_to(directory)
-        record = document_record(
-            directory,
-            rel_skill.as_posix(),
-            doc_id=skill_id,
-            bundle_root=bundle_root,
-        )
+        record = add_document(rel_skill.as_posix(), skill_id, bundle_root)
         record["bundle_dir"] = rel_bundle.as_posix()
-        record["category"] = (
-            _format_category_label(rel_bundle.parts[-2]) if len(rel_bundle.parts) >= 2 else "Built-in Know-How"
-        )
+        record["category"] = _format_category_label(rel_bundle.parts[-2]) if len(rel_bundle.parts) >= 2 else "General"
         record["scripts"] = _list_bundle_subfiles(bundle_root, "scripts")
         record["references_files"] = _list_bundle_subfiles(bundle_root, "references")
         record["assets"] = _list_bundle_subfiles(bundle_root, "assets")
         has_bundles = True
-        seen_ids.add(skill_id)
-        documents.append(record)
 
     mode = "bundles_and_documents" if has_bundles else "documents_only"
     return {"schema_version": 1, "installation_mode": mode, "documents": documents}
@@ -170,12 +196,7 @@ def audit_catalog(directory: Path) -> dict:
 
 def _extract_skill_summary(doc_id: str, content: str) -> dict[str, str]:
     """Extract a read-only display name and short description from a skill markdown file."""
-    frontmatter = ""
-    body = content
-    if content.startswith("---\n") and content.count("---") >= 2:
-        parts = content.split("---", 2)
-        frontmatter = parts[1]
-        body = parts[2]
+    frontmatter, body = _split_document(content)
 
     name: str | None = None
     body_lines = body.splitlines()
@@ -222,13 +243,66 @@ def _extract_skill_summary(doc_id: str, content: str) -> dict[str, str]:
     return {"name": name or doc_id, "description": description}
 
 
-def summarize_catalog(directory: Path) -> dict[str, object]:
-    """Return a read-only count and list of {name, description} for a skill directory."""
-    directory = Path(directory)
-    audit = audit_catalog(directory)
-    items: list[dict[str, str]] = []
-    for record in audit["documents"]:
-        path = safe_file(directory, record["path"])
-        content = path.read_text(encoding="utf-8", errors="replace")
-        items.append(_extract_skill_summary(record["id"], content))
+def load_skill_documents(directory: Path | None = None) -> dict[str, dict]:
+    """Build a fresh run or API snapshot from the same bytes used for the audit."""
+    root = directory if directory is not None else skill_catalog_root()
+    if not root.exists():
+        return {}
+    documents = {}
+    for record in audit_catalog(root, include_content=True)["documents"]:
+        skill_id = record["id"]
+        content = record["content"]
+        _, body = _split_document(content)
+        source = record["source"] or {}
+        metadata = {
+            "source": "builtin",
+            "provenance_status": record["provenance_status"],
+            "license": record["license"],
+            "sha256": record["sha256"],
+            "version": source.get("version"),
+            "test_status": source.get("test_status", "unknown"),
+            "provenance": source.get("origin"),
+        }
+        bundle = record.get("bundle_dir")
+        documents[skill_id] = {
+            "id": skill_id,
+            **_extract_skill_summary(skill_id, content),
+            "category": record.get("category", "General"),
+            "content": content,
+            "content_without_metadata": body,
+            "filepath": str(root / record["path"]),
+            "metadata": metadata,
+            "bundle_dir": bundle,
+            "skill_dir": str(root / bundle) if bundle else None,
+            "scripts": record.get("scripts", []),
+            "references": record.get("references_files", []),
+            "assets": record.get("assets", []),
+        }
+    return documents
+
+
+def _enabled_builtin_documents(overrides: dict[str, bool], directory: Path | None = None) -> dict[str, dict]:
+    try:
+        documents = load_skill_documents(directory)
+    except (ValueError, OSError):
+        return {}
+    return {sid: doc for sid, doc in documents.items() if overrides.get(sid, True)}
+
+
+def enabled_builtin_skill_ids(overrides: dict[str, bool]) -> set[str]:
+    """Resolve requested IDs against the current installed catalog and user switches."""
+    return set(_enabled_builtin_documents(overrides))
+
+
+def summarize_catalog(
+    directory: Path | None = None, *, overrides: dict[str, bool] | None = None, user_skills: list[dict] | None = None
+) -> dict[str, object]:
+    """Expose only enabled skill names and descriptions from one user's snapshot."""
+    documents = _enabled_builtin_documents(overrides or {}, directory)
+    items = [{"name": doc["name"], "description": doc["description"]} for doc in documents.values()]
+    items.extend(
+        {"name": skill["name"], "description": skill["description"]}
+        for skill in user_skills or ()
+        if skill["enabled"] and skill["content"].strip()
+    )
     return {"count": len(items), "items": items}

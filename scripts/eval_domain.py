@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
@@ -68,6 +69,7 @@ from scripts.eval_compare import (
     load_scorecard,
 )
 from scripts.smoke_dev_stack import FusionClient, StackUnavailable, stream_failure, temporary_password
+from services.skill_catalog import CATALOG_NAME, DEFAULT_SKILL_DIR, safe_file
 
 BASE_URL = "http://127.0.0.1:18002"
 UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
@@ -651,6 +653,55 @@ class ArtifactDownloadError(Exception):
     """A listed artifact could not be read for grading."""
 
 
+def _check_skill_retrieval(events: list[dict], final_answer: dict, skill_id: str) -> Check:
+    name = "verified skill document retrieval"
+    done = next(e for e in reversed(events) if e.get("type") == "done")  # stream_failure verified success
+    run_id = done.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip() or final_answer.get("run_id") != run_id:
+        return Check(name, False, "Missing or inconsistent final_answer and done run_id")
+
+    detail = f"run_id={run_id} id={skill_id}"
+    try:
+        catalog = json.loads((DEFAULT_SKILL_DIR / CATALOG_NAME).read_text(encoding="utf-8"))
+        (document,) = [item for item in catalog["documents"] if item["id"] == skill_id]
+        path = safe_file(DEFAULT_SKILL_DIR, document["path"])
+        expected = hashlib.sha256(path.read_bytes()).hexdigest()
+        if expected != document["sha256"]:
+            return Check(name, False, f"{detail} local document differs from catalog")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return Check(name, False, f"{detail} cannot verify skill catalog: {exc}")
+
+    # Fusion persists the first valid provenance snapshot for this run.
+    for event in events:
+        if event is done:
+            break
+        if event.get("type") != "trace" or event.get("run_id") != run_id:
+            continue
+        meta = event.get("metadata")
+        if not isinstance(meta, dict) or meta.get("phase") != "runtime_provenance":
+            continue
+        snapshot = meta.get("provenance")
+        if not isinstance(snapshot, dict):
+            continue
+        if snapshot.get("run_id") != run_id:
+            return Check(name, False, f"{detail} provenance run_id mismatch")
+        retrieval = snapshot.get("retrieval")
+        if not isinstance(retrieval, dict) or retrieval.get("status") != "known":
+            return Check(name, False, f"{detail} retrieval not reported")
+        skills = retrieval.get("skills")
+        if not isinstance(skills, list):
+            return Check(name, False, f"{detail} invalid retrieval.skills")
+        for skill in skills:
+            if isinstance(skill, dict) and skill.get("id") == skill_id:
+                actual = skill.get("document_sha256")
+                detail += f" document_sha256={actual}"
+                if actual != expected:
+                    return Check(name, False, f"{detail} expected={expected}")
+                return Check(name, True, detail)
+        return Check(name, False, f"{detail} missing from retrieval.skills")
+    return Check(name, False, f"{detail} missing runtime_provenance trace")
+
+
 def run_task_live(
     task: dict, base_url: str, chat_timeout: float, *, on_event: Callable[[dict], None] | None = None
 ) -> TaskResult:
@@ -767,7 +818,8 @@ def run_task_live(
             raise ArtifactDownloadError(f"{artifact_id}: HTTP {response.status}, {len(response.body)} bytes")
         return response.body
 
-    answer = next((e.get("content") or "" for e in reversed(events) if e.get("type") == "final_answer"), "")
+    final_answer = next((e for e in reversed(events) if e.get("type") == "final_answer"), {})
+    answer = final_answer.get("content") or ""
     failure = stream_failure(events)
     if failure:
         checks = [Check("run completed", False, failure)]
@@ -780,6 +832,8 @@ def run_task_live(
             checks = [Check("artifact download", False, str(exc))]
         if not checks:
             checks = [Check("grader returned checks", False)]
+        if task["name"] == "ondemand_skill_retrieval":
+            checks.append(_check_skill_retrieval(events, final_answer, eval_truth["skill_id"]))
     return TaskResult(
         task["name"],
         all(c.ok for c in checks),

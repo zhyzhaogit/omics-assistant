@@ -1,7 +1,8 @@
 """Unit tests for decoupled ResultProvenance, MethodologicalEvidence, BiologicalEvidence, and Claim binding."""
 
 import pytest
-from biomni.governance import (
+
+from omics_assistant.governance import (
     CURATED_BIOLOGICAL_EVIDENCES,
     CURATED_METHODOLOGICAL_EVIDENCES,
     ArtifactRecord,
@@ -151,7 +152,7 @@ def test_search_europe_pmc_integration():
 def test_search_europe_pmc_parses_mocked_response(monkeypatch):
     from unittest.mock import Mock
 
-    import biomni.governance.literature as lit_module
+    import omics_assistant.governance.literature as lit_module
 
     fake_resp = Mock(status_code=200)
     fake_resp.json.return_value = {

@@ -1,5 +1,6 @@
 import pytest
-from biomni.agent.orchestrator import FusionAgentOrchestrator
+
+from omics_assistant.agent.orchestrator import FusionAgentOrchestrator
 
 
 def test_fusion_agent_orchestrator_minimum_loop_writes_csv_and_events(tmp_path):

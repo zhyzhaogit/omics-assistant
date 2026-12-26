@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 PROTOCOL_CATALOG: list[dict[str, Any]] = [
     {
         "id": "dual_engine_consensus_deg",
         "modality": "bulk_rna_seq",
-        "title_zh": "双引擎一致性转录组差异分析 (PyDESeq2 + R)",
-        "title_en": "Dual-Engine Consensus DEG (PyDESeq2 + R)",
-        "summary_zh": "跨 Python 与 R 双独立统计引擎并行检验，自动计算 Jaccard 重叠度、log2FC 相关性、方向冲突仲裁、火山图与 qPCR 验证引物。",
-        "summary_en": "Cross-validates Bulk RNA-seq differential expression across independent Python and R statistical engines with Jaccard/Pearson arbitration, volcano plot, and qPCR primer specs.",
+        "title_zh": "双引擎 logCPM 差异分析 (Python + R)",
+        "title_en": "Dual-Engine logCPM Differential Expression (Python + R)",
+        "summary_zh": "比较独立样本的 log2(CPM+1) 正态近似检验与 R 等方差 t 检验，报告 BH 校正、显著基因重叠和火山图。",
+        "summary_en": "Compare a Python normal approximation and an R pooled t-test on independent samples using log2(CPM+1), BH adjustment, overlap and a volcano plot.",
         "runtimes": ["python", "r"],
         "qc_gates": [
             "sample_metadata_match",
             "count_matrix_integrity",
             "biological_replication",
-            "dual_engine_consensus_concordance",
+            "dual_engine_result_integrity",
         ],
         "parameters": [
             {
@@ -58,36 +59,35 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
         ],
         "stages": [
             {
-                "id": "stage_py_deseq",
+                "id": "stage_py_logcpm",
                 "language": "python",
-                "title_zh": "样本深度质控与 Python 负二项/GLM 差异检验",
-                "title_en": "Sample QC & Python NB/GLM Differential Modeling",
+                "title_zh": "样本质控与 logCPM 正态近似检验",
+                "title_en": "Sample QC & Python logCPM Normal Approximation",
             },
             {
                 "id": "stage_r_engine",
                 "language": "r",
-                "title_zh": "R 独立统计引擎差异表达交叉建模",
-                "title_en": "Independent R Statistical Engine Cross-Modeling",
+                "title_zh": "R 等方差双样本 t 检验",
+                "title_en": "R Pooled Two-Sample t-Test on logCPM",
             },
             {
                 "id": "stage_consensus",
                 "language": "python",
-                "title_zh": "双引擎一致性仲裁、火山图与 qPCR 引物生成",
-                "title_en": "Consensus Arbitration, Volcano Plot & qPCR Primers",
+                "title_zh": "显著基因重叠、方向检查与火山图",
+                "title_en": "Significant Gene Overlap, Direction Check & Volcano Plot",
             },
         ],
     },
     {
         "id": "scanpy_scrna_qc_annotation",
         "modality": "single_cell",
-        "title_zh": "单细胞转录组质控、降维分群与供体伪重复核查 (Scanpy)",
-        "title_en": "scRNA-seq QC, Embedding & Donor Pseudobulk Guard (Scanpy)",
-        "summary_zh": "自动筛查高线粒体污染与多胞体 (Doublet)，核验生物学供体独立性，执行 HVG 降维聚类与差异标志物鉴定。",
-        "summary_en": "Screens mitochondrial contamination and doublets, enforces multi-donor replication guard, and executes Scanpy HVG embedding and marker DE discovery.",
+        "title_zh": "单细胞质控、PCA 与供体级伪批量比较",
+        "title_en": "Single-Cell QC, PCA & Donor Pseudobulk Comparison",
+        "summary_zh": "按检出基因数、线粒体比例及已有双细胞标记过滤，比较两个独立供体组。",
+        "summary_en": "Filter by detected genes, mitochondrial fraction and supplied doublet flags. Compare two independent groups using donor pseudobulk logCPM.",
         "runtimes": ["python"],
         "qc_gates": [
             "scrna_mitochondrial_qc",
-            "scrna_doublet_qc",
             "scrna_donor_pseudoreplication",
         ],
         "parameters": [
@@ -124,30 +124,27 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
             {
                 "id": "stage_scrna_qc",
                 "language": "python",
-                "title_zh": "单细胞线粒体/Doublet 过滤与供体伪重复门禁核查",
-                "title_en": "Mitochondrial/Doublet Filtering & Donor Replication Check",
+                "title_zh": "细胞过滤与供体重复核查",
+                "title_en": "Cell Filtering & Donor Replication Check",
             },
             {
                 "id": "stage_scrna_markers",
                 "language": "python",
-                "title_zh": "高变基因降维嵌入与供体级伪批量差异标志物发现",
-                "title_en": "HVG Embedding & Donor-Pseudobulk Marker Discovery",
+                "title_zh": "PCA 与供体级 logCPM 正态近似检验",
+                "title_en": "PCA & Donor Pseudobulk logCPM Normal Approximation",
             },
         ],
     },
     {
         "id": "clinical_survival_cox_km",
         "modality": "clinical_survival",
-        "title_zh": "临床队列 Kaplan-Meier 与多变量 Cox 等比例风险回归",
-        "title_en": "Clinical Cohort Kaplan-Meier & Multivariable Cox PH Modeling",
-        "summary_zh": "执行随访终点与删失平衡核查、每变量事件数 (EPV) 功效检验、KM 对数秩曲线及多变量调整风险比森林图。",
-        "summary_en": "Executes survival endpoint & censoring checks, Peduzzi EPV power validation, Kaplan-Meier log-rank curves, and multivariable Cox HR forest plots.",
+        "title_zh": "临床队列 Kaplan-Meier 曲线与惩罚 Cox 回归",
+        "title_en": "Kaplan-Meier Curves & Penalized Cox Regression",
+        "summary_zh": "按组汇总随访与删失情况，绘制 Kaplan-Meier 曲线和惩罚 Cox 模型风险比森林图。",
+        "summary_en": "Summarize follow-up and censoring by arm, plot Kaplan-Meier curves and estimate hazard ratios with lifelines penalized Cox regression (penalizer 0.05).",
         "runtimes": ["python"],
         "qc_gates": [
             "survival_time_event_integrity",
-            "survival_events_per_variable",
-            "survival_ph_assumption",
-            "survival_covariate_adjustment",
         ],
         "parameters": [
             {
@@ -183,27 +180,27 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
             {
                 "id": "stage_surv_qc",
                 "language": "python",
-                "title_zh": "临床随访队列完整性、删失率与 EPV 统计预检",
-                "title_en": "Cohort Endpoint Integrity, Censoring & EPV Validation",
+                "title_zh": "临床终点检查与分组删失率",
+                "title_en": "Endpoint Checks & Censoring by Arm",
             },
             {
                 "id": "stage_surv_cox",
                 "language": "python",
-                "title_zh": "Kaplan-Meier 生存曲线与多变量 Cox 风险比建模",
-                "title_en": "Kaplan-Meier Survival & Multivariable Cox HR Modeling",
+                "title_zh": "Kaplan-Meier 曲线与惩罚 Cox 回归",
+                "title_en": "Kaplan-Meier Curves & Penalized Cox Regression",
             },
         ],
     },
     {
         "id": "target_chembl_rdkit_screening",
         "modality": "unspecified",
-        "title_zh": "靶点活性化合物检索与 RDKit 成药性/骨架多样性筛选",
-        "title_en": "Target-to-Compound ChEMBL & RDKit Druglikeness Screening",
-        "summary_zh": "结合 ChEMBL 生物活性数据与 RDKit 分子描述符，执行 Lipinski 五规则、TPSA、QED 成药性评分、Morgan 指纹相似度与二维分子结构图谱绘制。",
-        "summary_en": "Combines target bioactivity retrieval with RDKit Lipinski Rule-of-5, TPSA, QED scoring, Morgan Tanimoto diversity, and 2D chemical structure rendering.",
+        "title_zh": "本地化合物表 RDKit 筛选",
+        "title_en": "Local Compound Table Screening with RDKit",
+        "summary_zh": "按表内靶标标签筛选，计算 Lipinski、分子量、TPSA 与 QED，按需生成相似度排名及二维结构图。",
+        "summary_en": "Filter local rows by target label, Lipinski violations, MW, TPSA and QED. Rank passing compounds by similarity to the first hit when possible.",
         "runtimes": ["python"],
         "qc_gates": [
-            "multiple_testing_control",
+            "valid_smiles",
         ],
         "parameters": [
             {
@@ -239,15 +236,60 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
             {
                 "id": "stage_chem_screen",
                 "language": "python",
-                "title_zh": "靶点活性小分子提取与 RDKit Lipinski/QED 理化成药筛选",
-                "title_en": "Target Compound Retrieval & RDKit Lipinski/QED Filtering",
+                "title_zh": "按靶标标签与 RDKit 描述符过滤",
+                "title_en": "Local Target Label & RDKit Descriptor Filtering",
             },
             {
                 "id": "stage_chem_depict",
                 "language": "python",
-                "title_zh": "Morgan 指纹 Tanimoto 多样性聚类与二维化学结构网格图谱",
-                "title_en": "Morgan Tanimoto Similarity & 2D Chemical Structure Grid",
+                "title_zh": "候选分子 Morgan 相似度排名与首个命中结构图",
+                "title_en": "Morgan Tanimoto Ranking & First Hit Depiction",
             },
         ],
     },
 ]
+
+
+def validate_parameters(spec: dict[str, Any], supplied: dict[str, Any]) -> dict[str, Any]:
+    fields = {field["key"]: field for field in spec["parameters"]}
+    if unknown := supplied.keys() - fields.keys():
+        raise ValueError(f"Unknown protocol parameters: {', '.join(sorted(unknown))}")
+    params = {}
+    for key, field in fields.items():
+        value = supplied.get(key, field["default"])
+        if field["type"] == "string":
+            if not isinstance(value, str) or (key != "covariates" and not value.strip()):
+                raise ValueError(f"Invalid string parameter: {key}")
+            params[key] = value.strip()
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(f"Invalid numeric parameter: {key}")
+        try:
+            number = float(value)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f"Invalid numeric parameter: {key}") from exc
+        if not math.isfinite(number) or number < 0:
+            raise ValueError(f"{key} must be finite and nonnegative")
+        if key in {"fdr_threshold", "max_mw", "min_genes"} and number == 0:
+            raise ValueError(f"{key} must be positive")
+        limit = {"fdr_threshold": 1, "max_mt_pct": 100, "min_qed": 1, "max_lipinski_violations": 4}.get(key)
+        if limit is not None and number > limit:
+            raise ValueError(f"{key} must be at most {limit}")
+        if key in {"min_genes", "max_lipinski_violations"}:
+            if not number.is_integer():
+                raise ValueError(f"{key} must be an integer")
+            params[key] = int(number)
+        else:
+            params[key] = number
+
+    if "test_level" in params and params["test_level"] == params["ref_level"]:
+        raise ValueError("Test and reference levels must differ")
+    if "donor_col" in params and params["donor_col"] == params["condition_col"]:
+        raise ValueError("Donor and condition columns must differ")
+    if "covariates" in params:
+        columns = [params["time_col"], params["event_col"], params["arm_col"]]
+        if params["covariates"]:
+            columns.extend(c.strip() for c in params["covariates"].split(","))
+        if "" in columns or len(set(columns)) != len(columns):
+            raise ValueError("Clinical columns must be distinct and nonempty")
+    return params

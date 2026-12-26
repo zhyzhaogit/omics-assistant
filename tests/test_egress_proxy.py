@@ -7,6 +7,7 @@ import socket
 from pathlib import Path
 
 import pytest
+
 from services.egress_proxy.app import (
     EgressProxyServer,
     _allowed_cidrs_from_env,

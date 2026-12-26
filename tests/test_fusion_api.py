@@ -1,7 +1,8 @@
 import json
 
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import _title_from_message, create_app
 
 
@@ -272,7 +273,7 @@ def test_fusion_api_sets_session_title_from_first_user_message():
             return {"session_id": session_id or "sess-title", "workspace_path": workspace_path}
 
         def stream_message(self, session_id, message, *, files=None):
-            from biomni.agent.events import AgentEvent
+            from omics_assistant.agent.events import AgentEvent
 
             yield AgentEvent(type="final_answer", session_id=session_id, content="done")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})

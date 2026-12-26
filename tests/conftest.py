@@ -1,11 +1,4 @@
-"""Shared pytest setup: repository-root imports and a hermetic environment.
-
-`biomni/agent/a1.py` calls `load_dotenv(".env", override=False)` at import
-time, so any test module importing it leaks the developer's root `.env` into
-`os.environ` during collection. Pin the auth defaults the suite historically
-assumes so the results do not depend on whether a `.env` file happens to
-exist; `override=False` means an explicitly set value always wins.
-"""
+"""Keep repository imports and test defaults independent of developer settings."""
 
 from __future__ import annotations
 

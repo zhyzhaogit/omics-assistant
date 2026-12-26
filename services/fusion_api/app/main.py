@@ -16,15 +16,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent, error_event
-from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.failure_tracker import sanitize_failure_message
-from biomni.agent.orchestrator import FusionAgentOrchestrator
-from biomni.agent.runtime_client import BiomniRuntimeClient
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
+from omics_assistant import __version__
+from omics_assistant.agent.events import AgentEvent, error_event
+from omics_assistant.agent.executor_client import ExecutorClient
+from omics_assistant.agent.failure_tracker import sanitize_failure_message
+from omics_assistant.agent.orchestrator import FusionAgentOrchestrator
+from omics_assistant.agent.runtime_client import AgentRuntimeClient
 from services.fusion_api.app.artifact_helpers import (
     _artifact_preview,
     _artifact_tree,
@@ -61,6 +63,7 @@ from services.fusion_api.app.plan_sync import (
     _active_plan_steps,
     _plan_to_dict,
 )
+from services.fusion_api.app.protocol_catalog.cancellation import settle_protocol_cancellation
 from services.fusion_api.app.replay_render import _render_replay_html as _render_replay_html
 from services.fusion_api.app.routers.compute import build_compute_router
 from services.fusion_api.app.routers.files import build_files_router
@@ -74,6 +77,7 @@ from services.fusion_api.app.routers.runs import build_runs_router
 from services.fusion_api.app.routers.session_tools import build_session_tools_router
 from services.fusion_api.app.routers.sessions import build_sessions_router
 from services.fusion_api.app.routers.skills import build_skills_router
+from services.fusion_api.app.run_execution import confirm_runtime_termination
 from services.fusion_api.app.run_manager import RunManager
 from services.fusion_api.app.schemas import ChatMessageRequest  # noqa: TC001
 from services.fusion_api.app.storage import FusionStorage, SQLiteFusionStorage
@@ -173,7 +177,7 @@ def create_app(
         storage = SQLiteFusionStorage(":memory:")
     else:
         raise RuntimeError("BIOMNI_FUSION_DB_PATH is required; set BIOMNI_ALLOW_MEMORY_STORAGE only for tests")
-    run_manager = RunManager()
+    run_manager = RunManager(worker_context=storage.worker_connection)
     worker_instance_id = f"fusion-api-{os.getpid()}-{uuid4().hex[:12]}"
     app_started_at = datetime.now(UTC)
     artifact_workspace_root = Path(
@@ -206,18 +210,18 @@ def create_app(
                 runtime_base_url = runtime_url or os.environ.get("BIOMNI_RUNTIME_URL", "http://127.0.0.1:8001")
                 stream_timeout_seconds = _runtime_stream_timeout_seconds()
                 try:
-                    runtime_client_instance = BiomniRuntimeClient(
+                    runtime_client_instance = AgentRuntimeClient(
                         runtime_base_url,
                         stream_timeout_seconds=stream_timeout_seconds,
                     )
                 except TypeError as exc:
                     if "stream_timeout_seconds" not in str(exc):
                         raise
-                    runtime_client_instance = BiomniRuntimeClient(runtime_base_url)
+                    runtime_client_instance = AgentRuntimeClient(runtime_base_url)
         return runtime_client_instance
 
     def cancel_active_runtime_stream(session_id: str, run_id: str, *, fence: bool = False) -> dict[str, bool]:
-        unconfirmed = {"accepted": False, "terminated": False, "namespace_reset": False}
+        unconfirmed = {"accepted": False, "terminated": False, "namespace_reset": False, "unconfirmed": True}
         try:
             cancel_runtime_run = getattr(make_runtime_client(), "cancel_run", None)
             if not callable(cancel_runtime_run):
@@ -231,85 +235,53 @@ def create_app(
                     acknowledgement = cancel_runtime_run(session_id, run_id)
             else:
                 acknowledgement = cancel_runtime_run(session_id, run_id)
-            if not isinstance(acknowledgement, dict):
+            if not isinstance(acknowledgement, dict) or any(
+                type(acknowledgement.get(key)) is not bool for key in ("accepted", "terminated")
+            ):
                 return unconfirmed
-            return {key: acknowledgement.get(key) is True for key in unconfirmed}
+            if acknowledgement["terminated"] and not acknowledgement["accepted"]:
+                return unconfirmed
+            return {key: acknowledgement.get(key) is True for key in ("accepted", "terminated", "namespace_reset")}
         except Exception:
             _logger.exception("Failed to cancel runtime run %s", run_id)
             return unconfirmed
 
-    def decide_active_runtime_plan_approval(
-        session_id: str,
-        run_id: str,
-        approval_id: str,
-        action: str,
-        *,
-        feedback: str | None = None,
-    ) -> dict[str, Any]:
-        unconfirmed = {"accepted": False, "resumed": False}
-        try:
-            decide = getattr(make_runtime_client(), "decide_plan_approval", None)
-            if not callable(decide):
-                return unconfirmed
-            ack = decide(session_id, run_id, approval_id, action, feedback=feedback)
-            if not isinstance(ack, dict):
-                return unconfirmed
-            return {
-                "accepted": ack.get("accepted") is True,
-                "resumed": ack.get("resumed") is True,
-            }
-        except Exception:
-            _logger.exception("Failed to deliver plan approval %s for run %s", approval_id, run_id)
-            return unconfirmed
-
     def _settle_requested_cancellations_inner(session: ChatSession) -> None:
-        for run in storage.list_runs(session.id):
-            if run.status not in {"running", "awaiting_approval", "queued"} or not _has_cancellation_request(
-                storage, session.id, run.id
-            ):
+        for run in storage.list_active_runs(session_id=session.id):
+            request = storage.cancellation_request(session.id, run.id)
+            if request is None:
+                continue
+            if run.metadata.get("protocol_id"):
+                settle_protocol_cancellation(
+                    storage, run_manager, make_executor_client, artifact_workspace_root, session, run
+                )
                 continue
             acknowledgement = cancel_active_runtime_stream(
                 session.id,
                 run.id,
-                fence=_is_restart_cancellation_request(storage, session.id, run.id),
+                fence=request.metadata.get("cancelled_by") in {"api_restart", "heartbeat_watchdog"}
+                or (run.worker_instance_id != worker_instance_id and not run_manager.is_active(run.id)),
             )
-            if not acknowledgement["terminated"]:
-                continue
-            if storage.cancel_run(session.id, run.id, error_summary="Cancellation confirmed by runtime.") is None:
-                continue
-            try:
-                _reconcile_workspace_artifacts(
-                    storage,
-                    session,
-                    artifact_workspace_root,
-                    _run_workspace_snapshot(run.metadata),
-                    run_id=run.id,
-                )
-            except Exception:
-                _logger.exception("Failed to reconcile partial results for cancelled run %s", run.id)
-            event = AgentEvent(
-                type="run_cancelled",
-                session_id=session.id,
-                run_id=run.id,
-                content="Cancellation confirmed by runtime.",
-                metadata=acknowledgement,
+            confirm_runtime_termination(
+                storage, run_manager, deps, artifact_workspace_root, session, run, acknowledgement
             )
-            _append_control_event(storage, session.id, run.id, event)
-            run_manager.notify(run.id)
 
     def request_interrupted_run_cancellation(session_id: str, run_id: str, reason: str, source: str) -> None:
         # Persist intent before contacting services: another restart must not
         # release the session while downstream code may still be executing.
-        if _has_cancellation_request(storage, session_id, run_id):
-            return
-        event = AgentEvent(
-            type="trace",
-            session_id=session_id,
-            run_id=run_id,
-            content=reason,
-            metadata={"phase": "cancellation_requested", "cancelled_by": source},
-        )
-        _append_control_event(storage, session_id, run_id, event)
+        with run_manager.cancel_guard(run_id):
+            if _has_cancellation_request(storage, session_id, run_id):
+                return
+            if storage.get_run_status(session_id, run_id) not in {"running", "awaiting_approval", "queued"}:
+                return
+            event = AgentEvent(
+                type="trace",
+                session_id=session_id,
+                run_id=run_id,
+                content=reason,
+                metadata={"phase": "cancellation_requested", "cancelled_by": source},
+            )
+            _append_control_event(storage, session_id, run_id, event)
 
     def _reconcile_interrupted_runs_sync() -> None:
         """Single indexed query startup reconciliation; preserves checkpointed awaiting_approval runs."""
@@ -321,6 +293,9 @@ def create_app(
             started_dt = _parse_iso_utc(run.started_at)
             if started_dt is not None and started_dt > app_started_at:
                 # Created after this app instance initialized (e.g. direct storage write before lazy reconcile).
+                continue
+            if storage.has_cancellation_request(run.session_id, run.id):
+                sessions_to_settle.add(run.session_id)
                 continue
             if run.status == "awaiting_approval" and _has_valid_checkpoint(run.checkpoint_json):
                 pending_approval = storage.get_plan_approval(run.session_id)
@@ -338,7 +313,7 @@ def create_app(
             )
             sessions_to_settle.add(run.session_id)
         for sid in sessions_to_settle:
-            session = storage.get_session(sid)
+            session = storage.get_session(sid, include_traces=False)
             if session is not None:
                 _settle_requested_cancellations_inner(session)
 
@@ -356,8 +331,13 @@ def create_app(
         """Fence active running runs whose heartbeat has expired (e.g. runtime OOM)."""
         now = datetime.now(UTC)
         sessions_to_settle: set[str] = set()
-        for run in storage.list_active_runs(statuses=("running",)):
+        for run in storage.list_active_runs(statuses=("running", "awaiting_approval")):
             if run_manager.is_active(run.id):
+                continue
+            if storage.has_cancellation_request(run.session_id, run.id):
+                sessions_to_settle.add(run.session_id)
+                continue
+            if run.status == "awaiting_approval":
                 continue
             last_beat = _parse_iso_utc(run.heartbeat_at) or _parse_iso_utc(run.started_at)
             if last_beat is None:
@@ -371,7 +351,7 @@ def create_app(
                 )
                 sessions_to_settle.add(run.session_id)
         for sid in sessions_to_settle:
-            session = storage.get_session(sid)
+            session = storage.get_session(sid, include_traces=False)
             if session is not None:
                 _settle_requested_cancellations_inner(session)
 
@@ -382,7 +362,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        await asyncio.to_thread(_ensure_startup_reconciled)
+        await run_in_threadpool(_ensure_startup_reconciled)
         watchdog_task: asyncio.Task[Any] | None = None
         if watchdog_interval > 0:
 
@@ -390,7 +370,7 @@ def create_app(
                 while True:
                     await asyncio.sleep(watchdog_interval)
                     try:
-                        await asyncio.to_thread(_reconcile_stale_runs_sync)
+                        await run_in_threadpool(_reconcile_stale_runs_sync)
                     except Exception:
                         _logger.exception("Run heartbeat watchdog sweep failed")
 
@@ -405,7 +385,7 @@ def create_app(
                 except asyncio.CancelledError:
                     pass
 
-    app = FastAPI(title="Omics Assistant API", version="2.1.1", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant API", version=__version__, lifespan=lifespan)
     app.state.fusion_storage = storage
     app.state.storage = storage
     app.state.run_manager = run_manager
@@ -414,6 +394,13 @@ def create_app(
     install_error_handlers(app)
     install_auth_routes(app)
 
+    def authenticate_request(request: Request) -> AuthenticatedUser:
+        with storage.worker_connection():
+            user = current_user_from_request(request)
+            if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+                require_csrf_token(request)
+            return user
+
     @app.middleware("http")
     async def enforce_chat_auth(request: Request, call_next: Any) -> Response:
         token = None
@@ -421,11 +408,9 @@ def create_app(
         is_public_replay_read = path.startswith("/api/v1/replays/") and request.method in {"GET", "HEAD"}
         if path.startswith("/api/v1/") and not path.startswith("/api/v1/auth/") and not is_public_replay_read:
             try:
-                current_user = current_user_from_request(request)
+                current_user = await run_in_threadpool(authenticate_request, request)
                 request.state.current_user = current_user
                 token = CURRENT_AUTH_USER.set(current_user)
-                if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
-                    require_csrf_token(request)
             except HTTPException as exc:
                 return JSONResponse(
                     format_error_payload(exc.status_code, exc.detail), status_code=exc.status_code, headers=exc.headers
@@ -455,7 +440,7 @@ def create_app(
             executor_url = os.environ.get("BIOMNI_EXECUTOR_URL")
             if executor_url:
                 tools["execute_python"] = ExecutorClient(executor_url)
-        tools.setdefault("ask_biomni_a1", lambda prompt: _ask_biomni_a1(make_runtime_client(), session, prompt))
+        tools.setdefault("ask_runtime", lambda prompt: _ask_runtime(make_runtime_client(), session, prompt))
         return tools
 
     @app.get("/", include_in_schema=False)
@@ -613,7 +598,6 @@ def create_app(
             make_runtime_client=make_runtime_client,
             make_orchestrator_tools=make_orchestrator_tools,
             cancel_active_runtime_stream=cancel_active_runtime_stream,
-            decide_active_runtime_plan_approval=decide_active_runtime_plan_approval,
             settle_requested_cancellations=settle_requested_cancellations,
             request_interrupted_run_cancellation=request_interrupted_run_cancellation,
             worker_instance_id=worker_instance_id,
@@ -669,6 +653,7 @@ def create_app(
             run_manager=run_manager,
             artifact_workspace_root=artifact_workspace_root,
             executor_client_factory=make_executor_client,
+            settle_requested_cancellations=settle_requested_cancellations,
             deps=deps,
         )
     )
@@ -759,7 +744,7 @@ def _stream_runtime_events_with_recovery(
 ) -> Iterator[AgentEvent]:
     """Stream runtime events, recreating the shadow runtime session after service restarts.
 
-    Fusion persists sessions durably, while the shadow Biomni runtime keeps its
+    Fusion persists sessions durably, while the agent runtime keeps its
     session registry in memory. After a runtime container restart, sending to an
     existing Fusion session can return a runtime 404. Recreate that internal
     runtime session once and retry without surfacing a false user-visible error.
@@ -854,7 +839,7 @@ def _is_orchestrator_mode(agent_mode: str | None) -> bool:
     return str(agent_mode or "").strip().lower() in {"orchestrator", "fusion_orchestrator"}
 
 
-def _ask_biomni_a1(runtime_client: Any, session: ChatSession, prompt: str) -> str:
+def _ask_runtime(runtime_client: Any, session: ChatSession, prompt: str) -> str:
     final_content = ""
     for event in runtime_client.stream_message(session.id, prompt, files=[]):
         if event.type == "final_answer" and event.content:
@@ -918,9 +903,13 @@ def _current_user() -> AuthenticatedUser:
     return user
 
 
-def _get_session_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
+def _get_session_or_404(storage: FusionStorage, session_id: str, *, include_traces: bool = False) -> ChatSession:
     user = CURRENT_AUTH_USER.get()
-    session = storage.get_session_for_user(session_id, user) if user is not None else storage.get_session(session_id)
+    session = (
+        storage.get_session_for_user(session_id, user, include_traces=include_traces)
+        if user is not None
+        else storage.get_session(session_id, include_traces=include_traces)
+    )
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
@@ -929,7 +918,9 @@ def _get_session_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
 def _get_session_meta_or_404(storage: FusionStorage, session_id: str) -> ChatSession:
     user = CURRENT_AUTH_USER.get()
     session = (
-        storage.get_session_meta_for_user(session_id, user) if user is not None else storage.get_session(session_id)
+        storage.get_session_meta_for_user(session_id, user)
+        if user is not None
+        else storage.get_session(session_id, include_traces=False)
     )
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -1053,24 +1044,43 @@ def _stream_with_runtime_heartbeats(
     cancel_event: threading.Event | None = None,
     is_paused: Callable[[], bool] | None = None,
 ) -> Iterator[AgentEvent]:
+    from omics_assistant.agent.runtime_client import RuntimeStreamControl
+
     if heartbeat_seconds <= 0 and max_seconds <= 0 and cancel_event is None:
         yield from events
         return
+    if cancel_event is not None and cancel_event.is_set():
+        return
 
     sentinel = object()
-    event_queue: queue.Queue[AgentEvent | BaseException | object] = queue.Queue()
-    stopped = threading.Event()
+    event_queue: queue.Queue[AgentEvent | BaseException | object] = queue.Queue(maxsize=128)
+    control = RuntimeStreamControl(session_id, run_id)
+
+    def enqueue(item: object) -> bool:
+        while not control.stopped.is_set():
+            try:
+                event_queue.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
 
     def pump() -> None:
         try:
-            for event in events:
-                if stopped.is_set():
-                    break
-                event_queue.put(event)
+            with control.bind():
+                for event in events:
+                    if not enqueue(event):
+                        break
         except BaseException as exc:  # pragma: no cover - defensive path
-            event_queue.put(exc)
+            enqueue(exc)
         finally:
-            event_queue.put(sentinel)
+            try:
+                if hasattr(events, "close"):
+                    events.close()
+            except Exception as exc:
+                enqueue(exc)
+            finally:
+                enqueue(sentinel)
 
     thread = threading.Thread(target=pump, name=f"fusion-runtime-events-{run_id}", daemon=True)
     thread.start()
@@ -1090,16 +1100,26 @@ def _stream_with_runtime_heartbeats(
                 active_elapsed += max(0.0, now - last_tick)
             last_tick = now
             if not paused and max_seconds > 0 and active_elapsed >= max_seconds:
-                yield from _runtime_stream_timeout_events(
-                    session_id=session_id,
-                    run_id=run_id,
-                    elapsed_seconds=active_elapsed,
-                    max_seconds=max_seconds,
-                )
-                return
+                break
             if paused:
+                next_heartbeat_at = now + heartbeat_seconds if heartbeat_seconds > 0 else float("inf")
                 timeout = 0.05
             else:
+                if now >= next_heartbeat_at and event_queue.empty():
+                    next_heartbeat_at = now + heartbeat_seconds
+                    yield AgentEvent(
+                        type="trace",
+                        session_id=session_id,
+                        run_id=run_id,
+                        content=f"Runtime is still working; {round(active_elapsed)}s elapsed.",
+                        metadata={
+                            "phase": "runtime_heartbeat",
+                            "source": "fusion_api",
+                            "elapsed_seconds": round(active_elapsed, 3),
+                            "idle_seconds": round(now - last_event_at, 3),
+                        },
+                    )
+                    continue
                 timeout = max(0.001, next_heartbeat_at - now) if heartbeat_seconds > 0 else 0.25
                 if max_seconds > 0:
                     timeout = max(0.001, min(timeout, max_seconds - active_elapsed))
@@ -1108,58 +1128,26 @@ def _stream_with_runtime_heartbeats(
             try:
                 item = event_queue.get(timeout=timeout)
             except queue.Empty:
-                if cancel_event is not None and cancel_event.is_set():
-                    return
-                now = time.monotonic()
-                paused = bool(is_paused()) if is_paused is not None else False
-                if not paused:
-                    active_elapsed += max(0.0, now - last_tick)
-                last_tick = now
-                if paused:
-                    if heartbeat_seconds > 0:
-                        next_heartbeat_at = now + heartbeat_seconds
-                    continue
-                if max_seconds > 0 and active_elapsed >= max_seconds:
-                    yield from _runtime_stream_timeout_events(
-                        session_id=session_id,
-                        run_id=run_id,
-                        elapsed_seconds=active_elapsed,
-                        max_seconds=max_seconds,
-                    )
-                    return
-                if heartbeat_seconds <= 0 or now < next_heartbeat_at:
-                    continue
-                next_heartbeat_at = now + heartbeat_seconds
-                yield AgentEvent(
-                    type="trace",
-                    session_id=session_id,
-                    run_id=run_id,
-                    content=f"Runtime is still working; {round(active_elapsed)}s elapsed.",
-                    metadata={
-                        "phase": "runtime_heartbeat",
-                        "source": "fusion_api",
-                        "elapsed_seconds": round(active_elapsed, 3),
-                        "idle_seconds": round(now - last_event_at, 3),
-                    },
-                )
                 continue
 
-            if item is sentinel:
+            if item is sentinel or (cancel_event is not None and cancel_event.is_set()):
                 return
             if isinstance(item, BaseException):
                 raise item
             last_event_at = time.monotonic()
-            last_tick = last_event_at
             if heartbeat_seconds > 0:
                 next_heartbeat_at = last_event_at + heartbeat_seconds
             yield item
     finally:
-        stopped.set()
-        if hasattr(events, "close"):
-            try:
-                events.close()
-            except Exception:
-                pass
+        control.stop()
+        thread.join(timeout=0.2)
+
+    yield from _runtime_stream_timeout_events(
+        session_id=session_id,
+        run_id=run_id,
+        elapsed_seconds=active_elapsed,
+        max_seconds=max_seconds,
+    )
 
 
 def _runtime_stream_timeout_events(
@@ -1443,17 +1431,7 @@ def _append_control_event(
     run_id: str,
     event: AgentEvent,
 ) -> EventRecord:
-    record = EventRecord(
-        event_id=f"event-{uuid4().hex}",
-        run_id=run_id,
-        session_id=session_id,
-        sequence=0,
-        type=event.type,
-        payload=event.to_dict(),
-        metadata=dict(event.metadata or {}),
-        created_at=event.timestamp,
-    )
-    return storage.append_next_event(record)
+    return storage.append_next_event(EventRecord.from_event(session_id, run_id, event))
 
 
 def _has_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:
@@ -1504,15 +1482,6 @@ def _run_heartbeat_stale_seconds(configured: float | None = None) -> float:
         except ValueError:
             pass
     return 90.0
-
-
-def _is_restart_cancellation_request(storage: FusionStorage, session_id: str, run_id: str) -> bool:
-    requests = [
-        event.metadata
-        for event in storage.list_events(session_id, run_id)
-        if event.metadata.get("phase") == "cancellation_requested"
-    ]
-    return bool(requests and requests[-1].get("cancelled_by") in {"api_restart", "heartbeat_watchdog"})
 
 
 def _format_sse(event: AgentEvent) -> str:

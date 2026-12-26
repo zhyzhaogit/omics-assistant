@@ -21,7 +21,12 @@ describe('FusionClient.streamMessage', () => {
     };
 
     await new FusionClient('http://example.test').streamMessage(
-      'session-1', 'compare', ['uploads/counts.csv'], vi.fn(), undefined, designContext,
+      'session-1',
+      'compare',
+      ['uploads/counts.csv'],
+      vi.fn(),
+      undefined,
+      designContext,
     );
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -69,17 +74,22 @@ describe('FusionClient.decidePlanApproval (P1-6 HITL)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('submits approve action without empty feedback field', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      approval: {
-        approval_id: 'appr-1',
-        session_id: 'session-1',
-        run_id: 'run-1',
-        status: 'approved',
-      },
-      action: 'approve',
-      resumed: true,
-      run: { id: 'run-1', session_id: 'session-1', status: 'running' },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          approval: {
+            approval_id: 'appr-1',
+            session_id: 'session-1',
+            run_id: 'run-1',
+            status: 'approved',
+          },
+          action: 'approve',
+          resumed: true,
+          run: { id: 'run-1', session_id: 'session-1', status: 'running' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await new FusionClient('http://example.test').decidePlanApproval(
@@ -101,17 +111,22 @@ describe('FusionClient.decidePlanApproval (P1-6 HITL)', () => {
   });
 
   it('submits edit_and_resume with trimmed user feedback', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      approval: {
-        approval_id: 'appr-2',
-        session_id: 'session-1',
-        run_id: 'run-2',
-        status: 'approved',
-        feedback: '改用 R DESeq2 并指定 Control 为参考组',
-      },
-      action: 'edit_and_resume',
-      resumed: true,
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          approval: {
+            approval_id: 'appr-2',
+            session_id: 'session-1',
+            run_id: 'run-2',
+            status: 'approved',
+            feedback: '改用 R DESeq2 并指定 Control 为参考组',
+          },
+          action: 'edit_and_resume',
+          resumed: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await new FusionClient('http://example.test').decidePlanApproval(
@@ -131,18 +146,23 @@ describe('FusionClient.decidePlanApproval (P1-6 HITL)', () => {
   });
 
   it('submits reject action with optional feedback', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      approval: {
-        approval_id: 'appr-3',
-        session_id: 'session-1',
-        run_id: 'run-3',
-        status: 'rejected',
-        feedback: 'Need batch covariate first',
-      },
-      action: 'reject',
-      resumed: false,
-      run: { id: 'run-3', session_id: 'session-1', status: 'cancelled' },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          approval: {
+            approval_id: 'appr-3',
+            session_id: 'session-1',
+            run_id: 'run-3',
+            status: 'rejected',
+            feedback: 'Need batch covariate first',
+          },
+          action: 'reject',
+          resumed: false,
+          run: { id: 'run-3', session_id: 'session-1', status: 'cancelled' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await new FusionClient('http://example.test').decidePlanApproval(
@@ -167,16 +187,21 @@ describe('FusionClient scientific report transport', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('encodes an explicit run identity when loading a scientific report', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      report: {
-        report_id: 'report-1',
-        run_id: 'run/treated vs control',
-        session_id: 'session-1',
-        title: 'Report',
-        abstract: 'Summary',
-        markdown_content: '# Report',
-      },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          report: {
+            report_id: 'report-1',
+            run_id: 'run/treated vs control',
+            session_id: 'session-1',
+            title: 'Report',
+            abstract: 'Summary',
+            markdown_content: '# Report',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await new FusionClient('http://example.test').getScientificReport('session-1', 'run/treated vs control');
@@ -188,32 +213,39 @@ describe('FusionClient scientific report transport', () => {
   });
 
   it('submits the required run identity in the sign-off body', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      status: 'signed',
-      signoff: {
-        signoff_id: 'signoff-1',
-        run_id: 'run-1',
-        session_id: 'session-1',
-        signer_name: 'Scientist',
-        signer_role: 'PI',
-        decision: 'approved',
-        signature_hash: 'hash',
-        signed_at: '2026-10-11T00:00:00Z',
-      },
-      report: {
-        report_id: 'report-1',
-        run_id: 'run-1',
-        session_id: 'session-1',
-        title: 'Report',
-        abstract: 'Summary',
-        markdown_content: '# Report',
-      },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 'signed',
+          signoff: {
+            signoff_id: 'signoff-1',
+            run_id: 'run-1',
+            session_id: 'session-1',
+            signer_name: 'Scientist',
+            signer_role: 'PI',
+            decision: 'approved',
+            signature_hash: 'hash',
+            signed_at: '2026-10-11T00:00:00Z',
+          },
+          report: {
+            report_id: 'report-1',
+            run_id: 'run-1',
+            session_id: 'session-1',
+            title: 'Report',
+            abstract: 'Summary',
+            markdown_content: '# Report',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await new FusionClient('http://example.test').submitScientistSignoff('session-1', {
       run_id: 'run-1',
       signer_name: 'Scientist',
+      signer_role: 'Editor',
+      decision: 'APPROVED_WITH_CAVEATS',
       review_notes: 'Reviewed',
     });
 
@@ -221,6 +253,8 @@ describe('FusionClient scientific report transport', () => {
     expect(JSON.parse(String(init.body))).toEqual({
       run_id: 'run-1',
       signer_name: 'Scientist',
+      signer_role: 'Editor',
+      decision: 'APPROVED_WITH_CAVEATS',
       review_notes: 'Reviewed',
     });
   });
@@ -242,10 +276,15 @@ describe('FusionClient.createReplay', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('prefers authoritative view_url returned by the backend', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      id: 'share-abc',
-      view_url: '/replay/share-abc/view',
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'share-abc',
+          view_url: '/replay/share-abc/view',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const url = await new FusionClient('http://example.test').createReplay('session-1');
@@ -254,9 +293,14 @@ describe('FusionClient.createReplay', () => {
   });
 
   it('falls back to /replay/{shareId}/view when view_url is omitted', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      id: 'share/with space',
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'share/with space',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const url = await new FusionClient('http://example.test').createReplay('session-1');
@@ -265,14 +309,15 @@ describe('FusionClient.createReplay', () => {
   });
 
   it('throws when both view_url and id are missing', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(new FusionClient('http://example.test').createReplay('session-1'))
-      .rejects.toThrow('missing share id');
+    await expect(new FusionClient('http://example.test').createReplay('session-1')).rejects.toThrow('missing share id');
   });
 });
 
@@ -284,10 +329,12 @@ describe('FusionClient.streamRunEvents', () => {
       'id: 4\nevent: trace\ndata: {"type":"trace","run_id":"run-1","content":"step 4"}\n\n',
       'id: 5\nevent: final_answer\ndata: {"type":"final_answer","run_id":"run-1","content":"done"}\n\n',
     ].join('');
-    const fetchMock = vi.fn().mockResolvedValue(new Response(sseBody, {
-      status: 200,
-      headers: { 'Content-Type': 'text/event-stream' },
-    }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
     vi.stubGlobal('fetch', fetchMock);
     const onOpen = vi.fn();
     const events: unknown[] = [];
@@ -342,26 +389,31 @@ describe('FusionClient Phase 1 contracts (getArtifactTree & capabilities)', () =
   afterEach(() => vi.unstubAllGlobals());
 
   it('fetches hierarchical artifact tree from /api/v1/sessions/{sessionId}/artifacts/tree', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      tree: [
-        {
-          type: 'directory',
-          name: 'results',
-          path: 'results',
-          children: [
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          tree: [
             {
-              type: 'file',
-              id: 'artifact-1',
-              name: 'de.csv',
-              path: 'results/de.csv',
-              mime_type: 'text/csv',
-              size_bytes: 512,
-              sha256: 'a'.repeat(64),
+              type: 'directory',
+              name: 'results',
+              path: 'results',
+              children: [
+                {
+                  type: 'file',
+                  id: 'artifact-1',
+                  name: 'de.csv',
+                  path: 'results/de.csv',
+                  mime_type: 'text/csv',
+                  size_bytes: 512,
+                  sha256: 'a'.repeat(64),
+                },
+              ],
             },
           ],
-        },
-      ],
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const tree = await new FusionClient('http://example.test').getArtifactTree('session/1');
@@ -375,28 +427,33 @@ describe('FusionClient Phase 1 contracts (getArtifactTree & capabilities)', () =
   });
 
   it('parses extended capabilities including model, max_steps, context_window_tokens, mcp_servers, and skills', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      runtime: {
-        service: 'omics-assistant-runtime',
-        model: 'claude-sonnet-4-5',
-        max_steps: 20,
-        context_window_tokens: 200000,
-      },
-      mcp_servers: [
-        {
-          name: 'chem',
-          status: 'configured',
-          transport: 'stdio',
-          tool_count: 3,
-          tools: ['chembl_search'],
-          description: 'Chemistry MCP',
-        },
-      ],
-      skills: {
-        count: 1,
-        items: [{ name: 'deseq2', description: 'RNA-seq guide' }],
-      },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          runtime: {
+            service: 'omics-assistant-runtime',
+            model: 'claude-sonnet-4-5',
+            max_steps: 20,
+            context_window_tokens: 200000,
+          },
+          mcp_servers: [
+            {
+              name: 'chem',
+              status: 'configured',
+              transport: 'stdio',
+              tool_count: 3,
+              tools: ['chembl_search'],
+              description: 'Chemistry MCP',
+            },
+          ],
+          skills: {
+            count: 1,
+            items: [{ name: 'deseq2', description: 'RNA-seq guide' }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const caps = await new FusionClient('http://example.test').getCapabilities();
@@ -412,14 +469,19 @@ describe('FusionClient Phase 3 endpoints (load-example & compact)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('calls POST /api/v1/sessions/{id}/load-example with example_id and parses response', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      example_id: 'rna_seq_mini',
-      files: [
-        { id: 'f-1', name: 'counts.csv', path: 'uploads/counts.csv', mime_type: 'text/csv', size_bytes: 664 },
-        { id: 'f-2', name: 'metadata.csv', path: 'uploads/metadata.csv', mime_type: 'text/csv', size_bytes: 134 },
-      ],
-      suggested_prompt: 'Run DESeq2 on counts.csv and metadata.csv',
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          example_id: 'rna_seq_mini',
+          files: [
+            { id: 'f-1', name: 'counts.csv', path: 'uploads/counts.csv', mime_type: 'text/csv', size_bytes: 664 },
+            { id: 'f-2', name: 'metadata.csv', path: 'uploads/metadata.csv', mime_type: 'text/csv', size_bytes: 134 },
+          ],
+          suggested_prompt: 'Run DESeq2 on counts.csv and metadata.csv',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await new FusionClient('http://example.test').loadExampleDataset('sess-1', 'rna_seq_mini');
@@ -433,14 +495,19 @@ describe('FusionClient Phase 3 endpoints (load-example & compact)', () => {
   });
 
   it('calls POST /api/v1/sessions/{id}/compact with optional keep_recent_messages', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      compacted: true,
-      summary: '## Research Memo',
-      compacted_message_count: 6,
-      remaining_message_count: 5,
-      estimated_tokens_before: 95000,
-      estimated_tokens_after: 12000,
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          compacted: true,
+          summary: '## Research Memo',
+          compacted_message_count: 6,
+          remaining_message_count: 5,
+          estimated_tokens_before: 95000,
+          estimated_tokens_after: 12000,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await new FusionClient('http://example.test').compactSession('sess-2', 4);

@@ -5,12 +5,13 @@ import json
 import zipfile
 from pathlib import Path
 
-from biomni.report import (
+from fastapi.testclient import TestClient
+
+from omics_assistant.report import (
     ScientificReportGenerator,
     ScientistSignoff,
     markdown_to_academic_html,
 )
-from fastapi.testclient import TestClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import RunRecord
 
@@ -120,7 +121,18 @@ def test_export_dossier_api_endpoint(tmp_path: Path):
         assert "CHECKSUMS.sha256" in zf.namelist()
         metadata = json.loads(zf.read("METADATA.json"))
         assert metadata["run_id"] == run_id
+        assert metadata["reproducibility"] == {"status": "incomplete", "missing": ["protocol_execution"]}
 
     # 404 for unknown session
     resp_404 = client.get("/api/v1/sessions/unknown-session-12345/export-dossier")
     assert resp_404.status_code == 404
+
+
+def test_historical_signoff_has_neutral_missing_fields():
+    for record in ({"signer_name": "Reviewer"}, {"signer_name": "Reviewer", "signer_role": " ", "decision": None}):
+        rendered = markdown_to_academic_html("Title", "Body", "study", signoff=record)
+        assert "Reviewer" in rendered
+        assert "(未记录 / Not recorded)" in rendered
+        assert '<span class="decision-tag">未记录 / Not recorded</span>' in rendered
+        assert "Principal Investigator" not in rendered
+        assert "APPROVED_FOR_PUBLICATION" not in rendered

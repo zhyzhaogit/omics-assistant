@@ -1,7 +1,7 @@
 import os
 from unittest.mock import patch
 
-from biomni.llm import get_llm
+from omics_assistant.llm import get_llm
 
 
 def _chat_openai_kwargs(**env):
@@ -11,7 +11,10 @@ def _chat_openai_kwargs(**env):
         captured.update(kwargs)
         return object()
 
-    with patch.dict(os.environ, env, clear=False), patch("langchain_openai.ChatOpenAI", side_effect=fake_chat_openai):
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch("omics_assistant.llm._CustomChat", side_effect=fake_chat_openai),
+    ):
         get_llm(model="custom-model", source="Custom", base_url="https://example.test/v1", api_key="test-key")
 
     return captured
@@ -63,7 +66,7 @@ def test_get_llm_drops_stop_sequences_for_reasoning_models():
             captured.update(kwargs)
             return object()
 
-        with patch("langchain_openai.ChatOpenAI", side_effect=fake_chat_openai):
+        with patch("omics_assistant.llm._CustomChat", side_effect=fake_chat_openai):
             get_llm(
                 model=model,
                 source="Custom",

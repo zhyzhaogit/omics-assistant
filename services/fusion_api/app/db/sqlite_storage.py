@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,7 @@ from services.fusion_api.app.db.workbench_repo import WorkbenchRepoMixin
 from services.fusion_api.app.db.workspace_repo import WorkspaceRepoMixin
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from contextlib import AbstractContextManager
 
 
@@ -60,6 +62,7 @@ class SQLiteFusionStorage(
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._event_lock = threading.RLock()
+        self._worker = threading.local()
         self._memory_lock = threading.RLock()
         self._memory_depth = threading.local()
         self._memory_conn: sqlite3.Connection | None = None
@@ -77,9 +80,34 @@ class SQLiteFusionStorage(
                 self._memory_conn.close()
             raise
 
+    @contextmanager
+    def worker_connection(self) -> Iterator[None]:
+        """Scope lazy connection reuse to the current background worker thread."""
+        if self._memory_conn is not None or hasattr(self._worker, "stack"):
+            yield
+            return
+
+        with ExitStack() as stack:
+            self._worker.stack = stack
+            self._worker.conn = None
+            self._worker.cancel_cursor = None
+            try:
+                yield
+            finally:
+                del self._worker.cancel_cursor
+                del self._worker.conn
+                del self._worker.stack
+
     def _connection_context(self) -> AbstractContextManager[sqlite3.Connection]:
         if self._memory_conn is not None:
             return _locked_memory_connection(self._memory_conn, self._memory_lock, self._memory_depth)
+        if hasattr(self._worker, "stack"):
+            if self._worker.conn is None:
+                self._worker.conn = self._worker.stack.enter_context(_closing_connection(self.path))
+            # SQLite's context manager commits or rolls back each operation. A nested
+            # operation must never commit an enclosing transaction or reuse its BEGIN.
+            if not self._worker.conn.in_transaction:
+                return self._worker.conn
         return _closing_connection(self.path)
 
     def _init_db(self) -> None:

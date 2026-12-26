@@ -1,12 +1,13 @@
 import threading
 
 import pytest
-from biomni.agent.events import AgentEvent
-from biomni.agent.executor_client import ExecutorClient
-from biomni.agent.runtime_client import BiomniRuntimeClient
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.main import _cancel_ack, _merge_cancel_ack, create_app
-from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.executor_client import ExecutorClient
+from omics_assistant.agent.runtime_client import AgentRuntimeClient
+from services.agent_runtime.app.main import _cancel_ack, _merge_cancel_ack, create_app
+from services.agent_runtime.app.native_agent import NativeAgentAdapter
 
 
 @pytest.mark.parametrize(
@@ -64,14 +65,14 @@ def test_executor_client_accepts_exact_receipt_with_optional_namespace_omitted()
     ],
 )
 def test_runtime_client_rejects_malformed_or_mismatched_cancel_receipt(receipt):
-    client = BiomniRuntimeClient("http://runtime:8001", transport=lambda *_args, **_kwargs: receipt)
+    client = AgentRuntimeClient("http://runtime:8001", transport=lambda *_args, **_kwargs: receipt)
 
     with pytest.raises(ValueError):
         client.cancel_run("sess-1", "run-1")
 
 
 def test_runtime_client_accepts_exact_partial_cancel_receipt():
-    client = BiomniRuntimeClient(
+    client = AgentRuntimeClient(
         "http://runtime:8001",
         transport=lambda *_args, **_kwargs: {
             "session_id": "sess-1",
@@ -98,7 +99,7 @@ def test_runtime_client_does_not_close_stream_for_rejected_cancel_receipt():
             self.closed = True
 
     stream = Stream()
-    client = BiomniRuntimeClient(
+    client = AgentRuntimeClient(
         "http://runtime:8001",
         transport=lambda *_args, **_kwargs: {
             "session_id": "sess-1",

@@ -1,5 +1,6 @@
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app import main
 
 
@@ -14,7 +15,7 @@ def test_fusion_api_default_runtime_url_can_come_from_environment(monkeypatch):
             return {"session_id": session_id or "sess-env", "workspace_path": workspace_path}
 
     monkeypatch.setenv("BIOMNI_RUNTIME_URL", "http://biomni-runtime:8001")
-    monkeypatch.setattr(main, "BiomniRuntimeClient", FakeRuntimeClient)
+    monkeypatch.setattr(main, "AgentRuntimeClient", FakeRuntimeClient)
     app = main.create_app()
 
     # Trigger client creation through the route rather than inspecting internals.
@@ -40,7 +41,7 @@ def test_fusion_api_passes_runtime_stream_timeout_from_environment(monkeypatch):
 
     monkeypatch.setenv("BIOMNI_RUNTIME_URL", "http://biomni-runtime:8001")
     monkeypatch.setenv("BIOMNI_RUNTIME_STREAM_TIMEOUT_SECONDS", "7")
-    monkeypatch.setattr(main, "BiomniRuntimeClient", CapturingRuntimeClient)
+    monkeypatch.setattr(main, "AgentRuntimeClient", CapturingRuntimeClient)
     client = TestClient(main.create_app())
 
     client.post("/api/v1/sessions", json={"session_id": "sess-timeout"})

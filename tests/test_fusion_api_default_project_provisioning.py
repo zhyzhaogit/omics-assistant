@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import DEFAULT_PROJECT_ID
 from services.fusion_api.app.storage import SQLiteFusionStorage

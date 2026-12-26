@@ -22,7 +22,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from biomni.governance import DeterministicGateRunner
+
+from omics_assistant.governance import DeterministicGateRunner
 
 
 @pytest.fixture

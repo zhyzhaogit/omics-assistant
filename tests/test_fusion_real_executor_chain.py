@@ -2,10 +2,11 @@ import json
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
-from services.biomni_runtime.app import main as runtime_main
-from services.biomni_runtime.app.native_agent import NativeAgentAdapter
-from services.biomni_runtime.app.native_agent.skills import SkillRegistry
-from services.biomni_runtime.app.provenance import RunProvenanceTracker
+
+from services.agent_runtime.app import main as runtime_main
+from services.agent_runtime.app.native_agent import NativeAgentAdapter
+from services.agent_runtime.app.native_agent.skills import SkillRegistry
+from services.agent_runtime.app.provenance import RunProvenanceTracker
 from services.executor.app.main import create_app as create_executor_app
 from services.fusion_api.app.main import create_app as create_fusion_app
 
@@ -58,7 +59,7 @@ class InProcessExecutorClient:
             },
         )
         response.raise_for_status()
-        from biomni.agent.executor_client import ExecutionResult
+        from omics_assistant.agent.executor_client import ExecutionResult
 
         body = response.json()
         return ExecutionResult(
@@ -97,7 +98,7 @@ class InProcessRuntimeClient:
             if not data_lines:
                 continue
             payload = json.loads("\n".join(data_lines))
-            from biomni.agent.events import AgentEvent
+            from omics_assistant.agent.events import AgentEvent
 
             yield AgentEvent(
                 type=payload["type"],

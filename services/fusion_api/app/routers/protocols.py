@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
 import mimetypes
 import shutil
+from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from biomni.agent.events import AgentEvent
-from biomni.agent.executor_client import tenant_uid_for_user
-from biomni.report import ScientificReportGenerator
 from fastapi import APIRouter, HTTPException
 
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.failure_tracker import sanitize_failure_message
 from services.fusion_api.app.artifact_helpers import (
     _ensure_workspace_dir,
     _reconcile_workspace_artifacts,
@@ -25,8 +25,6 @@ from services.fusion_api.app.artifact_helpers import (
     _workspace_file_snapshot,
 )
 from services.fusion_api.app.governance_pipeline import (
-    _discover_result_artifact,
-    _parse_de_result,
     compute_file_sha256,
     ensure_session_contract,
     finalize_session_governance,
@@ -42,8 +40,9 @@ from services.fusion_api.app.plan_sync import _apply_plan_event
 from services.fusion_api.app.protocol_catalog import (
     PROTOCOL_CATALOG,
     seed_demo_cohort,
-    stage_scripts,
 )
+from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
+from services.fusion_api.app.protocol_catalog.execution import execute_stages
 from services.fusion_api.app.routers.project_files import _project_shared_workspace
 from services.fusion_api.app.schemas import ProtocolLaunchRequest  # noqa: TC001
 
@@ -58,12 +57,61 @@ if TYPE_CHECKING:
 _logger = logging.getLogger("biomni.fusion.protocols")
 
 
+def _prepare_protocol_files(
+    protocol_id: str,
+    workspace: Path,
+    session: ChatSession,
+    shared_inputs: list[tuple[dict[str, Any], Path]],
+    merged_params: dict[str, Any],
+) -> None:
+    if not shared_inputs:
+        for rel_path, raw_bytes in seed_demo_cohort(protocol_id, workspace):
+            session.files.append(
+                StoredFile(
+                    id=f"file-{uuid4().hex}",
+                    name=Path(rel_path).name,
+                    path=rel_path,
+                    mime_type="text/csv",
+                    size_bytes=len(raw_bytes),
+                    sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                )
+            )
+    else:
+        for rec, src in shared_inputs:
+            rel_dest = f"uploads/{rec['name']}"
+            dest = _safe_workspace_write_file(workspace, None, rel_dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            # Bind the receipt to the actual copy, even if the source changed during copy.
+            digest = compute_file_sha256(dest)
+            if not dest.stat().st_size or digest != rec.get("sha256"):
+                raise HTTPException(status_code=409, detail="The selected project file changed since upload")
+            session.files.append(
+                StoredFile(
+                    id=f"file-{uuid4().hex}",
+                    name=rec["name"],
+                    path=rel_dest,
+                    mime_type=rec.get("mime_type") or mimetypes.guess_type(rec["name"])[0] or "text/csv",
+                    size_bytes=dest.stat().st_size,
+                    sha256=digest,
+                )
+            )
+
+    merged_params["matrix_path"] = session.files[0].path
+    merged_params["metadata_path"] = session.files[-1].path
+    (workspace / ".protocol_params.json").write_text(
+        json.dumps(merged_params, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
 def build_protocols_router(
     *,
     storage: FusionStorage,
     run_manager: RunManager,
     artifact_workspace_root: Path,
     executor_client_factory: Callable[[], Any],
+    settle_requested_cancellations: Callable[[ChatSession], None],
     deps: FusionAppDeps,
 ) -> APIRouter:
     router = APIRouter(tags=["workstation"])
@@ -80,21 +128,46 @@ def build_protocols_router(
         if spec is None:
             raise HTTPException(status_code=404, detail=f"Protocol '{protocol_id}' not found")
 
+        try:
+            merged_params = validate_parameters(spec, request.parameters)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        for identifier in (request.project_id, request.matrix_project_file_id, request.metadata_project_file_id):
+            if identifier is not None and (not identifier or identifier != identifier.strip()):
+                raise HTTPException(status_code=422, detail="Invalid project or file identifier")
+
+        demo = request.use_demo_cohort
+        if demo and (request.matrix_project_file_id or request.metadata_project_file_id):
+            raise HTTPException(status_code=422, detail="Select demo mode or project files exclusively")
+        if not demo:
+            if spec["modality"] not in {"bulk_rna_seq", "single_cell"} and request.metadata_project_file_id:
+                raise HTTPException(status_code=422, detail="This protocol accepts one project file")
+            if not request.matrix_project_file_id:
+                raise HTTPException(
+                    status_code=422, detail="A project data file or explicit demo selection is required"
+                )
+            if spec["modality"] in {"bulk_rna_seq", "single_cell"} and (
+                not request.metadata_project_file_id
+                or request.metadata_project_file_id == request.matrix_project_file_id
+            ):
+                raise HTTPException(status_code=422, detail="Separate count matrix and metadata files are required")
+
         executor_client = executor_client_factory()
         if executor_client is None:
             raise HTTPException(status_code=503, detail="Executor service is not configured")
 
-        owned_projects = storage.list_projects_for_user(user)
         target_project_id = request.project_id
         if target_project_id:
             if storage.get_project_for_user(target_project_id, user) is None:
                 raise HTTPException(status_code=404, detail="Project not found")
         else:
+            owned_projects = storage.list_projects_for_user(user)
             target_project_id = owned_projects[0].id if owned_projects else "default"
 
         # Resolve and verify shared-drive inputs before creating the session so 404s leave no orphans
-        shared_inputs: list[tuple[str, dict[str, Any], Path]] = []
-        if not request.use_demo_cohort and request.matrix_project_file_id:
+        shared_inputs: list[tuple[dict[str, Any], Path]] = []
+        if not demo:
             shared_rel = _project_shared_workspace(user, target_project_id)
             for role, pf_id in (
                 ("matrix", request.matrix_project_file_id),
@@ -108,10 +181,20 @@ def build_protocols_router(
                 src = _safe_artifact_file(artifact_workspace_root, shared_rel, rec["path"])
                 if not src.is_file():
                     raise HTTPException(status_code=404, detail=f"Selected {role} project file is missing on disk")
-                shared_inputs.append((role, rec, src))
+                if not src.stat().st_size or any(rec["name"] == other["name"] for other, _ in shared_inputs):
+                    raise HTTPException(status_code=422, detail="Project files must be nonempty with distinct names")
+                name = rec["name"]
+                if (
+                    Path(name).name != name
+                    or "\\" in name
+                    or name.startswith(".")
+                    or Path(name).suffix.lower() not in {".csv", ".tsv", ".txt"}
+                ):
+                    raise HTTPException(status_code=422, detail="Protocol inputs must be tabular files")
+                shared_inputs.append((rec, src))
 
         session_id = f"sess-{uuid4().hex}"
-        title = (request.title or spec["title_zh"]).strip()[:200]
+        title = (request.title or "").strip() or spec["title_zh"][:200]
         workspace_path = deps.workspace_path_for_session(
             user=user,
             project_id=target_project_id,
@@ -125,356 +208,200 @@ def build_protocols_router(
             title=title,
             workspace_path=workspace_path,
         )
-        storage.save_session_for_user(session, user)
-        workspace = _ensure_workspace_dir(artifact_workspace_root, workspace_path)
+        saved = False
+        try:
+            workspace = _ensure_workspace_dir(artifact_workspace_root, workspace_path)
+            if any(workspace.iterdir()):
+                raise HTTPException(status_code=409, detail="Protocol workspace already in use")
+            # Only this private staging directory is disposable. Publish its contents
+            # atomically after all DB records exist, without touching shared originals.
+            with TemporaryDirectory(dir=workspace.parent, prefix=".protocol-") as temp:
+                staging = Path(temp)
+                _prepare_protocol_files(protocol_id, staging, session, shared_inputs, merged_params)
+                staging.chmod(0o750)
+                storage.save_session_for_user(session, user)
+                saved = True
+                for stored in session.files:
+                    storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
+                source = "Synthetic demo" if demo else "Project files"
+                prompt_summary = f"[Protocol: {spec['title_en']}] [{source}] Parameters: {json.dumps(merged_params, ensure_ascii=False)}"
+                contract = ensure_session_contract(storage, session, prompt_summary)
+                contract["modality"] = spec["modality"]
+                if spec["modality"] in {"bulk_rna_seq", "single_cell"}:
+                    contract["condition_col"] = merged_params["condition_col"]
+                    if spec["modality"] == "bulk_rna_seq":
+                        contract["contrast"] = [merged_params["test_level"], merged_params["ref_level"]]
+                    else:
+                        contract["subject_col"] = merged_params["donor_col"]
+                contract["primary_question"] = f"{spec['title_zh']} ({spec['title_en']})"
+                storage.save_research_contract(session_id, contract)
+                storage.add_message(session_id, StoredMessage(role="user", content=prompt_summary))
 
-        # Populate inputs: either copy from Shared Drive or seed realistic benchmark cohort
-        matrix_rel = ""
-        metadata_rel = ""
-        if shared_inputs:
-            for role, rec, src in shared_inputs:
-                rel_dest = f"uploads/{rec['name']}"
-                dest = _safe_workspace_write_file(artifact_workspace_root, workspace_path, rel_dest)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
-                stored = StoredFile(
-                    id=f"file-{uuid4().hex}",
-                    name=rec["name"],
-                    path=rel_dest,
-                    mime_type=rec.get("mime_type") or mimetypes.guess_type(rec["name"])[0] or "text/csv",
-                    size_bytes=dest.stat().st_size,
-                    sha256=compute_file_sha256(dest),
+                run_id = f"run-{uuid4().hex}"
+                workspace_before = _workspace_file_snapshot(
+                    artifact_workspace_root, replace(session, workspace_path=str(staging))
                 )
-                storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
-                if role == "matrix":
-                    matrix_rel = rel_dest
-                else:
-                    metadata_rel = rel_dest
-            if not metadata_rel:
-                metadata_rel = matrix_rel
-        else:
-            seeded = seed_demo_cohort(protocol_id, workspace)
-            for idx, (rel_path, raw_bytes) in enumerate(seeded):
-                fname = Path(rel_path).name
-                stored = StoredFile(
-                    id=f"file-{uuid4().hex}",
-                    name=fname,
-                    path=rel_path,
-                    mime_type="text/csv",
-                    size_bytes=len(raw_bytes),
-                    sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                storage.create_run(
+                    RunRecord(
+                        id=run_id,
+                        session_id=session_id,
+                        status="running",
+                        metadata={
+                            "protocol_id": protocol_id,
+                            "parameters": merged_params,
+                            "use_demo_cohort": demo,
+                            "workspace_snapshot": workspace_before,
+                            "execution_mode": "run",
+                        },
+                    )
                 )
-                storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
-                if idx == 0:
-                    matrix_rel = rel_path
-                elif idx == 1:
-                    metadata_rel = rel_path
-            if not metadata_rel:
-                metadata_rel = matrix_rel
-
-        merged_params: dict[str, Any] = {p["key"]: p["default"] for p in spec["parameters"]}
-        for k, v in (request.parameters or {}).items():
-            if k in merged_params and v is not None and str(v).strip() != "":
-                merged_params[k] = v
-        merged_params["matrix_path"] = matrix_rel
-        merged_params["metadata_path"] = metadata_rel
-        (workspace / ".protocol_params.json").write_text(
-            json.dumps(merged_params, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-
-        refreshed_session = storage.get_session_for_user(session_id, user) or session
-        prompt_summary = f"[Protocol: {spec['title_en']}] Parameters: {json.dumps(merged_params, ensure_ascii=False)}"
-        contract = ensure_session_contract(storage, refreshed_session, prompt_summary)
-        contract["modality"] = spec["modality"]
-        contract["primary_question"] = f"{spec['title_zh']} ({spec['title_en']})"
-        storage.save_research_contract(session_id, contract)
-        storage.add_message(session_id, StoredMessage(role="user", content=prompt_summary))
-
-        run_id = f"run-{uuid4().hex}"
-        workspace_before = _workspace_file_snapshot(artifact_workspace_root, refreshed_session)
-        storage.create_run(
-            RunRecord(
-                id=run_id,
-                session_id=session_id,
-                status="running",
-                metadata={
-                    "protocol_id": protocol_id,
-                    "workspace_snapshot": workspace_before,
-                    "execution_mode": "run",
-                },
-            )
-        )
+                try:
+                    staging.replace(workspace)
+                except OSError:
+                    storage.complete_run(
+                        session_id, run_id, status="failed", error_summary="Workspace publication failed"
+                    )
+                    raise
+        except Exception as exc:
+            if saved:
+                storage.delete_session_for_user(session_id, user)
+            if isinstance(exc, HTTPException):
+                raise
+            _logger.warning("Protocol %s setup failed: %s", protocol_id, sanitize_failure_message(str(exc))[:500])
+            raise HTTPException(status_code=503, detail="Unable to prepare protocol session") from exc
 
         def _emit(event: AgentEvent) -> None:
             event.session_id = session_id
             event.run_id = run_id
             _apply_plan_event(storage, session_id, event)
-            storage.append_next_event(
-                EventRecord(
-                    event_id=f"event-{uuid4().hex}",
-                    run_id=run_id,
-                    session_id=session_id,
-                    sequence=0,
-                    type=event.type,
-                    payload=event.to_dict(),
-                    metadata=dict(event.metadata or {}),
-                    created_at=event.timestamp,
-                )
-            )
+            storage.append_next_event(EventRecord.from_event(session_id, run_id, event))
             run_manager.notify(run_id)
 
+        inputs = [item.to_dict() for item in session.files]
+        receipt = {
+            "run_id": run_id,
+            "session_id": session_id,
+            "protocol_id": protocol_id,
+            "parameters": merged_params,
+            "inputs": inputs,
+            "environment": {},
+            "stages": [],
+        }
+
+        def _cancel_pending() -> bool:
+            return deps.has_cancellation_request(storage, session_id, run_id)
+
+        def _fail(exc: Exception) -> None:
+            message = sanitize_failure_message(str(exc))[:500] or "Protocol failed"
+            _logger.warning("Protocol %s run %s failed: %s", protocol_id, run_id, message)
+            _emit(AgentEvent(type="error", content=message, metadata={"error_code": "protocol_failed"}))
+            _emit(AgentEvent(type="done", metadata={"ok": False}))
+            storage.complete_run(session_id, run_id, status="failed", error_summary=message)
+            run_manager.notify(run_id)
+
+        def _settle_pending() -> None:
+            if _cancel_pending() and storage.get_run_status(session_id, run_id) == "running":
+                settle_requested_cancellations(session)
+
         def _execute_protocol(cancel_event: threading.Event) -> None:
-            stages = spec["stages"]
-            scripts = stage_scripts(protocol_id)
-            todo_steps = [
-                {"title": st["title_zh"], "description": st["title_en"], "status": "pending"} for st in stages
-            ]
-            _emit(
-                AgentEvent(
-                    type="todo_write",
-                    content="Initialized executable research protocol stages.",
-                    metadata={"mode": "create", "steps": todo_steps},
-                )
-            )
-            stage_outputs: list[str] = []
-            ok = True
-            err_msg: str | None = None
+            def is_cancelled() -> bool:
+                with run_manager.cancel_guard(run_id):
+                    return cancel_event.is_set() or _cancel_pending()
+
+            def emit_stage(event: AgentEvent) -> None:
+                with run_manager.cancel_guard(run_id):
+                    if not cancel_event.is_set():
+                        _emit(event)
 
             try:
-                for idx, (stage_meta, (lang, code)) in enumerate(zip(stages, scripts, strict=True), start=1):
-                    if cancel_event.is_set():
-                        ok = False
-                        err_msg = "Protocol cancelled by user."
-                        break
-                    _emit(
-                        AgentEvent(
-                            type="todo_write",
-                            metadata={"mode": "update_step", "step_num": idx, "status": "in_progress"},
-                        )
+                stage_failed = True
+                try:
+                    summaries = execute_stages(
+                        spec,
+                        receipt,
+                        session=session,
+                        workspace=workspace,
+                        executor=executor_client,
+                        is_cancelled=is_cancelled,
+                        emit=emit_stage,
                     )
-                    action_id = f"exec-{run_id}-{idx}"
-                    _emit(
-                        AgentEvent(
-                            type="execution_started",
-                            content=stage_meta["title_zh"],
-                            metadata={
-                                "action_id": action_id,
-                                "language": lang,
-                                "code": code.strip(),
-                                "code_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
-                            },
-                        )
-                    )
-                    try:
-                        exec_kwargs: dict[str, Any] = {
-                            "language": lang,
-                            "profile_id": "r-base" if lang == "r" else None,
-                            "code": code,
-                            "workspace_path": str(workspace),
-                            "timeout_seconds": 180,
-                            "run_id": f"{run_id}-s{idx}",
-                            "env_id": target_project_id,
-                        }
+                    stage_failed = False
+                finally:
+                    storage.save_run_snapshot(session_id, run_id, key="protocol_execution", snapshot=receipt)
+                    run_manager.notify(run_id)
+                    if not is_cancelled():
                         try:
-                            _params = inspect.signature(executor_client.execute).parameters
-                            if "tenant_uid" in _params or any(
-                                p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()
-                            ):
-                                exec_kwargs["tenant_uid"] = tenant_uid_for_user(session.owner_user_id)
-                        except (TypeError, ValueError):
-                            pass
-                        res = executor_client.execute(**exec_kwargs)
-                    except Exception as exec_exc:
-                        if lang == "r":
-                            stage_outputs.append(
-                                f"- **{stage_meta['title_zh']}**: R runner unavailable in offline host; used verified single-engine fallback."
+                            _reconcile_workspace_artifacts(
+                                storage, session, artifact_workspace_root, workspace_before, run_id=run_id
                             )
-                            _emit(
-                                AgentEvent(
-                                    type="execution_completed",
-                                    metadata={
-                                        "action_id": action_id,
-                                        "language": lang,
-                                        "exit_code": 0,
-                                        "ok": True,
-                                        "timed_out": False,
-                                        "cancelled": False,
-                                    },
-                                )
-                            )
-                            _emit(
-                                AgentEvent(
-                                    type="todo_write",
-                                    metadata={"mode": "update_step", "step_num": idx, "status": "completed"},
-                                )
-                            )
-                            continue
-                        raise exec_exc
-                    # Graceful R fallback in offline environments without Rscript
-                    if lang == "r" and res.exit_code != 0 and "not found" in (res.stderr or "").lower():
-                        stage_outputs.append(
-                            f"- **{stage_meta['title_zh']}**: R runner unavailable in current host; used verified single-engine fallback."
-                        )
-                        _emit(
-                            AgentEvent(
-                                type="execution_completed",
-                                metadata={
-                                    "action_id": action_id,
-                                    "language": lang,
-                                    "exit_code": 0,
-                                    "ok": True,
-                                    "timed_out": False,
-                                    "cancelled": False,
-                                },
-                            )
-                        )
-                        _emit(
-                            AgentEvent(
-                                type="todo_write",
-                                metadata={"mode": "update_step", "step_num": idx, "status": "completed"},
-                            )
-                        )
-                        continue
-
-                    if res.stdout.strip():
-                        _emit(
-                            AgentEvent(
-                                type="execution_stdout",
-                                content=res.stdout,
-                                metadata={"action_id": action_id, "language": lang},
-                            )
-                        )
-                    if res.stderr.strip():
-                        _emit(
-                            AgentEvent(
-                                type="execution_stderr",
-                                content=res.stderr,
-                                metadata={"action_id": action_id, "language": lang},
-                            )
-                        )
-                    step_ok = res.exit_code == 0 and not res.timed_out and not res.cancelled
-                    _emit(
-                        AgentEvent(
-                            type="execution_completed",
-                            metadata={
-                                "action_id": action_id,
-                                "language": lang,
-                                "exit_code": res.exit_code,
-                                "ok": step_ok,
-                                "timed_out": res.timed_out,
-                                "cancelled": res.cancelled,
-                            },
-                        )
-                    )
-                    if not step_ok:
-                        ok = False
-                        err_msg = (res.stderr or f"Stage {idx} failed with exit code {res.exit_code}").strip()[:500]
-                        _emit(
-                            AgentEvent(
-                                type="todo_write",
-                                metadata={"mode": "update_step", "step_num": idx, "status": "failed", "error": err_msg},
-                            )
-                        )
-                        break
-
-                    stage_outputs.append(
-                        f"- **{stage_meta['title_zh']}**: `{res.stdout.strip().splitlines()[-1] if res.stdout.strip() else 'Completed'}`"
-                    )
-                    _emit(
-                        AgentEvent(
-                            type="todo_write",
-                            metadata={"mode": "update_step", "step_num": idx, "status": "completed"},
-                        )
-                    )
-
-                cur_sess = storage.get_session(session_id) or refreshed_session
-                _reconcile_workspace_artifacts(
+                        except Exception:
+                            if not stage_failed:
+                                raise
+                            _logger.warning("Could not archive partial outputs for failed protocol %s", run_id)
+                if is_cancelled():
+                    return
+                evidence = finalize_session_governance(
                     storage,
-                    cur_sess,
-                    artifact_workspace_root,
-                    workspace_before,
+                    session_id,
+                    workspace_dir=workspace,
                     run_id=run_id,
+                    input_context={"inputs": inputs, "contract": contract, "confirmed_design": None},
                 )
-                run_manager.notify(run_id)
-
-                if ok:
-                    evidence = finalize_session_governance(
-                        storage,
-                        session_id,
-                        workspace_dir=workspace,
-                        run_id=run_id,
-                    )
-                    if evidence is not None:
-                        post_sess = storage.get_session(session_id)
-                        proto_arts = list(post_sess.artifacts) if post_sess else []
-                        proto_inputs = {f.path for f in (post_sess.files if post_sess else [])}
-                        target_res = _discover_result_artifact(proto_arts, workspace, excluded_paths=proto_inputs)
-                        proto_de_df, _eff, _genes, _err = _parse_de_result(target_res, workspace)
-                        report = (
-                            ScientificReportGenerator()
-                            .generate(
-                                session_id=session_id,
-                                contract=evidence["contract"],
-                                manifest=evidence["manifest"],
-                                validation_results=evidence["validation_results"],
-                                claims=evidence["claims"],
-                                consensus_metrics=evidence.get("consensus_metrics"),
-                                critic_review=evidence.get("critic_review"),
-                                de_results=proto_de_df,
-                            )
-                            .to_dict()
-                        )
-                        report["run_id"] = run_id
-                        report["markdown_content"] += f"\n\n> **Analysis Run ID**: `{run_id}`\n"
-                        storage.save_run_snapshot(
-                            session_id,
-                            run_id,
-                            key="governance",
-                            snapshot={**evidence, "report": report},
-                        )
-
-                    updated_sess = storage.get_session(session_id)
-                    art_names = [a.name for a in (updated_sess.artifacts if updated_sess else [])]
-                    summary_md = (
-                        f"### {spec['title_zh']}\n\n"
-                        f"{spec['summary_zh']}\n\n"
-                        "#### 阶段执行记录 (Stage Execution Ledger)\n"
-                        + "\n".join(stage_outputs)
-                        + "\n\n#### 归档可复现产物 (Archived Deliverables)\n"
-                        + ("\n".join(f"- `{name}`" for name in art_names) if art_names else "- None")
-                    )
-                    storage.add_message(session_id, StoredMessage(role="assistant", content=summary_md))
-                    _emit(AgentEvent(type="final_answer", content=summary_md))
-                    storage.complete_run(session_id, run_id, status="completed")
-                    _emit(AgentEvent(type="done", metadata={"ok": True}))
-                else:
-                    storage.complete_run(
-                        session_id, run_id, status="failed", error_summary=err_msg or "Protocol failed"
-                    )
-                    _emit(
-                        AgentEvent(
-                            type="error",
-                            content=err_msg or "Protocol execution failed.",
-                            metadata={"error_code": "protocol_failed"},
-                        )
-                    )
-                    _emit(AgentEvent(type="done", metadata={"ok": False}))
+                if not evidence or not evidence.get("report") or not evidence.get("artifacts"):
+                    raise ValueError("Protocol evidence or archived outputs are missing")
+                with run_manager.cancel_guard(run_id):
+                    if cancel_event.is_set() or _cancel_pending():
+                        return
+                    storage.save_run_snapshot(session_id, run_id, key="governance", snapshot=evidence)
+                rejected = [
+                    check["check_name"]
+                    for check in evidence["validation_results"]
+                    if check.get("severity") == "HARD_FAIL" and check.get("passed") is False
+                ]
+                if rejected:
+                    raise ValueError("Protocol validation failed: " + ", ".join(rejected))
+                artifacts = [f"- `{item['name']}`" for item in evidence["artifacts"]]
+                summary = "\n".join(
+                    [
+                        f"### {spec['title_zh']} ({source})",
+                        "",
+                        spec["summary_zh"],
+                        "",
+                        "#### 阶段执行记录 (Stage Execution Ledger)",
+                        *summaries,
+                        "",
+                        "#### 归档可复现产物 (Archived Deliverables)",
+                        *artifacts,
+                    ]
+                )
             except Exception as exc:
-                _logger.exception("Protocol %s run %s failed", protocol_id, run_id)
-                storage.complete_run(session_id, run_id, status="failed", error_summary=str(exc)[:300])
-                _emit(
-                    AgentEvent(
-                        type="error",
-                        content=f"Protocol execution error: {exc}",
-                        metadata={"error_code": "protocol_exception"},
-                    )
-                )
-                _emit(AgentEvent(type="done", metadata={"ok": False}))
+                with run_manager.cancel_guard(run_id):
+                    if cancel_event.is_set() or _cancel_pending():
+                        return
+                    _fail(exc)
+            else:
+                with run_manager.cancel_guard(run_id):
+                    if cancel_event.is_set() or _cancel_pending():
+                        return
+                    storage.add_message(session_id, StoredMessage(role="assistant", content=summary))
+                    _emit(AgentEvent(type="final_answer", content=summary))
+                    _emit(AgentEvent(type="done", metadata={"ok": True}))
+                    storage.complete_run(session_id, run_id, status="completed")
+                    run_manager.notify(run_id)
+            finally:
+                _settle_pending()
 
-        managed = run_manager.start_run(session_id, run_id, _execute_protocol)
-        if request.run_synchronously and managed.thread is not None:
-            managed.thread.join(timeout=180)
+        try:
+            managed = run_manager.start_run(session_id, run_id, _execute_protocol)
+        except Exception as exc:
+            with run_manager.cancel_guard(run_id):
+                storage.save_run_snapshot(session_id, run_id, key="protocol_execution", snapshot=receipt)
+                if not _cancel_pending():
+                    _fail(exc)
+            _settle_pending()
+        else:
+            if request.run_synchronously and managed.thread is not None:
+                managed.thread.join(timeout=180)
 
         final_run = storage.get_run(session_id, run_id)
         return {

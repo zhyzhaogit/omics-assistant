@@ -7,8 +7,9 @@ import json
 import zipfile
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import RunRecord, StoredFile
 
@@ -146,22 +147,81 @@ def test_changed_inputs_and_current_contract_cannot_rewrite_old_report(tmp_path)
     assert recovered.get(f"/api/v1/sessions/study/scientific-report?run_id={a}").json()["report"] == old
 
 
+REVIEW = {"signer_name": "Reviewer", "signer_role": "Editor", "decision": "APPROVED_FOR_PUBLICATION"}
+
+
+def _review_digest(review, markdown):
+    fields = ("session_id", "run_id", "signer_name", "signer_role", "decision", "review_notes", "signed_at")
+    payload = {key: review[key] for key in fields}
+    payload["markdown_content"] = markdown
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def test_signoff_requires_explicit_run_and_does_not_sign_a_later_analysis(tmp_path):
     client, storage, _, design = _setup(tmp_path)
     a = _analyze(client, storage, design)
     original = client.get(f"/api/v1/sessions/study/scientific-report?run_id={a}").json()["report"]
     b = _analyze(client, storage, {**design, "contrast": ["control", "treated"]})
-    assert client.post("/api/v1/sessions/study/signoff", json={"signer_name": "Reviewer"}).status_code == 422
-    response = client.post("/api/v1/sessions/study/signoff", json={"run_id": a, "signer_name": "Reviewer"})
+    assert client.post("/api/v1/sessions/study/signoff", json=REVIEW).status_code == 422
+    response = client.post("/api/v1/sessions/study/signoff", json={**REVIEW, "run_id": a})
     assert response.status_code == 200
     signoff = response.json()["signoff"]
     assert signoff["run_id"] == a
-    payload = (
-        f"study:{signoff['signer_name']}:{signoff['decision']}:{signoff['signed_at']}:{original['markdown_content']}"
-    )
-    assert signoff["signature_hash"] == hashlib.sha256(payload.encode()).hexdigest()
+    assert signoff["signature_hash"] == _review_digest(signoff, original["markdown_content"])
     assert client.get(f"/api/v1/sessions/study/scientific-report?run_id={b}").json()["report"]["signoff"] is None
     assert storage.get_run("study", a).metadata["governance"]["report"] == original
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_demo_review_preserves_signed_text_and_skips_scientific_memory(tmp_path, marked):
+    client, storage, _, design = _setup(tmp_path)
+    run = RunRecord(id="demo", session_id="study", metadata={"use_demo_cohort": True})
+    storage.create_run(run)
+    markdown = "# Report\n\nFrozen results.  \n"
+    report = {"session_id": "study", "run_id": run.id, "markdown_content": markdown}
+    label = "Synthetic demo cohort" if marked else "模拟数据"
+    if marked:
+        report.update(use_demo_cohort=True, data_source="synthetic_demo", markdown_content=f"> {label}\n\n{markdown}")
+    governance = {
+        "report": report,
+        "contract": {},
+        "artifacts": [],
+        "claims": [{"claim_id": "demo-claim", "statement": "Synthetic finding"}],
+    }
+    storage.save_run_snapshot("study", run.id, key="governance", snapshot=governance)
+    storage.complete_run("study", run.id, status="completed")
+    real_id = _analyze(client, storage, design)
+    base = "/api/v1/sessions/study"
+    original = client.get(f"{base}/scientific-report?run_id=demo").json()["report"]
+    assert original["use_demo_cohort"] is True
+    assert original["data_source"] == "synthetic_demo"
+    assert original["markdown_content"].count(label) == 1
+    if marked:
+        assert original == report
+    else:
+        assert original["frozen_markdown_content"] == markdown
+    result = client.post(f"{base}/signoff", json={**REVIEW, "run_id": "demo"}).json()
+    assert result["status"] == "ok" and result["memory_status"] == "skipped_demo"
+    assert result["warnings"] and result["signoff"]["use_demo_cohort"] is True
+    assert storage.list_scientific_memories(include_global=False) == []
+    assert result["report"] == client.get(f"{base}/scientific-report?run_id=demo").json()["report"]
+    assert storage.get_run("study", run.id).metadata["governance"]["report"] == report
+    with zipfile.ZipFile(io.BytesIO(client.get(f"{base}/export-dossier?run_id=demo").content)) as archive:
+        metadata = json.loads(archive.read("METADATA.json"))
+        assert metadata["use_demo_cohort"] is True and metadata["data_source"] == "synthetic_demo"
+        assert metadata["reproducibility"]["status"] == "incomplete"
+        assert label in archive.read("REPORT.html").decode()
+        assert archive.read("REPORT.md").decode() == result["report"]["markdown_content"]
+        review = metadata["signoff"]
+        frozen = metadata["governance"]["report"]["markdown_content"]
+        assert frozen == report["markdown_content"]
+        assert review["signature_hash"] == _review_digest(review, frozen)
+
+    real = client.post(f"{base}/signoff", json={**REVIEW, "run_id": real_id}).json()
+    assert real["status"] == "ok" and real["warnings"] == []
+    memories = storage.list_scientific_memories(include_global=False)
+    assert memories and all(item["metadata"]["signoff_hash"] == real["signoff"]["signature_hash"] for item in memories)
 
 
 def test_unknown_or_missing_snapshot_never_falls_back_to_latest(tmp_path):
@@ -196,10 +256,7 @@ def test_explicit_unpublished_run_is_unavailable_for_all_endpoints(tmp_path, sta
         storage.complete_run("study", run_id, status="completed" if status == "legacy" else status)
     for endpoint in ("scientific-report", "export-dossier"):
         assert client.get(f"/api/v1/sessions/study/{endpoint}?run_id={run_id}").status_code == 404
-    assert (
-        client.post("/api/v1/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Reviewer"}).status_code
-        == 404
-    )
+    assert client.post("/api/v1/sessions/study/signoff", json={**REVIEW, "run_id": run_id}).status_code == 404
     assert client.get("/api/v1/sessions/study/scientific-report").json()["report"]["run_id"] == analysis_id
 
 
@@ -286,7 +343,7 @@ def test_changed_inputs_during_new_execution_do_not_replace_prior_report(tmp_pat
 def test_duplicate_signoff_cannot_replace_original_review(tmp_path):
     client, storage, _, design = _setup(tmp_path, True)
     run_id = _analyze(client, storage, design)
-    payload = {"run_id": run_id, "signer_name": "Reviewer"}
+    payload = {**REVIEW, "run_id": run_id}
     first = client.post("/api/v1/sessions/study/signoff", json=payload)
     assert first.status_code == 200
     assert client.post("/api/v1/sessions/study/signoff", json={**payload, "signer_name": "Other"}).status_code == 409
@@ -315,7 +372,7 @@ def test_secondary_cache_failure_does_not_hide_successful_terminal_event(tmp_pat
 
 
 def test_secondary_memory_failure_does_not_reject_persisted_signoff(tmp_path, monkeypatch):
-    from biomni.memory import GovernedMemoryService
+    from omics_assistant.memory import GovernedMemoryService
 
     def broken(*args, **kwargs):
         raise OSError("secondary memory unavailable")
@@ -324,7 +381,7 @@ def test_secondary_memory_failure_does_not_reject_persisted_signoff(tmp_path, mo
     run_id = _analyze(client, storage, design)
     assert storage.get_run("study", run_id).metadata["governance"]["claims"]
     monkeypatch.setattr(GovernedMemoryService, "distill_from_session", broken)
-    response = client.post("/api/v1/sessions/study/signoff", json={"run_id": run_id, "signer_name": "Reviewer"})
+    response = client.post("/api/v1/sessions/study/signoff", json={**REVIEW, "run_id": run_id})
     assert response.status_code == 200
     assert response.json()["warnings"]
     assert response.json()["report"]["signoff"]["run_id"] == run_id

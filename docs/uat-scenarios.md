@@ -6,8 +6,8 @@
 
 ## 执行环境
 
-- 开发栈四服务 healthy（`deploy/compose.dev.yml`），API 仅绑定 127.0.0.1:18002。
-- 浏览器访问 `http://127.0.0.1:18002/app/`。
+- 核对[开发栈](../deploy/compose.dev.yml)服务健康状态和 Fusion API 的实际端口映射。
+- 在宿主机用默认端口访问 `http://127.0.0.1:18002/app/`。若设置了 `BIOMNI_DEV_PORT`，使用对应端口。
 - 测试数据为合成数据，正确答案独立可算（种子可复现）。
 - 一次场景会话的资源画像（14 GiB 机器）：fusion-api ≤190 MiB、
   runtime ≤230 MiB、executor ≤470 MiB（会话命名空间累积加载 pandas/
@@ -60,10 +60,9 @@
 
 ### S5 耐久性
 
-1. 运行 `python3 scripts/backup_dev.py`。
-2. `docker compose -f deploy/compose.dev.yml down && up -d`。
-3. 刷新浏览器：登录态、聊天历史、产物全部存活；`eval_history.sh`
-   仍 7/7。
+1. 按[开发部署说明](../deploy/README.md)备份，并记录当前会话 ID、运行 ID 和产物哈希。
+2. 重启开发栈，保留持久卷。
+3. 刷新浏览器，核对登录态和聊天历史，确认同一运行的产物仍可下载且哈希一致。
 
 ### S6 诚实性负样本（回归项）
 

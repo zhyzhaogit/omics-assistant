@@ -8,10 +8,11 @@ import sys
 import time
 from urllib.error import HTTPError
 
-from biomni.agent.events import AgentEvent, enter_plan_mode
-from biomni.agent.executor_client import ExecutionStreamEvent, ExecutorClient
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app import main as runtime_main
+
+from omics_assistant.agent.events import AgentEvent, enter_plan_mode
+from omics_assistant.agent.executor_client import ExecutionStreamEvent, ExecutorClient
+from services.agent_runtime.app import main as runtime_main
 from services.executor.app import main as executor
 from services.executor.app.env_manager import ProjectEnvManager
 from services.fusion_api.app.main import create_app as create_fusion_app

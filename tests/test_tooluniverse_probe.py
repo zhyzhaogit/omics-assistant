@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
 from services import tooluniverse_mcp as probe
+from services.agent_runtime.app.native_agent.prompts import build_system_prompt
+from services.agent_runtime.app.native_agent.skills import RunSkillView
 from services.executor.app.main import create_app
 from services.executor.app.tooluniverse import query_uniprot_function
 
@@ -300,8 +303,15 @@ def _executor_provider_call_code() -> str:
     )
 
 
-def test_executor_worker_exposes_helper_but_provider_is_disabled_by_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_COMMAND", raising=False)
+@pytest.mark.parametrize(
+    "enabled, command",
+    [(None, ""), (None, "secret"), ("false", "secret"), ("false", '["/mock", "secret"]'), ("true", "   ")],
+)
+def test_executor_worker_disabled(tmp_path, monkeypatch, enabled, command):
+    monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_ENABLED", raising=False)
+    if enabled:
+        monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", enabled)
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_COMMAND", command)
     monkeypatch.delenv("BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS", raising=False)
     workspace = tmp_path / "session"
     workspace.mkdir()
@@ -318,11 +328,43 @@ def test_executor_worker_exposes_helper_but_provider_is_disabled_by_default(tmp_
         )
     assert response.status_code == 200
     body = response.json()
+    assert "secret" not in response.text
     assert body["exit_code"] == 0, body
     result = json.loads(body["stdout"])
     assert result["status"] == "disabled"
     assert result["run_id"] == "tooluniverse-disabled-run"
     assert not (workspace / "results").exists()
+
+
+@pytest.mark.parametrize(
+    "enabled, command, available",
+    [
+        ("false", '["/mock", "secret"]', False),
+        ("true", "", False),
+        ("true", "   ", False),
+        ("true", "[]", False),
+        ("true", "invalid-secret", False),
+        ("true", '["/mock", "secret"]', True),
+    ],
+)
+def test_prompt_only_advertises_configured_helper(monkeypatch, enabled, command, available):
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", enabled)
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_COMMAND", command)
+    prompt = build_system_prompt(skill_view=RunSkillView({}, ""))
+    assert ("query_uniprot_function" in prompt) is available
+    assert "secret" not in prompt
+    assert "/mock" not in prompt
+
+
+def test_prompt_filters_selected_skills_against_run_view():
+    view = RunSkillView({"custom:active": {}, "builtin": {}}, "")
+    prompt = build_system_prompt(
+        skill_view=view,
+        task_context={"selected_skill_ids": ["custom:missing", " builtin ", "custom:active", "builtin", "disabled"]},
+    )
+    assert "User-selected skills for this run: builtin, custom:active\n" in prompt
+    assert "custom:missing" not in prompt
+    assert "disabled" not in prompt
 
 
 def test_executor_helper_does_not_accept_provider_command_override(monkeypatch):
@@ -335,6 +377,7 @@ def test_executor_helper_does_not_accept_provider_command_override(monkeypatch):
 
 @needs_mcp
 def test_executor_worker_passes_run_id_to_real_fake_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", "true")
     monkeypatch.setenv(
         "BIOMNI_TOOLUNIVERSE_COMMAND",
         json.dumps([sys.executable, str(FAKE_SERVER), "success"]),
@@ -371,6 +414,7 @@ def test_executor_worker_passes_run_id_to_real_fake_provider(tmp_path, monkeypat
 
 @needs_mcp
 def test_executor_one_shot_python_passes_run_id_to_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", "true")
     monkeypatch.setenv(
         "BIOMNI_TOOLUNIVERSE_COMMAND",
         json.dumps([sys.executable, str(FAKE_SERVER), "success"]),
@@ -397,6 +441,7 @@ def test_executor_one_shot_python_passes_run_id_to_provider(tmp_path, monkeypatc
 
 @needs_mcp
 def test_executor_cancel_terminates_tooluniverse_provider_group(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIOMNI_TOOLUNIVERSE_ENABLED", "true")
     marker = tmp_path / "provider-pids"
     monkeypatch.setenv(
         "BIOMNI_TOOLUNIVERSE_COMMAND",

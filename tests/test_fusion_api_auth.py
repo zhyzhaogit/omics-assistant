@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.main import create_app
 
 

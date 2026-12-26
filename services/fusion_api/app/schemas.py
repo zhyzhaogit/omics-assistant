@@ -6,8 +6,9 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from biomni.governance.contract import StudyDesign  # noqa: TC002
 from pydantic import BaseModel, Field, model_validator
+
+from omics_assistant.governance.contract import StudyDesign  # noqa: TC001
 
 _PYTHON_PACKAGE_SPEC_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,100}"
@@ -227,7 +228,7 @@ class ChemInspectRequest(BaseModel):
 class ProtocolLaunchRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=128)
     title: str | None = Field(default=None, max_length=200)
-    use_demo_cohort: bool = True
+    use_demo_cohort: bool = Field(default=False, strict=True)
     matrix_project_file_id: str | None = Field(default=None, max_length=128)
     metadata_project_file_id: str | None = Field(default=None, max_length=128)
     parameters: dict[str, Any] = Field(default_factory=dict)

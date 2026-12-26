@@ -9,7 +9,7 @@ describe('degParser', () => {
     expect(isDegTable(['Gene', 'Counts'])).toBe(false);
   });
 
-  it('parses DEG rows into GenePoints with correct sign and significance', () => {
+  it('parses DEG rows into GenePoints with the reported effect and adjusted statistic', () => {
     const columns = ['Gene', 'baseMean', 'log2FoldChange', 'lfcSE', 'stat', 'pvalue', 'padj'];
     const rows = [
       ['BRCA1', '842.17', '2.396', '0.325', '7.37', '1.68e-13', '8.41e-12'],
@@ -20,29 +20,37 @@ describe('degParser', () => {
     const genes = parseDegTable(columns, rows);
     expect(genes.length).toBe(3);
 
-    // Check BRCA1
-    const brca1 = genes.find((g) => g.gene === 'BRCA1')!;
-    expect(brca1).toBeDefined();
-    expect(brca1.log2fc).toBe(2.396);
-    expect(brca1.deseq2_fdr).toBe(8.41e-12);
-    expect(brca1.is_significant).toBe(true);
-    expect(brca1.category).toBe('显著上调');
-    expect(brca1.is_landmark).toBe(true);
+    expect(genes[0]).toMatchObject({ gene: 'BRCA1', effect: 2.396, adjustedP: 8.41e-12, adjustedPLabel: 'padj' });
+    expect(genes[1]).toMatchObject({ gene: 'TP53', effect: -2.195, adjustedP: 1.19e-9 });
+    expect(genes[2]).toMatchObject({ gene: 'ACTB', effect: 0.12, adjustedP: 0.8 });
+  });
 
-    // Check TP53
-    const tp53 = genes.find((g) => g.gene === 'TP53')!;
-    expect(tp53).toBeDefined();
-    expect(tp53.log2fc).toBe(-2.195);
-    expect(tp53.deseq2_fdr).toBe(1.19e-09);
-    expect(tp53.is_significant).toBe(true);
-    expect(tp53.category).toBe('显著下调');
-    expect(tp53.is_landmark).toBe(true);
+  it('uses paired R columns and preserves exact values near cutoffs', () => {
+    const genes = parseDegTable(['gene', 'log2FoldChange_r', 'padj_r'], [['A', '0.99999', '0.049999']]);
+    expect(genes[0]).toMatchObject({
+      gene: 'A',
+      effect: 0.99999,
+      adjustedP: 0.049999,
+      effectLabel: 'log2FoldChange_r',
+      adjustedPLabel: 'padj_r',
+    });
+    expect(isDegTable(['gene', 'log2FoldChange_r', 'padj'])).toBe(false);
+    expect(isDegTable(['gene', 'log2fc', 'padj_threshold'])).toBe(false);
+  });
 
-    // Check ACTB
-    const actb = genes.find((g) => g.gene === 'ACTB')!;
-    expect(actb).toBeDefined();
-    expect(actb.is_significant).toBe(false);
-    expect(actb.category).toBe('无显著变化');
+  it('skips incomplete records and does not invent identifiers or coerce blanks to zero', () => {
+    const genes = parseDegTable(
+      ['gene', 'log2fc', 'fdr'],
+      [
+        ['', '2', '0.1'],
+        ['A', '', '0.1'],
+        ['B', '2', '0.1foo'],
+        ['C', '2', ''],
+        ['D', '0', '0'],
+      ],
+    );
+    expect(genes).toHaveLength(1);
+    expect(genes[0]).toMatchObject({ gene: 'D', effect: 0, adjustedP: 0 });
   });
 
   it('handles empty or malformed inputs gracefully', () => {

@@ -3,7 +3,8 @@
 import numpy as np
 import pandas as pd
 import pytest
-from biomni.governance import (
+
+from omics_assistant.governance import (
     ArtifactRecord,
     Claim,
     DatasetManifest,

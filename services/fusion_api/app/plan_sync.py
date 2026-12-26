@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING, Any
 from services.fusion_api.app.main_models import ChatSession, PlanApprovalRecord, StoredPlanStep
 
 if TYPE_CHECKING:
-    from biomni.agent.events import AgentEvent
-
+    from omics_assistant.agent.events import AgentEvent
     from services.fusion_api.app.storage import FusionStorage
 
 
@@ -59,7 +58,7 @@ def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: Agen
     if payload.get("mode") == "create":
         steps = payload.get("steps")
         if isinstance(steps, list):
-            session = storage.get_session(session_id)
+            session = storage.get_session(session_id, include_traces=False)
             if session is None:
                 return
             run_prefix = _todo_run_prefix(event.run_id)
@@ -75,7 +74,7 @@ def _apply_todo_write_event(storage: FusionStorage, session_id: str, event: Agen
             index = int(payload.get("step_num")) - 1
         except (TypeError, ValueError):
             return
-        session = storage.get_session(session_id)
+        session = storage.get_session(session_id, include_traces=False)
         if session is None or index < 0:
             return
         step_id = f"{_todo_run_prefix(event.run_id)}{index + 1}"
@@ -139,7 +138,7 @@ def _normalize_plan_status(value: Any) -> str:
 
 
 def _complete_run_plan_steps(storage: FusionStorage, session_id: str, run_id: str | None) -> None:
-    session = storage.get_session(session_id)
+    session = storage.get_session(session_id, include_traces=False)
     if session is None:
         return
     active_steps = _active_plan_steps(session)

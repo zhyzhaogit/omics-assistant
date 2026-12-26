@@ -19,7 +19,7 @@ import {
   Shuffle,
   Sparkles,
 } from 'lucide-react';
-import { fusionClient, type ApiProjectOverview } from '../api/fusionClient';
+import { fusionClient, type ApiCapabilities, type ApiProjectOverview } from '../api/fusionClient';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { PromptComposer } from '../components/composer/PromptComposer';
 import { GuidedStudyLaunchpad } from '../components/study/GuidedStudyLaunchpad';
@@ -50,7 +50,8 @@ export function ProjectHomePage() {
   const activeProjectId = useOmicsStore((state) => state.activeProjectId);
   const isLoading = useOmicsStore((state) => state.isLoading);
   const switchProject = useOmicsStore((state) => state.switchProject);
-  const capabilities = useOmicsStore((state) => state.capabilities);
+  const [snapshot, setSnapshot] = useState<{ userId?: string; data: ApiCapabilities } | null>(null);
+  const capabilities = snapshot?.userId === user?.id ? snapshot?.data : undefined;
   const templates = useOmicsStore((state) => state.templates);
   const loadTemplates = useOmicsStore((state) => state.loadTemplates);
   const prefillComposer = useOmicsStore((state) => state.prefillComposer);
@@ -65,6 +66,7 @@ export function ProjectHomePage() {
 
   const [hubMode, setHubMode] = useState<'explore' | 'guided'>('explore');
   const [overview, setOverview] = useState<ApiProjectOverview | null>(null);
+  const overviewRequest = useRef(0);
   const [driveReloadKey, setDriveReloadKey] = useState(0);
   const [capsOpen, setCapsOpen] = useState(true);
   const [capQuery, setCapQuery] = useState('');
@@ -91,11 +93,12 @@ export function ProjectHomePage() {
 
   const refreshOverview = useCallback(async () => {
     if (!activeProjectId || !hasLoadedActiveProject) return;
+    const requestId = ++overviewRequest.current;
     try {
       const next = await fusionClient.getProjectOverview(activeProjectId);
-      setOverview(next);
+      if (requestId === overviewRequest.current) setOverview(next);
     } catch {
-      setOverview(null);
+      if (requestId === overviewRequest.current) setOverview(null);
     }
   }, [activeProjectId, hasLoadedActiveProject]);
 
@@ -111,6 +114,15 @@ export function ProjectHomePage() {
 
   useEffect(() => {
     if (!computePopOpen) return;
+    let active = true;
+    void fusionClient.getCapabilities().then(
+      (data) => {
+        if (active) setSnapshot({ userId: user?.id, data });
+      },
+      () => {
+        if (active) setSnapshot(null);
+      },
+    );
     const onPointerDown = (event: MouseEvent) => {
       if (computePopRef.current && !computePopRef.current.contains(event.target as Node)) {
         setComputePopOpen(false);
@@ -122,10 +134,12 @@ export function ProjectHomePage() {
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      active = false;
+      setSnapshot(null);
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [computePopOpen]);
+  }, [computePopOpen, user?.id]);
 
   const displayName = user?.display_name?.trim() || user?.username?.trim() || t('roleResearcher');
 
@@ -165,12 +179,12 @@ export function ProjectHomePage() {
   }, [exploreItems, capQuery, shuffleOffset]);
 
   const executorLanguages = capabilities?.executor?.languages ?? [];
-  const mcpCount = capabilities?.mcp_servers?.length ?? 0;
-  const skillCount = capabilities?.skills?.count ?? 0;
-  const streamingSupported = Boolean(
-    capabilities?.runtime?.streaming &&
-      Object.values(capabilities.runtime.streaming).some((value) => value === true),
-  );
+  const mcpCount = capabilities?.mcp_servers?.length ?? '—';
+  const skillCount = capabilities?.skills?.count ?? '—';
+  const streamingMode = capabilities?.runtime?.streaming?.mode;
+
+  const formatCount = (count?: number) =>
+    overview?.project_id === activeProjectId && count !== undefined ? t('studyHubAssetsUnitItems', { count }) : '—';
 
   const handleLoadExample = () => {
     if (isLoadingExample || isStreaming) return;
@@ -225,17 +239,12 @@ export function ProjectHomePage() {
               {t('homeGreetingNamed', { name: displayName })}
             </h1>
           </div>
-          <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">
-            {t('homeSubtitle')}
-          </p>
+          <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">{t('homeSubtitle')}</p>
         </div>
 
         {/* Project Asset Overview Bar */}
         {hasLoadedActiveProject ? (
-          <div
-            data-testid="study-hub-asset-bar"
-            className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4"
-          >
+          <div data-testid="study-hub-asset-bar" className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <button
               type="button"
               onClick={() => driveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
@@ -243,11 +252,9 @@ export function ProjectHomePage() {
             >
               <HardDrive className="h-4 w-4 shrink-0 text-primary-text" />
               <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t('studyHubAssetsSharedFiles')}
-                </div>
+                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSharedFiles')}</div>
                 <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {t('studyHubAssetsUnitItems', { count: overview?.shared_files_count ?? 0 })}
+                  {formatCount(overview?.shared_files_count)}
                 </div>
               </div>
             </button>
@@ -259,11 +266,9 @@ export function ProjectHomePage() {
             >
               <Package className="h-4 w-4 shrink-0 text-primary-text" />
               <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t('studyHubAssetsLockedPackages')}
-                </div>
+                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsLockedPackages')}</div>
                 <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {t('studyHubAssetsUnitItems', { count: overview?.locked_packages_count ?? 0 })}
+                  {formatCount(overview?.locked_packages_count)}
                 </div>
               </div>
             </button>
@@ -275,11 +280,9 @@ export function ProjectHomePage() {
             >
               <FileCheck2 className="h-4 w-4 shrink-0 text-seal" />
               <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t('studyHubAssetsSignedReports')}
-                </div>
+                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSignedReports')}</div>
                 <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {t('studyHubAssetsUnitItems', { count: overview?.signed_reports_count ?? 0 })}
+                  {formatCount(overview?.signed_reports_count)}
                 </div>
               </div>
             </button>
@@ -291,11 +294,9 @@ export function ProjectHomePage() {
             >
               <Brain className="h-4 w-4 shrink-0 text-primary-text" />
               <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t('studyHubAssetsApprovedMemories')}
-                </div>
+                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsApprovedMemories')}</div>
                 <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {t('studyHubAssetsUnitItems', { count: overview?.approved_memories_count ?? 0 })}
+                  {formatCount(overview?.approved_memories_count)}
                 </div>
               </div>
             </button>
@@ -364,9 +365,7 @@ export function ProjectHomePage() {
                 className="inline-flex items-center gap-1.5 text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
               >
                 <Cpu className="h-3.5 w-3.5" />
-                <span className="oa-dashed-link text-foreground/85">
-                  {t('homeCapabilitiesHint')}
-                </span>
+                <span className="oa-dashed-link text-foreground/85">{t('homeCapabilitiesHint')}</span>
               </button>
               {computePopOpen ? (
                 <div
@@ -391,15 +390,11 @@ export function ProjectHomePage() {
                           key={lang.id}
                           className="rounded-lg border border-border/20 bg-sidebar/70 px-2.5 py-1.5 text-center"
                         >
-                          <div className="font-mono text-[11px] font-medium uppercase text-foreground">
-                            {lang.id}
-                          </div>
+                          <div className="font-mono text-[11px] font-medium uppercase text-foreground">{lang.id}</div>
                           <div
                             className={cn(
                               'mt-0.5 text-[10.5px]',
-                              lang.available
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-muted-foreground',
+                              lang.available ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground',
                             )}
                           >
                             {lang.available ? t('homeRuntimeAvailable') : t('homeRuntimeUnavailable')}
@@ -408,16 +403,14 @@ export function ProjectHomePage() {
                       ))}
                     </div>
                   ) : (
-                    <p className="text-[12px] text-muted-foreground">
-                      {t('capabilitiesUnreported')}
-                    </p>
+                    <p className="text-[12px] text-muted-foreground">{t('capabilitiesUnreported')}</p>
                   )}
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/15 pt-2.5 text-[11.5px] text-muted-foreground">
                     <span>
                       {t('homeRuntimeStreamingLabel')}:{' '}
                       <strong className="text-foreground">
-                        {streamingSupported ? t('online') : t('offline')}
+                        {typeof streamingMode === 'string' && streamingMode.trim() ? streamingMode : '—'}
                       </strong>
                     </span>
                     <span>
@@ -428,6 +421,15 @@ export function ProjectHomePage() {
                     </span>
                   </div>
 
+                  {capabilities?.skills?.items.length ? (
+                    <ul className="max-h-32 space-y-1 overflow-y-auto break-words text-muted-foreground">
+                      {capabilities.skills.items.map((skill, index) => (
+                        <li key={`${index}:${skill.name}`} title={skill.description}>
+                          {skill.name}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                   <div className="flex justify-end">
                     <button
                       type="button"
@@ -458,15 +460,9 @@ export function ProjectHomePage() {
                     <Database className="h-3 w-3 text-primary-text" aria-hidden="true" />
                     <span className="font-mono">{t('exampleCardBadge')}</span>
                   </div>
-                  <h2 className="font-serif text-[20px] leading-snug text-foreground">
-                    {t('exampleCardTitle')}
-                  </h2>
-                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
-                    {t('exampleCardDesc')}
-                  </p>
-                  <p className="mt-1.5 text-[11.5px] text-muted-foreground/85">
-                    {t('homeExampleOpenHint')}
-                  </p>
+                  <h2 className="font-serif text-[20px] leading-snug text-foreground">{t('exampleCardTitle')}</h2>
+                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">{t('exampleCardDesc')}</p>
+                  <p className="mt-1.5 text-[11.5px] text-muted-foreground/85">{t('homeExampleOpenHint')}</p>
                 </div>
                 <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground transition group-hover:brightness-95">
                   {isLoadingExample ? (
@@ -481,6 +477,7 @@ export function ProjectHomePage() {
           </>
         ) : (
           <GuidedStudyLaunchpad
+            key={activeProjectId}
             projectId={activeProjectId}
             onLaunched={({ sessionId, projectId: pid }) => {
               navigate(`/app/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(sessionId)}`);
@@ -500,11 +497,7 @@ export function ProjectHomePage() {
               onClick={() => setCapsOpen((open) => !open)}
               className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.08em] text-muted-foreground transition hover:text-foreground"
             >
-              {capsOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
+              {capsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
               <Sparkles className="h-3.5 w-3.5" />
               <span>{t('homeCapabilitiesLabel')}</span>
             </button>
@@ -544,9 +537,7 @@ export function ProjectHomePage() {
                       <div className="font-mono text-[10px] uppercase leading-snug tracking-[0.05em] text-muted-foreground">
                         {item.category}
                       </div>
-                      <div className="mt-2 text-[14.5px] font-semibold leading-snug text-foreground">
-                        {item.title}
-                      </div>
+                      <div className="mt-2 text-[14.5px] font-semibold leading-snug text-foreground">{item.title}</div>
                       <p className="mt-1.5 line-clamp-3 text-[12.5px] leading-relaxed text-muted-foreground">
                         {item.description}
                       </p>

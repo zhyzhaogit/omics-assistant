@@ -36,14 +36,7 @@ import { cn } from '../lib/utils';
 
 type TabKey = 'profile' | 'personalization' | 'memories' | 'projects' | 'compute' | 'connectors';
 
-const VALID_TABS: readonly TabKey[] = [
-  'profile',
-  'personalization',
-  'memories',
-  'projects',
-  'compute',
-  'connectors',
-];
+const VALID_TABS: readonly TabKey[] = ['profile', 'personalization', 'memories', 'projects', 'compute', 'connectors'];
 
 function parseTab(value: string | null): TabKey {
   return value && VALID_TABS.includes(value as TabKey) ? (value as TabKey) : 'profile';
@@ -273,10 +266,7 @@ export function SettingsPage() {
         ? t('settingsAuthModeOidc')
         : t('settingsAuthModeDisabled');
 
-  const initials = (user?.display_name || user?.username || 'U')
-    .trim()
-    .slice(0, 2)
-    .toUpperCase();
+  const initials = (user?.display_name || user?.username || 'U').trim().slice(0, 2).toUpperCase();
 
   const navGroups: Array<{
     title: string;
@@ -306,15 +296,13 @@ export function SettingsPage() {
   const streamingFlags = Object.entries(capabilities?.runtime?.streaming ?? {});
   const languages = capabilities?.executor?.languages ?? [];
   const profiles = capabilities?.executor?.profiles ?? [];
-  const mcpServers = capabilities?.mcp_servers ?? [];
+  const mcpServers = capabilities?.mcp_servers;
 
   return (
     <div className="h-full overflow-y-auto bg-background">
       <div className="mx-auto max-w-[980px] space-y-7 px-6 py-9 sm:px-10">
         <div>
-          <h1 className="font-serif text-[32px] leading-tight text-foreground">
-            {t('settingsTitle')}
-          </h1>
+          <h1 className="font-serif text-[32px] leading-tight text-foreground">{t('settingsTitle')}</h1>
           <p className="mt-1 text-[14px] text-muted-foreground">{t('settingsSubtitle')}</p>
         </div>
 
@@ -323,9 +311,7 @@ export function SettingsPage() {
           <nav className="space-y-5">
             {navGroups.map((group) => (
               <div key={group.title} className="space-y-1">
-                <div className="mb-1.5 px-3 text-[11.5px] font-medium text-foreground/80">
-                  {group.title}
-                </div>
+                <div className="mb-1.5 px-3 text-[11.5px] font-medium text-foreground/80">{group.title}</div>
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.key;
@@ -354,9 +340,7 @@ export function SettingsPage() {
           <div className="oa-box space-y-6 rounded-2xl bg-card p-6">
             {activeTab === 'profile' ? (
               <div className="space-y-5">
-                <h2 className="font-serif text-[22px] text-foreground">
-                  {t('settingsTabProfile')}
-                </h2>
+                <h2 className="font-serif text-[22px] text-foreground">{t('settingsTabProfile')}</h2>
 
                 <div className="flex items-center gap-4">
                   <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border/30 bg-sidebar-accent text-[18px] font-semibold text-foreground">
@@ -374,36 +358,24 @@ export function SettingsPage() {
 
                 <div className="grid grid-cols-1 gap-3 border-t border-border/15 pt-4 sm:grid-cols-2">
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
-                    <div className="text-[11px] font-mono uppercase text-muted-foreground">
-                      {t('displayName')}
-                    </div>
+                    <div className="text-[11px] font-mono uppercase text-muted-foreground">{t('displayName')}</div>
                     <div className="mt-0.5 truncate text-[13.5px] font-medium text-foreground">
                       {user?.display_name || '—'}
                     </div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
-                    <div className="text-[11px] font-mono uppercase text-muted-foreground">
-                      {t('username')}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[13px] text-foreground">
-                      {user?.username || '—'}
-                    </div>
+                    <div className="text-[11px] font-mono uppercase text-muted-foreground">{t('username')}</div>
+                    <div className="mt-0.5 truncate font-mono text-[13px] text-foreground">{user?.username || '—'}</div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
-                    <div className="text-[11px] font-mono uppercase text-muted-foreground">
-                      {t('email')}
-                    </div>
+                    <div className="text-[11px] font-mono uppercase text-muted-foreground">{t('email')}</div>
                     <div className="mt-0.5 truncate text-[13px] text-foreground">
                       {user?.email || t('settingsEmailUnset')}
                     </div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
-                    <div className="text-[11px] font-mono uppercase text-muted-foreground">
-                      {t('userId')}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[12.5px] text-foreground">
-                      {user?.id || '—'}
-                    </div>
+                    <div className="text-[11px] font-mono uppercase text-muted-foreground">{t('userId')}</div>
+                    <div className="mt-0.5 truncate font-mono text-[12.5px] text-foreground">{user?.id || '—'}</div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
                     <div className="text-[11px] font-mono uppercase text-muted-foreground">
@@ -412,12 +384,8 @@ export function SettingsPage() {
                     <div className="mt-0.5 text-[13px] text-foreground">{authModeLabel}</div>
                   </div>
                   <div className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-2.5">
-                    <div className="text-[11px] font-mono uppercase text-muted-foreground">
-                      {t('totalSessions')}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[13px] text-foreground">
-                      {sessions.length}
-                    </div>
+                    <div className="text-[11px] font-mono uppercase text-muted-foreground">{t('totalSessions')}</div>
+                    <div className="mt-0.5 font-mono text-[13px] text-foreground">{sessions.length}</div>
                   </div>
                 </div>
 
@@ -446,15 +414,11 @@ export function SettingsPage() {
 
             {activeTab === 'personalization' ? (
               <div className="space-y-6">
-                <h2 className="font-serif text-[22px] text-foreground">
-                  {t('settingsTabPersonalization')}
-                </h2>
+                <h2 className="font-serif text-[22px] text-foreground">{t('settingsTabPersonalization')}</h2>
 
                 {/* Theme Mode: Paper vs Clinical Slate */}
                 <div className="space-y-2">
-                  <div className="text-[13.5px] font-medium text-foreground">
-                    {t('themeModeLabel')}
-                  </div>
+                  <div className="text-[13.5px] font-medium text-foreground">{t('themeModeLabel')}</div>
                   <p className="text-[12.5px] text-muted-foreground">{t('settingsThemeDesc')}</p>
                   <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                     {(
@@ -486,12 +450,8 @@ export function SettingsPage() {
 
                 {/* Color Scheme: Light vs Dark */}
                 <div className="space-y-2 border-t border-border/15 pt-4">
-                  <div className="text-[13.5px] font-medium text-foreground">
-                    {t('colorSchemeLabel')}
-                  </div>
-                  <p className="text-[12.5px] text-muted-foreground">
-                    {t('settingsColorSchemeDesc')}
-                  </p>
+                  <div className="text-[13.5px] font-medium text-foreground">{t('colorSchemeLabel')}</div>
+                  <p className="text-[12.5px] text-muted-foreground">{t('settingsColorSchemeDesc')}</p>
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
@@ -530,15 +490,10 @@ export function SettingsPage() {
 
                 {/* Language Selector */}
                 <div className="space-y-2 border-t border-border/15 pt-4">
-                  <label
-                    htmlFor="settings-language-select"
-                    className="block text-[13.5px] font-medium text-foreground"
-                  >
+                  <label htmlFor="settings-language-select" className="block text-[13.5px] font-medium text-foreground">
                     {t('settingsLanguageLabel')}
                   </label>
-                  <p className="text-[12.5px] text-muted-foreground">
-                    {t('settingsLanguageDesc')}
-                  </p>
+                  <p className="text-[12.5px] text-muted-foreground">{t('settingsLanguageDesc')}</p>
                   <select
                     id="settings-language-select"
                     value={locale}
@@ -556,12 +511,8 @@ export function SettingsPage() {
 
                 {/* Inspector Panel Visibility */}
                 <div className="space-y-2 border-t border-border/15 pt-4">
-                  <div className="text-[13.5px] font-medium text-foreground">
-                    {t('settingsTabPreferences')}
-                  </div>
-                  <p className="text-[12.5px] text-muted-foreground">
-                    {t('settingsInspectorDesc')}
-                  </p>
+                  <div className="text-[13.5px] font-medium text-foreground">{t('settingsTabPreferences')}</div>
+                  <p className="text-[12.5px] text-muted-foreground">{t('settingsInspectorDesc')}</p>
                   <div className="flex flex-wrap gap-2 pt-1">
                     {(
                       [
@@ -591,10 +542,7 @@ export function SettingsPage() {
                 {/* Analysis Runtime Preferences */}
                 <div className="grid grid-cols-1 gap-4 border-t border-border/15 pt-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="settings-pref-lang"
-                      className="block text-[13.5px] font-medium text-foreground"
-                    >
+                    <label htmlFor="settings-pref-lang" className="block text-[13.5px] font-medium text-foreground">
                       {t('settingsPreferredLangLabel')}
                     </label>
                     <select
@@ -613,10 +561,7 @@ export function SettingsPage() {
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="settings-plot-format"
-                      className="block text-[13.5px] font-medium text-foreground"
-                    >
+                    <label htmlFor="settings-plot-format" className="block text-[13.5px] font-medium text-foreground">
                       {t('settingsPlotFormatLabel')}
                     </label>
                     <select
@@ -639,12 +584,8 @@ export function SettingsPage() {
                 {/* Custom Instructions CRUD */}
                 <div className="space-y-3 border-t border-border/15 pt-4">
                   <div>
-                    <div className="text-[13.5px] font-medium text-foreground">
-                      {t('settingsInstructionsTitle')}
-                    </div>
-                    <p className="text-[12.5px] text-muted-foreground">
-                      {t('settingsInstructionsSubtitle')}
-                    </p>
+                    <div className="text-[13.5px] font-medium text-foreground">{t('settingsInstructionsTitle')}</div>
+                    <p className="text-[12.5px] text-muted-foreground">{t('settingsInstructionsSubtitle')}</p>
                   </div>
 
                   {instructions.length === 0 ? (
@@ -654,10 +595,7 @@ export function SettingsPage() {
                   ) : (
                     <ul className="space-y-2">
                       {instructions.map((item) => (
-                        <li
-                          key={item.id}
-                          className="rounded-xl border border-border/20 bg-sidebar/40 p-3"
-                        >
+                        <li key={item.id} className="rounded-xl border border-border/20 bg-sidebar/40 p-3">
                           {editingInstId === item.id ? (
                             <div className="space-y-2">
                               <input
@@ -795,12 +733,8 @@ export function SettingsPage() {
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h2 className="font-serif text-[22px] text-foreground">
-                      {t('settingsTabProjects')}
-                    </h2>
-                    <p className="mt-1 text-[13px] text-muted-foreground">
-                      {t('settingsProjectsDesc')}
-                    </p>
+                    <h2 className="font-serif text-[22px] text-foreground">{t('settingsTabProjects')}</h2>
+                    <p className="mt-1 text-[13px] text-muted-foreground">{t('settingsProjectsDesc')}</p>
                   </div>
                   <button
                     type="button"
@@ -832,9 +766,7 @@ export function SettingsPage() {
                             ) : null}
                           </div>
                           {project.description ? (
-                            <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">
-                              {project.description}
-                            </p>
+                            <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{project.description}</p>
                           ) : null}
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -885,12 +817,8 @@ export function SettingsPage() {
               <div className="space-y-6">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h2 className="font-serif text-[22px] text-foreground">
-                      {t('settingsTabCompute')}
-                    </h2>
-                    <p className="mt-1 text-[13px] text-muted-foreground">
-                      {t('settingsComputeDesc')}
-                    </p>
+                    <h2 className="font-serif text-[22px] text-foreground">{t('settingsTabCompute')}</h2>
+                    <p className="mt-1 text-[13px] text-muted-foreground">{t('settingsComputeDesc')}</p>
                   </div>
                   <button
                     type="button"
@@ -907,10 +835,7 @@ export function SettingsPage() {
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {languages.length > 0 ? (
                     languages.map((lang) => (
-                      <div
-                        key={lang.id}
-                        className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-3"
-                      >
+                      <div key={lang.id} className="rounded-xl border border-border/20 bg-sidebar/50 px-3.5 py-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono text-[12px] font-semibold uppercase text-foreground">
                             {lang.id}
@@ -918,9 +843,7 @@ export function SettingsPage() {
                           <span
                             className={cn(
                               'rounded-full px-2 py-0.5 text-[10.5px] font-medium',
-                              lang.available
-                                ? 'bg-accent text-foreground'
-                                : 'bg-sidebar-accent text-muted-foreground',
+                              lang.available ? 'bg-accent text-foreground' : 'bg-sidebar-accent text-muted-foreground',
                             )}
                           >
                             {lang.available ? t('online') : t('offline')}
@@ -944,21 +867,14 @@ export function SettingsPage() {
 
                 {/* Profiles */}
                 <div className="space-y-2.5">
-                  <div className="text-[13px] font-semibold text-foreground">
-                    {t('settingsProfilesHeading')}
-                  </div>
+                  <div className="text-[13px] font-semibold text-foreground">{t('settingsProfilesHeading')}</div>
                   {profiles.length > 0 ? (
                     <div className="space-y-2">
                       {profiles.map((profile) => (
-                        <div
-                          key={profile.id}
-                          className="rounded-xl border border-border/20 bg-background p-3.5"
-                        >
+                        <div key={profile.id} className="rounded-xl border border-border/20 bg-background p-3.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-[13px] font-semibold text-foreground">
-                                {profile.id}
-                              </span>
+                              <span className="font-mono text-[13px] font-semibold text-foreground">{profile.id}</span>
                               <span className="rounded-full border border-border/20 bg-sidebar px-2 py-0.5 font-mono text-[10.5px] uppercase text-muted-foreground">
                                 {profile.language}
                               </span>
@@ -971,20 +887,14 @@ export function SettingsPage() {
                             <span
                               className={cn(
                                 'text-[11.5px] font-medium',
-                                profile.available
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-muted-foreground',
+                                profile.available ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground',
                               )}
                             >
-                              {profile.available
-                                ? t('online')
-                                : t('capabilitiesModalUnavailableBadge')}
+                              {profile.available ? t('online') : t('capabilitiesModalUnavailableBadge')}
                             </span>
                           </div>
                           {profile.description ? (
-                            <p className="mt-1 text-[12px] text-muted-foreground">
-                              {profile.description}
-                            </p>
+                            <p className="mt-1 text-[12px] text-muted-foreground">{profile.description}</p>
                           ) : null}
                           {profile.packages && profile.packages.length > 0 ? (
                             <div className="mt-2 flex flex-wrap gap-1">
@@ -1081,9 +991,7 @@ export function SettingsPage() {
                         {t('readOnlyBadge')}
                       </span>
                     </h2>
-                    <p className="mt-1 text-[13px] text-muted-foreground">
-                      {t('settingsConnectorsDesc')}
-                    </p>
+                    <p className="mt-1 text-[13px] text-muted-foreground">{t('settingsConnectorsDesc')}</p>
                   </div>
                   <button
                     type="button"
@@ -1096,18 +1004,13 @@ export function SettingsPage() {
                   </button>
                 </div>
 
-                {mcpServers.length > 0 ? (
+                {mcpServers?.length ? (
                   <div className="space-y-2.5">
                     {mcpServers.map((server) => (
-                      <div
-                        key={server.name}
-                        className="rounded-xl border border-border/25 bg-background p-4"
-                      >
+                      <div key={server.name} className="rounded-xl border border-border/25 bg-background p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-[13.5px] font-semibold text-foreground">
-                              {server.name}
-                            </span>
+                            <span className="font-mono text-[13.5px] font-semibold text-foreground">{server.name}</span>
                             {server.transport ? (
                               <span className="rounded-full border border-border/20 bg-sidebar px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
                                 {server.transport}
@@ -1115,20 +1018,18 @@ export function SettingsPage() {
                             ) : null}
                           </div>
                           <div className="flex items-center gap-2">
-                            {typeof server.tool_count === 'number' ? (
-                              <span className="font-mono text-[11.5px] text-muted-foreground">
-                                {t('mcpToolCount', { count: server.tool_count })}
-                              </span>
-                            ) : null}
+                            <span className="font-mono text-[11.5px] text-muted-foreground">
+                              {typeof server.tool_count === 'number'
+                                ? t('mcpToolCount', { count: server.tool_count })
+                                : t('mcpUnrestricted')}
+                            </span>
                             <span className="rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-medium text-foreground">
                               {server.status}
                             </span>
                           </div>
                         </div>
                         {server.description ? (
-                          <p className="mt-1.5 text-[12.5px] text-muted-foreground">
-                            {server.description}
-                          </p>
+                          <p className="mt-1.5 text-[12.5px] text-muted-foreground">{server.description}</p>
                         ) : null}
                         {server.tools && server.tools.length > 0 ? (
                           <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -1147,7 +1048,7 @@ export function SettingsPage() {
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-border/30 py-12 text-center text-[13px] text-muted-foreground">
-                    {t('mcpServersEmpty')}
+                    {mcpServers ? t('mcpServersEmpty') : t('mcpServersUnreported')}
                   </div>
                 )}
               </div>

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 from scripts import eval_domain
 from scripts.eval_cases_extended import (
     EXTENDED_TASKS,

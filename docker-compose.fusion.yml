@@ -51,6 +51,9 @@ services:
       context: .
       dockerfile: docker/Dockerfile.executor
     environment:
+      BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
+      BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS: ${BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS:-60}
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_EXECUTOR_PROFILE_R_BASE_URL: http://executor-r-base:8011
     ports:
@@ -76,11 +79,11 @@ services:
       - path: .env
         required: false
     environment:
-      BIOMNI_PATH: /app/data
-      BIOMNI_DATA_PATH: /app/data
       BIOMNI_WORKSPACE_ROOT: /app/workspace
       BIOMNI_EXECUTOR_URL: http://executor:8010
       BIOMNI_EXECUTOR_TIMEOUT_SECONDS: 60
+      BIOMNI_TOOLUNIVERSE_ENABLED: ${BIOMNI_TOOLUNIVERSE_ENABLED:-false}
+      BIOMNI_TOOLUNIVERSE_COMMAND: ${BIOMNI_TOOLUNIVERSE_COMMAND:-}
     volumes:
       - type: bind
         source: ${BIOMNI_SHADOW_WORKSPACE:-./.runtime/legacy-shadow-workspace}

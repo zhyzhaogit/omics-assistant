@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from services.executor.app.main import create_app
 
 
@@ -25,6 +26,9 @@ def test_executor_service_reports_language_environments(monkeypatch, tmp_path):
     assert response.status_code == 200
     body = response.json()
     assert body["max_output_bytes"] == 1234
+    assert body["python_package_install_available"] is False
+    monkeypatch.setattr(executor_main.shutil, "which", lambda name: "/bin/uv" if name == "uv" else fake_which(name))
+    assert client.get("/environments").json()["python_package_install_available"] is True
     languages = {language["id"]: language for language in body["languages"]}
     assert languages["python"]["available"] is True
     assert languages["python"]["command"]
@@ -722,6 +726,7 @@ def test_session_registry_shutdown_rejects_queued_admission_without_starting_wor
     import threading
 
     from fastapi import HTTPException
+
     from services.executor.app import sessions
 
     registry = sessions.SessionRegistry()
@@ -761,6 +766,7 @@ def test_session_registry_shutdown_rejects_queued_admission_without_starting_wor
 
 def test_session_registry_shutdown_reports_unconfirmed_worker_cleanup(monkeypatch):
     import pytest
+
     from services.executor.app import sessions
 
     class FakeProcess:
@@ -779,6 +785,7 @@ def test_session_registry_shutdown_reports_unconfirmed_worker_cleanup(monkeypatc
 
 def test_session_terminate_preserves_exact_handles_until_proof_succeeds(monkeypatch):
     import pytest
+
     from services.executor.app import sessions
 
     class FakeProcess:

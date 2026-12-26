@@ -1,52 +1,51 @@
-# Biomni Data Source License Information
+# Omics Assistant licensing and data sources
 
-This document provides an overview of the data sources used by Biomni, their licenses, and suitability for internal hosting and commercial use.
+## Software and attribution
 
-A significant portion of the data used in Biomni requires a commercial license for any commercial application. Several datasets are explicitly licensed for non-commercial use only, which would prohibit their use in a commercial product without a separate agreement. Before proceeding with any commercial use, a thorough legal review of the licenses for each dataset you intend to use is strongly recommended.
+The [v3 package metadata](pyproject.toml) names Omics Assistant contributors and declares [Apache-2.0](LICENSE). The original import (`fc2bd2f`) records the [Biomni](https://github.com/snap-stanford/Biomni) package author as the Biomni Team (`kexinh@cs.stanford.edu`). The [NOTICE](NOTICE) preserves that credit. The [branding history](docs/product-rebrand-2026-10-19.md) documents the change of product name and the identifiers retained in existing workspaces.
 
-## Data License and Internal Hosting Analysis
+For redistribution, see [section 4 of LICENSE](LICENSE#L89). Include the license, mark modified files prominently, retain applicable copyright, patent, trademark and attribution notices in the source, and carry forward applicable NOTICE attributions.
 
-| Data Source Category | Example Files | License | Internal Hosting | Source |
-| :--- | :--- | :--- | :--- | :--- |
-| **COSMIC** | `Cosmic_*.csv`, `Cosmic_*.parquet` | Requires commercial license for commercial use. | Yes, with a valid commercial license. | [Sanger Institute](https://cancer.sanger.ac.uk/cosmic) |
-| **BindingDB** | `BindingDB_All_202409.tsv` | Custom, non-commercial use granted. Commercial use requires a license. | Yes, with a commercial license. | [BindingDB](https://www.bindingdb.org) |
-| **Broad Repurposing Hub** | `broad_repurposing_hub_*.parquet` | CC BY 4.0 | Yes | [Broad Institute](https://www.broadinstitute.org/drug-repurposing-hub) |
-| **DDInter** | `ddinter_*.csv` | CC BY-NC-SA 4.0 | No, non-commercial use only. | [DDInter](http://ddinter.scbdd.com/) |
-| **DisGeNET** | `DisGeNET.parquet` | CC BY-NC-SA 4.0 | No, non-commercial use only. | [DisGeNET](https://www.disgenet.org/) |
-| **Enamine** | `enamine_cloud_library_smiles.pkl` | Proprietary. Requires license for screening. | Yes, with a valid license. | [Enamine](https://enamine.net/) |
-| **EveBio** | `evebio_*.csv` | Appears to be proprietary data from EveBio. | Requires permission from EveBio. | EveBio |
-| **Gene Ontology (GO)** | `go-plus.json` | CC BY 4.0 | Yes | [Gene Ontology Consortium](http://geneontology.org/) |
-| **GTEx** | `gtex_tissue_gene_tpm.parquet` | dbGaP controlled access. | Yes, with authorization. | [GTEx Portal](https://gtexportal.org/) |
-| **Human Protein Atlas** | `proteinatlas.tsv` | CC BY-SA 3.0 | Yes | [Human Protein Atlas](https://www.proteinatlas.org/) |
-| **MSigDB** | `msigdb_human_*.parquet` | Custom, requires license for commercial use. | Yes, with a license. | [Broad Institute](https://www.gsea-msigdb.org/gsea/msigdb) |
-| **OMIM** | `omim.parquet` | Custom, requires license for commercial use. | Yes, with a license. | [OMIM](https://omim.org/) |
-| **BioGRID** | `affinity_capture-ms.parquet`, etc. | OSL 3.0 | Yes | [BioGRID](https://thebiogrid.org/) |
-| **CZI Cell Census** | `czi_census_datasets_v4.parquet` | CC BY 4.0 | Yes | [Chan Zuckerberg Initiative](https://cellxgene.cziscience.com/census) |
-| **DepMap** | `DepMap_*.csv` | CC BY 4.0 | Yes | [Broad Institute DepMap](https://depmap.org/) |
-| **Genebass** | `genebass_*.pkl` | ODC-By v1.0 | Yes | [Genebass](https://genebass.org/) |
-| **GWAS Catalog** | `gwas_catalog.pkl` | Apache 2.0 | Yes | [EBI GWAS Catalog](https://www.ebi.ac.uk/gwas/) |
-| **HPO** | `hp.obo` | Custom, free for all uses. | Yes | [Human Phenotype Ontology](https://hpo.jax.org/) |
-| **McPAS-TCR** | `McPAS-TCR.parquet` | CC BY-NC-SA 4.0 | No, non-commercial use only. | [McPAS-TCR](http://friedmanlab.weizmann.ac.il/McPAS-TCR/) |
-| **miRDB** | `miRDB_v6.0_results.parquet` | Custom, free for non-commercial use. | No, non-commercial use only. | [miRDB](http://mirdb.org/) |
-| **miRTarBase** | `miRTarBase_*.parquet` | CC BY-NC 4.0 | No, non-commercial use only. | [miRTarBase](https://mirtarbase.cuhk.edu.cn/) |
-| **MouseMine** | `mousemine_*.parquet` | CC BY 4.0 | Yes | [MouseMine](http://www.mousemine.org/) |
-| **P-HIPSTER** | `Virus-Host_PPI_P-HIPSTER_2020.parquet` | CC BY 4.0 | Yes | [P-HIPSTER](http://phipster.org) |
-| **TXGNN** | `txgnn_*.pkl` | MIT License | Yes | - |
+## Source history
 
-## Configuration for Commercial Use
+The table traces v3 modules to the earlier workbench at `d1763d1`. Paths in the first column are relative to `omics_assistant/`. The commit IDs identify changes in this repository. Git records `zhiyongzhao` as the author of the import and the workbench commits listed here.
 
-To manage which datasets are used based on licensing, Biomni provides a configuration option. You can set the `commercial_mode` flag to `True` in your configuration to automatically exclude datasets that are not licensed for commercial use.
+| v3 module | Source and changes |
+| --- | --- |
+| `llm.py`, `llm_config.py` | Biomni's `biomni/llm.py` contains provider selection and chat client construction. The imported workbench already had a separate `biomni/llm_config.py`. Commit `610a519` added reasoning metadata handling. v3 adapts these modules for the standalone runtime. |
+| `model_profiles.py` | The workbench added server-managed model profiles in `biomni/model_profiles.py` (`6dce430`). |
+| `agent/` | The imported workbench's `biomni/agent/` included `events.py`, `orchestrator.py`, `failure_tracker.py`, `runtime_client.py`, `executor_client.py` and `runtime_factory.py`. Later work added `plan_approval.py` (`d4d2107`) and `context_budget.py` (`e0f14de`). |
+| `governance/`, `critic/` | BioMesh introduced `biomni/governance/` and `biomni/critic/` for evidence, claims, validation and scientific review (`7f5ec20`). |
+| `memory/` | The workbench added governed scientific memory in `biomni/memory/` (`2c0a976`). |
+| `report/` | The workbench added report generation and sign-off in `biomni/report/` (`38511ae`) and the HTML exporter (`649d15b`). v3 updates the review record and its digest. |
+| `data_access/cbioportal.py` | Biomni's `biomni/tool/database.py` provided `query_cbioportal`. The workbench added page-size, timeout and retry limits (`06522f1`). The v3 client accepts selected GET and POST read paths, disables redirects and retains the result keys. |
 
-### Usage
+Biomni snapshots `v0.0.8`, `400c1f3` and `7748868` contain `biomni/llm.py` and `biomni/tool/database.py`. The separate `llm_config.py` and `model_profiles.py` files, the eight Fusion agent files above and the `governance/`, `critic/`, `memory/` and `report/` directories are absent at the corresponding paths in all three snapshots. The import commit records who brought those sources into this repository. Authorship before the import remains unverified for workbench files already present at `fc2bd2f`.
 
-```python
-from biomni.agent import A1
+## What belongs in the v3 distribution
 
-# For commercial use (excludes non-commercial datasets)
-agent = A1(commercial_mode=True)
+| Material | Scope |
+| --- | --- |
+| Python archives | The [release checks](scripts/verify_distribution.py) require the `omics_assistant` package, service modules and protocol scripts. They compare `LICENSE` and `NOTICE` byte for byte with the repository copies in the source archive root and the wheel's `.dist-info/licenses/` directory. |
+| First-party document skills | The [catalog](omics_assistant/skills/library/catalog.json) lists `verify-analysis-outputs`, `verify-research-claims` and `evidence-synthesis-meta-analysis`. Each `SKILL.md` declares Apache-2.0. The catalog records Omics Assistant as author, `original` as origin, version `1.0.0`, a SHA-256 digest and `offline-catalog-tested` status. |
+| Historical assets | The old `tutorials/` examples and `figs/biomni_logo.png` match Biomni snapshot `7748868`. The v3 release checks exclude them, the legacy `biomni/` tree including its skill library, `biomni_env/`, the former `biomni_runtime` package, data lake directories, workspace files and SQLite databases. |
+| Standalone images | The [Dockerfiles](docker/standalone) copy `LICENSE` and `NOTICE` into each service image. The [build context exclusions](.dockerignore) cover the old source, tutorials, figures and local data. Review runtime dependencies and base images under their own terms. |
 
-# For academic/research use (includes all datasets)
-agent = A1(commercial_mode=False)  # default
-```
+## Web dependencies and fonts
 
-This configuration automatically selects the appropriate data environment description file and ensures compliance with licensing requirements.
+The [Vite build](services/fusion_web/vite.config.ts) writes `services/fusion_web/dist/assets/THIRD_PARTY_NOTICES.txt`. Keep this file with the built web assets. The release checks require it whenever an archive includes the web app. The [notice test](services/fusion_web/notices.test.mjs) checks license texts against installed packages and font names against built assets.
+
+| Bundled material | Entries in the generated notices |
+| --- | --- |
+| Inter, JetBrains Mono and Newsreader | The three `@fontsource` packages include the respective project authors' credits and SIL Open Font License 1.1 (OFL-1.1). |
+| KaTeX fonts | OFL-1.1, Design Science, Inc. and Khan Academy credits, and reserved font names for the bundled families. |
+| KaTeX JavaScript, React, React DOM and Tailwind CSS | MIT. The build also includes MIT notices crediting Junyoung Choi for `remark-math` and `rehype-katex`. |
+| `highlight.js` and `lucide-react` | BSD-3-Clause for `highlight.js`. The Lucide ISC notice also credits Cole Bemis for portions from Feather (MIT). |
+
+## Data, uploads, and external services
+
+The standalone workbench uses uploaded files without automatically fetching the external Biomni data lake. The dataset table and `commercial_mode` example in the historical `license_info.md` at `d1763d1` describe the earlier project. Permissions for hosting, sharing and commercial use depend on the terms for each dataset.
+
+For each additional dataset or skill, identify the source, version, applicable terms, and required attribution. Check access, local hosting, sharing, and commercial use for the specific material and intended use. Treat missing terms as unresolved. The same review applies to data retrieved through external tools and to model-provider terms for submitted content.
+
+Before sharing a replay or dossier, inspect the included reports, files and run metadata. The [protocol dossier exporter](services/fusion_api/app/run_evidence.py) can include copies of uploaded files under `inputs/`. Check redistribution rights for those inputs separately.

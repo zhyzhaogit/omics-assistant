@@ -1,24 +1,19 @@
 from __future__ import annotations
 
-import importlib.util
-import sys
-import types
+from langchain_core.messages import ToolMessage
 
-from biomni.agent.context_budget import (
+from omics_assistant.agent.context_budget import (
     DEFAULT_MAX_GENERATE_CALLS,
     ExecutionStuckTracker,
     compute_recursion_limit,
     extract_error_signature,
     format_execution_output_for_context,
     has_execution_error_marker,
-    is_premature_plan_solution,
-    prepare_messages_for_llm,
-    prune_historical_observations,
     resolve_max_generate_calls,
     sanitize_execution_log,
 )
-from langchain_core.messages import AIMessage, HumanMessage
-from services.biomni_runtime.app.native_agent import NativeAgentAdapter
+from services.agent_runtime.app.native_agent import NativeAgentAdapter
+from services.agent_runtime.app.native_agent.engine import compact_tool_messages
 from services.fusion_api.app.artifact_helpers import _workspace_file_snapshot
 from services.fusion_api.app.main_models import ChatSession
 
@@ -92,35 +87,30 @@ def test_format_execution_output_prioritizes_stderr_tail_and_offloads_to_scratch
     assert _workspace_file_snapshot(tmp_path.parent, session) == {}
 
 
-def test_prune_historical_observations_keeps_recent_and_compacts_older():
-    messages = [HumanMessage(content="Analyze TCGA")]
+def test_compact_tool_messages_keeps_recent_and_compacts_older():
+    messages = []
     for step in range(1, 6):
         body = (
             f"STEP_{step}_HEAD "
             + ("x" * 2200)
             + f" STEP_{step}_TAIL\n[Full error log saved to .scratch/logs/step-{step:02d}.log; inspect specific lines only if needed.]"
         )
-        messages.append(AIMessage(content=f"<execute>print({step})</execute>"))
-        messages.append(AIMessage(content=f"<observation>{body}</observation>"))
+        messages.append(ToolMessage(content=body, tool_call_id=f"step-{step}", name="execute_code"))
 
-    pruned = prune_historical_observations(messages, keep_recent=3, max_chars=1200)
+    compacted = compact_tool_messages(messages)
 
-    # Original messages must remain untouched
-    assert len(messages[2].content) > 2000
-    assert "earlier observation compacted" not in messages[2].content
-
-    # First two observations (steps 1 and 2) are compacted while preserving head, tail, and log pointer
-    for obs_idx, step in ((2, 1), (4, 2)):
-        text = pruned[obs_idx].content
-        assert "earlier observation compacted" in text
+    for step in (1, 2):
+        original = messages[step - 1].content
+        assert len(original) > 2000
+        assert "earlier tool output compacted" not in original
+        text = compacted[step - 1].content
+        assert "earlier tool output compacted" in text
         assert f"STEP_{step}_HEAD" in text
         assert f"STEP_{step}_TAIL" in text
         assert f".scratch/logs/step-{step:02d}.log" in text
         assert len(text) < 1400
 
-    # Last 3 observations (steps 3, 4, 5) stay full-length
-    for obs_idx in (6, 8, 10):
-        assert pruned[obs_idx].content == messages[obs_idx].content
+    assert compacted[2:] == messages[2:]
 
 
 def test_execution_stuck_tracker_escalates_and_resets_on_success():
@@ -150,27 +140,6 @@ def test_execution_stuck_tracker_escalates_and_resets_on_success():
     assert t2.record(code="d()", stderr="ValueError: 4", exit_code=1).action == "self_heal"
 
 
-def test_prepare_messages_for_llm_converts_observations_without_mutating_state():
-    messages = [HumanMessage(content="Analyze TCGA")]
-    for step in range(1, 5):
-        body = f"STEP_{step} " + ("y" * 2000)
-        messages.append(AIMessage(content=f"<execute>print({step})</execute>"))
-        messages.append(AIMessage(content=f"<observation>{body}</observation>"))
-
-    prepared = prepare_messages_for_llm(messages, keep_recent=3, max_chars=1200)
-
-    # Original state messages stay AIMessage and full-length
-    assert isinstance(messages[2], AIMessage)
-    assert len(messages[2].content) > 2000
-
-    # In prepared messages: execute turns stay AIMessage, observation turns become HumanMessage
-    assert isinstance(prepared[1], AIMessage)
-    assert isinstance(prepared[2], HumanMessage)
-    assert "earlier observation compacted" in prepared[2].content
-    assert isinstance(prepared[8], HumanMessage)
-    assert len(prepared[8].content) > 2000
-
-
 def test_tool_failure_dict_triggers_error_detection_and_stuck_tracker():
     payload = "{'success': False, 'error': \"Error querying LLM: No module named 'langchain_core'\"}"
     assert has_execution_error_marker(payload, "", 0) is True
@@ -182,52 +151,14 @@ def test_tool_failure_dict_triggers_error_detection_and_stuck_tracker():
     assert tracker.record(code="query_cbioportal(prompt='y')", stdout=payload, exit_code=0).action == "change_strategy"
 
 
-def test_prepare_messages_for_llm_continuation_hint_only_on_last_observation():
-    messages = [
-        HumanMessage(content="Run workflow"),
-        AIMessage(content="<execute>step1()</execute>"),
-        AIMessage(content="<observation>obs1</observation>"),
-        AIMessage(content="<execute>step2()</execute>"),
-        AIMessage(content="<observation>obs2</observation>"),
-    ]
-    prepared = prepare_messages_for_llm(messages, include_continuation_hint=True)
-    assert prepared[2].content == "<observation>obs1</observation>"
-    assert "Continue executing" not in prepared[2].content
-    assert prepared[4].content.startswith("<observation>obs2</observation>")
-    assert "Continue executing" in prepared[4].content
+def test_cbioportal_requires_an_explicit_endpoint():
+    from inspect import signature
 
+    import pytest
 
-def test_is_premature_plan_solution_detects_plans_and_respects_no_exec_cues():
-    assert is_premature_plan_solution(
-        "<solution>我会先核实 cBioPortal 研究元数据。</solution>", user_task="请分析 TCGA 数据"
-    )
-    assert is_premature_plan_solution("<solution>1. [ ] Query API\n2. [ ] Plot KM</solution>", user_task="Analyze")
-    assert not is_premature_plan_solution(
-        "<solution>我会先总结分析原则。</solution>",
-        user_task="仅讨论分析方法，不运行代码。",
-    )
-    assert not is_premature_plan_solution(
-        "<solution>TP53 是抑癌基因，通常无需执行代码即可回答。</solution>",
-        user_task="解释 TP53 功能",
-    )
+    from omics_assistant.data_access import query_cbioportal
 
-
-def test_database_query_llm_for_api_returns_actionable_guidance_without_langchain(monkeypatch):
-    if importlib.util.find_spec("Bio") is None:
-        bio_mod = types.ModuleType("Bio")
-        blast_mod = types.ModuleType("Bio.Blast")
-        blast_mod.NCBIWWW = object()
-        blast_mod.NCBIXML = object()
-        seq_mod = types.ModuleType("Bio.Seq")
-        seq_mod.Seq = object()
-        monkeypatch.setitem(sys.modules, "Bio", bio_mod)
-        monkeypatch.setitem(sys.modules, "Bio.Blast", blast_mod)
-        monkeypatch.setitem(sys.modules, "Bio.Seq", seq_mod)
-
-    from biomni.tool.database import _query_llm_for_api
-
-    monkeypatch.setitem(sys.modules, "langchain_core.messages", None)
-    res = _query_llm_for_api(prompt="find luad", schema=None, system_template="sys")
-    assert res["success"] is False
-    assert "endpoint=" in res["error"]
-    assert "requests.get" in res["error"]
+    parameters = signature(query_cbioportal).parameters
+    assert "prompt" not in parameters
+    with pytest.raises(TypeError, match="endpoint"):
+        query_cbioportal()

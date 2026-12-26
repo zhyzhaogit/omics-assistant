@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 import yaml
-from biomni.agent.executor_client import (
+from fastapi.testclient import TestClient
+
+from omics_assistant.agent.executor_client import (
     DEFAULT_SINGLE_USER_UID,
     TENANT_UID_MAX,
     TENANT_UID_MIN,
@@ -19,7 +21,6 @@ from biomni.agent.executor_client import (
     tenant_uid_for_user,
     validate_tenant_uid,
 )
-from fastapi.testclient import TestClient
 from services.executor.app import env_manager as env_mod
 from services.executor.app import main as executor_main
 from services.executor.app import python_worker

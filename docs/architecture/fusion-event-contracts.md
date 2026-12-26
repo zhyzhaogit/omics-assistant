@@ -1,6 +1,6 @@
 # Fusion Event Contracts
 
-This document defines the canonical event/state contract for the Fusion Web and Fusion API control plane. It is the compatibility layer between Biomni A1 legacy events and the productized state-driven UI.
+This document defines the Omics Assistant event and state contract. The [native agent](../../services/agent_runtime/app/native_agent/) emits [runtime events](../../omics_assistant/agent/events.py). [Fusion API](../../services/fusion_api/app/routers/runs.py) persists them by session and run, then streams them to [Fusion Web](../../services/fusion_web/src/domain/agentEvents.ts).
 
 ## Task status contract
 
@@ -27,18 +27,18 @@ Invariant: only one plan step may be `in_progress` at a time. When one step beco
 type TodoWritePayload =
   | {
       mode: 'create';
-      steps: Array<{ title: string; description?: string; status?: TaskStatus }>;
+      steps: Array<{ title: string; description?: string; status?: TaskStatus | string }>;
     }
   | {
       mode: 'update_step';
       step_num: number;
-      status: TaskStatus;
+      status: TaskStatus | string;
       description?: string;
       error?: string;
     };
 ```
 
-`todo_write` is the preferred future event. Current compatibility events remain supported:
+The native agent emits `todo_write`. The [plan reducer](../../services/fusion_web/src/store/reducers/planReducer.ts) also handles these events in stored histories:
 
 - `plan_created`
 - `plan_step_started`
@@ -53,8 +53,8 @@ type TodoWritePayload =
 type ExecutionMode = 'run' | 'plan'; // default: 'run'
 ```
 
-- In `run` mode, execution proceeds automatically unless A1 emits an explicit `EnterPlanMode` checkpoint for genuine statistical or experimental-design ambiguity.
-- In `plan` mode, lightweight read-only data inspection (reading headers, shapes, missing values, group counts/crosstabs) runs automatically without interrupting. Before heavy computation, statistical modeling, plotting, or writing deliverables, A1 emits `enter_plan_mode` and genuinely suspends in-place on a per-run checkpoint gate.
+- In `run` mode, the agent can call `enter_plan_mode` to resolve statistical or experimental-design ambiguity.
+- In `plan` mode, lightweight read-only inspection can run automatically. Before modeling, plotting or writing deliverables, the agent calls `enter_plan_mode` and waits for a decision on that run.
 
 ### Plan Approval State & Run Status Transitions
 
@@ -75,7 +75,7 @@ Run status lifecycle across HITL suspension:
 - `GET /api/v1/sessions` and project task listings report `latest_run_status: "awaiting_approval"`.
 - `GET /api/v1/sessions/{session_id}/projection` returns the suspended run as `active_run`.
 - Concurrent message submission to the same session fails with `409 Conflict`.
-- `POST /api/v1/sessions/{session_id}/runs/{run_id}/cancel` immediately wakes the suspended checkpoint gate, terminates the run cleanly, and transitions both the run and pending approval to `cancelled`.
+- Once the runtime confirms termination, Fusion API marks the run and its pending approval as `cancelled`.
 
 ### Plan Approval Events
 
@@ -101,7 +101,7 @@ Run status lifecycle across HITL suspension:
     - `action`: `'approve' | 'edit_and_resume'`
     - `decision`: `'approved'`
     - `feedback`: optional string (required when `action === 'edit_and_resume'`)
-    - `resumed`: boolean (`true` when a live suspended runtime run was woken in-place)
+    - `resumed`: boolean (`true` when the runtime reports a live resume or Fusion API selects a saved checkpoint for recovery)
     - `phase`: `'plan_resumed'`
 - **`plan_rejected`** (approval rejected):
   - `metadata`:
@@ -115,6 +115,8 @@ Run status lifecycle across HITL suspension:
 ### Plan Approval Resolution API
 
 `POST /api/v1/sessions/{session_id}/runs/{run_id}/plan-approval`
+
+Use the `session_id`, `run_id` and `approval_id` from the same pending approval. After a reload, retrieve the pending record from `GET /api/v1/sessions/{session_id}/plan-approval` before submitting a decision.
 
 Request JSON:
 ```json
@@ -152,18 +154,17 @@ Response JSON (`200 OK`):
 }
 ```
 
-- On `approve`: wakes the suspended A1 checkpoint in-place, transitions run status back to `running`, and continues execution on the same run & SSE stream.
-- On `edit_and_resume`: injects `feedback` into the suspended A1 conversation state, wakes the checkpoint in-place, transitions run status back to `running`, and continues execution on the same run & SSE stream.
+- On `approve` or `edit_and_resume`, Fusion API returns the run to `running` under the same `run_id`. The latter action passes the user's `feedback` to the agent.
+- After a restart, Fusion API can resume a saved checkpoint when the live gate is unavailable and the run has no active worker. A pending cancellation takes precedence and makes the decision return `409`. The recovery worker must start before the API consumes the checkpoint. A startup failure returns `503` and leaves the pending approval available for retry. Reconnect to the same run's stream to follow recovery.
+- After an API-only restart the previous runtime socket has no consumer. Before approving a saved checkpoint, the API sends the internal runtime action `release` for the exact pending approval. This retires the abandoned wait without authorizing work. Recovery uses a new stream on the same run ID. If release cannot be confirmed, the API returns `503` and keeps the checkpoint pending. The public approval endpoint accepts only `approve`, `edit_and_resume` and `reject`.
+- Each invocation gets its own internal graph thread. On recovery the saved API checkpoint supplies the conversation and the approved plan. Releasing an abandoned stream records no user decision. Only `approve` and `edit_and_resume` can open a recovery stream.
+- The runtime reconstructs the plan tool call and the confirmed result in model history, including any edits. This pair exists only in the model input. It produces no second approval event. Package installations still require their own decision.
 - On `reject`: wakes the suspended checkpoint cleanly, marks the approval `rejected`, transitions the suspended run to `cancelled`, and emits terminal `done` (`ok: false, rejected: true`) without raising a runtime error.
 - On checkpoint timeout (`BIOMNI_PLAN_APPROVAL_TIMEOUT_SECONDS`): marks the approval `expired`, emits `error` (`error_code: "plan_approval_timeout"`), and fails the run cleanly without leaking threads/tasks.
 
-### Phase 2 HITL Package Install Approval (`RequestPackageInstall`)
+### Package Install Approval (`request_package_install`)
 
-When A1 needs a missing Python or R package in the current project's isolated overlay environment, it MUST NOT run `pip install`, `uv pip install`, `conda install`, `install.packages()`, or `BiocManager::install()` inside `<execute>`. Instead it emits a structured control-plane tool call by itself:
-
-```xml
-<tool_call>{"name":"RequestPackageInstall","arguments":{"ecosystem":"python","packages":["pkg1"],"reason":"...","source":"pypi"}}</tool_call>
-```
+The agent must request approval through the [`request_package_install` tool](../../services/agent_runtime/app/native_agent/tools.py) for missing packages in the project's isolated environment. Direct package installation inside `execute_code` is prohibited. The tool accepts these arguments:
 
 - `ecosystem`: `'python' | 'r'`
 - `packages`: non-empty list of at most 20 specs matching strict PEP 508 (Python) or CRAN/Bioconductor (R) regexes (no leading `-`, URLs, paths, whitespace, or shell metacharacters).
@@ -172,12 +173,12 @@ When A1 needs a missing Python or R package in the current project's isolated ov
 
 The runtime reuses the existing `enter_plan_mode` event (with `approval_kind: 'package_install'` and `package_request`) and `PlanApprovalGate` / `POST /api/v1/sessions/{session_id}/runs/{run_id}/plan-approval`:
 
-- **`approve`**: routes A1 to the `install_packages` LangGraph node on the SAME run and SSE stream:
+- **`approve`** lets the runtime install the requested packages on the same run.
   1. Emits `trace` (`metadata.phase = 'package_install_started'`, `approval_id`, `ecosystem`, `packages`, `env_id`) **before** the blocking install call starts.
-  2. Calls executor `POST /envs/{env_id}/packages` and invokes the runtime provenance refresh hook.
+  2. Calls executor `POST /envs/{env_id}/packages` and refreshes project environment provenance on success.
   3. Emits `trace` (`metadata.phase = 'package_install_completed'`, `approval_id`, `ecosystem`, `packages`, `env_id`, `ok`, `installed`, `duration_seconds`, `error`) once finished.
-  4. Feeds a concise installation summary (or failure/stderr) back into `generate` so A1 resumes in-place and continues its analysis.
-- **`edit_and_resume`**: does **not** install unapproved packages; feeds user instructions back into `generate`.
+  4. Returns the installation result or failure details to the agent.
+- **`edit_and_resume`** passes the user's instructions to the agent and skips installation.
 - **`reject`**: terminates cleanly without calling `install_project_packages`, emitting `plan_rejected_terminated` trace with `feedback || 'Package installation rejected by user.'`.
 
 ### Runtime Provenance `project_env` Snapshot
@@ -198,7 +199,7 @@ Internal R package listing markers (`__BIOMNI_PKG__\t...`) are stripped before f
 
 ### Runtime SSE Keepalive Heartbeats
 
-During long `PlanApprovalGate.wait` pauses or slow upstream LLM calls, `biomni_runtime` emits standard SSE comment heartbeats (`: keepalive\n\n`, default every 25s via `BIOMNI_RUNTIME_SSE_KEEPALIVE_SECONDS`). Clients ignore comment lines per the SSE specification.
+During long approval waits or model calls, the [runtime service](../../services/agent_runtime/app/main.py) emits SSE comment heartbeats (`: keepalive\n\n`, default every 25s via `BIOMNI_RUNTIME_SSE_KEEPALIVE_SECONDS`). Clients ignore these comment lines.
 
 ## Artifact & File Preview Contract
 
@@ -295,17 +296,13 @@ These events may occur while the LLM is blocked on tool execution:
 - `execution_completed`
 - `artifact_created`
 
-Executor streaming must use a single ordered event sequencer. Independent stdout/stderr pumps may produce internal records, but Fusion API assigns the persisted sequence centrally. `execution_completed` must be emitted after stdout/stderr records are drained, and a final `tool_result` remains available for A1 observation compatibility.
+Executor streaming must use a single ordered event sequencer. Fusion API assigns the persisted sequence centrally. The runtime drains stdout and stderr before `execution_completed` and reports the tool outcome in `tool_result`.
 
 ## Artifact watchdog
 
-The artifact watchdog discovers files written under the allowed workspace root when explicit `artifact_created` events are missing or incomplete. It must:
+The [artifact watchdog](../../services/fusion_api/app/artifact_helpers.py) compares workspace snapshots by relative path, size and modification time. It skips registered inputs and artifacts, excludes paths outside the workspace and preserves source files during reconciliation. External data mounts remain read-only.
 
-- reject unsafe paths and path traversal;
-- ignore data-lake writes because the data lake is read-only;
-- dedupe by normalized relative path plus stable metadata such as size/mtime or content hash;
-- preserve existing explicit `artifact_created` events;
-- never delete workspace physical files during metadata/session cleanup.
+For each newly discovered run output, Fusion API archives a snapshot and records `artifact_created` with the owning `run_id` and original `source_path`. Use the archived artifact ID and SHA-256 to verify a download when later runs reuse a filename.
 
 ## Unknown event policy
 
@@ -316,9 +313,24 @@ Unknown events are persisted as trace-compatible records and surfaced as non-fat
 Run execution is decoupled from HTTP SSE connection lifetime:
 
 - `POST /api/v1/sessions/{session_id}/messages` starts run execution in a detached background task managed by the Fusion API process and subscribes the HTTP response to that run's ordered persisted event log.
-- **Per-session serialization & cross-session concurrency**: At most one active (`running`) run is permitted per session (concurrent submissions to the same session fail with `409 Conflict`). Runs in different sessions may execute concurrently in the background, subject to existing downstream executor limits.
+- **Concurrency**. A session permits one active run, including `awaiting_approval`. Concurrent submissions to that session return `409 Conflict`. Other sessions can run concurrently within executor limits.
 - **Disconnect (`disconnect`)**: Closing or aborting an SSE HTTP connection (`POST .../messages` or `GET .../runs/{run_id}/stream`, e.g., browser reload, network drop, or switching sessions) **only unsubscribes that HTTP reader**. It MUST NOT cancel the run, kill the executor process, or reset executor namespace state. The background run continues to completion and persists all events, messages, artifacts, and governance snapshots.
-- **Cancel (`cancel`)**: Only an explicit `POST /api/v1/sessions/{session_id}/runs/{run_id}/cancel` (or unrecoverable runtime/executor failure/timeout or API restart reconciliation) initiates run cancellation, process-group termination in the executor, and Durable Stop Proof recording (`run_cancelled` event with `accepted`/`terminated`/`namespace_reset` receipt).
+- **Cancel (`cancel`)**. `POST /api/v1/sessions/{session_id}/runs/{run_id}/cancel` records a cancellation request. A `202` response with `accepted: true` and `terminated: false` leaves the run active pending confirmation. The API returns `503` on rejection or a communication failure. Only an explicit rejection of the initial request withdraws it. A later communication failure or registry miss preserves a pending cancellation. Confirmation commits the cancelled status and its `run_cancelled` receipt together, including the original `cancelled_by`, `terminated` and `namespace_reset`. Partial artifact reconciliation errors are recorded alongside the receipt.
+- **Worker startup and completion**. A failed chat dispatch records `error` with `worker_start_failed` and a failed `done`. A successful chat requires a successful runtime `done`. A truncated stream leaves partial text in the event history and enters interruption handling.
+- **Fixed protocols**. The API accepts cancellation by recording the request on the parent run. The executor fences each stage ID, including stages awaiting dispatch. The parent stays active until every stage confirms termination and the active worker has recorded its partial execution receipt. On confirmation the parent commits `run_cancelled`, `done` with `ok=false`, and its cancelled status together. A later read or restart can retry pending confirmations.
+
+### Event history and run identity
+
+The message and run streams return `X-Run-Id`. Store the last processed sequence with its `session_id` and `run_id`. Sequences can repeat across runs. Reconnect using the original pair and cursor.
+
+Only advance the reconnect cursor when the client has consumed the corresponding events. The projection's `latest_sequence_by_run` reports how far the server has persisted events. A higher server value signals a gap to replay, including any assistant text written during the disconnect.
+
+[`GET /api/v1/sessions/{session_id}/events`](../../services/fusion_api/app/routers/sessions.py) accepts `limit` (1–1000, default 200), `exclude_deltas` and `after_sequence` (default 0). Keep the filters fixed and pass `pagination.next_after_sequence` to the next page while `pagination.has_more` is true.
+
+| Scope | Meaning of `after_sequence` |
+| --- | --- |
+| With `run_id` | Exclusive event sequence within that run. A run outside the user's session returns `404`. |
+| Without `run_id` | Number of matching events already read across the session. Use this offset only for session history. |
 
 ### SSE Frame Format & Resumable Run Stream
 
@@ -408,7 +420,10 @@ When the session has no eligible older turns to compact, returns `compacted: fal
 - **Chat message request & `task_context` additions**:
   - `ChatMessageRequest` accepts optional `selected_skills: string[]` (up to 20 skill IDs; custom skills use `"custom:<slug>"`).
   - `fusion_api` injects `user_preferences` (`preferred_language`, `plot_format`), enabled `custom_instructions`, `disabled_builtin_skill_ids`, enabled `custom_skills`, and validated `selected_skill_ids` into the runtime `task_context`. The `runtime_started` event record stores only `{ id, name }` summaries for `custom_skills` to avoid bloating persisted event rows.
-  - `services/biomni_runtime/app/native_agent/` (`SkillRegistry.build_run_view` + `build_system_prompt`) applies per-run skill filtering non-destructively (immutable per-run `RunSkillView`, never mutating shared base docs) and appends `[User Preferences & Custom Instructions]` when non-default preferences, enabled instructions, or selected skills are present.
+  - The [Skills Hub](../../services/fusion_api/app/routers/skills.py) and runtime use the [catalog loader](../../services/skill_catalog.py). Each service reads `BIOMNI_KNOW_HOW_DIR` or defaults to [`omics_assistant/skills/library/`](../../omics_assistant/skills/library/).
+  - [`SkillRegistry.build_run_view`](../../services/agent_runtime/app/native_agent/skills.py) filters disabled built-ins and adds enabled custom skills for each run. [`build_system_prompt`](../../services/agent_runtime/app/native_agent/prompts.py) includes the user's preferences, instructions and selected skills when applicable.
+- **Human review**. `POST /api/v1/sessions/{session_id}/signoff` accepts a completed run with a frozen report owned by the current user. Require nonblank `run_id`, `signer_name`, `signer_role` and an explicit `decision` (`APPROVED_FOR_PUBLICATION`, `APPROVED_WITH_CAVEATS` or `REVISION_REQUESTED`). `review_notes` is optional. Return 422 for invalid input, 404 for unavailable sessions or runs and 409 for repeat writes. The name and role are self-reported.
+- **Review digest**. New `signature_hash` values are SHA-256 over compact UTF-8 JSON with sorted keys, unescaped Unicode and fields `session_id`, `run_id`, `signer_name`, `signer_role`, `signed_at`, `review_notes`, `decision` and `markdown_content` (the exact frozen report text before any display notices or review appendix). Display historical digests as stored and mark missing review fields as unrecorded.
 - **Governance integrity on artifact deletion**: `DELETE /api/v1/sessions/{session_id}/artifacts/{artifact_id}` returns `409 Conflict` if the session has an active run or if the artifact is protected by a signed `ScientistSignoff` attestation.
 
 ## REST / SSE API v1 Namespace & Unified Error Envelope
@@ -417,6 +432,9 @@ All control-plane API endpoints are served under `/api/v1/`:
 
 - Auth: `/api/v1/auth/{config,me,session,csrf,login,register,logout,logout-all}`
 - Capabilities, Telemetry, Chem & Search: `/api/v1/capabilities` (includes allowlisted `runtime.model_profiles`), `/api/v1/compute/metrics`, `/api/v1/chem/inspect`, `/api/v1/protocols`, `/api/v1/protocols/{protocol_id}/launch`, `/api/v1/search`
+  - `executor.python_package_install_available` is true only when the executor reports a working path to the external `uv` installer. The executable path stays inside the executor.
+  - `GET /api/v1/capabilities` is private to the signed-in user (`Cache-Control: private, no-store`). `skills.items` contains only names and descriptions of enabled built-ins and that user's enabled custom skills. `skills.count` is the length of this list. The management endpoint retains disabled entries for re-enabling.
+  - For configured MCP servers, `tools` and `tool_count` describe the distinct names on the configured allowlist. An explicit empty list reports `[]` and `0`. With unrestricted access both fields are omitted because discovery has not run.
 - Preferences & Skills Hub: `/api/v1/preferences` (`theme_mode`: `'paper' | 'slate'`, `color_scheme`: `'light' | 'dark'`), `/api/v1/instructions`, `/api/v1/instructions/{instruction_id}`, `/api/v1/skills`, `/api/v1/skills/builtin/{skill_id}`, `/api/v1/skills/{skill_id}`
 - Projects, Study Hub, Shared Drive & Templates: `/api/v1/projects`, `/api/v1/projects/{project_id}`, `/api/v1/projects/{project_id}/overview`, `/api/v1/projects/{project_id}/study-preflight`, `/api/v1/projects/{project_id}/tasks`, `/api/v1/projects/{project_id}/packages{,/stream}`, `/api/v1/projects/{project_id}/memories`, `/api/v1/projects/{project_id}/files{,/upload,/save-from-session,/{file_id}/{preview,content},/{file_id}}`, `/api/v1/templates`, `/api/v1/templates/{template_id}`
 - Sessions & Streaming: `/api/v1/sessions`, `/api/v1/sessions/{session_id}`, `/projection`, `/events`, `/traces`, `/notes`, `/fork`, `/duplicate`, `/follow-ups`, `/messages/{message_index}/feedback`, `/compact`, `/load-example`, `/files`, `/files/upload`, `/files/import-from-project`, `/files/{file_id}/{preview,table,content}`, `/artifacts`, `/artifacts/tree`, `/artifacts/{artifact_id}/{preview,table,content}`, `/plan`, `/tasks`, `/tasks/{task_id}`, `/runs`, `/runs/{run_id}`, `/runs/{run_id}/stream` (SSE), `/runs/{run_id}/cancel`, `/plan-approval`, `/runs/{run_id}/plan-approval`, `/messages` (SSE; accepts optional `model_profile_id`, rejects client `base_url`/`api_key` overrides with `422`)

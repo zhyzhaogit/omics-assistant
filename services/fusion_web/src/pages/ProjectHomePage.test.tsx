@@ -56,6 +56,29 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     });
   });
 
+  it('refreshes enabled skills on opening and drops stale names when a refresh fails', async () => {
+    vi.spyOn(fusionClient, 'getProjectOverview').mockRejectedValue(new Error('offline'));
+    vi.spyOn(fusionClient, 'listProjectFiles').mockResolvedValue([]);
+    vi.spyOn(fusionClient, 'getCapabilities')
+      .mockResolvedValueOnce({ skills: { count: 1, items: [{ name: 'Local review' }] } })
+      .mockRejectedValueOnce(new Error('offline'));
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-omics']}>
+        <Routes>
+          <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const toggle = screen.getByRole('button', { name: '查看计算环境与工具' });
+    await userEvent.click(toggle);
+    expect(await screen.findByText('Local review')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('可用技能: 1');
+    await userEvent.click(toggle);
+    await userEvent.click(toggle);
+    expect(screen.getByRole('dialog')).toHaveTextContent('可用技能: —');
+    expect(screen.queryByText('Local review')).toBeNull();
+  });
+
   it('renders Study Hub asset overview bar and launches a governed study via Guided Study Launchpad', async () => {
     const overviewSpy = vi.spyOn(fusionClient, 'getProjectOverview').mockResolvedValue({
       project_id: 'proj-omics',
@@ -190,9 +213,7 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
         }),
         expect.any(Function),
       );
-      expect(screen.getByTestId('location-probe')).toHaveTextContent(
-        '/app/projects/proj-omics/tasks/sess-governed-1',
-      );
+      expect(screen.getByTestId('location-probe')).toHaveTextContent('/app/projects/proj-omics/tasks/sess-governed-1');
     });
 
     useOmicsStore.setState({ submitMessage: origSubmit });
@@ -293,7 +314,7 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     expect(screen.getByText(/任务工作区 · DEG Run/)).toBeInTheDocument();
   });
 
-  it('supports single-file clinical survival preflight and re-validates when batch factor changes', async () => {
+  it('supports single-file clinical survival preflight and blocks launch when batch revalidation fails', async () => {
     vi.spyOn(fusionClient, 'getProjectOverview').mockResolvedValue({
       project_id: 'proj-omics',
       shared_files_count: 1,
@@ -368,6 +389,7 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
         ],
         contract_preview: {},
       })
+      .mockRejectedValueOnce(new Error('Preflight unavailable'))
       .mockResolvedValueOnce({
         ready_to_launch: false,
         has_hard_fail: true,
@@ -410,12 +432,17 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     await waitFor(() => expect(launchBtn).not.toBeDisabled());
     expect(preflightSpy).toHaveBeenCalledTimes(2);
 
-    // Selecting a collinear batch/covariate automatically re-runs preflight and blocks launch
+    expect(screen.getByText('立项预检通过')).toBeInTheDocument();
     const selects = screen.getAllByRole('combobox');
-    const batchSelect = selects[selects.length - 1];
-    await user.selectOptions(batchSelect, 'center_batch');
+    await user.selectOptions(selects[selects.length - 1], 'center_batch');
+    expect(await screen.findByText('预检未完成')).toBeInTheDocument();
+    expect(launchBtn).toBeDisabled();
+    expect(screen.queryByText('立项预检通过')).not.toBeInTheDocument();
 
-    await waitFor(() => expect(preflightSpy).toHaveBeenCalledTimes(3));
+    // Retry the check after a failed request.
+    await user.click(screen.getByTestId('launchpad-run-preflight-btn'));
+    expect(await screen.findByText('发现硬性阻断项')).toBeVisible();
+    expect(preflightSpy).toHaveBeenCalledTimes(4);
     await waitFor(() => expect(launchBtn).toBeDisabled());
   });
 });

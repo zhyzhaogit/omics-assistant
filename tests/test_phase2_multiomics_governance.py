@@ -15,12 +15,13 @@ import zipfile
 from typing import TYPE_CHECKING
 
 import pandas as pd
-from biomni.critic import CriticAgent
-from biomni.governance import DeterministicGateRunner
-from biomni.report import ScientificReportGenerator
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.native_agent.prompts import build_system_prompt
-from services.biomni_runtime.app.native_agent.skills import RunSkillView
+
+from omics_assistant.critic import CriticAgent
+from omics_assistant.governance import DeterministicGateRunner
+from omics_assistant.report import ScientificReportGenerator
+from services.agent_runtime.app.native_agent.prompts import build_system_prompt
+from services.agent_runtime.app.native_agent.skills import RunSkillView
 from services.fusion_api.app.governance_pipeline import (
     ensure_session_contract,
     finalize_session_governance,
@@ -414,7 +415,7 @@ def test_signoff_protects_artifacts_and_preflight_supports_clinical_survival(tmp
 
 
 def test_tsv_inputs_single_table_survival_and_integer_proteomics_index(tmp_path: Path) -> None:
-    from biomni.governance.contract import StudyDesign
+    from omics_assistant.governance.contract import StudyDesign
     from services.fusion_api.app.governance_pipeline import prepare_confirmed_design
     from services.fusion_api.app.main_models import ChatSession
 

@@ -10,6 +10,12 @@ repos:
       rev: v2.3.10
       hooks:
           - id: biome-format
+            # CI checks both generated contracts against FastAPI and openapi-typescript.
+            exclude: ^(services/fusion_web/src/api/schema\.generated\.ts|tests/fixtures/fusion_openapi_snapshot\.json)$
+            args:
+                - --javascript-formatter-indent-style=space
+                - --javascript-formatter-line-width=120
+                - --javascript-formatter-quote-style=single
     - repo: https://github.com/astral-sh/ruff-pre-commit
       rev: v0.14.11
       hooks:

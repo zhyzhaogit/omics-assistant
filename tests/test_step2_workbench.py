@@ -6,11 +6,12 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
-from biomni.agent.events import AgentEvent
 from fastapi.testclient import TestClient
-from services.biomni_runtime.app.native_agent import NativeAgentAdapter
-from services.biomni_runtime.app.native_agent.prompts import build_system_prompt
-from services.biomni_runtime.app.native_agent.skills import SkillRegistry
+
+from omics_assistant.agent.events import AgentEvent
+from services.agent_runtime.app.native_agent import NativeAgentAdapter
+from services.agent_runtime.app.native_agent.prompts import build_system_prompt
+from services.agent_runtime.app.native_agent.skills import SkillRegistry
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import apply_schema_v3, apply_schema_v4, apply_schema_v5, create_schema_v2
@@ -184,6 +185,9 @@ def test_notes_fork_duplicate_feedback_and_follow_ups(tmp_path: Path, storage_ki
         ),
         kind="artifact",
     )
+    follow_ups = client.get("/api/v1/sessions/sess-main/follow-ups?lang=en").json()["follow_ups"]
+    assert any(item["id"] == "review-findings" for item in follow_ups)
+    assert all("primer" not in item["prompt"].lower() for item in follow_ups)
     storage.save_signoff("sess-main", {"signoff_id": "sig-1", "signer_name": "PI", "decision": "APPROVED"})
 
     # Fork at message 0 (user message only): does not copy artifacts, notes, or signoff
@@ -400,7 +404,10 @@ def test_preferences_instructions_skills_crud_and_runtime_injection(tmp_path: Pa
     client.post("/api/v1/sessions", json={"session_id": "sess-ctx"})
     client.post(
         "/api/v1/sessions/sess-ctx/messages",
-        json={"message": "Check data", "selected_skills": [f"custom:{skill['slug']}", builtin_id]},
+        json={
+            "message": "Check data",
+            "selected_skills": [f"custom:{skill['slug']}", builtin_id, "retired-demo-id", "custom:removed"],
+        },
     )
     tc = runtime.calls[-1]["task_context"]
     assert tc["user_preferences"] == {"preferred_language": "r", "plot_format": "svg"}

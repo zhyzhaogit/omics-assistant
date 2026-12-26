@@ -20,7 +20,9 @@
 						"type": "boolean"
 					}
 				},
-				"required": ["enabled"],
+				"required": [
+					"enabled"
+				],
 				"title": "BuiltinSkillToggleRequest",
 				"type": "object"
 			},
@@ -38,7 +40,10 @@
 					},
 					"execution_mode": {
 						"default": "run",
-						"enum": ["run", "plan"],
+						"enum": [
+							"run",
+							"plan"
+						],
 						"title": "Execution Mode",
 						"type": "string"
 					},
@@ -96,7 +101,9 @@
 						"type": "boolean"
 					}
 				},
-				"required": ["message"],
+				"required": [
+					"message"
+				],
 				"title": "ChatMessageRequest",
 				"type": "object"
 			},
@@ -121,7 +128,9 @@
 						"type": "string"
 					}
 				},
-				"required": ["smiles"],
+				"required": [
+					"smiles"
+				],
 				"title": "ChemInspectRequest",
 				"type": "object"
 			},
@@ -204,7 +213,11 @@
 					},
 					"memory_type": {
 						"default": "semantic",
-						"enum": ["semantic", "procedural", "episodic"],
+						"enum": [
+							"semantic",
+							"procedural",
+							"episodic"
+						],
 						"title": "Memory Type",
 						"type": "string"
 					},
@@ -237,7 +250,9 @@
 						"type": "string"
 					}
 				},
-				"required": ["statement"],
+				"required": [
+					"statement"
+				],
 				"title": "CreateProjectMemoryRequest",
 				"type": "object"
 			},
@@ -271,7 +286,9 @@
 						"type": "string"
 					}
 				},
-				"required": ["title"],
+				"required": [
+					"title"
+				],
 				"title": "CreateProjectRequest",
 				"type": "object"
 			},
@@ -305,7 +322,10 @@
 						"type": "string"
 					}
 				},
-				"required": ["title", "prompt"],
+				"required": [
+					"title",
+					"prompt"
+				],
 				"title": "CreateTemplateRequest",
 				"type": "object"
 			},
@@ -329,7 +349,10 @@
 						"type": "string"
 					}
 				},
-				"required": ["title", "content"],
+				"required": [
+					"title",
+					"content"
+				],
 				"title": "CustomInstructionCreateRequest",
 				"type": "object"
 			},
@@ -430,7 +453,12 @@
 						"type": "integer"
 					}
 				},
-				"required": ["name", "path", "mime_type", "size_bytes"],
+				"required": [
+					"name",
+					"path",
+					"mime_type",
+					"size_bytes"
+				],
 				"title": "FileMetadataRequest",
 				"type": "object"
 			},
@@ -454,7 +482,9 @@
 						"title": "Title"
 					}
 				},
-				"required": ["message_index"],
+				"required": [
+					"message_index"
+				],
 				"title": "ForkSessionRequest",
 				"type": "object"
 			},
@@ -485,7 +515,9 @@
 						"type": "string"
 					}
 				},
-				"required": ["project_file_id"],
+				"required": [
+					"project_file_id"
+				],
 				"title": "ImportProjectFileRequest",
 				"type": "object"
 			},
@@ -515,7 +547,10 @@
 						"type": "string"
 					}
 				},
-				"required": ["username", "password"],
+				"required": [
+					"username",
+					"password"
+				],
 				"title": "LoginRequest",
 				"type": "object"
 			},
@@ -534,19 +569,28 @@
 						"title": "Comment"
 					},
 					"rating": {
-						"enum": ["up", "down"],
+						"enum": [
+							"up",
+							"down"
+						],
 						"title": "Rating",
 						"type": "string"
 					}
 				},
-				"required": ["rating"],
+				"required": [
+					"rating"
+				],
 				"title": "MessageFeedbackRequest",
 				"type": "object"
 			},
 			"PlanApprovalDecisionRequest": {
 				"properties": {
 					"action": {
-						"enum": ["approve", "edit_and_resume", "reject"],
+						"enum": [
+							"approve",
+							"edit_and_resume",
+							"reject"
+						],
 						"title": "Action",
 						"type": "string"
 					},
@@ -567,14 +611,20 @@
 						"title": "Feedback"
 					}
 				},
-				"required": ["approval_id", "action"],
+				"required": [
+					"approval_id",
+					"action"
+				],
 				"title": "PlanApprovalDecisionRequest",
 				"type": "object"
 			},
 			"ProjectPackageInstallRequest": {
 				"properties": {
 					"ecosystem": {
-						"enum": ["python", "r"],
+						"enum": [
+							"python",
+							"r"
+						],
 						"title": "Ecosystem",
 						"type": "string"
 					},
@@ -590,7 +640,11 @@
 					"source": {
 						"anyOf": [
 							{
-								"enum": ["pypi", "cran", "bioconductor"],
+								"enum": [
+									"pypi",
+									"cran",
+									"bioconductor"
+								],
 								"type": "string"
 							},
 							{
@@ -607,7 +661,10 @@
 						"type": "integer"
 					}
 				},
-				"required": ["ecosystem", "packages"],
+				"required": [
+					"ecosystem",
+					"packages"
+				],
 				"title": "ProjectPackageInstallRequest",
 				"type": "object"
 			},
@@ -672,7 +729,7 @@
 						"title": "Title"
 					},
 					"use_demo_cohort": {
-						"default": true,
+						"default": false,
 						"title": "Use Demo Cohort",
 						"type": "boolean"
 					}
@@ -700,7 +757,11 @@
 						"type": "string"
 					}
 				},
-				"required": ["username", "password", "display_name"],
+				"required": [
+					"username",
+					"password",
+					"display_name"
+				],
 				"title": "RegisterRequest",
 				"type": "object"
 			},
@@ -709,7 +770,10 @@
 					"category": {
 						"anyOf": [
 							{
-								"enum": ["uploads", "results"],
+								"enum": [
+									"uploads",
+									"results"
+								],
 								"type": "string"
 							},
 							{
@@ -736,19 +800,31 @@
 						"type": "string"
 					},
 					"source_kind": {
-						"enum": ["file", "artifact"],
+						"enum": [
+							"file",
+							"artifact"
+						],
 						"title": "Source Kind",
 						"type": "string"
 					}
 				},
-				"required": ["session_id", "item_id", "source_kind"],
+				"required": [
+					"session_id",
+					"item_id",
+					"source_kind"
+				],
 				"title": "SaveProjectFileFromSessionRequest",
 				"type": "object"
 			},
 			"ScientistSignoffRequest": {
+				"additionalProperties": false,
 				"properties": {
 					"decision": {
-						"default": "APPROVED_FOR_PUBLICATION",
+						"enum": [
+							"APPROVED_FOR_PUBLICATION",
+							"APPROVED_WITH_CAVEATS",
+							"REVISION_REQUESTED"
+						],
 						"title": "Decision",
 						"type": "string"
 					},
@@ -759,21 +835,29 @@
 					},
 					"run_id": {
 						"minLength": 1,
+						"pattern": "\\S",
 						"title": "Run Id",
 						"type": "string"
 					},
 					"signer_name": {
 						"minLength": 1,
+						"pattern": "\\S",
 						"title": "Signer Name",
 						"type": "string"
 					},
 					"signer_role": {
-						"default": "Principal Investigator",
+						"minLength": 1,
+						"pattern": "\\S",
 						"title": "Signer Role",
 						"type": "string"
 					}
 				},
-				"required": ["run_id", "signer_name"],
+				"required": [
+					"run_id",
+					"signer_name",
+					"signer_role",
+					"decision"
+				],
 				"title": "ScientistSignoffRequest",
 				"type": "object"
 			},
@@ -993,7 +1077,11 @@
 					},
 					"study_type": {
 						"default": "observational",
-						"enum": ["observational", "experimental", "clinical"],
+						"enum": [
+							"observational",
+							"experimental",
+							"clinical"
+						],
 						"title": "Study Type",
 						"type": "string"
 					},
@@ -1010,7 +1098,10 @@
 						"title": "Subject Col"
 					}
 				},
-				"required": ["matrix_project_file_id", "metadata_project_file_id"],
+				"required": [
+					"matrix_project_file_id",
+					"metadata_project_file_id"
+				],
 				"title": "StudyPreflightRequest",
 				"type": "object"
 			},
@@ -1023,7 +1114,9 @@
 						"type": "string"
 					}
 				},
-				"required": ["title"],
+				"required": [
+					"title"
+				],
 				"title": "UpdateChatSessionRequest",
 				"type": "object"
 			},
@@ -1061,7 +1154,10 @@
 					"color_scheme": {
 						"anyOf": [
 							{
-								"enum": ["light", "dark"],
+								"enum": [
+									"light",
+									"dark"
+								],
 								"type": "string"
 							},
 							{
@@ -1073,7 +1169,11 @@
 					"plot_format": {
 						"anyOf": [
 							{
-								"enum": ["png", "svg", "pdf"],
+								"enum": [
+									"png",
+									"svg",
+									"pdf"
+								],
 								"type": "string"
 							},
 							{
@@ -1085,7 +1185,11 @@
 					"preferred_language": {
 						"anyOf": [
 							{
-								"enum": ["auto", "python", "r"],
+								"enum": [
+									"auto",
+									"python",
+									"r"
+								],
 								"type": "string"
 							},
 							{
@@ -1097,7 +1201,10 @@
 					"theme_mode": {
 						"anyOf": [
 							{
-								"enum": ["paper", "slate"],
+								"enum": [
+									"paper",
+									"slate"
+								],
 								"type": "string"
 							},
 							{
@@ -1109,7 +1216,10 @@
 					"ui_locale": {
 						"anyOf": [
 							{
-								"enum": ["zh", "en"],
+								"enum": [
+									"zh",
+									"en"
+								],
 								"type": "string"
 							},
 							{
@@ -1166,7 +1276,10 @@
 						"title": "Slug"
 					}
 				},
-				"required": ["name", "content"],
+				"required": [
+					"name",
+					"content"
+				],
 				"title": "UserSkillCreateRequest",
 				"type": "object"
 			},
@@ -1281,7 +1394,11 @@
 						"type": "string"
 					}
 				},
-				"required": ["loc", "msg", "type"],
+				"required": [
+					"loc",
+					"msg",
+					"type"
+				],
 				"title": "ValidationError",
 				"type": "object"
 			}
@@ -1289,7 +1406,7 @@
 	},
 	"info": {
 		"title": "Omics Assistant API",
-		"version": "2.1.1"
+		"version": "3.0.0"
 	},
 	"openapi": "3.1.0",
 	"paths": {
@@ -1311,7 +1428,9 @@
 					}
 				},
 				"summary": "Auth Config",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/csrf": {
@@ -1334,7 +1453,9 @@
 					}
 				},
 				"summary": "Csrf",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/login": {
@@ -1375,7 +1496,9 @@
 					}
 				},
 				"summary": "Login",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/logout": {
@@ -1387,7 +1510,9 @@
 					}
 				},
 				"summary": "Logout",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/logout-all": {
@@ -1399,7 +1524,9 @@
 					}
 				},
 				"summary": "Logout All",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/me": {
@@ -1420,7 +1547,9 @@
 					}
 				},
 				"summary": "Auth Me",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/register": {
@@ -1461,7 +1590,9 @@
 					}
 				},
 				"summary": "Register",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/auth/session": {
@@ -1482,7 +1613,9 @@
 					}
 				},
 				"summary": "Auth Session",
-				"tags": ["auth"]
+				"tags": [
+					"auth"
+				]
 			}
 		},
 		"/api/v1/capabilities": {
@@ -1503,7 +1636,9 @@
 					}
 				},
 				"summary": "Get Capabilities",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/chem/inspect": {
@@ -1544,7 +1679,9 @@
 					}
 				},
 				"summary": "Inspect Chemical Smiles",
-				"tags": ["workstation"]
+				"tags": [
+					"workstation"
+				]
 			}
 		},
 		"/api/v1/compute/metrics": {
@@ -1565,7 +1702,9 @@
 					}
 				},
 				"summary": "Get Compute Metrics",
-				"tags": ["workstation"]
+				"tags": [
+					"workstation"
+				]
 			}
 		},
 		"/api/v1/instructions": {
@@ -1586,7 +1725,9 @@
 					}
 				},
 				"summary": "List Instructions",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"post": {
 				"operationId": "create_instruction_api_v1_instructions_post",
@@ -1625,7 +1766,9 @@
 					}
 				},
 				"summary": "Create Instruction",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/instructions/{instruction_id}": {
@@ -1658,7 +1801,9 @@
 					}
 				},
 				"summary": "Delete Instruction",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"patch": {
 				"operationId": "update_instruction_api_v1_instructions__instruction_id__patch",
@@ -1708,7 +1853,9 @@
 					}
 				},
 				"summary": "Update Instruction",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/memories/{memory_id}/approve": {
@@ -1780,7 +1927,9 @@
 					}
 				},
 				"summary": "Get Preferences",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"put": {
 				"operationId": "update_preferences_api_v1_preferences_put",
@@ -1819,7 +1968,9 @@
 					}
 				},
 				"summary": "Update Preferences",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects": {
@@ -1981,7 +2132,10 @@
 						"schema": {
 							"anyOf": [
 								{
-									"enum": ["uploads", "results"],
+									"enum": [
+										"uploads",
+										"results"
+									],
 									"type": "string"
 								},
 								{
@@ -2017,7 +2171,9 @@
 					}
 				},
 				"summary": "List Project Files",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/files/save-from-session": {
@@ -2069,7 +2225,9 @@
 					}
 				},
 				"summary": "Save Project File From Session",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/files/upload": {
@@ -2100,7 +2258,10 @@
 						"required": false,
 						"schema": {
 							"default": "uploads",
-							"enum": ["uploads", "results"],
+							"enum": [
+								"uploads",
+								"results"
+							],
 							"title": "Category",
 							"type": "string"
 						}
@@ -2141,7 +2302,9 @@
 					}
 				},
 				"summary": "Upload Project File",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/files/{file_id}": {
@@ -2183,7 +2346,9 @@
 					}
 				},
 				"summary": "Delete Project File",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/files/{file_id}/content": {
@@ -2240,7 +2405,9 @@
 					}
 				},
 				"summary": "Get Project File Content",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/files/{file_id}/preview": {
@@ -2291,7 +2458,9 @@
 					}
 				},
 				"summary": "Preview Project File",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/memories": {
@@ -2433,7 +2602,9 @@
 					}
 				},
 				"summary": "Get Project Overview",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/packages": {
@@ -2455,7 +2626,11 @@
 						"required": false,
 						"schema": {
 							"default": "all",
-							"enum": ["all", "python", "r"],
+							"enum": [
+								"all",
+								"python",
+								"r"
+							],
 							"title": "Ecosystem",
 							"type": "string"
 						}
@@ -2673,7 +2848,9 @@
 					}
 				},
 				"summary": "Run Project Study Preflight",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/projects/{project_id}/tasks": {
@@ -2735,7 +2912,9 @@
 					}
 				},
 				"summary": "List Protocols",
-				"tags": ["workstation"]
+				"tags": [
+					"workstation"
+				]
 			}
 		},
 		"/api/v1/protocols/{protocol_id}/launch": {
@@ -2787,7 +2966,9 @@
 					}
 				},
 				"summary": "Launch Protocol",
-				"tags": ["workstation"]
+				"tags": [
+					"workstation"
+				]
 			}
 		},
 		"/api/v1/replays/{share_id}": {
@@ -2882,7 +3063,12 @@
 						"required": false,
 						"schema": {
 							"default": "all",
-							"enum": ["all", "task", "file", "project"],
+							"enum": [
+								"all",
+								"task",
+								"file",
+								"project"
+							],
 							"title": "Scope",
 							"type": "string"
 						}
@@ -2925,7 +3111,9 @@
 					}
 				},
 				"summary": "Global Search",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions": {
@@ -2946,7 +3134,9 @@
 					}
 				},
 				"summary": "List Sessions",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			},
 			"post": {
 				"operationId": "create_session_api_v1_sessions_post",
@@ -2985,7 +3175,9 @@
 					}
 				},
 				"summary": "Create Session",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}": {
@@ -3018,7 +3210,9 @@
 					}
 				},
 				"summary": "Delete Session",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			},
 			"get": {
 				"operationId": "get_session_api_v1_sessions__session_id__get",
@@ -3058,7 +3252,9 @@
 					}
 				},
 				"summary": "Get Session",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			},
 			"patch": {
 				"operationId": "update_session_api_v1_sessions__session_id__patch",
@@ -3108,7 +3304,9 @@
 					}
 				},
 				"summary": "Update Session",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts": {
@@ -3150,7 +3348,9 @@
 					}
 				},
 				"summary": "List Artifacts",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts/tree": {
@@ -3192,7 +3392,9 @@
 					}
 				},
 				"summary": "List Artifact Tree",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts/{artifact_id}": {
@@ -3234,7 +3436,9 @@
 					}
 				},
 				"summary": "Delete Artifact",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/content": {
@@ -3291,7 +3495,9 @@
 					}
 				},
 				"summary": "Get Artifact Content",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/preview": {
@@ -3342,7 +3548,9 @@
 					}
 				},
 				"summary": "Get Artifact Preview",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/artifacts/{artifact_id}/table": {
@@ -3449,7 +3657,9 @@
 					}
 				},
 				"summary": "Get Artifact Table Slice",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/bio/validation-primers": {
@@ -3559,7 +3769,9 @@
 					}
 				},
 				"summary": "Compact Session",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/contract": {
@@ -3710,7 +3922,9 @@
 					}
 				},
 				"summary": "Duplicate Session",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/events": {
@@ -3798,7 +4012,9 @@
 					}
 				},
 				"summary": "Get Events",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/export-dossier": {
@@ -3893,7 +4109,9 @@
 					}
 				},
 				"summary": "List Files",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			},
 			"post": {
 				"operationId": "register_file_api_v1_sessions__session_id__files_post",
@@ -3943,7 +4161,9 @@
 					}
 				},
 				"summary": "Register File",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/import-from-project": {
@@ -3995,7 +4215,9 @@
 					}
 				},
 				"summary": "Import Project File To Session",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/upload": {
@@ -4056,7 +4278,9 @@
 					}
 				},
 				"summary": "Upload File",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/{file_id}": {
@@ -4098,7 +4322,9 @@
 					}
 				},
 				"summary": "Delete File",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/{file_id}/content": {
@@ -4155,7 +4381,9 @@
 					}
 				},
 				"summary": "Get File Content",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/{file_id}/preview": {
@@ -4206,7 +4434,9 @@
 					}
 				},
 				"summary": "Get File Preview",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/files/{file_id}/table": {
@@ -4313,7 +4543,9 @@
 					}
 				},
 				"summary": "Get File Table Slice",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/follow-ups": {
@@ -4365,7 +4597,9 @@
 					}
 				},
 				"summary": "Get Session Follow Ups",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/fork": {
@@ -4417,7 +4651,9 @@
 					}
 				},
 				"summary": "Fork Session",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/governance/finalize": {
@@ -4517,7 +4753,9 @@
 					}
 				},
 				"summary": "Load Example Dataset",
-				"tags": ["files"]
+				"tags": [
+					"files"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/memories": {
@@ -4607,7 +4845,9 @@
 					}
 				},
 				"summary": "Stream Message",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/messages/{message_index}/feedback": {
@@ -4649,7 +4889,9 @@
 					}
 				},
 				"summary": "Delete Message Feedback",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"put": {
 				"operationId": "put_message_feedback_api_v1_sessions__session_id__messages__message_index__feedback_put",
@@ -4708,7 +4950,9 @@
 					}
 				},
 				"summary": "Put Message Feedback",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/notes": {
@@ -4750,7 +4994,9 @@
 					}
 				},
 				"summary": "Get Session Note",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"put": {
 				"operationId": "put_session_note_api_v1_sessions__session_id__notes_put",
@@ -4800,7 +5046,9 @@
 					}
 				},
 				"summary": "Put Session Note",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/plan": {
@@ -4842,7 +5090,9 @@
 					}
 				},
 				"summary": "Get Plan",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/plan-approval": {
@@ -4884,7 +5134,9 @@
 					}
 				},
 				"summary": "Get Plan Approval",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/projection": {
@@ -4926,7 +5178,9 @@
 					}
 				},
 				"summary": "Get Projection",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/replay": {
@@ -5050,7 +5304,9 @@
 					}
 				},
 				"summary": "List Runs",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/runs/{run_id}": {
@@ -5101,7 +5357,9 @@
 					}
 				},
 				"summary": "Get Run",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/runs/{run_id}/cancel": {
@@ -5152,7 +5410,9 @@
 					}
 				},
 				"summary": "Cancel Run",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval": {
@@ -5213,7 +5473,9 @@
 					}
 				},
 				"summary": "Decide Plan Approval",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/runs/{run_id}/stream": {
@@ -5277,7 +5539,9 @@
 					}
 				},
 				"summary": "Stream Run",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/scientific-report": {
@@ -5427,7 +5691,9 @@
 					}
 				},
 				"summary": "Get Tasks",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/tasks/{task_id}": {
@@ -5469,7 +5735,9 @@
 					}
 				},
 				"summary": "Archive Task",
-				"tags": ["runs"]
+				"tags": [
+					"runs"
+				]
 			}
 		},
 		"/api/v1/sessions/{session_id}/traces": {
@@ -5511,7 +5779,9 @@
 					}
 				},
 				"summary": "Get Traces",
-				"tags": ["sessions"]
+				"tags": [
+					"sessions"
+				]
 			}
 		},
 		"/api/v1/skills": {
@@ -5532,7 +5802,9 @@
 					}
 				},
 				"summary": "List Skills",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"post": {
 				"operationId": "create_skill_api_v1_skills_post",
@@ -5571,7 +5843,9 @@
 					}
 				},
 				"summary": "Create Skill",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/skills/builtin/{skill_id}": {
@@ -5613,7 +5887,9 @@
 					}
 				},
 				"summary": "Get Builtin Skill",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"patch": {
 				"operationId": "toggle_builtin_skill_api_v1_skills_builtin__skill_id__patch",
@@ -5663,7 +5939,9 @@
 					}
 				},
 				"summary": "Toggle Builtin Skill",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/skills/{skill_id}": {
@@ -5696,7 +5974,9 @@
 					}
 				},
 				"summary": "Delete Skill",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			},
 			"patch": {
 				"operationId": "update_skill_api_v1_skills__skill_id__patch",
@@ -5746,7 +6026,9 @@
 					}
 				},
 				"summary": "Update Skill",
-				"tags": ["workbench"]
+				"tags": [
+					"workbench"
+				]
 			}
 		},
 		"/api/v1/templates": {

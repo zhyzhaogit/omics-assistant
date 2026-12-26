@@ -11,11 +11,8 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import {
-  fusionClient,
-  type ApiProjectFile,
-  type ApiStudyPreflightResponse,
-} from '../../api/fusionClient';
+import { fusionClient, type ApiProjectFile, type ApiStudyPreflightResponse } from '../../api/fusionClient';
+import { formatCheckName } from '../../domain/qualityChecks';
 import type { StudyDesignContext, StudyModality } from '../../domain/agentEvents';
 import { mapFileToArtifact, persistActiveProjectId, persistActiveSessionId } from '../../store/storeHelpers';
 import { useOmicsStore } from '../../store/useOmicsStore';
@@ -29,12 +26,8 @@ export interface GuidedStudyLaunchpadProps {
   onAssetsChanged?: () => void;
 }
 
-export function GuidedStudyLaunchpad({
-  projectId,
-  onLaunched,
-  onAssetsChanged,
-}: GuidedStudyLaunchpadProps) {
-  const { t } = useI18n();
+export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }: GuidedStudyLaunchpadProps) {
+  const { t, locale } = useI18n();
   const pushToast = useUiStore((state) => state.pushToast);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
 
@@ -59,6 +52,8 @@ export function GuidedStudyLaunchpad({
 
   const [preflight, setPreflight] = useState<ApiStudyPreflightResponse | null>(null);
   const [validatedDesignKey, setValidatedDesignKey] = useState('');
+  const preflightRequest = useRef(0);
+  const [preflightFailed, setPreflightFailed] = useState(false);
   const [runningPreflight, setRunningPreflight] = useState(false);
   const [launching, setLaunching] = useState(false);
 
@@ -83,27 +78,8 @@ export function GuidedStudyLaunchpad({
 
   const currentDesignKey = useMemo(
     () =>
-      buildDesignKey(
-        modality,
-        matrixFileId,
-        metadataFileId,
-        conditionCol,
-        testLevel,
-        refLevel,
-        subjectCol,
-        batchCol,
-      ),
-    [
-      buildDesignKey,
-      modality,
-      matrixFileId,
-      metadataFileId,
-      conditionCol,
-      testLevel,
-      refLevel,
-      subjectCol,
-      batchCol,
-    ],
+      buildDesignKey(modality, matrixFileId, metadataFileId, conditionCol, testLevel, refLevel, subjectCol, batchCol),
+    [buildDesignKey, modality, matrixFileId, metadataFileId, conditionCol, testLevel, refLevel, subjectCol, batchCol],
   );
 
   const tabularFiles = useMemo(
@@ -183,6 +159,8 @@ export function GuidedStudyLaunchpad({
       ) {
         return;
       }
+      const requestId = ++preflightRequest.current;
+      setPreflightFailed(false);
       setRunningPreflight(true);
       try {
         const effCondition = (opts?.overrideCondition ?? conditionCol).trim() || null;
@@ -192,9 +170,7 @@ export function GuidedStudyLaunchpad({
             : testLevel && refLevel && testLevel !== refLevel
               ? ([testLevel, refLevel] as [string, string])
               : null;
-        const covs = [subjectCol.trim(), batchCol.trim()].filter(
-          (c) => c.length > 0 && c !== effCondition,
-        );
+        const covs = [subjectCol.trim(), batchCol.trim()].filter((c) => c.length > 0 && c !== effCondition);
         const res = await fusionClient.runStudyPreflight(projectId, {
           modality,
           organism: organism.trim() || 'Homo sapiens',
@@ -209,6 +185,7 @@ export function GuidedStudyLaunchpad({
           covariates: covs,
           min_replicates: 2,
         });
+        if (requestId !== preflightRequest.current) return;
         setPreflight(res);
         setValidatedDesignKey(
           buildDesignKey(
@@ -246,6 +223,7 @@ export function GuidedStudyLaunchpad({
               covariates: covs,
               min_replicates: 2,
             });
+            if (requestId !== preflightRequest.current) return;
             setPreflight(followUp);
             setValidatedDesignKey(
               buildDesignKey(
@@ -262,9 +240,11 @@ export function GuidedStudyLaunchpad({
           }
         }
       } catch (err) {
+        if (requestId !== preflightRequest.current) return;
+        setPreflightFailed(true);
         pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
       } finally {
-        setRunningPreflight(false);
+        if (requestId === preflightRequest.current) setRunningPreflight(false);
       }
     },
     [
@@ -288,6 +268,9 @@ export function GuidedStudyLaunchpad({
 
   // Automatically inspect columns when matrix & metadata pair changes
   useEffect(() => {
+    preflightRequest.current += 1;
+    setRunningPreflight(false);
+    setPreflightFailed(false);
     if (hasValidFilePair) {
       setPreflight(null);
       setValidatedDesignKey('');
@@ -306,6 +289,7 @@ export function GuidedStudyLaunchpad({
   useEffect(() => {
     if (
       !preflight ||
+      preflightFailed ||
       runningPreflight ||
       !hasValidFilePair ||
       !conditionCol ||
@@ -319,6 +303,7 @@ export function GuidedStudyLaunchpad({
     void executePreflight();
   }, [
     preflight,
+    preflightFailed,
     runningPreflight,
     hasValidFilePair,
     conditionCol,
@@ -346,45 +331,35 @@ export function GuidedStudyLaunchpad({
     }
   };
 
-  const canLaunch = Boolean(
-    preflight &&
-      preflight.ready_to_launch &&
+  const currentPreflight =
+    hasValidFilePair && !runningPreflight && !preflightFailed && currentDesignKey === validatedDesignKey;
+  const passedPreflight = Boolean(
+    currentPreflight &&
+      preflight?.ready_to_launch &&
       !preflight.has_hard_fail &&
-      currentDesignKey === validatedDesignKey &&
-      !runningPreflight &&
       conditionCol &&
       testLevel &&
       refLevel &&
-      testLevel !== refLevel &&
-      !launching &&
-      !isStreaming,
+      testLevel !== refLevel,
   );
+  const canLaunch = passedPreflight && !launching && !isStreaming;
 
   const handleLaunchGovernedStudy = async () => {
     if (!canLaunch) return;
     setLaunching(true);
     try {
       const session = await fusionClient.createSession(projectId);
-      const matrixStored = await fusionClient.importProjectFileToSession(
-        session.id,
-        matrixFileId,
-        true,
-      );
+      const matrixStored = await fusionClient.importProjectFileToSession(session.id, matrixFileId, true);
       const metadataStored =
         metadataFileId === matrixFileId
           ? matrixStored
           : await fusionClient.importProjectFileToSession(session.id, metadataFileId, true);
 
-      const cleanQuestion =
-        question.trim() || `${modality} (${testLevel} vs ${refLevel})`;
+      const cleanQuestion = question.trim() || `${modality} (${testLevel} vs ${refLevel})`;
       const cleanSubject = subjectCol.trim() || null;
       const cleanBatch = batchCol.trim() || null;
       const covariates = Array.from(
-        new Set(
-          [cleanSubject, cleanBatch].filter(
-            (item): item is string => Boolean(item && item !== conditionCol),
-          ),
-        ),
+        new Set([cleanSubject, cleanBatch].filter((item): item is string => Boolean(item && item !== conditionCol))),
       );
 
       await fusionClient.saveSessionContract(session.id, {
@@ -409,8 +384,7 @@ export function GuidedStudyLaunchpad({
         covariates,
       };
 
-      const uniqueStored =
-        metadataStored.id === matrixStored.id ? [matrixStored] : [matrixStored, metadataStored];
+      const uniqueStored = metadataStored.id === matrixStored.id ? [matrixStored] : [matrixStored, metadataStored];
       const mappedFiles = uniqueStored.map(mapFileToArtifact);
       persistActiveSessionId(session.id);
       persistActiveProjectId(projectId);
@@ -468,10 +442,7 @@ export function GuidedStudyLaunchpad({
   ];
 
   return (
-    <div
-      data-testid="guided-study-launchpad"
-      className="oa-box space-y-5 rounded-2xl bg-card p-5 sm:p-6"
-    >
+    <div data-testid="guided-study-launchpad" className="oa-box space-y-5 rounded-2xl bg-card p-5 sm:p-6">
       {/* Launchpad Header */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-hairline pb-4">
         <div className="min-w-0 flex-1">
@@ -479,12 +450,8 @@ export function GuidedStudyLaunchpad({
             <ClipboardCheck className="h-3 w-3" aria-hidden="true" />
             <span>ResearchContract · StudyDesign</span>
           </div>
-          <h2 className="font-serif text-[21px] leading-snug text-foreground">
-            {t('launchpadTitle')}
-          </h2>
-          <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
-            {t('launchpadSubtitle')}
-          </p>
+          <h2 className="font-serif text-[21px] leading-snug text-foreground">{t('launchpadTitle')}</h2>
+          <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">{t('launchpadSubtitle')}</p>
         </div>
 
         <div>
@@ -540,9 +507,7 @@ export function GuidedStudyLaunchpad({
             <span className="font-medium text-foreground">{t('launchpadStudyTypeLabel')}</span>
             <select
               value={studyType}
-              onChange={(e) =>
-                setStudyType(e.target.value as 'observational' | 'experimental' | 'clinical')
-              }
+              onChange={(e) => setStudyType(e.target.value as 'observational' | 'experimental' | 'clinical')}
               className="h-9 w-full rounded-lg border border-border/30 bg-background px-2.5 text-[12.5px] text-foreground outline-none focus:border-border"
             >
               <option value="observational">{t('launchpadStudyTypeObservational')}</option>
@@ -740,7 +705,11 @@ export function GuidedStudyLaunchpad({
           <div className="space-y-2 rounded-xl border border-hairline bg-sidebar/40 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                {preflight.has_hard_fail ? (
+                {!currentPreflight || (!preflight.has_hard_fail && !passedPreflight) ? (
+                  <span role="status" className="text-xs font-medium text-muted-foreground">
+                    {runningPreflight ? t('launchpadRunningPreflight') : t('launchpadIncompleteBadge')}
+                  </span>
+                ) : preflight.has_hard_fail ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2.5 py-0.5 text-[11px] font-semibold text-destructive">
                     <AlertCircle className="h-3.5 w-3.5" />
                     <span>{t('launchpadBlockedBadge')}</span>
@@ -751,7 +720,7 @@ export function GuidedStudyLaunchpad({
                     <span>{t('launchpadPassBadge')}</span>
                   </span>
                 )}
-                {preflight.warning_count > 0 ? (
+                {currentPreflight && preflight.warning_count > 0 ? (
                   <span className="oa-seal-badge inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium">
                     <AlertTriangle className="h-3 w-3" />
                     <span>{t('launchpadWarnBadge', { count: preflight.warning_count })}</span>
@@ -767,33 +736,32 @@ export function GuidedStudyLaunchpad({
                 className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border/30 bg-card px-2.5 text-[11.5px] font-medium text-foreground transition hover:bg-sidebar-accent disabled:opacity-50"
               >
                 {runningPreflight ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                <span>
-                  {runningPreflight ? t('launchpadRunningPreflight') : t('launchpadRunPreflightBtn')}
-                </span>
+                <span>{runningPreflight ? t('launchpadRunningPreflight') : t('launchpadRunPreflightBtn')}</span>
               </button>
             </div>
 
             <ul className="space-y-1.5 pt-1 text-[12px]">
-              {preflight.checks.map((chk, idx) => (
-                <li
-                  key={`${chk.check_name}-${idx}`}
-                  className="flex items-start gap-2 rounded-lg bg-card/70 px-2.5 py-1.5"
-                >
-                  {!chk.passed && chk.severity === 'HARD_FAIL' ? (
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
-                  ) : chk.severity === 'WARN' ? (
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-seal" />
-                  ) : (
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <span className="font-mono text-[11px] font-semibold text-foreground">
-                      {chk.check_name}
-                    </span>
-                    <span className="ml-2 text-muted-foreground">{chk.message}</span>
-                  </div>
-                </li>
-              ))}
+              {currentPreflight &&
+                preflight.checks.map((chk, idx) => (
+                  <li
+                    key={`${chk.check_name}-${idx}`}
+                    className="flex items-start gap-2 rounded-lg bg-card/70 px-2.5 py-1.5"
+                  >
+                    {!chk.passed && chk.severity === 'HARD_FAIL' ? (
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
+                    ) : !chk.passed || chk.severity === 'WARN' ? (
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-seal" />
+                    ) : (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <span className="font-mono text-[11px] font-semibold text-foreground">
+                        {formatCheckName(chk.check_name, locale === 'zh')}
+                      </span>
+                      <span className="ml-2 text-muted-foreground">{chk.message}</span>
+                    </div>
+                  </li>
+                ))}
             </ul>
           </div>
         </div>
@@ -822,11 +790,7 @@ export function GuidedStudyLaunchpad({
             'inline-flex h-9 items-center gap-2 rounded-lg border border-primary bg-primary px-4 text-[13px] font-medium text-primary-foreground transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50',
           )}
         >
-          {launching ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Play className="h-3.5 w-3.5 fill-current" />
-          )}
+          {launching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
           <span>{launching ? t('launchpadLaunching') : t('launchpadLaunchBtn')}</span>
         </button>
       </div>

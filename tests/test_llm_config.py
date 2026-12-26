@@ -1,6 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
-from biomni.config import BiomniConfig
-from biomni.llm_config import LLMConfig, build_custom_headers, resolve_llm_config
+
+from omics_assistant.llm_config import LLMConfig, build_custom_headers, resolve_llm_config
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +23,7 @@ def clean_llm_env(monkeypatch):
 
 
 def test_resolve_llm_config_preserves_explicit_arguments_over_config_defaults():
-    biomni_config = BiomniConfig(
+    runtime_config = SimpleNamespace(
         llm="config-model",
         temperature=0.2,
         source="Custom",
@@ -35,7 +37,7 @@ def test_resolve_llm_config_preserves_explicit_arguments_over_config_defaults():
         source="OpenAI",
         base_url="https://explicit.example/v1",
         api_key="explicit-key",
-        config=biomni_config,
+        config=runtime_config,
     )
 
     assert resolved == LLMConfig(
@@ -47,8 +49,8 @@ def test_resolve_llm_config_preserves_explicit_arguments_over_config_defaults():
     )
 
 
-def test_resolve_llm_config_reads_biomni_config_for_missing_values():
-    biomni_config = BiomniConfig(
+def test_resolve_llm_config_reads_runtime_config_for_missing_values():
+    runtime_config = SimpleNamespace(
         llm="config-model",
         temperature=0.2,
         source="Custom",
@@ -56,7 +58,7 @@ def test_resolve_llm_config_reads_biomni_config_for_missing_values():
         api_key="config-key",
     )
 
-    resolved = resolve_llm_config(config=biomni_config)
+    resolved = resolve_llm_config(config=runtime_config)
 
     assert resolved.model == "config-model"
     assert resolved.temperature == 0.2

@@ -2,9 +2,10 @@
 
 import pandas as pd
 import pytest
-from biomni.critic.agent import CriticAgent
-from biomni.critic.models import CriticFinding, CriticReview, CriticVerdict
-from biomni.governance.contract import ResearchContract
+
+from omics_assistant.critic.agent import CriticAgent
+from omics_assistant.critic.models import CriticFinding, CriticReview, CriticVerdict
+from omics_assistant.governance.contract import ResearchContract
 
 
 def test_critic_models_to_dict():

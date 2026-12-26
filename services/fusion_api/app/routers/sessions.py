@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from services.fusion_api.app.capabilities import build_capabilities
-from services.fusion_api.app.event_records import build_events_page
+from services.fusion_api.app.event_records import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT, build_events_page
 from services.fusion_api.app.main_models import (
     DEFAULT_PROJECT_ID,
     ChatSession,
@@ -64,10 +64,12 @@ def build_sessions_router(
     _load_executor_environments = deps.load_executor_environments
 
     @router.get("/api/v1/capabilities")
-    def get_capabilities() -> dict[str, Any]:
+    def get_capabilities(response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
         ui_mode = "dual" if fusion_web_dist is not None else os.environ.get("FUSION_UI_MODE", "legacy")
         return build_capabilities(
             storage=storage,
+            user=_current_user(),
             upload_max_bytes=upload_limit_bytes,
             ui_mode=ui_mode,
             executor_environments=_load_executor_environments(executor_environments_factory),
@@ -89,7 +91,7 @@ def build_sessions_router(
             session_id = request.session_id or f"sess-{uuid4().hex}"
             if not _is_safe_identifier(session_id):
                 raise HTTPException(status_code=400, detail="Unsafe session id")
-            if storage.get_session(session_id) is not None:
+            if storage.get_session(session_id, include_traces=False) is not None:
                 raise HTTPException(status_code=409, detail="Session already exists")
             current_user = _current_user()
             default_project = storage.ensure_default_project(current_user)
@@ -156,8 +158,8 @@ def build_sessions_router(
 
     @router.get("/api/v1/sessions/{session_id}/projection")
     def get_projection(session_id: str) -> dict[str, Any]:
+        settle_requested_cancellations(_get_session_meta_or_404(storage, session_id))
         session = _get_session_or_404(storage, session_id)
-        settle_requested_cancellations(session)
         workspace = artifact_workspace_root / (session.workspace_path or session.id)
         return build_session_projection(storage, session, workspace=workspace)
 
@@ -166,7 +168,7 @@ def build_sessions_router(
         session_id: str,
         run_id: str | None = None,
         after_sequence: int = 0,
-        limit: int = 200,
+        limit: int = DEFAULT_EVENT_LIMIT,
         exclude_deltas: bool = False,
     ) -> dict[str, Any]:
         _get_session_meta_or_404(storage, session_id)
@@ -174,23 +176,35 @@ def build_sessions_router(
         if run_id is not None and storage.get_run_for_user(session_id, run_id, current_user) is None:
             raise HTTPException(status_code=404, detail="Run not found")
         try:
-            events = storage.list_events_for_user(session_id, current_user, run_id=run_id)
-            if exclude_deltas:
-                events = [event for event in events if event.type != "assistant_delta"]
-            return build_events_page(
+            if after_sequence < 0 or not 1 <= limit <= MAX_EVENT_LIMIT:
+                raise ValueError("invalid_pagination")
+            # One matching row beyond the page determines has_more without a count query.
+            events = storage.list_events_for_user(
+                session_id,
+                current_user,
+                run_id=run_id,
+                after_sequence=after_sequence,
+                limit=limit + 1,
+                exclude_deltas=exclude_deltas,
+            )
+            page = build_events_page(
                 storage,
                 session_id=session_id,
                 run_id=run_id,
-                after_sequence=after_sequence,
+                after_sequence=after_sequence if run_id is not None else 0,
                 limit=limit,
                 events=events,
             )
+            if run_id is None:
+                page["pagination"]["after_sequence"] = after_sequence
+                page["pagination"]["next_after_sequence"] = after_sequence + len(page["events"])
+            return page
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid_pagination") from None
 
     @router.get("/api/v1/sessions/{session_id}/traces")
     def get_traces(session_id: str) -> dict[str, Any]:
-        session = _get_session_or_404(storage, session_id)
+        session = _get_session_or_404(storage, session_id, include_traces=True)
         return {"traces": [trace.to_dict() for trace in session.traces]}
 
     @router.post("/api/v1/sessions/{session_id}/compact")
@@ -198,8 +212,8 @@ def build_sessions_router(
         session_id: str,
         request: CompactSessionRequest | None = None,
     ) -> dict[str, Any]:
+        settle_requested_cancellations(_get_session_meta_or_404(storage, session_id))
         session = _get_session_or_404(storage, session_id)
-        settle_requested_cancellations(session)
         if any(run.status in {"queued", "running", "awaiting_approval"} for run in storage.list_runs(session.id)):
             raise HTTPException(
                 status_code=409,

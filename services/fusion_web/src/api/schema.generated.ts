@@ -1793,7 +1793,7 @@ export interface components {
             title?: string | null;
             /**
              * Use Demo Cohort
-             * @default true
+             * @default false
              */
             use_demo_cohort: boolean;
         };
@@ -1829,9 +1829,9 @@ export interface components {
         ScientistSignoffRequest: {
             /**
              * Decision
-             * @default APPROVED_FOR_PUBLICATION
+             * @enum {string}
              */
-            decision: string;
+            decision: "APPROVED_FOR_PUBLICATION" | "APPROVED_WITH_CAVEATS" | "REVISION_REQUESTED";
             /**
              * Review Notes
              * @default
@@ -1841,10 +1841,7 @@ export interface components {
             run_id: string;
             /** Signer Name */
             signer_name: string;
-            /**
-             * Signer Role
-             * @default Principal Investigator
-             */
+            /** Signer Role */
             signer_role: string;
         };
         /** SessionNoteUpdateRequest */

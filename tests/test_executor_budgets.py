@@ -8,6 +8,7 @@ from urllib.error import URLError
 
 import pytest
 from fastapi.testclient import TestClient
+
 from services.executor.app import main as executor_main
 from services.executor.app.budgets import ExecutionBudget
 

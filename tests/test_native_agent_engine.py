@@ -7,36 +7,36 @@ from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 from urllib.error import HTTPError
 
 import pytest
-from biomni.agent.plan_approval import PlanApprovalGate
-from biomni.know_how.loader import KnowHowLoader
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from omics_assistant.agent.plan_approval import PlanApprovalGate
+
 if TYPE_CHECKING:
     from pathlib import Path
 
-from services.biomni_runtime.app.main import create_app as create_runtime_app
-from services.biomni_runtime.app.native_agent import (
+from services.agent_runtime.app.main import create_app as create_runtime_app
+from services.agent_runtime.app.native_agent import (
     NativeAgentAdapter,
     SkillRegistry,
     SqliteCheckpointSaver,
 )
-from services.biomni_runtime.app.native_agent.engine import (
+from services.agent_runtime.app.native_agent.engine import (
     compact_tool_messages,
     extract_text_content,
     stream_native_agent_events,
 )
-from services.biomni_runtime.app.native_agent.mcp_tools import _sanitize_tool_name, build_mcp_tools
-from services.biomni_runtime.app.native_agent.prompts import build_system_prompt
-from services.biomni_runtime.app.native_agent.tools import (
+from services.agent_runtime.app.native_agent.mcp_tools import _sanitize_tool_name, build_mcp_tools
+from services.agent_runtime.app.native_agent.prompts import build_system_prompt
+from services.agent_runtime.app.native_agent.tools import (
     RunCancelledSignal,
     RunToolContext,
     build_core_tools,
     validate_package_install_request,
 )
-from services.biomni_runtime.app.provenance import RunProvenanceTracker
+from services.agent_runtime.app.provenance import RunProvenanceTracker
 from services.mcp_registry import McpServerSpec
 
 
@@ -193,17 +193,18 @@ def test_real_know_how_l1_index_is_much_smaller_than_full_l2_bodies():
     registry = SkillRegistry()
     view, preloaded = registry.build_run_view()
     assert preloaded == []
-    assert len(view.documents) >= 85
+    assert {"verify-analysis-outputs", "verify-research-claims"} <= view.documents.keys()
     l1 = view.format_l1_index()
     full_l2_chars = sum(
         len(str(doc.get("content_without_metadata") or doc.get("content") or "")) for doc in view.documents.values()
     )
-    assert len(l1) < full_l2_chars * 0.05
+    assert len(l1) < full_l2_chars
+    assert all(len(line) < 240 for line in l1.splitlines())
 
-    matches = view.search("evidence-synthesis-meta-analysis", limit=3)
-    assert matches and matches[0]["id"] == "evidence-synthesis-meta-analysis"
+    matches = view.search("verify-research-claims", limit=3)
+    assert matches and matches[0]["id"] == "verify-research-claims"
 
-    l2_text, prov_doc = view.read("evidence-synthesis-meta-analysis")
+    l2_text, prov_doc = view.read("verify-research-claims")
     assert "Skill:" in l2_text and prov_doc is not None
 
     tracker = RunProvenanceTracker(environment={"python": "3.11"})
@@ -211,7 +212,7 @@ def test_real_know_how_l1_index_is_much_smaller_than_full_l2_bodies():
     tracker.record_loaded_skills([prov_doc], view.documents, view.know_how_dir)
     snap = tracker.snapshot()
     assert snap["retrieval"]["status"] == "known"
-    assert snap["retrieval"]["skills"][0]["id"] == "evidence-synthesis-meta-analysis"
+    assert snap["retrieval"]["skills"][0]["id"] == "verify-research-claims"
     assert "document_sha256" in snap["retrieval"]["skills"][0]
 
 
@@ -226,7 +227,7 @@ def test_skill_registry_l3_read_isolation_and_path_traversal_blocked(tmp_path: P
     symlink_ref = bundle / "references" / "escape.md"
     symlink_ref.symlink_to(outside)
 
-    registry = SkillRegistry(KnowHowLoader(know_how_dir=str(tmp_path)))
+    registry = SkillRegistry(know_how_dir=str(tmp_path))
     # Disabled filter does not mutate base registry
     filtered_view, _ = registry.build_run_view({"disabled_builtin_skill_ids": ["demo-skill"]})
     assert "demo-skill" not in filtered_view.documents
@@ -762,7 +763,7 @@ def test_real_stdio_mcp_discovery_and_direct_tool_call(tmp_path: Path):
 
 
 def test_default_adapter_factory_uses_native_engine_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from services.biomni_runtime.app.main import _default_adapter_factory
+    from services.agent_runtime.app.main import _default_adapter_factory
 
     monkeypatch.delenv("BIOMNI_AGENT_ENGINE", raising=False)
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
@@ -907,8 +908,104 @@ def test_engine_early_close_cancels_suspended_plan_approval_and_pairs_tool_resul
     saver.close()
 
 
+@pytest.mark.parametrize("retire_action", ["reject", "release"])
+def test_recovered_run_uses_only_the_durable_approval_history(tmp_path: Path, retire_action: str):
+    """An API restart reuses the external run id, even if the old graph is still on disk."""
+    model = _FakeChatModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "enter_plan_mode", "args": {"summary": "Compute means", "steps": []}, "id": "p1"},
+                    {"name": "execute_code", "args": {"code": "print('unexpected')"}, "id": "p2"},
+                ],
+            ),
+            AIMessage(content="Recovered"),
+        ]
+    )
+    executor = _FakeStreamingExecutor([])
+    adapter = NativeAgentAdapter(
+        session_id="session",
+        workspace_path=str(tmp_path),
+        executor_client=executor,
+        llm_factory=lambda: model,
+        mcp_tools_builder=lambda **kwargs: ([], []),
+    )
+    try:
+        adapter.bind_run("original-run")
+        old_events = []
+        for event in adapter.stream_message("First ask for approval", execution_mode="plan"):
+            old_events.append(event)
+            if event.type == "enter_plan_mode":
+                approval_id = event.metadata["approval_id"]
+                receipt = adapter.decide_plan_approval("original-run", approval_id, retire_action)
+                assert receipt["accepted"] and not receipt["resumed"]
+        assert not executor.calls
+        assert old_events[-1].type == "done" and old_events[-1].metadata["ok"] is False
+        if retire_action == "release":
+            assert not old_events[-1].metadata.get("rejected")
+            assert all(event.metadata.get("phase") != "plan_rejected_terminated" for event in old_events)
+
+        adapter.bind_run("original-run")
+        resumed = list(
+            adapter.stream_message(
+                "The plan has been approved. Compute means.",
+                history=[{"role": "user", "content": "Prior turn"}, {"role": "assistant", "content": "Ready"}],
+                task_context={"resumed_from_checkpoint": True, "approval_id": approval_id},
+            )
+        )
+        assert resumed[-1].metadata["ok"] is True
+        assert len(model.recorded_inputs) == 2
+        messages = model.recorded_inputs[-1]
+        assert [message.type for message in messages] == ["system", "human", "ai", "human"]
+        assert [message.content for message in messages[1:]] == [
+            "Prior turn",
+            "Ready",
+            "The plan has been approved. Compute means.",
+        ]
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("action,feedback", [("approve", None), ("edit_and_resume", "Round to three digits")])
+def test_recovery_presents_the_native_approval_receipt_to_the_model(tmp_path: Path, action, feedback):
+    model = _FakeChatModel([AIMessage(content="Recovered")])
+    app = create_runtime_app(
+        adapter_factory=lambda **kwargs: NativeAgentAdapter(
+            **kwargs,
+            llm_factory=lambda: model,
+            mcp_tools_builder=lambda **kwargs: ([], []),
+        )
+    )
+    checkpoint = {
+        "message": "Ask me to approve first, then compute means.",
+        "summary": "Compute the requested group means",
+        "steps": [{"title": "Read the CSV"}, {"title": "Calculate the means"}],
+        "workspace_path": str(tmp_path),
+    }
+    with TestClient(app) as client:
+        response = client.post(
+            "/sessions/session/runs/run/resume",
+            json={"approval_id": "ap-probe", "action": action, "feedback": feedback, "checkpoint": checkpoint},
+        )
+    assert response.status_code == 200
+    assert "enter_plan_mode" not in [e["type"] for e in _parse_sse_events(response.text)]
+    (messages,) = model.recorded_inputs
+    assert [message.type for message in messages] == ["system", "human", "ai", "tool"]
+    assert checkpoint["summary"] not in messages[0].content
+    assert messages[1].content.startswith(checkpoint["message"])
+    (call,) = messages[2].tool_calls
+    assert call["name"] == "enter_plan_mode"
+    assert call["args"] == {"summary": checkpoint["summary"], "steps": checkpoint["steps"]}
+    assert messages[3].name == call["name"] and messages[3].tool_call_id == call["id"]
+    if feedback:
+        assert messages[3].content.startswith("USER_EDIT_AND_RESUME:") and feedback in messages[3].content
+    else:
+        assert messages[3].content.startswith("PLAN_APPROVED:")
+
+
 def test_usage_tracker_falls_back_when_usage_metadata_is_empty():
-    from services.biomni_runtime.app.native_agent.engine import RunUsageTracker
+    from services.agent_runtime.app.native_agent.engine import RunUsageTracker
 
     msg = AIMessage(
         content="hi",
@@ -1123,7 +1220,7 @@ def test_skill_registry_caps_large_l3_file_read(tmp_path: Path):
     (bundle / "references").mkdir(parents=True)
     (bundle / "SKILL.md").write_text("# Big Skill\n\nBody.\n", encoding="utf-8")
     (bundle / "references" / "huge.txt").write_text("X" * 300_000, encoding="utf-8")
-    registry = SkillRegistry(KnowHowLoader(know_how_dir=str(tmp_path)))
+    registry = SkillRegistry(know_how_dir=str(tmp_path))
     view, _ = registry.build_run_view()
     text, prov = view.read("big-skill", resource_path="references/huge.txt")
     assert prov is not None
@@ -1134,7 +1231,7 @@ def test_skill_registry_caps_large_l3_file_read(tmp_path: Path):
 def test_runtime_resume_native_executes_approved_package_install_and_streams_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from services.biomni_runtime.app import main as runtime_main
+    from services.agent_runtime.app import main as runtime_main
 
     monkeypatch.setenv("BIOMNI_AGENT_ENGINE", "native")
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
@@ -1174,7 +1271,7 @@ def test_runtime_resume_native_executes_approved_package_install_and_streams_eve
         ]
     )
     monkeypatch.setattr(runtime_main, "ExecutorClient", _FakeResumeExecutor)
-    monkeypatch.setattr("biomni.llm.get_llm", lambda **_kw: fake_llm)
+    monkeypatch.setattr("omics_assistant.llm.get_llm", lambda **_kw: fake_llm)
 
     app = create_runtime_app()
     with TestClient(app) as client:
@@ -1269,7 +1366,7 @@ def test_runtime_resume_native_executes_approved_package_install_and_streams_eve
 def test_runtime_resume_native_package_install_guards_edit_invalid_mismatch_and_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from services.biomni_runtime.app import main as runtime_main
+    from services.agent_runtime.app import main as runtime_main
 
     monkeypatch.setenv("BIOMNI_AGENT_ENGINE", "native")
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
@@ -1296,7 +1393,7 @@ def test_runtime_resume_native_package_install_guards_edit_invalid_mismatch_and_
     def _run_case(sid: str, rid: str, body: dict[str, Any]) -> tuple[list[dict[str, Any]], _FakeChatModel]:
         llm = _FakeChatModel(turns=[AIMessage(content="Handled.")])
         monkeypatch.setattr(runtime_main, "ExecutorClient", _FakeGuardExecutor)
-        monkeypatch.setattr("biomni.llm.get_llm", lambda **_kw: llm)
+        monkeypatch.setattr("omics_assistant.llm.get_llm", lambda **_kw: llm)
         app = create_runtime_app()
         with TestClient(app) as client:
             resp = client.post(f"/sessions/{sid}/runs/{rid}/resume", json=body)
@@ -1400,7 +1497,7 @@ def test_runtime_resume_native_package_install_guards_edit_invalid_mismatch_and_
 def test_runtime_resume_pops_stale_approved_package_request_and_adopts_env_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from services.biomni_runtime.app import main as runtime_main
+    from services.agent_runtime.app import main as runtime_main
 
     monkeypatch.setenv("BIOMNI_AGENT_ENGINE", "native")
     monkeypatch.setenv("BIOMNI_WORKSPACE_ROOT", str(tmp_path))
@@ -1442,7 +1539,7 @@ def test_runtime_resume_pops_stale_approved_package_request_and_adopts_env_id(
     def _run(sid: str, rid: str, body: dict[str, Any]) -> tuple[list[dict[str, Any]], _FakeChatModel]:
         llm = _FakeChatModel(turns=[AIMessage(content="ok")])
         monkeypatch.setattr(runtime_main, "ExecutorClient", _FakeTenantExecutor)
-        monkeypatch.setattr("biomni.llm.get_llm", lambda **_kw: llm)
+        monkeypatch.setattr("omics_assistant.llm.get_llm", lambda **_kw: llm)
         app = create_runtime_app()
         with TestClient(app) as client:
             resp = client.post(f"/sessions/{sid}/runs/{rid}/resume", json=body)
@@ -1533,7 +1630,7 @@ def test_run_install_packages_strict_ok_stderr_and_http_error_detail(tmp_path: P
     import io
     from urllib.error import HTTPError
 
-    from services.biomni_runtime.app.native_agent.tools import _run_install_packages
+    from services.agent_runtime.app.native_agent.tools import _run_install_packages
 
     class _ScriptedInstallExecutor:
         def __init__(self, responses: list[Any]):

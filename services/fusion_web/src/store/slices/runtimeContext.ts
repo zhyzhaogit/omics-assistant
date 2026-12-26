@@ -19,10 +19,7 @@ export function isAwaitingStopConfirmation(state: {
   statusText: string;
   isStoppingRun?: boolean;
 }): boolean {
-  return (
-    state.isStreaming &&
-    (state.isStoppingRun === true || state.statusText === STOP_CONFIRMATION_STATUS_TEXT)
-  );
+  return state.isStreaming && (state.isStoppingRun === true || state.statusText === STOP_CONFIRMATION_STATUS_TEXT);
 }
 
 export interface InFlightUpload {
@@ -77,10 +74,7 @@ export function readUrlRouteScope(): { projectId: string | null; sessionId: stri
   return { projectId: null, sessionId: null };
 }
 
-export function buildMessageWithArtifactAnchors(
-  message: string,
-  anchors: ArtifactAnchor[],
-): string {
+export function buildMessageWithArtifactAnchors(message: string, anchors: ArtifactAnchor[]): string {
   if (anchors.length === 0) return message;
   const anchorLines = anchors.map((anchor) => {
     const kindTag = anchor.kind ? ` (${anchor.kind})` : '';
@@ -95,10 +89,7 @@ export function uploadsForContext(projectId: string, streamGeneration: number): 
   );
 }
 
-export function createSessionForUpload(
-  projectId: string,
-  streamGeneration: number,
-): Promise<SessionDetail> {
+export function createSessionForUpload(projectId: string, streamGeneration: number): Promise<SessionDetail> {
   const key = JSON.stringify([projectId, streamGeneration]);
   const existing = storeRuntime.uploadSessionCreations.get(key);
   if (existing) return existing;
@@ -111,10 +102,7 @@ export function createSessionForUpload(
   return creation;
 }
 
-export async function waitForUploads(
-  projectId: string,
-  streamGeneration: number,
-): Promise<boolean> {
+export async function waitForUploads(projectId: string, streamGeneration: number): Promise<boolean> {
   while (true) {
     const uploads = uploadsForContext(projectId, streamGeneration);
     if (uploads.length === 0) return true;
@@ -145,22 +133,4 @@ export function finalizeStreamingAssistant(messages: ChatMessage[]): ChatMessage
     }
   }
   return next;
-}
-
-export function mergeLatestSequences(
-  current: Record<string, number>,
-  incoming?: Record<string, number>,
-): Record<string, number> {
-  if (!incoming) return current;
-  let changed = false;
-  const merged = { ...current };
-  for (const [runId, seq] of Object.entries(incoming)) {
-    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) continue;
-    const floored = Math.floor(seq);
-    if (floored > (merged[runId] ?? 0)) {
-      merged[runId] = floored;
-      changed = true;
-    }
-  }
-  return changed ? merged : current;
 }

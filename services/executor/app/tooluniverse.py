@@ -23,13 +23,15 @@ _EVIDENCE_ROOT = Path("results") / "tooluniverse"
 
 
 def _configured_command() -> tuple[str, ...] | None:
-    raw = os.environ.get(_COMMAND_ENV)
+    if os.environ.get("BIOMNI_TOOLUNIVERSE_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    raw = os.environ.get(_COMMAND_ENV, "").strip()
     if not raw:
         return None
     try:
         value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("ToolUniverse provider configuration is invalid") from exc
+    except json.JSONDecodeError:
+        raise RuntimeError("ToolUniverse provider configuration is invalid") from None
     if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
         raise RuntimeError("ToolUniverse provider command must be a non-empty JSON argument array")
     return tuple(value)
@@ -39,8 +41,8 @@ def _timeout_seconds() -> int:
     raw = os.environ.get(_TIMEOUT_ENV, str(_DEFAULT_TIMEOUT_SECONDS))
     try:
         value = int(raw)
-    except ValueError as exc:
-        raise RuntimeError("ToolUniverse provider timeout is invalid") from exc
+    except ValueError:
+        raise RuntimeError("ToolUniverse provider timeout is invalid") from None
     if not 1 <= value <= 300:
         raise RuntimeError("ToolUniverse provider timeout must be between 1 and 300 seconds")
     return value
@@ -109,7 +111,7 @@ def query_uniprot_function(accession: str, *, run_id: str | None = None) -> dict
             accession=accession,
             run_id=effective_run_id,
             command=command,
-            timeout_seconds=_timeout_seconds(),
+            timeout_seconds=_timeout_seconds() if command else _DEFAULT_TIMEOUT_SECONDS,
         )
     )
     return _write_evidence(result)

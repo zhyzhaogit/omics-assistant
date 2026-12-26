@@ -1,4 +1,5 @@
 import pytest
+
 from scripts.smoke.fusion_upload import SmokeFailure, run_upload_smoke
 
 

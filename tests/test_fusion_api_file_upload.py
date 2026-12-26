@@ -3,6 +3,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.main import _stream_request_body_to_file, create_app
 
 

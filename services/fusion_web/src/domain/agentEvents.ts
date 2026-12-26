@@ -236,7 +236,13 @@ export interface ResultProvenanceState {
 
 export interface MethodologicalEvidenceState {
   id: string;
-  hierarchy: 'STATISTICAL_THEOREM' | 'CONSORTIUM_STANDARD' | 'PEER_REVIEWED_METHOD' | 'SOFTWARE_IMPLEMENTATION' | 'COMMUNITY_BEST_PRACTICE' | string;
+  hierarchy:
+    | 'STATISTICAL_THEOREM'
+    | 'CONSORTIUM_STANDARD'
+    | 'PEER_REVIEWED_METHOD'
+    | 'SOFTWARE_IMPLEMENTATION'
+    | 'COMMUNITY_BEST_PRACTICE'
+    | string;
   title: string;
   authors?: string[];
   source: string;
@@ -251,7 +257,15 @@ export interface MethodologicalEvidenceState {
 
 export interface BiologicalEvidenceState {
   id: string;
-  hierarchy: 'IN_VIVO_VALIDATION' | 'IN_VITRO_ASSAY' | 'HIGH_THROUGHPUT_SCREEN' | 'CLINICAL_COHORT' | 'PATHWAY_ANNOTATION' | 'LITERATURE_ASSOCIATION' | 'BIOINFORMATIC_PREDICTION' | string;
+  hierarchy:
+    | 'IN_VIVO_VALIDATION'
+    | 'IN_VITRO_ASSAY'
+    | 'HIGH_THROUGHPUT_SCREEN'
+    | 'CLINICAL_COHORT'
+    | 'PATHWAY_ANNOTATION'
+    | 'LITERATURE_ASSOCIATION'
+    | 'BIOINFORMATIC_PREDICTION'
+    | string;
   gene_or_feature: string;
   biological_context: string;
   title: string;
@@ -332,8 +346,8 @@ export interface ScientistSignoffState {
   run_id: string;
   session_id: string;
   signer_name: string;
-  signer_role: string;
-  decision: string;
+  signer_role?: string | null;
+  decision?: string | null;
   review_notes?: string;
   signature_hash: string;
   signed_at: string;
@@ -372,14 +386,21 @@ export function normalizeTaskStatus(status: string | undefined | null): TaskStat
 }
 
 export function normalizeAgentEvent(value: unknown): AgentEvent {
-  if (!value || typeof value !== 'object') return { type: 'trace', content: 'Unknown event payload.', metadata: { raw: String(value) } };
+  if (!value || typeof value !== 'object')
+    return { type: 'trace', content: 'Unknown event payload.', metadata: { raw: String(value) } };
   const record = value as Record<string, unknown>;
-  const metadata = record.metadata && typeof record.metadata === 'object' && !Array.isArray(record.metadata) ? (record.metadata as Record<string, unknown>) : null;
+  const metadata =
+    record.metadata && typeof record.metadata === 'object' && !Array.isArray(record.metadata)
+      ? (record.metadata as Record<string, unknown>)
+      : null;
   return {
     type: typeof record.type === 'string' && record.type ? record.type : 'trace',
     session_id: typeof record.session_id === 'string' ? record.session_id : undefined,
     run_id: typeof record.run_id === 'string' ? record.run_id : undefined,
-    sequence: typeof record.sequence === 'number' && Number.isInteger(record.sequence) && record.sequence >= 0 ? record.sequence : undefined,
+    sequence:
+      typeof record.sequence === 'number' && Number.isInteger(record.sequence) && record.sequence >= 0
+        ? record.sequence
+        : undefined,
     content: typeof record.content === 'string' ? record.content : record.content === null ? null : undefined,
     metadata,
     timestamp: typeof record.timestamp === 'string' ? record.timestamp : undefined,

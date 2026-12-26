@@ -124,7 +124,7 @@ def build_project_files_router(
     @router.post("/api/v1/projects/{project_id}/files/save-from-session", status_code=201)
     def save_project_file_from_session(project_id: str, payload: SaveProjectFileFromSessionRequest) -> dict[str, Any]:
         user = _require_owned_project(project_id)
-        session = storage.get_session_for_user(payload.session_id, user)
+        session = storage.get_session_for_user(payload.session_id, user, include_traces=False)
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
         pool = session.files if payload.source_kind == "file" else session.artifacts

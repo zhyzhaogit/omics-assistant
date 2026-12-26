@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.auth import _hash_password
 from services.fusion_api.app.main import create_app
 

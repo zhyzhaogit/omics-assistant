@@ -8,6 +8,7 @@ RUN groupadd -g 1000 omics && useradd -u 1000 -g 1000 -m -s /sbin/nologin omics
 
 WORKDIR /opt/omics-assistant
 
+COPY LICENSE NOTICE ./
 COPY services/egress_proxy ./services/egress_proxy
 COPY deploy/egress-allowlist.conf /etc/omics-egress/allowlist.conf
 

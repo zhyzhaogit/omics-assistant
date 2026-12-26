@@ -1,11 +1,9 @@
-"""Workbench Skills Hub CRUD and built-in know-how override routes."""
+"""Workbench Skills Hub CRUD and built-in skill override routes."""
 
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -16,7 +14,7 @@ from services.fusion_api.app.schemas import (
     UserSkillCreateRequest,  # noqa: TC001
     UserSkillUpdateRequest,  # noqa: TC001
 )
-from services.skill_catalog import _extract_skill_summary, audit_catalog, safe_file
+from services.skill_catalog import load_skill_documents
 
 if TYPE_CHECKING:
     from services.fusion_api.app.deps import FusionAppDeps
@@ -37,53 +35,32 @@ def _normalize_skill_slug(raw_slug: str | None, fallback_name: str) -> str:
     return candidate
 
 
-def _know_how_dir() -> Path:
-    configured = os.environ.get("BIOMNI_KNOW_HOW_DIR", "").strip()
-    return Path(configured) if configured else Path(__file__).resolve().parents[4] / "biomni" / "know_how"
-
-
 def _load_builtin_skills(overrides: dict[str, bool], *, include_content: bool = False) -> list[dict[str, Any]]:
-    skill_dir = _know_how_dir()
     try:
-        audit = audit_catalog(skill_dir)
-    except (ValueError, OSError, UnicodeError):
+        documents = load_skill_documents()
+    except (ValueError, OSError):
         return []
-    items: list[dict[str, Any]] = []
-    for record in audit["documents"]:
-        skill_id = str(record["id"])
-        try:
-            path = safe_file(skill_dir, record["path"])
-            content = path.read_text(encoding="utf-8", errors="replace")
-        except (ValueError, OSError):
-            continue
-        summary = _extract_skill_summary(skill_id, content)
-        scripts = list(record.get("scripts") or [])
-        references_files = list(record.get("references_files") or [])
-        assets = list(record.get("assets") or [])
-        bundle_dir = record.get("bundle_dir")
-        entry: dict[str, Any] = {
+    items = []
+    for skill_id, doc in documents.items():
+        entry = {
             "id": skill_id,
             "slug": skill_id,
-            "name": summary["name"],
-            "description": summary["description"],
-            "category": str(record.get("category") or "Built-in Know-How"),
+            "name": doc["name"],
+            "description": doc["description"],
+            "category": doc["category"],
             "enabled": overrides.get(skill_id, True),
-            "source": "builtin",
-            "sha256": record.get("sha256", ""),
-            "license": record.get("license"),
-            "scripts_count": len(scripts),
-            "references_count": len(references_files),
-            "assets_count": len(assets),
+            **doc["metadata"],
         }
-        if isinstance(bundle_dir, str) and bundle_dir:
-            entry["bundle_dir"] = bundle_dir
+        for key in ("scripts", "references", "assets"):
+            entry[f"{key}_count"] = len(doc[key])
+            if include_content:
+                entry[key] = doc[key]
+        if doc["bundle_dir"]:
+            entry["bundle_dir"] = doc["bundle_dir"]
+            if include_content:
+                entry["skill_dir"] = doc["skill_dir"]
         if include_content:
-            entry["content"] = content
-            if isinstance(bundle_dir, str) and bundle_dir:
-                entry["skill_dir"] = str((skill_dir / bundle_dir).resolve())
-            entry["scripts"] = scripts
-            entry["references"] = references_files
-            entry["assets"] = assets
+            entry["content"] = doc["content"]
         items.append(entry)
     return items
 

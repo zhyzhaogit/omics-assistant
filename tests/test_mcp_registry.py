@@ -1,4 +1,5 @@
 import pytest
+
 from services.mcp_registry import (
     McpServerSpec,
     call_mcp_tool,
@@ -61,6 +62,17 @@ def test_load_mcp_registry_from_env_supports_file_path(tmp_path, monkeypatch):
 
     assert set(registry) == {"kegg"}
     assert registry["kegg"].allows_tool("any_tool") is True
+
+
+def test_prompt_distinguishes_unrestricted_and_empty_allowlists(monkeypatch):
+    monkeypatch.setenv(
+        "BIOMNI_MCP_SERVERS",
+        '[{"name":"open","command":["stub"]},{"name":"closed","command":["stub"],"allowed_tools":[]}]',
+    )
+    prompt = describe_mcp_registry_for_prompt()
+    assert "`open` (tools: any)" in prompt
+    assert "`closed` (tools: none)" in prompt
+    assert not load_mcp_registry_from_env()["closed"].allows_tool("read")
 
 
 def test_mcp_runtime_helpers_list_describe_and_enforce_whitelist(monkeypatch):

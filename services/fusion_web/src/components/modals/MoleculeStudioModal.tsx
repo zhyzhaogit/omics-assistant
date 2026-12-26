@@ -1,13 +1,5 @@
-import { useEffect, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  FlaskConical,
-  Loader2,
-  Plus,
-  Sparkles,
-  X,
-} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, FlaskConical, Loader2, Plus, Sparkles, X } from 'lucide-react';
 import { fusionClient, type ApiChemInspection } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
@@ -50,6 +42,7 @@ export function MoleculeStudioModal() {
 
   const [smiles, setSmiles] = useState(MOLECULE_PRESETS[0].smiles);
   const [name, setName] = useState(MOLECULE_PRESETS[0].name);
+  const inspectionId = useRef(0);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ApiChemInspection | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,28 +56,38 @@ export function MoleculeStudioModal() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, setOpen]);
 
+  const invalidateInspection = () => {
+    inspectionId.current += 1;
+    setResult(null);
+    setError(null);
+    setLoading(false);
+  };
+
   const handleInspect = async (overrideSmiles?: string, overrideName?: string) => {
     const targetSmiles = (overrideSmiles ?? smiles).trim();
     const targetName = (overrideName ?? name).trim();
     if (!targetSmiles) return;
+    const requestId = ++inspectionId.current;
+    setResult(null);
     setLoading(true);
     setError(null);
     try {
       const inspected = await fusionClient.inspectMolecule(targetSmiles, targetName || undefined);
+      if (requestId !== inspectionId.current) return;
       setResult(inspected);
-      if (!inspected.valid && inspected.error) {
-        setError(inspected.error);
+      if (!inspected.valid) {
+        setError(inspected.error || (isZh ? '无法解析分子结构。' : 'Could not parse this structure.'));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (requestId === inspectionId.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (requestId === inspectionId.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (open && !result && !loading) {
-      void handleInspect(MOLECULE_PRESETS[0].smiles, MOLECULE_PRESETS[0].name);
+      void handleInspect();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -101,13 +104,10 @@ export function MoleculeStudioModal() {
       path: `SMILES:${canonical}`,
       kind: 'molecule',
     });
-    const summarySnippet = `[Molecule: ${label} | Formula: ${result.molecular_formula ?? 'N/A'} | SMILES: ${canonical} | MW=${result.mw} Da, cLogP=${result.clogp}, QED=${result.qed}, Lipinski=${result.lipinski_pass ? 'PASS' : 'VIOLATION'}]`;
+    const summarySnippet = `[Molecule: ${label} | Formula: ${result.molecular_formula ?? 'N/A'} | SMILES: ${canonical} | MW (Da)=${result.mw ?? 'N/A'}, cLogP=${result.clogp ?? 'N/A'}, QED=${result.qed ?? 'N/A'}, Lipinski violations=${result.lipinski_violations ?? 'N/A'}]`;
     const nextDraft = draft.trim() ? `${draft.trim()}\n${summarySnippet}\n` : `${summarySnippet}\n`;
     setDraft(nextDraft);
-    pushToast(
-      isZh ? `已将分子 ${label} 附加至提问框` : `Attached ${label} to prompt composer`,
-      'success',
-    );
+    pushToast(isZh ? `已将分子 ${label} 附加至提问框` : `Attached ${label} to prompt composer`, 'success');
     setOpen(false);
   };
 
@@ -129,12 +129,8 @@ export function MoleculeStudioModal() {
               <FlaskConical className="h-3 w-3" />
               <span>RDKit · Lipinski · QED</span>
             </div>
-            <h2 className="font-serif text-[19px] font-semibold text-foreground">
-              {t('moleculeModalTitle')}
-            </h2>
-            <p className="mt-0.5 text-[12px] text-muted-foreground">
-              {t('moleculeModalSubtitle')}
-            </p>
+            <h2 className="font-serif text-[19px] font-semibold text-foreground">{t('moleculeModalTitle')}</h2>
+            <p className="mt-0.5 text-[12px] text-muted-foreground">{t('moleculeModalSubtitle')}</p>
           </div>
           <button
             type="button"
@@ -174,7 +170,11 @@ export function MoleculeStudioModal() {
                 data-testid="molecule-smiles-input"
                 type="text"
                 value={smiles}
-                onChange={(e) => setSmiles(e.target.value)}
+                onChange={(e) => {
+                  invalidateInspection();
+                  setSmiles(e.target.value);
+                  setName('');
+                }}
                 placeholder="CCOc1ccccc1..."
                 className="h-9 w-full rounded-lg border border-border/30 bg-background px-3 font-mono text-[12px] text-foreground outline-none focus:border-border"
               />
@@ -185,7 +185,10 @@ export function MoleculeStudioModal() {
                 data-testid="molecule-name-input"
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  invalidateInspection();
+                  setName(e.target.value);
+                }}
                 placeholder="e.g. Osimertinib"
                 className="h-9 w-full rounded-lg border border-border/30 bg-background px-3 text-[12px] text-foreground outline-none focus:border-border"
               />
@@ -233,7 +236,9 @@ export function MoleculeStudioModal() {
                     className="max-h-[210px] w-auto object-contain"
                   />
                 ) : (
-                  <span className="font-mono text-[11px] text-slate-500">2D Depiction Ready</span>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {isZh ? '暂无二维结构图' : '2D depiction unavailable'}
+                  </span>
                 )}
                 {result.molecular_formula ? (
                   <span className="mt-1 font-mono text-[11px] font-semibold text-slate-700">
@@ -245,54 +250,39 @@ export function MoleculeStudioModal() {
               <div className="space-y-3 text-[12px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-foreground">
-                    {result.name || name || 'Validated Molecule'}
+                    {result.name || name || (isZh ? '分子' : 'Molecule')}
                   </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-semibold ${
-                      result.lipinski_pass
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                    }`}
-                  >
-                    <CheckCircle2 className="h-3 w-3" />
-                    <span>
-                      {result.lipinski_pass
-                        ? isZh
-                          ? 'Lipinski 通过'
-                          : 'Lipinski PASS'
-                        : `${result.lipinski_violations ?? 0} Violations`}
-                    </span>
+                  <span className="rounded-full bg-muted px-2.5 py-0.5 font-mono text-[10.5px] text-foreground">
+                    {isZh ? 'Lipinski 违例数' : 'Lipinski violations'} {result.lipinski_violations ?? '—'}
                   </span>
                 </div>
 
                 <dl className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">MW (Da)</dt>
-                    <dd className="font-mono font-semibold text-foreground">{result.mw}</dd>
+                    <dd className="font-mono font-semibold text-foreground">{result.mw ?? '—'}</dd>
                   </div>
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">QED Score</dt>
-                    <dd className="font-mono font-semibold text-primary-text">{result.qed}</dd>
+                    <dd className="font-mono font-semibold text-primary-text">{result.qed ?? '—'}</dd>
                   </div>
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">cLogP</dt>
-                    <dd className="font-mono font-semibold text-foreground">{result.clogp}</dd>
+                    <dd className="font-mono font-semibold text-foreground">{result.clogp ?? '—'}</dd>
                   </div>
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">TPSA (Å²)</dt>
-                    <dd className="font-mono font-semibold text-foreground">{result.tpsa}</dd>
+                    <dd className="font-mono font-semibold text-foreground">{result.tpsa ?? '—'}</dd>
                   </div>
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">HBD / HBA</dt>
                     <dd className="font-mono font-semibold text-foreground">
-                      {result.hbd} / {result.hba}
+                      {result.hbd ?? '—'} / {result.hba ?? '—'}
                     </dd>
                   </div>
                   <div className="rounded-lg border border-border/15 bg-card px-2.5 py-1.5">
                     <dt className="text-[10.5px] text-muted-foreground">Rotatable Bonds</dt>
-                    <dd className="font-mono font-semibold text-foreground">
-                      {result.rotatable_bonds}
-                    </dd>
+                    <dd className="font-mono font-semibold text-foreground">{result.rotatable_bonds ?? '—'}</dd>
                   </div>
                 </dl>
               </div>

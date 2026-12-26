@@ -1,63 +1,47 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "biomni"
+name = "omics-assistant"
 dynamic = ["version"]
-description = "Biomni"
+description = "Self-hosted, auditable analysis workbench for omics research teams"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [
-    {name = "Biomni Team", email = "kexinh@cs.stanford.edu"}
+    {name = "Omics Assistant contributors"}
 ]
 requires-python = ">=3.11"
-dependencies = ["pydantic", "langchain", "python-dotenv"]
-
-[project.urls]
-Homepage = "https://github.com/snap-stanford/biomni"
-Repository = "https://github.com/snap-stanford/biomni"
-
-[project.optional-dependencies]
-gradio = ["gradio>=5.0,<6.0"]
-
-[dependency-groups]
-api = [
+dependencies = [
     "fastapi>=0.115,<1.0",
     "uvicorn[standard]>=0.32,<1.0",
     "pydantic>=2.10,<3.0",
     "httpx>=0.27,<1.0",
-    "orjson>=3.10,<4.0",
-    "python-dotenv>=1.0,<2.0",
-    "requests>=2.32,<3.0",
-    "tqdm>=4.66,<5.0",
-    "pyyaml>=6.0,<7.0",
-    "numpy>=2.0,<3.0",
-    "pandas>=2.2,<3.0",
-]
-runtime = [
-    {include-group = "api"},
-    "langchain>=0.3,<2.0",
-    "langchain-core>=0.3,<2.0",
-    "langchain-openai>=0.3,<2.0",
-    "langchain-anthropic>=0.3,<2.0",
-    "langchain-aws>=0.2,<2.0",
-    "langchain-community>=0.3,<2.0",
-    "langchain-ollama>=0.3,<2.0",
-    "langgraph>=0.3,<2.0",
-    "openai>=1.60,<4.0",
-    "anthropic>=0.45,<1.0",
-]
-executor = [
-    "fastapi>=0.115,<1.0",
-    "uvicorn[standard]>=0.32,<1.0",
-    "pydantic>=2.10,<3.0",
-    "python-dotenv>=1.0,<2.0",
     "requests>=2.32,<3.0",
     "numpy>=2.0,<3.0",
     "pandas>=2.2,<3.0",
     "scipy>=1.14,<2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/zhyzhaogit/omics-assistant"
+Repository = "https://github.com/zhyzhaogit/omics-assistant"
+
+[project.optional-dependencies]
+runtime = [
+    "langchain-core>=0.3,<2.0",
+    "langchain-openai>=0.3,<2.0",
+    "langchain-anthropic>=0.3,<2.0",
+    "langchain-aws>=0.2,<2.0",
+    "langchain-ollama>=0.3,<2.0",
+    "langgraph>=0.3,<2.0",
+    "mcp>=1.2,<2.0",
+    "rdkit>=2024.3,<2026.0",
+    "openai>=1.60,<4.0",
+    "anthropic>=0.45,<1.0",
+]
+executor = [
     "statsmodels>=0.14,<1.0",
     "scikit-learn>=1.5,<2.0",
     "matplotlib>=3.9,<4.0",
@@ -73,6 +57,12 @@ executor = [
     "pillow>=10.0,<12.0",
     "mcp>=1.2,<2.0",
 ]
+
+[dependency-groups]
+# Keep uv's service targets and the published wheel on the same requirements.
+api = ["omics-assistant"]
+runtime = ["omics-assistant[runtime]"]
+executor = ["omics-assistant[executor]"]
 executor-r = [
     "fastapi>=0.115,<1.0",
     "uvicorn[standard]>=0.32,<1.0",
@@ -83,22 +73,29 @@ dev = [
     {include-group = "executor"},
     "playwright>=1.48,<2.0",
     "pytest>=8.0,<10.0",
+    "pyyaml>=6.0,<7.0",
     "ruff>=0.9,<1.0",
 ]
 
 [tool.setuptools]
-include-package-data = true
+include-package-data = false
 
 [tool.setuptools.dynamic]
-version = {attr = "biomni.version.__version__"}
+version = {attr = "omics_assistant.version.__version__"}
 
 [tool.setuptools.packages.find]
-exclude = ["test*", "tutorials*"]
+include = ["omics_assistant*", "services", "services.agent_runtime*", "services.fusion_api*", "services.executor*", "services.egress_proxy*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+omics_assistant = ["skills/library/catalog.json", "skills/library/**/SKILL.md"]
+"services.fusion_api.app.protocol_catalog" = ["scripts/*.py", "scripts/*.R"]
+services = ["fusion_web/dist/**/*", "fusion_web/dist/*"]
 
 [tool.ruff]
-src = ["src"]
+src = ["."]
 line-length = 120
-extend-exclude = ["CLAUDE.md", ".playwright-mcp", "biomni/know_how/library", "services/fusion_api/app/protocol_catalog/scripts"]
+extend-exclude = ["CLAUDE.md", ".playwright-mcp", "biomni", "biomni_env", "tutorials", "services/fusion_api/app/protocol_catalog/scripts"]
 
 [tool.ruff.format]
 docstring-code-format = true

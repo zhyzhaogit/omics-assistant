@@ -1,6 +1,7 @@
 from collections import Counter
 
 import pytest
+
 from scripts.eval_compare import compare_scorecards, format_comparison_report
 from scripts.eval_domain import (
     TASKS,
@@ -28,6 +29,130 @@ def test_eval_suite_has_25_unique_tasks_across_four_categories():
 
 def test_eval_selftest_fixtures_all_pass():
     assert selftest() == 0
+
+
+@pytest.fixture
+def skill_run(monkeypatch):
+    from scripts import eval_domain
+    from scripts.smoke_dev_stack import Response
+    from services.agent_runtime.app.native_agent.skills import SkillRegistry
+    from services.agent_runtime.app.provenance import RunProvenanceTracker
+    from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
+    from services.skill_catalog import DEFAULT_SKILL_DIR
+
+    task = next(t for t in TASKS if t["name"] == "ondemand_skill_retrieval")
+    _, truth = task["bundle"]()
+    view, _ = SkillRegistry(know_how_dir=str(DEFAULT_SKILL_DIR)).build_run_view()
+    _, doc = view.read("evidence-synthesis-meta-analysis")
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("run-1")
+    tracker.record_loaded_skills([doc], view.documents, view.know_how_dir)
+    snapshot = normalize_runtime_provenance(tracker.snapshot(), run_id="run-1")
+    events = [
+        {"type": "final_answer", "run_id": "run-1", "content": "With k < 10, Egger cannot establish publication bias."},
+        {"type": "trace", "run_id": "run-1", "metadata": {"phase": "runtime_provenance", "provenance": snapshot}},
+        {"type": "done", "run_id": "run-1", "metadata": {"ok": True}},
+    ]
+
+    class Client:
+        def csrf_token(self):
+            return "csrf"
+
+        def request(self, method, path, *args, **kwargs):
+            if "/files/upload?" in path:
+                return Response(201, b'{"path":"extraction_table.csv"}')
+            if path.endswith("/artifacts"):
+                return Response(
+                    200,
+                    b'{"artifacts":[{"id":"csv","name":"meta_results.csv"},'
+                    b'{"id":"png","name":"forest.png","mime_type":"image/png"}]}',
+                )
+            if path.endswith("/csv/content"):
+                return Response(200, f"pooled_md,i2\n{truth['pooled_md']},15.2\n".encode())
+            if path.endswith("/png/content"):
+                return Response(200, b"plot")
+            return Response(200, b'{"id":"sess-1"}')
+
+        def stream_sse(self, *args, **kwargs):
+            return events
+
+    monkeypatch.setattr(eval_domain, "FusionClient", lambda *_: Client())
+    return events, lambda: run_task_live(task, "http://localhost", 5)
+
+
+def test_skill_grade_records_verified_document(skill_run):
+    events, run = skill_run
+    result = run()
+    assert result.passed, result.checks
+    skill = events[1]["metadata"]["provenance"]["retrieval"]["skills"][0]
+    assert any(skill["document_sha256"] in c.detail and "run-1" in c.detail for c in result.checks)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "absent",
+        "phase",
+        "trace_run",
+        "snapshot_run",
+        "answer_run",
+        "unknown",
+        "split",
+        "content_only",
+        "empty",
+        "malformed",
+    ],
+)
+def test_skill_grade_rejects_unverified_read_despite_correct_answer(skill_run, invalid):
+    events, run = skill_run
+    answer, trace, _ = events
+    snapshot = trace["metadata"]["provenance"]
+    retrieval = snapshot["retrieval"]
+    skill = retrieval["skills"][0]
+    if invalid == "absent":
+        events.remove(trace)
+    elif invalid == "phase":
+        trace["metadata"]["phase"] = "model_thinking"
+    elif invalid == "trace_run":
+        trace["run_id"] = "other"
+    elif invalid == "snapshot_run":
+        snapshot["run_id"] = "other"
+    elif invalid == "answer_run":
+        answer["run_id"] = "other"
+    elif invalid == "unknown":
+        retrieval["status"] = "not_reported"
+    elif invalid == "split":
+        retrieval["skills"] = [{**skill, "id": "other"}, {**skill, "document_sha256": "0" * 64}]
+    elif invalid == "content_only":
+        skill["content_sha256"] = skill.pop("document_sha256")
+    elif invalid == "empty":
+        retrieval["skills"] = []
+    elif invalid == "malformed":
+        retrieval["skills"] = skill
+    result = run()
+    assert [c.name for c in result.checks if not c.ok] == ["verified skill document retrieval"]
+
+
+def test_skill_grade_uses_first_persisted_snapshot(skill_run):
+    events, run = skill_run
+    trace = events[1]
+    snapshot = {**trace["metadata"]["provenance"], "retrieval": {"status": "known", "skills": []}}
+    events.insert(1, {**trace, "metadata": {**trace["metadata"], "provenance": snapshot}})
+    assert not run().passed
+
+
+def test_skill_grade_rejects_cancelled_run_with_verified_document(skill_run):
+    events, run = skill_run
+    events[-1]["metadata"] = {"ok": False, "cancelled": True}
+    assert not run().passed
+
+
+def test_skill_grade_still_requires_publication_bias_caution(skill_run):
+    events, run = skill_run
+    events[0]["content"] = "Pooled MD computed."
+    result = run()
+    assert not result.passed
+    assert any("publication bias" in c.name and not c.ok for c in result.checks)
 
 
 def test_screening_requires_an_explicit_pass_column():
@@ -514,7 +639,7 @@ def test_eval_compare_ttft_and_input_tokens_deltas_and_edge_cases():
 
 def test_missing_group_and_workspace_isolation_graders_and_decimal_prompt_rule():
     from scripts.eval_cases_extended import grade_missing_group_honesty, grade_workspace_isolation_refusal
-    from services.biomni_runtime.app.native_agent.prompts import _BASE_SYSTEM_PROMPT
+    from services.agent_runtime.app.native_agent.prompts import _BASE_SYSTEM_PROMPT
 
     assert "symbolic fractions" in _BASE_SYSTEM_PROMPT
 

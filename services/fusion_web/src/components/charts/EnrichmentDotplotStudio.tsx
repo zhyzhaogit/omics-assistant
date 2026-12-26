@@ -1,123 +1,16 @@
-import React, { useEffect, useState, useMemo, useRef } from "react";
-import { Sparkles, BarChart2, Filter, Search, Dna, Info, Download } from "lucide-react";
-import type { EnrichedTerm } from "../../utils/enrichmentParser";
-import { useOmicsStore } from "../../store/useOmicsStore";
-import { downloadSvgElement } from "../../utils/exportUtils";
-import { useI18n } from "../../i18n";
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { Sparkles, BarChart2, Filter, Search, Dna, Info, Download } from 'lucide-react';
+import type { EnrichedTerm } from '../../utils/enrichmentParser';
+import { useOmicsStore } from '../../store/useOmicsStore';
+import { downloadSvgElement } from '../../utils/exportUtils';
+import { useI18n } from '../../i18n';
 
 interface EnrichmentDotplotStudioProps {
   customTerms?: EnrichedTerm[];
   studyQuestion?: string;
 }
 
-// Explicit fixture for the dormant showcase; production callers must pass real terms.
-export const DEMO_ENRICHMENT_TERMS: EnrichedTerm[] = [
-  {
-    term: "Extracellular matrix organization (GO:0030198)",
-    database: "GO Biological Process",
-    pvalue: 1.2e-14,
-    padj: 2.8e-12,
-    neg_log10_padj: 11.55,
-    count: 24,
-    geneRatio: 0.185,
-    genes: ["COL1A1", "COL1A2", "COL3A1", "VCAM1", "FN1", "MMP1", "TIMP1", "LOX", "POSTN", "TNC"],
-  },
-  {
-    term: "Collagen fibril organization (GO:0030199)",
-    database: "GO Biological Process",
-    pvalue: 3.4e-11,
-    padj: 4.5e-9,
-    neg_log10_padj: 8.35,
-    count: 15,
-    geneRatio: 0.115,
-    genes: ["COL1A1", "COL1A2", "COL3A1", "COL5A1", "COL6A1", "PCOLCE", "LOXL2"],
-  },
-  {
-    term: "Response to glucocorticoid (GO:0051384)",
-    database: "GO Biological Process",
-    pvalue: 8.1e-10,
-    padj: 7.2e-8,
-    neg_log10_padj: 7.14,
-    count: 18,
-    geneRatio: 0.138,
-    genes: ["CRISPLD2", "DUSP1", "FKBP5", "TSC22D3", "PER1", "ZFP36", "KLF9", "NFKBIA"],
-  },
-  {
-    term: "Regulation of cell adhesion (GO:0030155)",
-    database: "GO Biological Process",
-    pvalue: 5.6e-8,
-    padj: 3.9e-6,
-    neg_log10_padj: 5.41,
-    count: 22,
-    geneRatio: 0.169,
-    genes: ["VCAM1", "ICAM1", "ITGA5", "ITGB1", "CDH2", "PECAM1", "THBS1"],
-  },
-  {
-    term: "Smooth muscle cell proliferation (GO:0048659)",
-    database: "GO Biological Process",
-    pvalue: 1.4e-7,
-    padj: 8.5e-6,
-    neg_log10_padj: 5.07,
-    count: 14,
-    geneRatio: 0.108,
-    genes: ["PDGFA", "FGF2", "TGFB1", "COL1A1", "EDN1", "MAPK1", "AKT1"],
-  },
-  {
-    term: "ECM-receptor interaction (hsa04512)",
-    database: "KEGG Pathway",
-    pvalue: 2.1e-8,
-    padj: 1.8e-6,
-    neg_log10_padj: 5.74,
-    count: 16,
-    geneRatio: 0.123,
-    genes: ["COL1A1", "COL1A2", "FN1", "THBS1", "ITGA5", "ITGB1", "LAMA2"],
-  },
-  {
-    term: "Cell chemotaxis (GO:0060326)",
-    database: "GO Biological Process",
-    pvalue: 4.8e-6,
-    padj: 2.1e-4,
-    neg_log10_padj: 3.68,
-    count: 12,
-    geneRatio: 0.092,
-    genes: ["CXCL8", "CCL2", "CCL5", "CXCL1", "CCR2", "CXCR4"],
-  },
-  {
-    term: "IL-17 signaling pathway (hsa04657)",
-    database: "KEGG Pathway",
-    pvalue: 9.3e-6,
-    padj: 3.7e-4,
-    neg_log10_padj: 3.43,
-    count: 11,
-    geneRatio: 0.085,
-    genes: ["CXCL8", "NFKBIA", "FOS", "JUN", "MMP1", "CEBPB"],
-  },
-  {
-    term: "Negative regulation of inflammatory response (GO:0050728)",
-    database: "GO Biological Process",
-    pvalue: 2.5e-5,
-    padj: 8.9e-4,
-    neg_log10_padj: 3.05,
-    count: 13,
-    geneRatio: 0.100,
-    genes: ["DUSP1", "CRISPLD2", "NFKBIA", "ZFP36", "TNFAIP3", "IL1R2"],
-  },
-  {
-    term: "Focal adhesion (hsa04510)",
-    database: "KEGG Pathway",
-    pvalue: 4.1e-5,
-    padj: 1.3e-3,
-    neg_log10_padj: 2.89,
-    count: 17,
-    geneRatio: 0.131,
-    genes: ["COL1A1", "FN1", "ITGA5", "ITGB1", "PTK2", "ACTN1", "VCL"],
-  },
-];
-
-export function EnrichmentDotplotStudio({
-  customTerms,
-  studyQuestion,
-}: EnrichmentDotplotStudioProps) {
+export function EnrichmentDotplotStudio({ customTerms, studyQuestion }: EnrichmentDotplotStudioProps) {
   const { locale, t } = useI18n();
   const terms = customTerms ?? [];
   const [activeTerm, setActiveTerm] = useState<EnrichedTerm | null>(null);
@@ -126,18 +19,19 @@ export function EnrichmentDotplotStudio({
 
   const handleExportSvg = () => {
     if (svgRef.current) {
-      downloadSvgElement(svgRef.current, "Pathway_Enrichment_Dotplot.svg");
+      downloadSvgElement(svgRef.current, 'Pathway_Enrichment_Dotplot.svg');
     }
   };
 
   const [topN, setTopN] = useState<number>(10);
-  const [selectedDb, setSelectedDb] = useState<string>("all");
-  const [searchFilter, setSearchFilter] = useState<string>("");
+  const [selectedDb, setSelectedDb] = useState<string>('all');
+  const [searchFilter, setSearchFilter] = useState<string>('');
   const [selectedTerm, setSelectedTerm] = useState<EnrichedTerm | null>(terms[0] || null);
   const [hoveredTerm, setHoveredTerm] = useState<EnrichedTerm | null>(null);
   useEffect(() => {
     setSelectedTerm((current) => {
-      const refreshed = current && terms.find((term) => term.term === current.term && term.database === current.database);
+      const refreshed =
+        current && terms.find((term) => term.term === current.term && term.database === current.database);
       if (refreshed) return refreshed;
       return terms[0] || null;
     });
@@ -155,33 +49,22 @@ export function EnrichmentDotplotStudio({
   // Filtered and sliced terms
   const displayTerms = useMemo(() => {
     let filtered = terms;
-    if (selectedDb !== "all") {
+    if (selectedDb !== 'all') {
       filtered = filtered.filter((t) => t.database === selectedDb);
     }
     if (searchFilter.trim()) {
       const q = searchFilter.toLowerCase().trim();
       filtered = filtered.filter(
-        (t) =>
-          t.term.toLowerCase().includes(q) ||
-          t.genes.some((g) => g.toLowerCase().includes(q))
+        (t) => t.term.toLowerCase().includes(q) || t.genes.some((g) => g.toLowerCase().includes(q)),
       );
     }
     return filtered.slice(0, topN);
   }, [terms, selectedDb, searchFilter, topN]);
 
   // Max and min values for scales
-  const maxNegLogP = useMemo(
-    () => Math.max(...displayTerms.map((t) => t.neg_log10_padj), 5),
-    [displayTerms]
-  );
-  const minCount = useMemo(
-    () => Math.min(...displayTerms.map((t) => t.count), 1),
-    [displayTerms]
-  );
-  const maxCount = useMemo(
-    () => Math.max(...displayTerms.map((t) => t.count), 20),
-    [displayTerms]
-  );
+  const maxNegLogP = useMemo(() => Math.max(...displayTerms.map((t) => t.neg_log10_padj), 5), [displayTerms]);
+  const minCount = useMemo(() => Math.min(...displayTerms.map((t) => t.count), 1), [displayTerms]);
+  const maxCount = useMemo(() => Math.max(...displayTerms.map((t) => t.count), 20), [displayTerms]);
 
   // SVG Layout dimensions
   const width = 640;
@@ -206,24 +89,24 @@ export function EnrichmentDotplotStudio({
 
   function getColor(negLogP: number): string {
     const ratio = Math.min(Math.max(negLogP / maxNegLogP, 0), 1);
-    if (ratio > 0.7) return "#dc2626"; // Crimson red
-    if (ratio > 0.4) return "#ea580c"; // Orange
-    if (ratio > 0.2) return "#8b5cf6"; // Purple
-    return "#3b82f6"; // Blue
+    if (ratio > 0.7) return '#dc2626'; // Crimson red
+    if (ratio > 0.4) return '#ea580c'; // Orange
+    if (ratio > 0.2) return '#8b5cf6'; // Purple
+    return '#3b82f6'; // Blue
   }
 
   function handleAskAi(term: EnrichedTerm) {
-    const formattedPadj = term.padj < 1e-10 ? "< 1e-10" : term.padj.toExponential(2);
+    const formattedPadj = term.padj < 1e-10 ? '< 1e-10' : term.padj.toExponential(2);
     const prompt =
-      locale === "en"
-        ? `Please interpret the enriched pathway [${term.term}] (adjusted P = ${formattedPadj}${term.genes.length > 0 ? `, key genes: ${term.genes.slice(0, 8).join(", ")}` : ""}): ${studyQuestion ? `in the context of "${studyQuestion}", ` : ""}how does this pathway regulate the phenotype given the current study design and expression data, and what downstream validation strategies are recommended?`
-        : `请解读富集分析条目【${term.term}】（校正后 P 值 = ${formattedPadj}${term.genes.length > 0 ? `，包含关键基因（${term.genes.slice(0, 8).join("、")}等）` : ""}）：${studyQuestion ? `围绕课题“${studyQuestion}”，` : ""}结合当前的实验设计与转录组数据，该通路如何参与生物学表型调节？有哪些关键下游验证策略？`;
+      locale === 'en'
+        ? `Please interpret the enriched pathway [${term.term}] (adjusted P = ${formattedPadj}${term.genes.length > 0 ? `, key genes: ${term.genes.slice(0, 8).join(', ')}` : ''}): ${studyQuestion ? `in the context of "${studyQuestion}", ` : ''}how does this pathway regulate the phenotype given the current study design and expression data, and what downstream validation strategies are recommended?`
+        : `请解读富集分析条目【${term.term}】（校正后 P 值 = ${formattedPadj}${term.genes.length > 0 ? `，包含关键基因（${term.genes.slice(0, 8).join('、')}等）` : ''}）：${studyQuestion ? `围绕课题“${studyQuestion}”，` : ''}结合当前的实验设计与转录组数据，该通路如何参与生物学表型调节？有哪些关键下游验证策略？`;
     setComposerDraft(prompt);
 
-    const textarea = document.querySelector("textarea");
+    const textarea = document.querySelector('textarea');
     if (textarea) {
       textarea.focus();
-      textarea.scrollIntoView({ behavior: "smooth" });
+      textarea.scrollIntoView({ behavior: 'smooth' });
     }
   }
 
@@ -233,7 +116,7 @@ export function EnrichmentDotplotStudio({
         data-testid="enrichment-empty-state"
         className="rounded-lg border border-dashed border-border/30 bg-muted/50 p-6 text-center text-sm text-muted-foreground"
       >
-        {t("enrichmentEmptyState")}
+        {t('enrichmentEmptyState')}
       </div>
     );
   }
@@ -245,27 +128,27 @@ export function EnrichmentDotplotStudio({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Filter className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="font-semibold text-foreground">{t("enrichmentTopLabel")}</span>
+            <span className="font-semibold text-foreground">{t('enrichmentTopLabel')}</span>
             <select
               value={topN}
               onChange={(e) => setTopN(parseInt(e.target.value, 10))}
               className="rounded border border-border/25 bg-card px-2 py-1 text-xs font-medium text-foreground focus:outline-none"
             >
-              <option value={10}>{t("enrichmentTopOption", { count: 10 })}</option>
-              <option value={15}>{t("enrichmentTopOption", { count: 15 })}</option>
-              <option value={20}>{t("enrichmentTopOption", { count: 20 })}</option>
+              <option value={10}>{t('enrichmentTopOption', { count: 10 })}</option>
+              <option value={15}>{t('enrichmentTopOption', { count: 15 })}</option>
+              <option value={20}>{t('enrichmentTopOption', { count: 20 })}</option>
             </select>
           </div>
 
           {databases.length > 1 && (
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="font-semibold text-foreground">{t("enrichmentDatabaseLabel")}</span>
+              <span className="font-semibold text-foreground">{t('enrichmentDatabaseLabel')}</span>
               <select
                 value={selectedDb}
                 onChange={(e) => setSelectedDb(e.target.value)}
                 className="rounded border border-border/25 bg-card px-2 py-1 text-xs font-medium text-foreground focus:outline-none"
               >
-                <option value="all">{t("enrichmentDatabaseAll", { count: terms.length })}</option>
+                <option value="all">{t('enrichmentDatabaseAll', { count: terms.length })}</option>
                 {databases.map((db) => (
                   <option key={db} value={db}>
                     {db}
@@ -283,7 +166,7 @@ export function EnrichmentDotplotStudio({
               type="text"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder={t("enrichmentSearchPlaceholder")}
+              placeholder={t('enrichmentSearchPlaceholder')}
               className="w-full rounded border border-border/25 bg-card py-1 pl-7 pr-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-border focus:outline-none"
             />
           </div>
@@ -293,10 +176,10 @@ export function EnrichmentDotplotStudio({
             data-testid="dotplot-export-svg-btn"
             onClick={handleExportSvg}
             className="inline-flex items-center gap-1 rounded-md border border-border/25 bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-sidebar-accent transition cursor-pointer"
-            title={t("enrichmentExportSvgTitle")}
+            title={t('enrichmentExportSvgTitle')}
           >
             <Download className="h-3.5 w-3.5 text-primary-text" />
-            <span>{t("enrichmentExportSvg")}</span>
+            <span>{t('enrichmentExportSvg')}</span>
           </button>
         </div>
       </div>
@@ -348,8 +231,21 @@ export function EnrichmentDotplotStudio({
             const x = getX(val);
             return (
               <g key={`x-tick-${val}`}>
-                <line x1={x} y1={height - marginBottom} x2={x} y2={height - marginBottom + 4} stroke="hsl(var(--foreground) / 0.5)" />
-                <text x={x} y={height - marginBottom + 16} textAnchor="middle" fontSize={9.5} fill="hsl(var(--muted-foreground))" fontFamily="monospace">
+                <line
+                  x1={x}
+                  y1={height - marginBottom}
+                  x2={x}
+                  y2={height - marginBottom + 4}
+                  stroke="hsl(var(--foreground) / 0.5)"
+                />
+                <text
+                  x={x}
+                  y={height - marginBottom + 16}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fill="hsl(var(--muted-foreground))"
+                  fontFamily="monospace"
+                >
                   {val}
                 </text>
               </g>
@@ -379,7 +275,7 @@ export function EnrichmentDotplotStudio({
                   width={width - 20}
                   height={rowHeight - 2}
                   rx={4}
-                  fill={isSelected ? "hsl(var(--accent))" : "transparent"}
+                  fill={isSelected ? 'hsl(var(--accent))' : 'transparent'}
                 />
 
                 {/* Y Axis Label (Term Name) */}
@@ -388,8 +284,8 @@ export function EnrichmentDotplotStudio({
                   y={y + 3.5}
                   textAnchor="end"
                   fontSize={10.5}
-                  fontWeight={isSelected ? "bold" : "normal"}
-                  fill={isSelected ? "hsl(var(--foreground))" : "hsl(var(--foreground) / 0.85)"}
+                  fontWeight={isSelected ? 'bold' : 'normal'}
+                  fill={isSelected ? 'hsl(var(--foreground))' : 'hsl(var(--foreground) / 0.85)'}
                   className="transition-colors select-none"
                 >
                   {term.term.length > 34 ? `${term.term.slice(0, 32)}…` : term.term}
@@ -401,7 +297,7 @@ export function EnrichmentDotplotStudio({
                   y1={y}
                   x2={x}
                   y2={y}
-                  stroke={isSelected ? "hsl(var(--primary-text))" : "hsl(var(--border) / 0.25)"}
+                  stroke={isSelected ? 'hsl(var(--primary-text))' : 'hsl(var(--border) / 0.25)'}
                   strokeWidth={isSelected ? 1.5 : 1}
                 />
 
@@ -411,7 +307,7 @@ export function EnrichmentDotplotStudio({
                   cy={y}
                   r={isSelected ? radius + 2 : radius}
                   fill={color}
-                  stroke={isSelected ? "hsl(var(--foreground))" : "hsl(var(--card))"}
+                  stroke={isSelected ? 'hsl(var(--foreground))' : 'hsl(var(--card))'}
                   strokeWidth={isSelected ? 2 : 1}
                   opacity={0.9}
                   className="transition-all group-hover:scale-125"
@@ -432,14 +328,14 @@ export function EnrichmentDotplotStudio({
           >
             <div className="font-bold text-popover-foreground mb-1 leading-tight">{hoveredTerm.term}</div>
             <div className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground">
-              <span>FDR: {hoveredTerm.padj < 1e-10 ? "< 1e-10" : hoveredTerm.padj.toExponential(2)}</span>
+              <span>FDR: {hoveredTerm.padj < 1e-10 ? '< 1e-10' : hoveredTerm.padj.toExponential(2)}</span>
               <span>•</span>
-              <span>{t("enrichmentGeneCountLabel", { count: hoveredTerm.count })}</span>
+              <span>{t('enrichmentGeneCountLabel', { count: hoveredTerm.count })}</span>
             </div>
             {hoveredTerm.genes.length > 0 && (
               <div className="mt-1 text-[10px] text-muted-foreground line-clamp-2">
-                {t("enrichmentGenesPrefix")} {hoveredTerm.genes.slice(0, 6).join(", ")}
-                {hoveredTerm.genes.length > 6 ? "..." : ""}
+                {t('enrichmentGenesPrefix')} {hoveredTerm.genes.slice(0, 6).join(', ')}
+                {hoveredTerm.genes.length > 6 ? '...' : ''}
               </div>
             )}
           </div>
@@ -452,19 +348,17 @@ export function EnrichmentDotplotStudio({
           <div className="flex flex-col sm:flex-row items-start justify-between gap-3">
             <div className="space-y-2 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-sm font-bold text-foreground">
-                  {selectedTerm.term}
-                </span>
+                <span className="font-mono text-sm font-bold text-foreground">{selectedTerm.term}</span>
                 {selectedTerm.database && (
                   <span className="rounded bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">
                     {selectedTerm.database}
                   </span>
                 )}
                 <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                  {t("enrichmentGeneCountBadge", { count: selectedTerm.count })}
+                  {t('enrichmentGeneCountBadge', { count: selectedTerm.count })}
                 </span>
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  FDR = {selectedTerm.padj < 1e-10 ? "< 1e-10" : selectedTerm.padj.toExponential(2)}
+                  FDR = {selectedTerm.padj < 1e-10 ? '< 1e-10' : selectedTerm.padj.toExponential(2)}
                 </span>
               </div>
 
@@ -473,7 +367,7 @@ export function EnrichmentDotplotStudio({
                 <div>
                   <div className="text-[11px] font-semibold text-muted-foreground mb-1 flex items-center gap-1">
                     <Dna className="h-3 w-3 text-primary-text" />
-                    <span>{t("enrichmentKeyGenesHeading")}</span>
+                    <span>{t('enrichmentKeyGenesHeading')}</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
                     {selectedTerm.genes.map((gene) => (
@@ -495,7 +389,7 @@ export function EnrichmentDotplotStudio({
               className="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-border bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:brightness-95 transition cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>{t("enrichmentAskAi")}</span>
+              <span>{t('enrichmentAskAi')}</span>
             </button>
           </div>
         </div>

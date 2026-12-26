@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from services.fusion_api.app.main_models import ChatSession
+    from services.fusion_api.app.main_models import ChatSession, RunRecord
     from services.fusion_api.app.storage import FusionStorage
 
 
@@ -15,6 +15,7 @@ def build_follow_up_suggestions(
     *,
     lang: str = "zh",
     max_items: int = 3,
+    runs: list[RunRecord] | None = None,
 ) -> list[dict[str, str]]:
     """Derive concrete follow-up actions strictly from real session state (zero static filler)."""
     is_zh = lang.lower().startswith("zh")
@@ -22,7 +23,8 @@ def build_follow_up_suggestions(
     if not has_assistant:
         return []
 
-    runs = storage.list_runs(session.id)
+    if runs is None:
+        runs = storage.list_active_runs(session_id=session.id)
     if any(run.status in {"queued", "running", "awaiting_approval"} for run in runs):
         return []
 
@@ -30,7 +32,6 @@ def build_follow_up_suggestions(
     file_names = [item.name.lower() for item in session.files]
     joined_artifacts = " ".join(artifact_names)
     joined_files = " ".join(file_names)
-    last_reply = next((m.content for m in reversed(session.messages) if m.role == "assistant"), "").lower()
 
     validations = storage.get_validation_results(session.id)
     failed_checks = [
@@ -110,20 +111,20 @@ def build_follow_up_suggestions(
             }
         )
 
-    if has_de or "qpcr" in last_reply or "primer" in last_reply or "显著" in last_reply:
-        if any(token in joined_artifacts for token in ("deg", "deseq", "de_results", "diff_expr")):
-            suggestions.append(
-                {
-                    "id": "validation-primers",
-                    "kind": "validation",
-                    "label": "列出 Top 基因并设计验证引物" if is_zh else "Design qPCR validation primers",
-                    "prompt": (
-                        "从差异表达结果中筛选最显著且生物学意义明确的 3-5 个候选基因，整理其统计指标并建议 qPCR 验证方案。"
-                        if is_zh
-                        else "Select the top 3-5 statistically significant candidate genes from the DE results, summarize their metrics, and propose a qPCR validation plan."
-                    ),
-                }
-            )
+    if has_de:
+        suggestions.append(
+            {
+                "id": "review-findings",
+                "kind": "validation",
+                "label": "复核差异结果与统计依据" if is_zh else "Review reported findings",
+                "prompt": (
+                    "请从本次差异分析结果中核对候选条目的效应量、校正后 P 值和筛选阈值，标明来源文件及证据局限。"
+                    if is_zh
+                    else "Review the effect sizes, adjusted p-values and thresholds in the current results. "
+                    "Identify the source files and limitations of the evidence."
+                ),
+            }
+        )
 
     if session.artifacts and not storage.get_signoff(session.id):
         suggestions.append(

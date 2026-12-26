@@ -1,17 +1,39 @@
 Omics Assistant (组学助手)
 
-This repository includes software from the Biomni project:
+Omics Assistant is an independently maintained workbench. The initial
+import by zhiyongzhao (fc2bd2f) included Biomni source and Fusion workbench
+code. Later commits added BioMesh modules and introduced the Omics Assistant
+product name (f9d79db).
+
+Upstream attribution
+
+Biomni: A General-Purpose Biomedical AI Agent
 https://github.com/snap-stanford/Biomni
+The upstream package credits the Biomni Team (kexinh@cs.stanford.edu).
+Apache License, Version 2.0 (see LICENSE)
 
-The upstream Python package metadata identifies the Biomni Team as its author.
-Its Python namespace, attribution, and license notices are retained. The root
-LICENSE contains the Apache License, Version 2.0. Third-party components and
-external data assets remain subject to their respective licenses and terms.
+Modified source in omics_assistant
 
-Omics Assistant is the product name of this workbench. Renaming the workbench
-does not change the authorship of upstream software, imply upstream endorsement,
-or establish commercial rights to the external data lake or other assets.
+Omics Assistant contributors adapted Biomni's provider selection and chat
+client construction through the workbench's llm.py and llm_config.py.
+The workbench added reasoning metadata handling and model_profiles.py.
+The v3 data_access/cbioportal.py client adapts the query_cbioportal
+interface from biomni/tool/database.py. It restricts requests to selected
+read operations and retains the workbench's pagination and retry limits.
 
-Product-facing branding changes are documented in
-docs/product-rebrand-2026-10-19.md. Historical records and persistent operational
-identifiers may retain their original names.
+Contributors also extracted the earlier workbench's agent, governance,
+memory, critic and report modules from the biomni namespace. These include
+Fusion runtime and executor clients, plan approval, evidence validation,
+scientific review, governed memory and report export. The v3 package
+updates imports, runtime settings and report review records. Its skill
+catalog lists three first-party documents by Omics Assistant.
+
+Retain applicable upstream copyright, attribution, license, and modification
+notices with the corresponding source. The Biomni name identifies the origin
+of that work. Omics Assistant makes no claim of upstream endorsement.
+
+Web builds include dependency and font notices in
+services/fusion_web/dist/assets/THIRD_PARTY_NOTICES.txt.
+Third-party components, external services, and data have their own terms.
+The source repository documents the distribution boundary in license_info.md
+and the history of product names in docs/product-rebrand-2026-10-19.md.

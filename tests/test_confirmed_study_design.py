@@ -1,9 +1,10 @@
 """User-confirmed roles must stay bound to exact session inputs."""
 
 import pytest
-from biomni.agent.events import AgentEvent
-from biomni.governance.contract import ResearchContract
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent
+from omics_assistant.governance.contract import ResearchContract
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import StoredFile
 

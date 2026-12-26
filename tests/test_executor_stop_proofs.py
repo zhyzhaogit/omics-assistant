@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import HTTPException
+
 from services.executor.app.stop_proofs import StopProofStore
 
 if TYPE_CHECKING:

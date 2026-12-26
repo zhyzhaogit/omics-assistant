@@ -8,9 +8,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends r-base-core \
     && rm -rf /var/lib/apt/lists/*
 
+ENV PYTHONPATH=/opt/biomni-src
+COPY LICENSE NOTICE /opt/biomni-src/
+COPY omics_assistant /opt/biomni-src/omics_assistant
 COPY services /opt/biomni-src/services
 
-RUN /opt/conda/envs/biomni/bin/python -m pip install --no-build-isolation -e /opt/biomni-src
 
 ENV BIOMNI_EXECUTOR_PROFILE_ID=r-base
 WORKDIR /app/workspace

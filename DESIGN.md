@@ -1,29 +1,29 @@
-# Omics Assistant Design
+# Omics Assistant v3 design
 
 ## Source of truth
-- Status: Active (v2.1.1 GA — Original Brand Visual System, Native Tool-Calling Runtime, Study Hub, Multi-Omics Governance, PI Sign-off & Executable Research Protocols)
-- Brand refreshed: 2026-12-22. Original Omics Assistant 4-theme HSL scientific workbench in `services/fusion_web/`, unified across Login, Replay snapshots, and exported Research Dossier `REPORT.html`.
-- Primary product surfaces: React workbench (`/app/`), login (`/login`), Study Hub project home (`/app/projects/:projectId`), all tasks (`/app/projects/:projectId/tasks`), task detail thread (`/app/projects/:projectId/tasks/:taskId`), Executable Research Protocols Hub (`/app/protocols`), skills hub (`/app/skills`), settings (`/app/settings`), RDKit Molecule & Druglikeness Studio modal, virtualized 20,000+ row tabular explorer, PI Scientist Sign-off & qPCR Validation Primers panel, multi-tab docked file/trace/report viewer, inspector (`Todo` / `Results` / `Notes` / `Compute` live telemetry), replay snapshots (`/replay/:share_id/view`), and Research Dossier `REPORT.html`.
-- Evidence reviewed:
-  - `services/fusion_web/src/index.css` & `services/fusion_web/tailwind.config.ts` — authoritative 4-theme HSL token definitions (`.theme-paper.light`, `.theme-paper.dark`, `.theme-slate.light`, `.theme-slate.dark`) and `.oa-*` surface utilities.
-  - `services/fusion_web/src/main.tsx` — self-hosted `@fontsource` typography imports (zero external Google Fonts requests).
-  - `services/fusion_web/src/pages/` & `services/fusion_web/src/components/` — active React workbench implementation.
+
+Omics Assistant is an independent workbench built on `omics_assistant` and the native tool-calling runtime. The project grew out of the Biomni-based workbench. Credit the Biomni Team for adapted code in [NOTICE](NOTICE) and keep the product name on the interface.
+
+This document describes the v3 design direction. Check route behavior in [App.tsx](services/fusion_web/src/App.tsx), theme tokens in [index.css](services/fusion_web/src/index.css), and bundled fonts in [main.tsx](services/fusion_web/src/main.tsx). Apply the brand to the login page, workbench, replay snapshots, and exported dossier shell. Preserve original report text and user-supplied titles.
 
 ## Brand
+
 - Product name: 组学助手 / Omics Assistant. Use plain, descriptive language for multi-omics analysis; do not imply scientific certification or limit the product to RNA-seq.
-- Current product entrypoint: `/app/`, implemented in `services/fusion_web/`. The upstream Biomni A1 name is attribution only, never the workbench brand. Persistent deployment/configuration identifiers are intentionally unchanged; see `docs/product-rebrand-2026-10-19.md`.
+- Use `/app/` for the workbench. Preserve persistent project IDs, cookies, browser storage keys, and configuration names under the [branding rules](docs/product-rebrand-2026-10-19.md).
 - Personality: academic, editorial, rigorous, precise, calm, and clinical; a warm mineral-paper professional scientific dashboard for doctors, PIs, researchers, and bioinformatics operators, paired with neutral Clinical Slate and dark observatory modes.
 - Signature palette: **Clinical Botanical Teal (`#0E5A4D`)** + **Warm Mineral Paper (`#F7F8F5`)** + **Amber Seal (`#B26A10` / `#F3AE3D`) provenance accents** + **refined graphite hairlines** (never brutalist `#000000` borders or fluorescent lime).
 - Trust signals: explicit runtime boundaries, reproducible traces, SHA-256 provenance, Amber Seal sign-off badges, separate `STDOUT`/`STDERR` panes, stop-proof receipts, workspace/artifact visibility, deterministic pre-flight validation gates.
 - Avoid: visible upstream product branding in UI chrome, `.biomni-*` CSS classes, external font CDNs, hardcoded `bg-white`/hex/slate classes that break dark themes, decorative gradients, playful motion, and UI colors that distort heatmaps, UMAPs, volcano plots, or spatial figures.
 
 ## Product goals
-- Build Omics Assistant around the upstream Biomni A1/Python runtime without claiming ownership of the upstream implementation; Fusion UI/API is the orchestrating product shell.
+
+- Show which input files, parameters, and execution records support a result. Label incomplete checks and failed stages explicitly. Present scientist sign-off as a review record.
 - Make long-running cancer spatial multi-omics workflows understandable through Study Hub pre-flight contracts, live SSE traces, HITL plan approvals, task checklists, docked file/code/report viewers, and versioned deliverables.
 - Reduce cognitive load with a clear project-first Study Hub hierarchy and progressive disclosure of execution traces and intermediate files.
-- Keep `AGENTS.md` #1 hard cutover clean on the React frontend with zero dual-UI fallbacks or compatibility shims.
+- Use the method names in the [protocol catalog](services/fusion_api/app/protocol_catalog/catalog.py) for new labels. Keep stored protocol IDs stable.
 
 ## Information architecture
+
 - Persistent desktop shell (`>=1280px`):
   - `IconRail` (`60px`): `BrandLogo`, Projects, Protocols (`/app/protocols`), Skills (`/app/skills`), Help popover (shortcuts + capability modal), Profile popover (Settings + Logout).
   - Collapsible `ProjectSidebar` (`261px` → `40px`; hidden on `/app/skills`, `/app/settings`, and Focus Mode via `Cmd/Ctrl+.`; auto-collapses when opening `DockedFileViewer` below `1440px`): project switcher, `All recent tasks`, `Search (Ctrl+K)`, sortable/filterable `Tasks` (`#session-list`), and `Drive` (`Uploads` / `Results` tabs, `#file-upload-input`, drag-to-composer chips).
@@ -31,7 +31,8 @@
     - `/app/projects/:projectId` → `ProjectHomePage` (**Study Hub / `课题研究台`**: project asset overview bar for Shared Drive files, locked Python/R packages, signed reports, and approved memories; dual-entry switcher combining natural-language `PromptComposer` exploration + **Guided Study Launchpad / `结构化课题立项向导`** with Shared Drive CSV/TSV binding, deterministic pre-flight sample/confounding checks, `ResearchContract` lock, and governed run launch; featured `rna_seq_mini` card; collapsible capability grid; Shared Drive).
     - `/app/projects/:projectId/tasks` → `AllTasksPage` (searchable, status-filterable project task table with stale `:projectId` URL normalization and share/rename/delete).
     - `/app/projects/:projectId/tasks/:taskId` → `TaskDetailPage` (`46px` header with breadcrumb, inline rename, `Share`, `Layout`, run status pill + elapsed timer, telemetry capsule, `Packages`; `#center-pane` thread with `PlanApprovalCard`, `GovernanceCaveatBanner`, `AnalysisOverviewCard`, `TraceAccordion`, `MarkdownRenderer`, keyboard/touch-accessible action bars, `PromptComposer`; resizable `DockedFileViewer`; resizable `TaskInspector` `#right-pane` `255..520px` with `Todo`, `Results`, `Notes` with `beforeunload`/`pagehide` keepalive flush, `Memories`, and `Compute`).
-    - `/app/skills` → `SkillsPage` (loaded runtime skills + builtin/custom SKILL.md hub).
+    - `/app/protocols` → `ProtocolsPage` (executable protocols, input selection, parameters, and stages).
+    - `/app/skills` → `SkillsPage` (two first-party review guides in the default catalog and user-created skills). Show document provenance separately from analysis results.
     - `/app/settings` → `SettingsPage` (`profile`, `personalization` 4-theme `Paper`/`Clinical Slate` × `Light`/`Dark` + `zh`/`en` selector + inspector defaults + custom instructions, `memories`, `projects`, `compute`, read-only `connectors`).
 - Tablet / Mobile (`<1280px`): compact top header with `BrandLogo`, slide-over navigation drawer (`IconRail` + `ProjectSidebar`), and `<768px` slide-over inspector drawer on task threads.
 - Global modals mounted inside `<BrowserRouter>`: `ToastHost`, `ActionDialog`, `SearchCommandModal` (`Cmd/Ctrl+K` with localized Project Shared Drive vs Task file disambiguation), `ProjectModals`, `ShareSessionModal`, `ProjectPackagesModal`, `AllCapabilitiesModal`.
@@ -63,7 +64,8 @@ All surfaces, hairlines, text, prose, and syntax highlights consume CSS custom p
 - **Reduced motion**: `@media (prefers-reduced-motion: reduce)` collapses transitions and animations.
 
 ## Key interaction & accessibility contracts
-- `useI18n()` (`zh` default, `en` exact parity) covers all visible UI chrome; zero mixed English/Chinese literals.
+
+- Localize visible controls through `useI18n()` in `zh` and `en`. Preserve file names, identifiers, and original research text in both languages.
 - `Cmd/Ctrl+K` toggles `SearchCommandModal` (single listener inside `SearchCommandModal`); `Cmd/Ctrl+.` toggles Focus Mode; `Escape` closes active modals/drawers.
 - Action buttons in task rows, inspector files/artifacts, and thread prompts support both keyboard focus (`focus-within`/`group-focus-within`) and touch viewports (`@media (hover: none)`).
 - Session notes flush pending edits via `keepalive: true` on `beforeunload`/`pagehide`.
@@ -72,6 +74,6 @@ All surfaces, hairlines, text, prose, and syntax highlights consume CSS custom p
 - All destructive actions route through `ActionDialog` (`z-[130]` above `z-[100]` modals); zero `window.alert`/`window.confirm`/`window.prompt`.
 - No auth tokens or unscoped keys in `localStorage`; per-user preferences use `localStorageKeyForUser(key, userId)`.
 
-## Quality & verification gates
-- Offline: `npm --prefix services/fusion_web run typecheck`, `npm --prefix services/fusion_web test`, `npm --prefix services/fusion_web run build`, `ruff check . && ruff format --check .`, `BIOMNI_FUSION_DB_PATH='' .venv/bin/python -m pytest -q`.
-- Live: `curl --fail http://127.0.0.1:18002/health`, `python3 scripts/smoke_dev_stack.py`, Playwright smoke (`scripts/smoke/fusion_ui.py`), and visual inspection across Paper/Clinical Slate × Light/Dark, `zh`/`en`, `1280×800`, and `390×844`.
+## Design verification
+
+Follow the [contributing guide](CONTRIBUTING.md) for automated checks. Inspect the changed surface in Paper and Clinical Slate, light and dark, in Chinese and English at desktop and mobile widths. Check keyboard focus, touch access, readable traces, and the display of failed or interrupted runs. Record which views and states you exercised.

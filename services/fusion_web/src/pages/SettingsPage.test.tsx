@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { SettingsPage } from './SettingsPage';
@@ -36,7 +36,11 @@ describe('SettingsPage', () => {
           languages: [{ id: 'python', available: true }],
           profiles: [{ id: 'r-base', language: 'r', available: true, packages: ['DESeq2'] }],
         },
-        mcp_servers: [{ name: 'ncbi', status: 'online', transport: 'stdio', tool_count: 3 }],
+        mcp_servers: [
+          { name: 'ncbi', status: 'configured', transport: 'stdio', tool_count: 3 },
+          { name: 'open', status: 'configured' },
+          { name: 'closed', status: 'configured', tools: [], tool_count: 0 },
+        ],
       },
     });
   });
@@ -61,6 +65,18 @@ describe('SettingsPage', () => {
     expect(useOmicsStore.getState().locale).toBe('en');
   });
 
+  it('distinguishes missing MCP data from a reported empty configuration', () => {
+    useOmicsStore.setState({ capabilities: null });
+    render(
+      <MemoryRouter initialEntries={['/app/settings?tab=connectors']}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('未获取到 MCP 服务配置')).toBeInTheDocument();
+    act(() => useOmicsStore.setState({ capabilities: { mcp_servers: [] } }));
+    expect(screen.getByText('未配置 MCP 服务')).toBeInTheDocument();
+  });
+
   it('shows real compute profiles and read-only MCP connectors', () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={['/app/settings?tab=compute']}>
@@ -78,6 +94,9 @@ describe('SettingsPage', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('ncbi')).toBeInTheDocument();
+    expect(screen.getByText('允许 3 个工具')).toBeInTheDocument();
+    expect(screen.getByText('允许 0 个工具')).toBeInTheDocument();
+    expect(screen.getByText('未限制工具，数量未知')).toBeInTheDocument();
   });
 
   it('uses the newly selected locale for the save toast and gates MemoriesPanel until project loads', async () => {

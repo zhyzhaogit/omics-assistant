@@ -3,8 +3,9 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from biomni.agent.events import AgentEvent, enter_plan_mode, todo_write
 from fastapi.testclient import TestClient
+
+from omics_assistant.agent.events import AgentEvent, enter_plan_mode, todo_write
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, PlanApprovalRecord, RunRecord
 from services.fusion_api.app.storage import SQLiteFusionStorage
@@ -143,6 +144,29 @@ def test_fusion_api_plan_approval_rejects_missing_or_stale_requests():
     assert blank_edit.status_code == 422
 
 
+def test_pending_approval_is_bound_to_the_run_in_the_request_path(monkeypatch):
+    client = _client()
+    storage = client.app.state.storage
+    assert client.post("/api/v1/sessions", json={"session_id": "sess-plan"}).status_code == 200
+    storage.create_run(RunRecord(id="previous", session_id="sess-plan"))
+    storage.complete_run("sess-plan", "previous", status="completed")
+    assert client.post("/api/v1/sessions/sess-plan/messages", json={"message": "plan first"}).status_code == 200
+    approval = storage.get_plan_approval("sess-plan")
+    assert approval.run_id != "previous" and approval.status == "pending"
+    calls = []
+    monkeypatch.setattr(
+        PlanApprovalRuntimeClient, "decide_plan_approval", lambda *args, **kwargs: calls.append(args), raising=False
+    )
+    response = client.post(
+        "/api/v1/sessions/sess-plan/runs/previous/plan-approval",
+        json={"approval_id": approval.approval_id, "action": "approve"},
+    )
+    assert response.status_code == 404
+    assert calls == []
+    assert storage.get_plan_approval("sess-plan").status == "pending"
+    assert storage.list_events("sess-plan", "previous") == []
+
+
 def test_memory_storage_cancel_run_marks_pending_plan_approval_cancelled():
     storage = SQLiteFusionStorage(":memory:")
     storage.save_session(ChatSession(id="sess-plan"))
@@ -275,6 +299,10 @@ def test_save_plan_approval_rejects_toctou_race_between_select_and_insert(tmp_pa
     class RacingConn:
         def __init__(self, inner: sqlite3.Connection) -> None:
             self._inner = inner
+
+        @property
+        def in_transaction(self) -> bool:
+            return self._inner.in_transaction
 
         def __enter__(self) -> sqlite3.Connection:
             return self._inner.__enter__()

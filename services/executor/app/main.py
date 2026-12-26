@@ -26,6 +26,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from omics_assistant import __version__
 from services.executor.app.budgets import (
     DEFAULT_MAX_CONCURRENT,
     DEFAULT_MIN_FREE_DISK_BYTES,
@@ -153,6 +154,7 @@ class LanguageEnvironment(BaseModel):
 
 
 class EnvironmentsResponse(BaseModel):
+    python_package_install_available: bool
     languages: list[LanguageEnvironment]
     max_output_bytes: int
 
@@ -376,7 +378,7 @@ def create_app(
                 if proofs:
                     proofs.close()
 
-    app = FastAPI(title="Omics Assistant Executor", version="2.1.1", lifespan=lifespan)
+    app = FastAPI(title="Omics Assistant Executor", version=__version__, lifespan=lifespan)
     app.state.executor_local = local
     app.state.executor_sessions = sessions
     app.state.executor_proofs = proofs
@@ -486,6 +488,7 @@ def create_app(
     def environments() -> EnvironmentsResponse:
         return EnvironmentsResponse(
             languages=_language_environments(),
+            python_package_install_available=shutil.which("uv") is not None,
             max_output_bytes=output_limit,
         )
 
@@ -1004,6 +1007,7 @@ def _execution_environment(
     # Optional public-science provider configuration is administrator-owned.
     # It is copied only when explicitly set; user code never supplies it.
     for key in (
+        "BIOMNI_TOOLUNIVERSE_ENABLED",
         "BIOMNI_TOOLUNIVERSE_COMMAND",
         "BIOMNI_TOOLUNIVERSE_TIMEOUT_SECONDS",
         "BIOMNI_MCP_SERVERS",

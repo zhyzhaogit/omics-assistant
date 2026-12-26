@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+
 from services.fusion_api.app.db import schema as db_schema
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.main_models import DEFAULT_DISABLED_USER_ID

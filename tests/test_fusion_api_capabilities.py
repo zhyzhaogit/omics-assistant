@@ -1,5 +1,7 @@
 from fastapi.testclient import TestClient
+
 from services.fusion_api.app.main import create_app
+from services.fusion_api.app.main_models import AuthenticatedUser
 
 
 class FakeRuntimeClient:
@@ -16,6 +18,7 @@ def test_fusion_capabilities_uses_executor_environment_report_without_leaking_in
                 {"id": "r", "available": False, "command": None},
             ],
             "max_output_bytes": 321,
+            "python_package_install_available": True,
         }
 
     client = TestClient(
@@ -36,6 +39,7 @@ def test_fusion_capabilities_uses_executor_environment_report_without_leaking_in
         {"id": "r", "available": False, "timeout_max_seconds": 60, "reason": "Rscript not found"},
     ]
     assert body["limits"]["executor_output_max_bytes"] == 321
+    assert body["executor"]["python_package_install_available"] is True
     assert "/opt/conda" not in response.text
     assert "/usr/bin/bash" not in response.text
 
@@ -55,6 +59,7 @@ def test_fusion_capabilities_falls_back_when_executor_environment_probe_fails():
 
     assert response.status_code == 200
     assert "executor:8010" not in response.text
+    assert response.json()["executor"]["python_package_install_available"] is False
     assert {language["id"] for language in response.json()["executor"]["languages"]} >= {"python", "bash", "r"}
 
 
@@ -301,6 +306,45 @@ def test_fusion_capabilities_exposes_read_only_skills_catalog_and_handles_empty(
         ],
     }
     assert str(skills_dir) not in response.text
+
+
+def test_capabilities_follow_current_user_and_keep_custom_skills_on_catalog_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(tmp_path))
+    (tmp_path / "review.md").write_text("# Review\nCheck rows.")
+    user = AuthenticatedUser(id="alice")
+    monkeypatch.setattr("services.fusion_api.app.main.current_user_from_request", lambda request: user)
+    with TestClient(create_app(executor_environments_factory=lambda: {})) as client:
+        route = "/api/v1/skills"
+        assert client.patch(f"{route}/builtin/review", json={"enabled": False}).status_code == 200
+        for name, enabled in [("Local", True), ("Hidden", False)]:
+            payload = {"name": name, "description": "Local check", "content": "Private body", "enabled": enabled}
+            assert client.post(route, json=payload).status_code == 201
+        assert client.get(route).json()["builtin_skills"][0]["enabled"] is False
+        expected = {"count": 1, "items": [{"name": "Local", "description": "Local check"}]}
+        response = client.get("/api/v1/capabilities")
+        assert response.json()["skills"] == expected
+        assert response.headers["cache-control"] == "private, no-store"
+        user = AuthenticatedUser(id="bob")
+        assert client.get("/api/v1/capabilities").json()["skills"] == {
+            "count": 1,
+            "items": [{"name": "Review", "description": "Check rows."}],
+        }
+        user = AuthenticatedUser(id="alice")
+        (tmp_path / "catalog.json").write_text("{")
+        assert client.get("/api/v1/capabilities").json()["skills"] == expected
+
+
+def test_capabilities_distinguish_unrestricted_empty_and_named_mcp_allowlists(monkeypatch):
+    monkeypatch.setenv(
+        "BIOMNI_MCP_SERVERS",
+        '[{"name":"open","command":["stub"]},{"name":"closed","command":["stub"],"allowed_tools":[]},'
+        '{"name":"named","command":["stub"],"allowed_tools":["read"," read "]}]',
+    )
+    with TestClient(create_app(executor_environments_factory=lambda: {})) as client:
+        unrestricted, empty, named = client.get("/api/v1/capabilities").json()["mcp_servers"]
+    assert "tool_count" not in unrestricted and "tools" not in unrestricted
+    assert empty["tool_count"] == 0 and empty["tools"] == []
+    assert named["tool_count"] == 1 and named["tools"] == ["read"]
 
 
 def test_fusion_capabilities_respects_executor_timeout_override(monkeypatch):

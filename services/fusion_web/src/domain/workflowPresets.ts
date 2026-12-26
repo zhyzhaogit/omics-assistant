@@ -57,15 +57,15 @@ export const WORKFLOW_PRESETS: WorkflowPreset[] = [
       'Please perform a clinical survival analysis on cohort data: 1. Extract overall survival (OS) and event endpoints; 2. Fit Kaplan-Meier curves across risk groups with Log-rank test; 3. Compute Cox proportional hazard ratio (HR) and output survival plots.',
   },
   {
-    id: 'target-design',
+    id: 'validation-review',
     icon: Dna,
-    category: 'Molecular Design',
+    category: 'Research Review',
     titleKey: 'templateTarget',
     descKey: 'templateTargetDesc',
     promptZh:
-      '请针对目标基因序列进行 CRISPR-Cas9 敲除靶点与 PCR 验证引物设计。评估不同候选 sgRNA 的 GC 含量、解链温度 (Tm)、同聚物风险以及脱靶位点评分，并给出推荐的靶点及配对引物组合。',
+      '仅复核本会话已有的验证候选记录，列出来源、支持证据、未确认事项和局限。若没有可复核的记录，请明确说明并停止。',
     promptEn:
-      'Please design CRISPR-Cas9 knockout sgRNAs and PCR validation primers for the target gene sequence. Evaluate GC content, melting temperature (Tm), homopolymers, and off-target risk scores, recommending optimal sgRNA and primer pairs.',
+      'Review only existing validation candidate records in this session. Summarize sources, supporting evidence, uncertainties and limitations. If no records are available, report that and stop.',
   },
   {
     id: 'rdkit-chem-screen',

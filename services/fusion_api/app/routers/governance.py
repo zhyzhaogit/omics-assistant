@@ -7,13 +7,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from biomni.memory import GovernedMemoryService, MemoryRecallQuery
-from biomni.memory.models import MemoryScope, MemoryType
-from biomni.report import ScientistSignoff
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from omics_assistant.memory import GovernedMemoryService, MemoryRecallQuery
+from omics_assistant.memory.models import MemoryScope, MemoryType
+from omics_assistant.report import ScientistSignoff
 from services.fusion_api.app.artifact_helpers import (
     _ensure_workspace_dir,
     _query_validation_primers,
@@ -31,16 +31,19 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from services.fusion_api.app.deps import SessionLookup
     from services.fusion_api.app.storage import FusionStorage
 
 _logger = logging.getLogger("biomni.fusion")
 
 
 class ScientistSignoffRequest(BaseModel):
-    run_id: str = Field(min_length=1)
-    signer_name: str = Field(min_length=1)
-    signer_role: str = Field(default="Principal Investigator")
-    decision: str = Field(default="APPROVED_FOR_PUBLICATION")
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(min_length=1, pattern=r"\S")
+    signer_name: str = Field(min_length=1, pattern=r"\S")
+    signer_role: str = Field(min_length=1, pattern=r"\S")
+    decision: Literal["APPROVED_FOR_PUBLICATION", "APPROVED_WITH_CAVEATS", "REVISION_REQUESTED"]
     review_notes: str = Field(default="")
 
 
@@ -67,7 +70,7 @@ def build_governance_router(
     storage: FusionStorage,
     workspace_root: Path,
     current_user: Callable[[], AuthenticatedUser],
-    get_session_or_404: Callable[[FusionStorage, str], ChatSession],
+    get_session_or_404: SessionLookup,
     replay_snapshot: Callable[[ChatSession, FusionStorage], dict[str, Any]],
 ) -> APIRouter:
     router = APIRouter()
@@ -149,23 +152,39 @@ def build_governance_router(
 
     @router.post("/api/v1/sessions/{session_id}/signoff")
     def submit_scientist_signoff(session_id: str, request: ScientistSignoffRequest) -> dict[str, Any]:
-        session = get_session_or_404(storage, session_id)
+        session = storage.get_session_meta_for_user(session_id, current_user())
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found")
         run = analysis_run_or_404(session_id, request.run_id)
         unsigned_report = run.metadata["governance"]["report"]
         signoff = ScientistSignoff(
+            run_id=run.id,
             session_id=session_id,
-            signer_name=request.signer_name,
-            signer_role=request.signer_role,
+            signer_name=request.signer_name.strip(),
+            signer_role=request.signer_role.strip(),
             decision=request.decision,
             review_notes=request.review_notes,
             signed_at=datetime.now(UTC).isoformat(),
         )
         signoff.signature_hash = signoff.compute_signature_hash(unsigned_report["markdown_content"])
-        signoff_record = {**signoff.to_dict(), "run_id": run.id}
+        signoff_record = signoff.to_dict()
+        demo = run.metadata.get("use_demo_cohort") is True
+        if demo:
+            signoff_record["use_demo_cohort"] = True
         try:
             storage.save_run_snapshot(session_id, run.id, key="signoff", snapshot=signoff_record)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        signed_run = analysis_run_or_404(session_id, run.id)
+        if demo:
+            return {
+                "status": "ok",
+                "signoff": signoff_record,
+                "report": report_for_run(signed_run),
+                "memory_status": "skipped_demo",
+                "warnings": ["模拟数据签审已保存，仅供演示，已跳过科学记忆蒸馏。"],
+            }
 
         memory_svc = GovernedMemoryService(storage)
         evidence = run.metadata["governance"]
@@ -182,7 +201,6 @@ def build_governance_router(
             except Exception:
                 _logger.exception("Secondary memory distillation failed for signed run %s", run.id)
                 warnings.append("Signoff saved; a finding could not be added to scientific memory.")
-        signed_run = analysis_run_or_404(session_id, run.id)
         return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
 
     def _is_memory_visible_to_user(
@@ -193,7 +211,7 @@ def build_governance_router(
             return str(proj_id) in owned_project_ids
         sess_id = memory.get("session_id")
         if sess_id:
-            return storage.get_session_for_user(str(sess_id), user) is not None
+            return storage.get_session_meta_for_user(str(sess_id), user) is not None
         return False
 
     @router.get("/api/v1/sessions/{session_id}/memories")
@@ -258,7 +276,7 @@ def build_governance_router(
             if storage.get_project_for_user(str(proj_id), user) is None:
                 raise HTTPException(status_code=404, detail="Scientific memory not found")
         elif sess_id:
-            if storage.get_session_for_user(str(sess_id), user) is None:
+            if storage.get_session_meta_for_user(str(sess_id), user) is None:
                 raise HTTPException(status_code=404, detail="Scientific memory not found")
         else:
             raise HTTPException(status_code=404, detail="Scientific memory not found")
@@ -288,7 +306,7 @@ def build_governance_router(
 
     @router.post("/api/v1/sessions/{session_id}/replay", status_code=201)
     def create_replay(session_id: str) -> dict[str, Any]:
-        session = get_session_or_404(storage, session_id)
+        session = get_session_or_404(storage, session_id, include_traces=True)
         replay = StoredReplay(
             id=f"replay-{uuid4().hex}",
             share_id=f"share-{uuid4().hex}",

@@ -52,3 +52,9 @@ tmp/
 docs/_build/
 docs/build/
 docs/source/api/
+
+# Retired source trees remain read-only on development hosts.
+/biomni/
+/biomni_env/
+/tutorials/
+/figs/biomni_logo.png

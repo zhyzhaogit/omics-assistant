@@ -1,109 +1,73 @@
-import type { GenePoint } from '../components/charts/VolcanoPlotStudio';
+export interface GenePoint {
+  gene: string;
+  effect: number;
+  adjustedP: number;
+  negLog10AdjustedP: number;
+  effectLabel: string;
+  adjustedPLabel: string;
+}
+
+// Keep paired statistics together when a table contains more than one analysis.
+const statisticPairs = [
+  [
+    ['log2foldchange', 'log2fc', 'logfc'],
+    ['padj', 'fdr', 'adj.p.val'],
+  ],
+  [['log2foldchange_r'], ['padj_r']],
+  [['mean_logfc'], ['mean_padj', 'padj', 'fdr']],
+  [
+    ['deseq2_log2fc', 'deseq2_log2foldchange'],
+    ['deseq2_padj', 'deseq2_fdr'],
+  ],
+  [['edger_logfc', 'edger_log2fc'], ['edger_fdr']],
+  [
+    ['log2foldchange', 'log2fc', 'logfc'],
+    ['edger_fdr', 'deseq2_padj', 'mean_padj'],
+  ],
+];
+
+function findDegColumns(columns: string[]) {
+  const names = columns.map((column) => column.trim().toLowerCase());
+  const gene = names.findIndex((name) =>
+    ['gene', 'symbol', 'gene_name', 'gene_id', 'id', 'gene_symbol'].includes(name),
+  );
+  for (const [effects, adjusted] of statisticPairs) {
+    const effect = names.findIndex((name) => effects.includes(name));
+    const adjustedP = names.findIndex((name) => adjusted.includes(name));
+    if (effect < 0 || adjustedP < 0) continue;
+    // Unnamed index columns are common in exported data frames.
+    const index = gene >= 0 ? gene : 0;
+    if (index !== effect && index !== adjustedP) return { gene: index, effect, adjustedP };
+  }
+  return null;
+}
 
 export function isDegTable(columns: string[]): boolean {
-  if (!columns || columns.length < 2) return false;
-  const lowerCols = columns.map((c) => c.toLowerCase().trim());
-  const hasLogFc = lowerCols.some(
-    (c) =>
-      c.includes('log2foldchange') ||
-      c === 'log2fc' ||
-      c === 'logfc' ||
-      c === 'mean_logfc' ||
-      c === 'deseq2_log2fc'
-  );
-  const hasAdjustedPval = lowerCols.some(
-    (c) =>
-      c === 'padj' ||
-      c === 'fdr' ||
-      c === 'adj.p.val' ||
-      c.includes('padj') ||
-      c === 'edger_fdr' ||
-      c === 'deseq2_padj'
-  );
-  return hasLogFc && hasAdjustedPval;
+  return findDegColumns(columns) !== null;
 }
 
 export function parseDegTable(columns: string[], rows: string[][]): GenePoint[] {
-  if (!isDegTable(columns) || !rows || rows.length === 0) {
-    return [];
-  }
-
-  const lowerCols = columns.map((c) => c.toLowerCase().trim());
-
-  // Find gene column (default to col 0 if named gene/symbol or not found)
-  let geneColIdx = lowerCols.findIndex(
-    (c) => c === 'gene' || c === 'symbol' || c === 'gene_name' || c === 'id' || c === 'gene_id'
-  );
-  if (geneColIdx === -1) {
-    geneColIdx = 0;
-  }
-
-  // Find log2fc column
-  const lfcColIdx = lowerCols.findIndex(
-    (c) =>
-      c.includes('log2foldchange') ||
-      c === 'log2fc' ||
-      c === 'logfc' ||
-      c === 'mean_logfc' ||
-      c === 'deseq2_log2fc'
-  );
-
-  // Find padj/fdr column
-  let fdrColIdx = lowerCols.findIndex(
-    (c) =>
-      c === 'padj' ||
-      c === 'fdr' ||
-      c === 'adj.p.val' ||
-      c === 'deseq2_padj' ||
-      c === 'mean_padj' ||
-      c.includes('padj')
-  );
-  if (lfcColIdx === -1 || fdrColIdx === -1) {
-    return [];
-  }
+  const indices = findDegColumns(columns);
+  if (!indices) return [];
 
   const results: GenePoint[] = [];
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const gene = (row[geneColIdx] ?? `Gene_${i + 1}`).trim();
-    const lfcVal = parseFloat(row[lfcColIdx] ?? '');
-    const fdrVal = parseFloat(row[fdrColIdx] ?? '');
-
-    if (!Number.isFinite(lfcVal) || !Number.isFinite(fdrVal) || fdrVal < 0 || fdrVal > 1) continue;
-
-    const clampedFdr = Math.max(fdrVal, 1e-50);
-    const negLog10 = -Math.log10(clampedFdr);
-    const isSig = fdrVal < 0.05 && Math.abs(lfcVal) >= 1.0;
-    const cat = isSig ? (lfcVal > 0 ? '显著上调' : '显著下调') : '无显著变化';
+  for (const row of rows) {
+    const gene = row[indices.gene]?.trim();
+    const effectText = row[indices.effect]?.trim();
+    const adjustedText = row[indices.adjustedP]?.trim();
+    if (!gene || !effectText || !adjustedText) continue;
+    const effect = Number(effectText);
+    const adjustedP = Number(adjustedText);
+    if (!Number.isFinite(effect) || !Number.isFinite(adjustedP) || adjustedP < 0 || adjustedP > 1) continue;
 
     results.push({
       gene,
-      log2fc: Math.round(lfcVal * 1000) / 1000,
-      deseq2_fdr: fdrVal,
-      edger_fdr: fdrVal,
-      neg_log10_fdr: Math.round(negLog10 * 100) / 100,
-      is_significant: isSig,
-      category: cat,
-      title: `${gene}: log2FC = ${lfcVal > 0 ? '+' : ''}${lfcVal.toFixed(2)}, FDR = ${fdrVal < 1e-4 ? fdrVal.toExponential(2) : fdrVal.toFixed(4)}`,
-      detail: `差异统计: p-adj=${fdrVal < 1e-4 ? fdrVal.toExponential(2) : fdrVal.toFixed(4)}, log2FoldChange=${lfcVal.toFixed(2)}`,
+      effect,
+      adjustedP,
+      negLog10AdjustedP: -Math.log10(Math.max(adjustedP, 1e-50)),
+      effectLabel: columns[indices.effect].trim(),
+      adjustedPLabel: columns[indices.adjustedP].trim(),
     });
   }
-
-  // Automatically mark top 3 up and top 3 down as landmarks
-  const sigUp = results.filter((g) => g.is_significant && g.log2fc > 0).sort((a, b) => a.deseq2_fdr - b.deseq2_fdr);
-  const sigDown = results.filter((g) => g.is_significant && g.log2fc < 0).sort((a, b) => a.deseq2_fdr - b.deseq2_fdr);
-
-  const topLandmarks = new Set([
-    ...sigUp.slice(0, 3).map((g) => g.gene),
-    ...sigDown.slice(0, 3).map((g) => g.gene),
-  ]);
-
-  for (const g of results) {
-    if (topLandmarks.has(g.gene)) {
-      g.is_landmark = true;
-    }
-  }
-
   return results;
 }
