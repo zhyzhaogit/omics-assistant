@@ -494,7 +494,9 @@ class RunRepoMixin:
                 f"""
                 SELECT e.* {OWNED_SESSION_EVENTS_SQL}
                 AND e.run_id = ?
-                AND e.type IN ('artifact_created', 'execution_started', 'execution_completed')
+                AND (e.type IN ('artifact_created', 'execution_started', 'execution_completed')
+                     OR (e.type = 'trace' AND CASE WHEN json_valid(e.metadata)
+                         THEN json_extract(e.metadata, '$.phase') END = 'runtime_provenance'))
                 ORDER BY e.sequence
                 """,
                 (session_id, run_id),
@@ -627,70 +629,113 @@ class RunRepoMixin:
             owner_user_id=_user_id_from_scope(user_scope),
         )
 
+    def request_plan_approval(
+        self, approval: PlanApprovalRecord, event: EventRecord, checkpoint: dict[str, Any]
+    ) -> None:
+        """Publish a pending request and its recovery state at the same event boundary."""
+        sid, rid = approval.session_id, approval.run_id
+        identity = {"session_id": sid, "run_id": rid, "approval_id": approval.approval_id}
+        if (
+            approval.status != "pending"
+            or event.type != "enter_plan_mode"
+            or (event.session_id, event.run_id) != (sid, rid)
+            or event.metadata.get("approval_id") != approval.approval_id
+            or any(checkpoint.get(key) != value for key, value in identity.items())
+        ):
+            raise ValueError("Approval request does not match checkpoint or event")
+        if checkpoint.get("version") == 2:
+            snapshot = checkpoint.get("skill_snapshot")
+            if (
+                not isinstance(checkpoint.get("task_context"), dict)
+                or not isinstance(snapshot, dict)
+                or not isinstance(snapshot.get("ids"), list)
+                or not snapshot.get("sha256")
+            ):
+                raise ValueError("Incomplete skill binding")
+        serialized = json.dumps(checkpoint, ensure_ascii=False)
+        with self._event_lock, self._connection_context() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._pending_cancel(conn, sid, rid):
+                raise ValueError("Cancellation is pending")
+            result = conn.execute(
+                """
+                UPDATE runs SET status = 'awaiting_approval', checkpoint_json = ?, heartbeat_at = ?
+                WHERE session_id = ? AND id = ? AND status = 'running'
+                """,
+                (serialized, _now(), sid, rid),
+            )
+            if result.rowcount != 1:
+                raise ValueError("Run is not running")
+            self._write_plan_approval(conn, approval, require_new=True)
+            self._insert_event(conn, event, assign_sequence=True)
+            self._touch(conn, sid)
+
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None:
-        with self._connection_context() as conn:
-            with conn:
-                existing = conn.execute(
-                    """
-                    SELECT session_id, run_id
-                    FROM plan_approvals
-                    WHERE approval_id = ?
-                    """,
-                    (approval.approval_id,),
-                ).fetchone()
-                if existing is not None and (
-                    str(existing["session_id"]) != approval.session_id or str(existing["run_id"]) != approval.run_id
-                ):
-                    raise ValueError(
-                        f"Plan approval '{approval.approval_id}' is already bound to a different session or run"
-                    )
-                result = conn.execute(
-                    """
-                    INSERT INTO plan_approvals(
-                        approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(approval_id) DO UPDATE SET
-                        plan_id = excluded.plan_id,
-                        status = excluded.status,
-                        summary = excluded.summary,
-                        steps = excluded.steps,
-                        reason = excluded.reason,
-                        metadata = excluded.metadata,
-                        updated_at = excluded.updated_at,
-                        decided_at = excluded.decided_at
-                    WHERE plan_approvals.session_id = excluded.session_id
-                        AND plan_approvals.run_id = excluded.run_id
-                    """,
-                    (
-                        approval.approval_id,
-                        approval.session_id,
-                        approval.run_id,
-                        approval.plan_id,
-                        approval.status,
-                        approval.summary,
-                        json.dumps(approval.steps, ensure_ascii=False),
-                        approval.reason,
-                        json.dumps(approval.metadata or {}, ensure_ascii=False),
-                        approval.created_at,
-                        approval.updated_at,
-                        approval.decided_at,
-                    ),
-                )
-                if result.rowcount != 1:
-                    raise ValueError(
-                        f"Plan approval '{approval.approval_id}' is already bound to a different session or run"
-                    )
-                self._touch(conn, approval.session_id)
+        with self._connection_context() as conn, conn:
+            self._write_plan_approval(conn, approval, require_new=False)
+            self._touch(conn, approval.session_id)
+
+    @staticmethod
+    def _write_plan_approval(conn: sqlite3.Connection, approval: PlanApprovalRecord, *, require_new: bool) -> None:
+        existing = conn.execute(
+            """
+            SELECT session_id, run_id
+            FROM plan_approvals
+            WHERE approval_id = ?
+            """,
+            (approval.approval_id,),
+        ).fetchone()
+        if existing is not None and require_new:
+            raise ValueError("Approval ID already used")
+        if existing is not None and (
+            str(existing["session_id"]) != approval.session_id or str(existing["run_id"]) != approval.run_id
+        ):
+            raise ValueError(f"Plan approval '{approval.approval_id}' is already bound to a different session or run")
+        result = conn.execute(
+            """
+            INSERT INTO plan_approvals(
+                approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(approval_id) DO UPDATE SET
+                plan_id = excluded.plan_id,
+                status = excluded.status,
+                summary = excluded.summary,
+                steps = excluded.steps,
+                reason = excluded.reason,
+                metadata = excluded.metadata,
+                updated_at = excluded.updated_at,
+                decided_at = excluded.decided_at
+            WHERE plan_approvals.session_id = excluded.session_id
+                AND plan_approvals.run_id = excluded.run_id
+            """,
+            (
+                approval.approval_id,
+                approval.session_id,
+                approval.run_id,
+                approval.plan_id,
+                approval.status,
+                approval.summary,
+                json.dumps(approval.steps, ensure_ascii=False),
+                approval.reason,
+                json.dumps(approval.metadata or {}, ensure_ascii=False),
+                approval.created_at,
+                approval.updated_at,
+                approval.decided_at,
+            ),
+        )
+        if result.rowcount != 1:
+            raise ValueError(f"Plan approval '{approval.approval_id}' is already bound to a different session or run")
 
     def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None:
         with self._connection_context() as conn:
             row = conn.execute(
                 """
-                SELECT approval_id, session_id, run_id, plan_id, status, summary, steps, reason, metadata, created_at, updated_at, decided_at
-                FROM plan_approvals
-                WHERE session_id = ?
-                ORDER BY updated_at DESC, created_at DESC
+                SELECT a.* FROM plan_approvals a
+                LEFT JOIN runs r ON r.id = a.run_id AND r.session_id = a.session_id
+                WHERE a.session_id = ?
+                ORDER BY CASE WHEN a.status = 'pending' AND r.status = 'awaiting_approval' THEN 0 ELSE 1 END,
+                         a.updated_at DESC, a.created_at DESC, a.rowid DESC
                 LIMIT 1
                 """,
                 (session_id,),
@@ -730,9 +775,15 @@ class RunRepoMixin:
                 return _plan_approval_from_row(row) if row is not None else None
 
     def claim_checkpoint(
-        self, approval_id: str, event: EventRecord, *, feedback: str | None, worker_instance_id: str | None
+        self,
+        approval_id: str,
+        event: EventRecord,
+        *,
+        feedback: str | None,
+        worker_instance_id: str | None,
+        expected_checkpoint_json: str | None,
     ) -> PlanApprovalRecord | None:
-        """Release a saved approval to a ready worker in a single transaction."""
+        """Approve a live or recovered run, consume the checkpoint and append its event atomically."""
         sid, rid = event.session_id, event.run_id
         now = _now()
         with self._connection_context() as conn, conn:
@@ -744,9 +795,9 @@ class RunRepoMixin:
                 """
                 SELECT a.* FROM plan_approvals a JOIN runs r ON r.id = a.run_id AND r.session_id = a.session_id
                 WHERE a.session_id = ? AND a.run_id = ? AND a.approval_id = ? AND a.status = 'pending'
-                  AND r.status = 'awaiting_approval' AND r.checkpoint_json IS NOT NULL
+                  AND r.status = 'awaiting_approval' AND r.checkpoint_json IS ?
                 """,
-                (sid, rid, approval_id),
+                (sid, rid, approval_id, expected_checkpoint_json),
             ).fetchone()
             if approval is None:
                 return None

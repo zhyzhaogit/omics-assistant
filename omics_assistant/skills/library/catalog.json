@@ -3,9 +3,9 @@
 	"installation_mode": "bundles_and_documents",
 	"documents": [
 		{
-			"id": "verify-analysis-outputs",
-			"path": "verification/verify-analysis-outputs/SKILL.md",
-			"sha256": "2b4296a32e3f567779d2c309f896d0619b720ec666abc3133732472484a7c963",
+			"id": "clinical-trial-design-simulation",
+			"path": "clinical/clinical-trial-design-simulation/SKILL.md",
+			"sha256": "c62c15481f418b530774efb638a0895c2231cb1161fd1d369444b84eaedb9577",
 			"source": {
 				"author": "Omics Assistant",
 				"origin": "original",
@@ -14,9 +14,951 @@
 			}
 		},
 		{
-			"id": "verify-research-claims",
-			"path": "verification/verify-research-claims/SKILL.md",
-			"sha256": "2b38f8fff838b6fdf7a5d10800cd615632947e98c5a72490850dc993515b57a5",
+			"id": "clinicaltrials-landscape",
+			"path": "clinical/clinicaltrials-landscape/SKILL.md",
+			"sha256": "7aa99f6489dd831aef511a6a901309175ef3aff60dc0ddc0286d72c51222d770",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "disease-progression-longitudinal",
+			"path": "clinical/disease-progression-longitudinal/SKILL.md",
+			"sha256": "7f24cb44d314702f9202768ba232ca616c8883607614dd1cf7dfab9b79e58605",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "pharmacovigilance-ae-signal-detection",
+			"path": "clinical/pharmacovigilance-ae-signal-detection/SKILL.md",
+			"sha256": "37b005d3ddb7e4c3bef9ed483dbeee9ec977cfb748800597a5dcf6d729e9e661",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "real-world-evidence",
+			"path": "clinical/real-world-evidence/SKILL.md",
+			"sha256": "4bee286de98c3b8cfbec5d719fc235df00f7697738e262b2f102a3fb7a4944c1",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "survival-analysis-clinical",
+			"path": "clinical/survival-analysis-clinical/SKILL.md",
+			"sha256": "ad91547d78f421f4b12cc3c5965eb4871606be24b39cdcf225fd215670428c9e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			},
+			"references": [
+				{
+					"path": "references/risk-table.md",
+					"source_present": true,
+					"sha256": "8287b302354d779a7a1e915050647573e1c33f31f0489d754a099a053a4dbb7b"
+				}
+			]
+		},
+		{
+			"id": "adme-ml-modeling",
+			"path": "drug-discovery/adme-ml-modeling/SKILL.md",
+			"sha256": "deca973b8c1616e77f489cb65e15275a6a4e114618b11310fd2641273eabefe9",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "binding-affinity-ml-model",
+			"path": "drug-discovery/binding-affinity-ml-model/SKILL.md",
+			"sha256": "3e3d013b47a531f053a4047bbe9551bf6374a1fa1cf5928eb0f6271fe1085fc3",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "cell-therapy-qc-scorecard",
+			"path": "drug-discovery/cell-therapy-qc-scorecard/SKILL.md",
+			"sha256": "133085bd7165f03be8fd7d50d13bacc67424bda96896a9f078afd03cafd0f6e0",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "drug-bioactivity-chembl",
+			"path": "drug-discovery/drug-bioactivity-chembl/SKILL.md",
+			"sha256": "f7d03caed88c1a35b6aec67e7b409821b9f3607fd51cc54e1ae3189ea9f8bd47",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "indication-evidence-review",
+			"path": "drug-discovery/indication-evidence-review/SKILL.md",
+			"sha256": "60f62239c5f5f2a4c687bf0b8c973d4631890df9aa025a4d1d4aeb6a06419ad1",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "knowledge-graph-target-reasoning",
+			"path": "drug-discovery/knowledge-graph-target-reasoning/SKILL.md",
+			"sha256": "4ec84db124b9d1edfa95ef04f6d662f97875db07183267419868eddf2333f295",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "molecular-property-admet",
+			"path": "drug-discovery/molecular-property-admet/SKILL.md",
+			"sha256": "63de740ce2f0198cb0b80edea40f9a810e16825e066bc428c29780476ea93b1c",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "off-target-safety-pharmacology",
+			"path": "drug-discovery/off-target-safety-pharmacology/SKILL.md",
+			"sha256": "c1a114387bbff8009f99cc0fefcb16d1a53822a78ed685192ddd65b4f3f8c80f",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "open-targets",
+			"path": "drug-discovery/open-targets/SKILL.md",
+			"sha256": "74d4654918b3776a3532f0e9e386484aee7f6cfe78d5578fc18bef01b702a470",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "pkpd-pharmacometrics",
+			"path": "drug-discovery/pkpd-pharmacometrics/SKILL.md",
+			"sha256": "e9e12ac8d7e0b52cb9b8d40f43c1aa93a188357ab880f1b48098f55197d41996",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "protein-human-mouse-struct-collector",
+			"path": "drug-discovery/protein-human-mouse-struct-collector/SKILL.md",
+			"sha256": "cf515bef41aaaeeb59fc649cc782a9976316b5900f7b8bb4fae697bad084d5ec",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "screening-output-integrity",
+			"path": "drug-discovery/screening-output-integrity/SKILL.md",
+			"sha256": "7f98da3a76141e60ba7ef04ff6a83d9dda7882a5e208d88fe522395592ab088e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "single-cell-disease-evidence",
+			"path": "drug-discovery/single-cell-disease-evidence/SKILL.md",
+			"sha256": "26925f7c9af177a46b59696e40f60bb1ecc5fa912bb87626e04462431d1a8cec",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "structure-evidence-review",
+			"path": "drug-discovery/structure-evidence-review/SKILL.md",
+			"sha256": "cada431e10915a4e937625b0dcdd2e5eb57cb08341d7a8e1a45dd9b3959ebd9e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "structure-model-report-review",
+			"path": "drug-discovery/structure-model-report-review/SKILL.md",
+			"sha256": "1da15a3ccb132d46dba220fcec40d944b6aa07e4892173b2a03dd65117be8915",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "target-tractability-druggability",
+			"path": "drug-discovery/target-tractability-druggability/SKILL.md",
+			"sha256": "ec52ac509ac4363ff02a99ea25968f6188818c9d711951645557922a76c83802",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "tissue-coverage-comparison",
+			"path": "drug-discovery/tissue-coverage-comparison/SKILL.md",
+			"sha256": "18eac229e5d7e61a64901cee1c70d4365aa5c63d36095c8287dd0cba0b9ec377",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "clinical-variant-allelic-series",
+			"path": "genetics/clinical-variant-allelic-series/SKILL.md",
+			"sha256": "de7de076cf0a59cae1099e4015f5e74b6cb6ad866982ba9d901b8f2eb53c46f9",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "fine-mapping-susie",
+			"path": "genetics/fine-mapping-susie/SKILL.md",
+			"sha256": "f4ef65de4a0916cd23188acb0209973cdf14c6bef8cb84e9fb27b376767e556e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "genetic-constraint-gating",
+			"path": "genetics/genetic-constraint-gating/SKILL.md",
+			"sha256": "13ad16b0afaa53b29da950520caf1c62cf8e7b2ad9afa2b2be163d56bbad082e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "gwas-to-function-twas",
+			"path": "genetics/gwas-to-function-twas/SKILL.md",
+			"sha256": "33cbca6e4c2cfc66fe9c5babe583c4a4d9156782e3268375d647414dc69fc5fb",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "mendelian-randomization-twosamplemr",
+			"path": "genetics/mendelian-randomization-twosamplemr/SKILL.md",
+			"sha256": "a05c75e8104596fa00b06c18523e4aae099c1260be9523b267b10bcd62194527",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "polygenic-risk-score-prs-catalog",
+			"path": "genetics/polygenic-risk-score-prs-catalog/SKILL.md",
+			"sha256": "a94292411da321252e965ad3f910b22ae3e4b1adeef957bc049301658504ffeb",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "bulk-omics-clustering",
+			"path": "genomics/bulk-omics-clustering/SKILL.md",
+			"sha256": "b0644874fd6ca78fcf2dcdbc923c23595e95cd193df0223658ac2ec503972810",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "bulk-rnaseq-counts-to-de-deseq2",
+			"path": "genomics/bulk-rnaseq-counts-to-de-deseq2/SKILL.md",
+			"sha256": "f499c6f689faa5fad82d0255784624a4b3f8ffae79d0faaf4f1d0226c3c17976",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.1",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "bulk-rnaseq-differential-expression-multi-method",
+			"path": "genomics/bulk-rnaseq-differential-expression-multi-method/SKILL.md",
+			"sha256": "36bf275b611d747a6c0ed255d328e3754cdd24afba814294e6a2bf2482739eeb",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "cancer-cohort-genomics",
+			"path": "genomics/cancer-cohort-genomics/SKILL.md",
+			"sha256": "6a23549500e67748b9b062e345065cfd83df7e1b8620b380b40ab51521d7e2bb",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "cell-cell-communication",
+			"path": "genomics/cell-cell-communication/SKILL.md",
+			"sha256": "21062ce1849c7b157110fa85af5bbe3a65193a4fbc52214abbe98221126353aa",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "cell-model-validation-review",
+			"path": "genomics/cell-model-validation-review/SKILL.md",
+			"sha256": "7547779e9cb6f5bb1530683b9ad55305fabcf968f90b640bcd1ef175215d83cd",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "chip-atlas-diff-analysis",
+			"path": "genomics/chip-atlas-diff-analysis/SKILL.md",
+			"sha256": "32cbe1e96974831f4e88e1c8a5530bba92d8f7c17d47985de9b4a725fdb47331",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "chip-atlas-peak-enrichment",
+			"path": "genomics/chip-atlas-peak-enrichment/SKILL.md",
+			"sha256": "c45542c8b66fba81c6ea72cfaa4082e7908a894c97b9ceede45a5d29a7605fe0",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "chip-atlas-target-genes",
+			"path": "genomics/chip-atlas-target-genes/SKILL.md",
+			"sha256": "7c6c3409357c1af21e02b6ff1ecbc385aaac281cff40a25f6134e1092d359cbe",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "coexpression-network",
+			"path": "genomics/coexpression-network/SKILL.md",
+			"sha256": "e5663aedebff1259c1dbb62b6742229b3043a68c9aa9ac318cd050a90c3e2881",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "consensus-disease-signature",
+			"path": "genomics/consensus-disease-signature/SKILL.md",
+			"sha256": "298291b2915255aa5066e3794397b9b66b6fddec71b68fe930ee7a67fe75618c",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "deconvolution-bulk-rnaseq",
+			"path": "genomics/deconvolution-bulk-rnaseq/SKILL.md",
+			"sha256": "382c446645edb659d456444a7453be08c54ab9b5ac8a126fd6079debda2cdb22",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "direction-of-effect-concordance",
+			"path": "genomics/direction-of-effect-concordance/SKILL.md",
+			"sha256": "e5ad47ac0926419827d59ee2e59f0c2fd54983f6152bca78adf7f28a8ebfe688",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "elastic-net-biomarker-panel",
+			"path": "genomics/elastic-net-biomarker-panel/SKILL.md",
+			"sha256": "d6d2f259d84592ea20d61b75768a2df46390a444ead1683246ba7d9ab21c0517",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "flow-cytometry-analysis",
+			"path": "genomics/flow-cytometry-analysis/SKILL.md",
+			"sha256": "77ea4e4b42fa5ba423813735eba2dd49e4d77b86c7770e2bc3c241d05ac0202f",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "functional-enrichment-from-degs",
+			"path": "genomics/functional-enrichment-from-degs/SKILL.md",
+			"sha256": "1583961eb8809d331357d8b2074fdd7856da5cfe1a5f637a5fc428cbcb33a981",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "genetic-variant-annotation",
+			"path": "genomics/genetic-variant-annotation/SKILL.md",
+			"sha256": "317ee27d3be99e59dd9388abfccad27afd04813275c08199bf4b5c690efb8c05",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "human-variant-output-review",
+			"path": "genomics/human-variant-output-review/SKILL.md",
+			"sha256": "9097c5bd068c2e715f8a9897ca5b3a44cd595316764aa17c8ccd9a617253b92c",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "immune-repertoire-airr",
+			"path": "genomics/immune-repertoire-airr/SKILL.md",
+			"sha256": "e4e46ff2f47b3fd88acb4f039ab83117a23f4e106fe609d80e77618096c2cfcb",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "lipidomics-summary-stats",
+			"path": "genomics/lipidomics-summary-stats/SKILL.md",
+			"sha256": "496ba833345af691d92a29e8ff827ffc0f37dc08964d50414c573ae10a1fdaee",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "microbiome-analysis",
+			"path": "genomics/microbiome-analysis/SKILL.md",
+			"sha256": "48d0e7d2acd384ee38903e8ef608305f5e3592a9a90bb08ca938bb01b99e4981",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "multi-omics-integration",
+			"path": "genomics/multi-omics-integration/SKILL.md",
+			"sha256": "a47f0f36f6d82f5e68601366fdd4e9df974e73a14f351c8b117ed6a5a096f036",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "omics-dataset-retrieval",
+			"path": "genomics/omics-dataset-retrieval/SKILL.md",
+			"sha256": "b7f49a31659ceec15f2598ef2ce7c8424042f4fc446993e0bb61826ada98e9db",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "proteomics-diff-exp",
+			"path": "genomics/proteomics-diff-exp/SKILL.md",
+			"sha256": "13c3a6deb5cef37a307eecd77b49f212c0fd588adfac7cc923a3649ea6d52f38",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "published-tree-figure-review",
+			"path": "genomics/published-tree-figure-review/SKILL.md",
+			"sha256": "08cef07f835e1335e2aa4d87c24cde4370b852bd9ab9f620fdb8867b2dd71cdd",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "regulatory-network-report-review",
+			"path": "genomics/regulatory-network-report-review/SKILL.md",
+			"sha256": "b3ef05fb9947c9296ee1824038e2cc2c299c371f1ae9fde787173b4898cbbe74",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "rgcca-multiblock",
+			"path": "genomics/rgcca-multiblock/SKILL.md",
+			"sha256": "2a70d66a13fcbc3199bfac04596962e3190fc49a4523124c29815924a2ddacb1",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "rna-count-output-review",
+			"path": "genomics/rna-count-output-review/SKILL.md",
+			"sha256": "9ccd6bb02720e63cb1ed8cc0c4de5ee4f65c4408497a9ec553d91f507a3e95b4",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "scatac-multiome-analysis",
+			"path": "genomics/scatac-multiome-analysis/SKILL.md",
+			"sha256": "afd2d81655f66e80cdb90a5a25bb92d6454c0973a4eb6265344a271a65fbf7cc",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "scrna-trajectory-inference",
+			"path": "genomics/scrna-trajectory-inference/SKILL.md",
+			"sha256": "6693c8bb904fa1120960b1075a4b548624abcee9f314e1f0a7141f4398a75a4d",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "scrnaseq-scanpy-core-analysis",
+			"path": "genomics/scrnaseq-scanpy-core-analysis/SKILL.md",
+			"sha256": "75e0e3b87362473ccc877c63e886dd8b7881121a3ed4ad08e7c40f8b32897ae3",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "scrnaseq-seurat-core-analysis",
+			"path": "genomics/scrnaseq-seurat-core-analysis/SKILL.md",
+			"sha256": "c6bd15a6861a615fdb559ada62c54f81554322068f8600c451e9ce6f7673ef69",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "serum-proteomics-treatment-response",
+			"path": "genomics/serum-proteomics-treatment-response/SKILL.md",
+			"sha256": "2e60c51819aaf67784ce739398c958dd4142bd55b84e060511dd7ad516520238",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "signature-response-enrichment",
+			"path": "genomics/signature-response-enrichment/SKILL.md",
+			"sha256": "0cfe1fc89cc57d39cb398cb5d27eb3966faa926dee5445357aa588169e81fed2",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "signature-reversal-lincs",
+			"path": "genomics/signature-reversal-lincs/SKILL.md",
+			"sha256": "8f07eb3a4b7844c26570c31978e2c85eab33ddc9143983139faf1b7614f28c89",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "single-cell-annotation-review",
+			"path": "genomics/single-cell-annotation-review/SKILL.md",
+			"sha256": "833c88dcf51f8f9cd0d8ccd72451068535f44cf92f19cba521b5e434ab0f8d91",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "single-cell-census-query",
+			"path": "genomics/single-cell-census-query/SKILL.md",
+			"sha256": "42ee1d0ea5967b2f69677117e1abef66365382a4478f9a02dd6beec7edef593e",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "spatial-transcriptomics",
+			"path": "genomics/spatial-transcriptomics/SKILL.md",
+			"sha256": "d42392666966a66cf8724e665e15250782f655c8abd5e7744899c3622bc1b691",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "tissue-expression-specificity",
+			"path": "genomics/tissue-expression-specificity/SKILL.md",
+			"sha256": "ea2286c76d13c3f7fc2c968532d988e147a7ec3d49d21c85cde7aa62c2334128",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "upstream-regulator-analysis",
+			"path": "genomics/upstream-regulator-analysis/SKILL.md",
+			"sha256": "779303ce2444244b6107dc88f0930b7477674d46273ed00c5120a2f3783bb361",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "experimental-design-statistics",
+			"path": "literature/experimental-design-statistics/SKILL.md",
+			"sha256": "fcd67936700b87fc460ec9c6ae59ff5047c169bf778839dcc409ec225cda8055",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "first-in-class-oncology-digest",
+			"path": "literature/first-in-class-oncology-digest/SKILL.md",
+			"sha256": "073a3fbbd82236542291ac1bbded54e925346fae446ee921eaefca4a5c4c56bd",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "heart-conference-monitor",
+			"path": "literature/heart-conference-monitor/SKILL.md",
+			"sha256": "15b7f5edda926107ddfeb11ebbf3f3436696134d6dbae990c91bee7566b7da2c",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "literature-deep-review",
+			"path": "literature/literature-deep-review/SKILL.md",
+			"sha256": "ed45ea85c25b133ac14aa6c294f2232740a0ada8c0e0d53854339d826723d1a6",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "literature-preclinical",
+			"path": "literature/literature-preclinical/SKILL.md",
+			"sha256": "5539ed9f2f4b7e6e536f7c1263f5f1cf0c00c954c7c4ad783425b288e57000fa",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "literature-review",
+			"path": "literature/literature-review/SKILL.md",
+			"sha256": "0f5c11f809a881b4ed3d8f1bbe78ee3c5be5484feacad3b29e4e14256817205f",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "methods-landscape-review",
+			"path": "literature/methods-landscape-review/SKILL.md",
+			"sha256": "93bb4bc053d999cc631c44a6076a06c270f983da62b9db5ca6a97ce550b35bc7",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "author-workbench-guides",
+			"path": "platform/author-workbench-guides/SKILL.md",
+			"sha256": "e4b7d00f9bdf77394113515a6270b588aeab7a6ae8fac0b97b92ce1a2de0ff0a",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "compare-analysis-scorecards",
+			"path": "platform/compare-analysis-scorecards/SKILL.md",
+			"sha256": "e000ea08e7b1b87e61c6904a28f860a4ee12c153eed30c958ededae977923f62",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "review-run-reproducibility",
+			"path": "platform/review-run-reproducibility/SKILL.md",
+			"sha256": "adf79ef3ea7c53cf8b40968af3e4036c705affc2742ba56431456d15fdf3f5c1",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "antibody-study-report-review",
+			"path": "verification/antibody-study-report-review/SKILL.md",
+			"sha256": "31e5a795fd26fa3b3d05210dc52079f9a44fe7bf595299d0acb05723737a588a",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "antigen-study-population-review",
+			"path": "verification/antigen-study-population-review/SKILL.md",
+			"sha256": "9cf187a8e8a02ee1a86cbfab80deda85d1e9aedebad05f4a6fe902ff5b53e335",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "assay-publication-source-review",
+			"path": "verification/assay-publication-source-review/SKILL.md",
+			"sha256": "6f2271fd5b9ac3b246feca88130e9304057c35fa9f8010eeb259cc155d73cef7",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "assay-table-record-audit",
+			"path": "verification/assay-table-record-audit/SKILL.md",
+			"sha256": "44aab694db79d64d4912f2136b23fae2cbf7d2a2b69a952097970a40375bfe41",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "binding-study-citation-review",
+			"path": "verification/binding-study-citation-review/SKILL.md",
+			"sha256": "c210b017d914d7c0a8dfbac24c6617b386d35f97634ff4180dec68bc6ba3f3a0",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "cell-therapy-literature-review",
+			"path": "verification/cell-therapy-literature-review/SKILL.md",
+			"sha256": "7c9f59249a61a951dd1b4787f4b194786d4bc59ed7feca85b04e459f0f789405",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "degradation-study-claims-review",
+			"path": "verification/degradation-study-claims-review/SKILL.md",
+			"sha256": "0c56ad08f8ea7242e3ee9f45b3e9c3cea4f337af7e144f2f2be4518cf40accbe",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "editing-literature-evidence-review",
+			"path": "verification/editing-literature-evidence-review/SKILL.md",
+			"sha256": "9a12637486452e9bec0b023ff1ba0340fc1427879d76e989a4031564a7a11a22",
 			"source": {
 				"author": "Omics Assistant",
 				"origin": "original",
@@ -27,11 +969,66 @@
 		{
 			"id": "evidence-synthesis-meta-analysis",
 			"path": "verification/evidence-synthesis-meta-analysis/SKILL.md",
-			"sha256": "f0d5932e9fe98766e6eb12442ce0a8e4f473675dd7fa2690dfb72645b2405fac",
+			"sha256": "02cb37b3cc8d06d58260e1050c263c3621cd4255d663b30fca6428a99a75479c",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.1.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "generative-model-benchmark-review",
+			"path": "verification/generative-model-benchmark-review/SKILL.md",
+			"sha256": "bec03644fc62d37ed5048e815f63c580d4d0a5cc4ea7a61b2e1ea5abf0668998",
 			"source": {
 				"author": "Omics Assistant",
 				"origin": "original",
 				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "model-organism-study-review",
+			"path": "verification/model-organism-study-review/SKILL.md",
+			"sha256": "a35a03de950b37c3606e31d415c6fc1c5295d63e74a443624a92a53593679213",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "screen-study-evidence-review",
+			"path": "verification/screen-study-evidence-review/SKILL.md",
+			"sha256": "3d7b3f4a6bc5e73d224deaddad4ff6ef362b313e0a12e58741d25598d1aaa1d4",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.0.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "verify-analysis-outputs",
+			"path": "verification/verify-analysis-outputs/SKILL.md",
+			"sha256": "d308fe03e2cf4ae4c2d449cd45bacbc0d1be794f8d0d4c310710854275bd5719",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.1.0",
+				"test_status": "offline-catalog-tested"
+			}
+		},
+		{
+			"id": "verify-research-claims",
+			"path": "verification/verify-research-claims/SKILL.md",
+			"sha256": "07cc94d08d9c420649b2108635f140442662ed70cc13df1e28a84dd9c73e44f1",
+			"source": {
+				"author": "Omics Assistant",
+				"origin": "original",
+				"version": "1.1.0",
 				"test_status": "offline-catalog-tested"
 			}
 		}

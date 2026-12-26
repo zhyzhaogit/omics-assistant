@@ -88,7 +88,11 @@ include = ["omics_assistant*", "services", "services.agent_runtime*", "services.
 namespaces = false
 
 [tool.setuptools.package-data]
-omics_assistant = ["skills/library/catalog.json", "skills/library/**/SKILL.md"]
+omics_assistant = [
+    "skills/library/catalog.json",
+    "skills/library/**/SKILL.md",
+    "skills/library/clinical/survival-analysis-clinical/references/risk-table.md",
+]
 "services.fusion_api.app.protocol_catalog" = ["scripts/*.py", "scripts/*.R"]
 services = ["fusion_web/dist/**/*", "fusion_web/dist/*"]
 

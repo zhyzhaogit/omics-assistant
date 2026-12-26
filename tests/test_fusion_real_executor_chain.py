@@ -85,10 +85,10 @@ class InProcessRuntimeClient:
         response.raise_for_status()
         return response.json()
 
-    def stream_message(self, session_id, message, *, files=None):
+    def stream_message(self, session_id, message, *, files=None, run_id):
         response = self.runtime_client.post(
             f"/sessions/{session_id}/messages/stream",
-            json={"message": message, "files": files or []},
+            json={"message": message, "files": files or [], "run_id": run_id},
         )
         response.raise_for_status()
         for block in response.text.split("\n\n"):
@@ -179,6 +179,9 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
     run_detail = fusion_client.get(f"/api/v1/sessions/sess-real-chain/runs/{runs[0]['id']}").json()
     assert [event["type"] for event in run_detail["events"]] == event_types
     assert run_detail["events"][-4]["metadata"]["phase"] == "runtime_provenance"
+    assert run_detail["run"]["metadata"]["provenance"]["run_id"] == runs[0]["id"]
+    completion = next(item for item in run_detail["events"] if item["type"] == "execution_completed")
+    assert completion["metadata"]["run_id"] == runs[0]["id"]
     assert run_detail["run"]["metadata"]["provenance"]["retrieval"] == {"status": "known", "skills": []}
     assert [event["sequence"] for event in run_detail["events"]] == list(range(1, len(event_types) + 1))
 

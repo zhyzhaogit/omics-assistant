@@ -1,0 +1,74 @@
+{
+	"bulk-rnaseq-differential-expression-multi-method": [
+		"两份差异表达报告里共同显著的条目，有多少在统一参照后仍然同向？",
+		"同一批样本的 edgeR 和 DESeq2 表行数不同，怎样把过滤掉的部分单列？",
+		"How much do the significant lists from two RNA-seq methods overlap after matching their tested sets?",
+		"One DESeq2 contrast runs backwards relative to limma-voom. Can we audit the reported signs?"
+	],
+	"cell-cell-communication": [
+		"细胞通讯图里病例组少了几位供体，图上的比例还能沿用总人数吗？",
+		"论文把配体受体评分说成已经验证的细胞互作，图表能支持到哪一步？",
+		"Do the CellChat panels count repeated sections from one donor as separate people?",
+		"Does this ligand–receptor association chart show more than inferred communication?"
+	],
+	"chip-atlas-diff-analysis": [
+		"ChIP-Atlas 差异峰图的红色究竟是哪组更高，正文有没有把参照写反？",
+		"这份差异甲基化区域报告两组入选记录数不一样，覆盖率各是多少？",
+		"Are the A and B labels reversed in this ChIP-Atlas differential peaks figure?",
+		"Can you reconcile excluded experiments in the two arms of this Diff Analysis report?"
+	],
+	"chip-atlas-peak-enrichment": [
+		"这张峰富集结果表中，命中的区域比例能解释作者给的两倍差异吗？",
+		"ChIP-Atlas 只附了显著的区域富集条目，还能核查整张表的校正值吗？",
+		"Does the fold enrichment in this atlas export use the correct background regions?",
+		"Can the FDR column of a peak enrichment table be checked from just the top entries?"
+	],
+	"chip-atlas-target-genes": [
+		"ChIP-Atlas 的靶基因注释导出后行数变多了，怎么算未匹配比例？",
+		"两版转录起始位点邻近注释的统计范围不同，哪些覆盖数字还能并排看？",
+		"Why does this Target Genes export have more annotation rows than original records?",
+		"Can we bound the missing fraction when the TSS annotation report leaves some mappings unresolved?"
+	],
+	"deconvolution-bulk-rnaseq": [
+		"反卷积给出的三列细胞比例加起来只有 99%，四舍五入能解释吗？",
+		"这份组织组成估计漏了一类参考样本，残差很小能消除疑虑吗？",
+		"Can I compare the fit residuals from two bulk deconvolution reports on different scales?",
+		"Should these cell fractions sum to one if the authors report only a subset of the mixture?"
+	],
+	"flow-cytometry-analysis": [
+		"流式统计里同一群写成 12% 和 30%，能看出各自除的是哪个总数吗？",
+		"不同批次导出的子门事件数加起来比父门多，表里能判断是否重复计数吗？",
+		"Is the FlowJo percentage relative to the parent gate or to all recorded events?",
+		"The child counts in this flow cytometry report exceed their parent. Are those categories exclusive?"
+	],
+	"genetic-variant-annotation": [
+		"两份人类变异注释报告用的参考版本不同，能合算未匹配率吗？",
+		"VEP 结果的转录本行数多于输入条数，怎么还原实际覆盖率？",
+		"Can a GRCh37 summary be pooled with the GRCh38 variant annotation totals?",
+		"How many unique variants were annotated if VEP lists several transcript consequences per entry?"
+	],
+	"regulatory-network-report-review": [
+		"论文的调控网络图把每列都算作独立样本，能从图注判断维度吗？",
+		"两次 SCENIC 报告更换了参考库，作者给出的重复稳定性还成立吗？",
+		"Does this regulon activity matrix describe donors or individual cells in the paper?",
+		"The regulatory network supplement claims replication across runs. Do the overlap counts support it?"
+	],
+	"immune-repertoire-airr": [
+		"免疫组库里有两个样本没交表，另一个没写计数单位，两种缺失率怎样分开算？",
+		"只展示前十项的克隆频率没加到百分之百，能据此判断表有遗漏吗？",
+		"Can the AIRR summary distinguish missing samples from a missing count field?",
+		"Do the reported clone counts explain why the top clonotype frequencies sum to only 70 percent?"
+	],
+	"omics-dataset-retrieval": [
+		"论文里这个 GEO 系列说有 80 个样本，为什么返回的清单只到第 50 个？",
+		"有访问号和文件链接，怎样核对下载是否完整以及原作者的引用要求？",
+		"Does the sample manifest for this GEO series stop after the first page?",
+		"Can the dataset accession and transfer receipts establish which supplementary files actually arrived?"
+	],
+	"published-tree-figure-review": [
+		"这张已发表的系统发育树折叠了几组，图上的末端能与附表总数对上吗？",
+		"进化树节点写了两个数字，作者是不是把后验概率写成了自举支持率？",
+		"Could you match the tip labels in this published tree figure to its supplementary source table?",
+		"Do the numbers beside the branches denote bootstrap support or lengths according to the legend?"
+	]
+}

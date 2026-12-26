@@ -1,0 +1,74 @@
+{
+	"cancer-cohort-genomics": [
+		"同一个人有几份肿瘤样本，这份报告的阳性比例该怎么算？",
+		"癌症登记表比结果表多了十个人，能查清哪些病例没有被评估吗？",
+		"Does the tumor cohort report count repeat specimens as separate patients?",
+		"How many cases in the registry actually contributed to each reported alteration rate?"
+	],
+	"coexpression-network": [
+		"删去那个离群样本后，之前一起变化的两列还同向吗？",
+		"两次共表达分块的颜色变了，怎么判断成员是否稳定？",
+		"Could one unusual observation be driving the apparent coexpression?",
+		"How much of the original module stays together after leaving each subject out?"
+	],
+	"consensus-disease-signature": [
+		"三篇文章用了同一批病例，该算几份独立的表达证据？",
+		"几组病例对照结果方向都一样，为什么效应大小差得很多？",
+		"Is the reported disease signature reproducible across independent cohorts?",
+		"Can the expression estimates agree in sign but still vary substantially between studies?"
+	],
+	"direction-of-effect-concordance": [
+		"第二张表把对照写在分子上了，两边真正同向的有多少？",
+		"比较两列升降符号时，一边等于零的行要放进分母吗？",
+		"How many effect signs agree once the reference arm is reversed?",
+		"Can you reconcile these two fold change tables and account for unmatched or neutral rows?"
+	],
+	"elastic-net-biomarker-panel": [
+		"同一个人的两次访视落进了不同折，这份面板性能还能用吗？",
+		"请用外院的实测值和预测值重算稀疏回归的误差。",
+		"Were the held-out predictions from this elastic net panel contaminated by feature selection?",
+		"How well did the frozen regression panel perform on patients from a separate site?"
+	],
+	"lipidomics-summary-stats": [
+		"脂类总量和下面几行明细是不是被一起加了两遍？",
+		"不同浓度单位的脂质统计能放在一列吗，校正值又是按哪层算的？",
+		"Can you reconcile the lipid class subtotal with its individual entries?",
+		"Are the adjusted values in this lipid report based on species or on classes?"
+	],
+	"microbiome-analysis": [
+		"每个样本的丰度加不到百分之百，还能核对群落多样性吗？",
+		"两份群落构成比例一样但总数差十倍，距离为何不为零？",
+		"Does this community diversity table use natural logs or bits?",
+		"Can you compare the two abundance profiles after accounting for their different totals?"
+	],
+	"multi-omics-integration": [
+		"三张组学表各自都齐全，为什么合起来只剩一半样本？",
+		"同一批人的不同访视顺序乱了，能查出哪些组学列配错了吗？",
+		"Which subjects have all three data layers at the same visit?",
+		"Can you check whether joining these omics tables silently multiplied rows?"
+	],
+	"proteomics-diff-exp": [
+		"有些蛋白在对照组没有定量值，还能计算两组倍数差吗？",
+		"请用蛋白强度表检查差异结果的正负号和调整后的显著性。",
+		"How many observations contributed to each protein abundance contrast?",
+		"Were missing intensities treated as zero when reporting the protein fold changes?"
+	],
+	"serum-proteomics-treatment-response": [
+		"血清报告里治疗前后人数不一样，个人变化量是怎么算的？",
+		"有人复诊两次有人没回来，蛋白水平的平均变化该核对哪些人？",
+		"Can we verify the paired serum changes using only people seen at both visits?",
+		"Did repeated follow-up visits inflate the apparent response in this serum protein report?"
+	],
+	"signature-response-enrichment": [
+		"报告把上升和下降的响应放进同一个集合，能分开核对吗？",
+		"三套响应签名各查两个方向，校正时究竟有几个检验？",
+		"Are the reported increases over-represented in this predefined response set?",
+		"Did the correction count both directions and the signatures with no hits?"
+	],
+	"single-cell-annotation-review": [
+		"两份图谱给同一个细胞簇起了不同名字，哪些真有冲突？",
+		"报告把没有把握的簇删掉了，注释覆盖率应如何重算？",
+		"Do the published cluster labels agree at the same level of the cell type hierarchy?",
+		"Which atlas assignments lack supporting evidence or were left unclassified?"
+	]
+}

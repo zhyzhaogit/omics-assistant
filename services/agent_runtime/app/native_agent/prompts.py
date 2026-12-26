@@ -6,7 +6,8 @@ import json
 import os
 from typing import TYPE_CHECKING, Any
 
-from services.agent_runtime.app.provenance import _RUNTIME_POLICY
+from services.agent_runtime.app.provenance import _RUNTIME_POLICY, skill_delivery
+from services.skill_snapshot import DOCUMENTS_KEY
 
 if TYPE_CHECKING:
     from services.agent_runtime.app.native_agent.skills import RunSkillView
@@ -55,6 +56,7 @@ def build_system_prompt(
     *,
     skill_view: RunSkillView,
     preloaded_skills: list[dict[str, Any]] | None = None,
+    skill_deliveries: list[dict[str, Any]] | None = None,
     task_context: dict[str, Any] | None = None,
     execution_mode: str = "run",
     files: list[str] | None = None,
@@ -95,11 +97,14 @@ def build_system_prompt(
             for k, v in task_context.items()
             if k
             not in {
+                DOCUMENTS_KEY,
                 "custom_skills",
                 "disabled_builtin_skill_ids",
                 "user_preferences",
                 "custom_instructions",
                 "selected_skill_ids",
+                "skill_selection_explicit",
+                "invalid_selected_skills",
                 "recalled_memories",
                 "model_profile_id",
                 "model_profile_model",
@@ -188,6 +193,11 @@ def build_system_prompt(
 
     l1_index = skill_view.format_l1_index()
     if l1_index:
+        if not preloaded_skills:
+            l1_index += (
+                "\nWhen asked to audit existing work, search for guidance on verifying analysis outputs or "
+                "checking research claims. Read the guide that fits the task. Skip lookup for unrelated requests."
+            )
         sections.append(
             "[Skill Catalog (L1 Index — call `search_skills` or `read_skill(skill_id)` to load full guidance)]\n"
             f"{l1_index}"
@@ -197,16 +207,17 @@ def build_system_prompt(
         skill_blocks: list[str] = []
         remaining = 64_000
         for doc in preloaded_skills:
-            if remaining <= 0:
-                break
             name = str(doc.get("name") or doc.get("id") or "skill").strip()
-            body = str(doc.get("content_without_metadata") or doc.get("content") or "").strip()
-            if not body:
+            body = str(doc.get("content_without_metadata", doc.get("content", ""))).strip()
+            fragment = body[: min(32_000, remaining)]
+            truncated = len(fragment) < len(body)
+            if skill_deliveries is not None:
+                mode = "preload" if fragment else "omitted"
+                skill_deliveries.append(skill_delivery(doc, mode, fragment, truncated=truncated))
+            if not fragment:
                 continue
-            cap = min(32_000, remaining)
-            if len(body) > cap:
-                body = body[:cap] + "\n... [truncated]"
-            remaining -= len(body)
+            remaining -= len(fragment)
+            body = fragment + ("\n... [truncated]" if truncated else "")
             skill_blocks.append(f"### {name} (`{doc.get('id')}`)\n{body}")
         if skill_blocks:
             sections.append("[Preloaded Selected/Custom Skills (L2)]\n" + "\n\n".join(skill_blocks))

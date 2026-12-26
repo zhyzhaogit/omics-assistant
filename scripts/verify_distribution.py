@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import stat
@@ -17,10 +19,10 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 STEM = f"omics_assistant-{VERSION}"
 DIST_INFO = f"{STEM}.dist-info"
-SKILLS = {"verify-analysis-outputs", "verify-research-claims", "evidence-synthesis-meta-analysis"}
+LIBRARY = "omics_assistant/skills/library"
 WEB = "services/fusion_web/dist"
 WEB_NOTICES = f"{WEB}/assets/THIRD_PARTY_NOTICES.txt"
 FORBIDDEN = {
@@ -81,6 +83,36 @@ def check_dependencies(headers) -> None:
         raise ValueError(f"Requires-Dist mismatch: missing {expected - actual}, unexpected {actual - expected}")
 
 
+def skill_files() -> dict[str, str]:
+    """Pin archives and installed guides to the release manifest in the reviewed checkout."""
+    name = f"{LIBRARY}/catalog.json"
+    raw = (ROOT / name).read_bytes()
+    files = {name: hashlib.sha256(raw).hexdigest()}
+    ids = set()
+    for doc in json.loads(raw)["documents"]:
+        sid = doc["id"]
+        path = PurePosixPath(doc["path"])
+        if (
+            sid in ids
+            or len(path.parts) != 3
+            or path.parts[-2:] != (sid, "SKILL.md")
+            or doc.get("source", {}).get("origin") != "original"
+        ):
+            raise ValueError(f"Invalid release guide: {sid}")
+        ids.add(sid)
+        check_member(str(path))
+        files[f"{LIBRARY}/{path}"] = doc["sha256"]
+        for ref in doc.get("references", []):
+            relative = ref["path"]
+            check_member(relative)
+            if not re.fullmatch(r"references/[a-z0-9-]+\.md", relative):
+                raise ValueError(f"Invalid reference: {relative}")
+            files[f"{LIBRARY}/{path.parent}/{relative}"] = ref["sha256"]
+    if not ids:
+        raise ValueError("Empty release catalog")
+    return files
+
+
 def expected_files(*, wheel: bool, require_web: bool) -> set[str]:
     required = {
         "omics_assistant/__init__.py",
@@ -94,8 +126,7 @@ def expected_files(*, wheel: bool, require_web: bool) -> set[str]:
         "services/fusion_api/app/protocol_catalog/scripts/count_inputs.py",
         "services/fusion_api/app/protocol_catalog/scripts/dual_engine_deg_stage2.R",
     }
-    skill_paths = {f"omics_assistant/skills/library/verification/{skill}/SKILL.md" for skill in SKILLS}
-    required.update(skill_paths)
+    required.update(skill_files())
     required.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "services").glob("*.py"))
     for package in (
         "omics_assistant",
@@ -153,6 +184,7 @@ def check_web_asset(name: str, content: bytes) -> None:
 
 def check_archive(path: Path, *, require_web: bool = False) -> None:
     files = set()
+    skills = skill_files()
     wheel = path.suffix == ".whl"
     if wheel:
         with zipfile.ZipFile(path) as archive:
@@ -164,6 +196,11 @@ def check_archive(path: Path, *, require_web: bool = False) -> None:
                     files.add(item.filename)
                     if item.filename.startswith(f"{WEB}/"):
                         check_web_asset(item.filename, archive.read(item))
+                    if (
+                        item.filename in skills
+                        and hashlib.sha256(archive.read(item)).hexdigest() != skills[item.filename]
+                    ):
+                        raise ValueError(f"Changed skill asset: {item.filename}")
             metadata = archive.read(f"{DIST_INFO}/METADATA")
             notice = archive.read(f"{DIST_INFO}/licenses/NOTICE")
             license_text = archive.read(f"{DIST_INFO}/licenses/LICENSE")
@@ -181,6 +218,11 @@ def check_archive(path: Path, *, require_web: bool = False) -> None:
                 files.add(relative)
                 if relative.startswith(f"{WEB}/"):
                     check_web_asset(relative, archive.extractfile(member).read())
+                if (
+                    relative in skills
+                    and hashlib.sha256(archive.extractfile(member).read()).hexdigest() != skills[relative]
+                ):
+                    raise ValueError(f"Changed skill asset: {relative}")
             metadata = archive.extractfile(f"{STEM}/PKG-INFO").read()
             notice = archive.extractfile(f"{STEM}/NOTICE").read()
             license_text = archive.extractfile(f"{STEM}/LICENSE").read()
@@ -241,9 +283,15 @@ def probe(service: str, root: Path) -> None:
 
 def check_skills() -> None:
     from services.agent_runtime.app.native_agent.skills import SkillRegistry
+    from services.skill_catalog import DEFAULT_SKILL_DIR
 
     view, _ = SkillRegistry().build_run_view()
-    if set(view.documents) != SKILLS:
+    expected = skill_files()
+    for name, digest in expected.items():
+        installed = DEFAULT_SKILL_DIR / PurePosixPath(name).relative_to(LIBRARY)
+        if installed.is_symlink() or hashlib.sha256(installed.read_bytes()).hexdigest() != digest:
+            raise RuntimeError(f"Skill asset mismatch: {name}")
+    if set(view.documents) != {PurePosixPath(p).parent.name for p in expected if p.endswith("/SKILL.md")}:
         raise RuntimeError("Unexpected embedded skills")
     for skill, document in view.documents.items():
         _, provenance = view.read(skill)

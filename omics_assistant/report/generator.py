@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -54,6 +55,39 @@ def _format_number(value: Any) -> str:
     return f"{number:.3g}" if number is not None else ""
 
 
+def _chat_evidence_lines(receipt: dict[str, Any]) -> list[str]:
+    lines = ["### 本次聊天的计算依据", ""]
+    for label, records in (("登记输入", receipt["inputs"]), ("归档产物", receipt["outputs"])):
+        for item in records:
+            name = _markdown_cell(Path(item["path"]).name).replace("`", "")
+            lines.append(f"- {label} `{name}` · SHA-256 `{item['sha256']}`")
+    for call in receipt["calls"]:
+        outcome = {True: "成功", False: "失败", None: "缺少完成回执"}[call.get("ok")]
+        lines.append(
+            f"- 执行 `{call['action_id']}` · {call['language']} · {call.get('environment') or '环境未知'}"
+            f" · {outcome} · 代码 SHA-256 `{call['code_sha256']}`"
+        )
+    for skill in receipt["skills"]:
+        version = skill.get("source", {}).get("version")
+        label = _markdown_cell(skill["id"]).replace("`", "")
+        delivery = {"read": "按需读取", "preload": "预载", "resource": "资源读取"}.get(skill.get("delivery"), "已记录")
+        lines.append(f"- 技能（{delivery}） `{label}`" + (f" · 版本 {_markdown_cell(version)}" if version else ""))
+    if receipt["missing"]:
+        lines.append(f"- 回执缺项 `{', '.join(receipt['missing'])}`")
+    lines.append("")
+    if receipt.get("method") == "kaplan_meier/v1":
+        lines.append(
+            "离线复算范围为 Kaplan–Meier（`kaplan_meier/v1`）。按 patient 区分个体，按 group 分组，"
+            "以 time_months 为随访月数，event 为 1 表示事件、0 表示右删失。"
+            "独立核对各时点风险集、事件数、删失数、生存率及中位生存期。"
+            "基线汇总、模型拟合和生成代码均未核验。实际复算状态见卷宗校验结果。"
+        )
+    else:
+        lines.append("当前离线复算器尚未支持该聊天结果。卷宗保留输入引用和代码摘要，未附输入文件。")
+    lines.extend(["", "以上记录关联到本次运行。各产物的生成调用尚未逐一核实。", ""])
+    return lines
+
+
 class ScientificReportGenerator:
     """Build a report from recorded evidence without inventing missing results."""
 
@@ -70,6 +104,7 @@ class ScientificReportGenerator:
         signoff: ScientistSignoff | dict[str, Any] | None = None,
         de_results: pd.DataFrame | None = None,
         validation_primers: dict[str, Any] | None = None,
+        chat_execution: dict[str, Any] | None = None,
     ) -> ScientificReport:
         """Generate a concise, modality-neutral report from supplied records."""
         c_dict = _as_dict(contract)
@@ -94,11 +129,19 @@ class ScientificReportGenerator:
         title = f"Scientific Investigation Report: {question}"
 
         has_result_table = de_results is not None and not de_results.empty
+        chat_outputs = chat_execution.get("outputs", []) if chat_execution else []
+        km_chat = chat_execution is not None and chat_execution.get("method") == "kaplan_meier/v1"
         if has_result_table:
             abstract = (
                 f"This report records the available {modality} analysis outputs for '{question}'. "
                 f"The current deterministic validation status is {status}. Findings below are limited to the supplied "
                 "result table, recorded claims, and provenance; absent evidence is not inferred."
+            )
+        elif chat_outputs:
+            scope = "Kaplan–Meier 生存分析" if km_chat else "聊天计算"
+            abstract = (
+                f"本次{scope}已归档 {len(chat_outputs)} 个产物。数据验证状态为 `{status}`。"
+                "计算依据与离线复算范围见第 4 节。"
             )
         else:
             abstract = (
@@ -138,7 +181,18 @@ class ScientificReportGenerator:
                 if key in c_dict:
                     lines.append(f"- **{key}**: `{_markdown_cell(c_dict[key])}`")
             lines.append("")
-        if m_dict:
+        if m_dict and km_chat:
+            lines.extend(
+                [
+                    f"- **登记队列样本数**: {m_dict.get('sample_count') or '未确认'}",
+                    f"- **分组**: `{_markdown_cell(m_dict.get('groups') or None, '未确认')}`",
+                    f"- **数据验证状态**: `{_markdown_cell(m_dict.get('validation_status'), 'NOT_RUN')}`",
+                    "",
+                ]
+            )
+        elif m_dict and chat_execution and not m_dict.get("sample_count") and status == "NOT_RUN":
+            lines.extend(["本次运行未确认样本数和分组，登记输入见第 4 节。", ""])
+        elif m_dict:
             lines.extend(
                 [
                     f"- **样本数**: {m_dict.get('sample_count', 0)}",
@@ -170,6 +224,15 @@ class ScientificReportGenerator:
             lines.extend(["未执行或未记录确定性验证。", ""])
 
         lines.extend(["## 3. 分析结果 (Analysis Results)", ""])
+        if km_chat:
+            lines.extend(["### 已归档的生存统计表", ""])
+            for output in chat_outputs:
+                name = Path(output["path"]).name
+                if name == "km_risk.csv":
+                    lines.append("- `km_risk.csv` 记录各组观察时点的风险集、事件数、删失数和生存率。")
+                elif name == "km_median_survival.csv":
+                    lines.append("- `km_median_survival.csv` 记录各组中位生存期（月），未达到时按约定留空。")
+            lines.extend(["", "表中数值待离线复算。", ""])
         if metrics:
             lines.extend(["### 已记录的一致性指标", ""])
             metric_labels = {
@@ -238,10 +301,12 @@ class ScientificReportGenerator:
                     f"{_markdown_cell(claim.get('confidence'), 'unknown')}**: {_markdown_cell(claim.get('statement'), '')}"
                 )
             lines.append("")
-        elif not has_result_table:
+        elif not has_result_table and not km_chat:
             lines.extend(["当前没有由结果与来源记录支持的科学声明。", ""])
 
         lines.extend(["## 4. 可复现性与证据 (Reproducibility & Evidence)", ""])
+        if chat_execution:
+            lines.extend(_chat_evidence_lines(chat_execution))
         provenance_rows = []
         for claim in claim_records:
             provenance = _as_dict(claim.get("provenance"))
@@ -257,7 +322,7 @@ class ScientificReportGenerator:
                 if provenance.get("code_hash"):
                     lines.append(f"- **Code hash**: `{_markdown_cell(provenance['code_hash'])}`")
             lines.append("")
-        else:
+        elif not chat_execution:
             lines.extend(["未记录可验证的执行来源信息。", ""])
 
         citations = brief.get("key_citations") or []
@@ -289,7 +354,7 @@ class ScientificReportGenerator:
         for claim in claim_records:
             limitations.extend(str(item) for item in (claim.get("limitations") or []) if item)
         if not limitations:
-            if not has_result_table:
+            if not has_result_table and not chat_outputs:
                 limitations.append("No result table was available; scientific findings cannot yet be assessed.")
             if status != "PASSED":
                 limitations.append(

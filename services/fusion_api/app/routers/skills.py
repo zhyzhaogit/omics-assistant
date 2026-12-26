@@ -35,10 +35,14 @@ def _normalize_skill_slug(raw_slug: str | None, fallback_name: str) -> str:
     return candidate
 
 
-def _load_builtin_skills(overrides: dict[str, bool], *, include_content: bool = False) -> list[dict[str, Any]]:
+def _load_builtin_skills(
+    overrides: dict[str, bool], *, include_content: bool = False, report_failure: bool = False
+) -> list[dict[str, Any]]:
     try:
         documents = load_skill_documents()
-    except (ValueError, OSError):
+    except (ValueError, OSError) as exc:
+        if report_failure:
+            raise HTTPException(status_code=503, detail="The built-in skill catalog could not be loaded.") from exc
         return []
     items = []
     for skill_id, doc in documents.items():
@@ -51,6 +55,9 @@ def _load_builtin_skills(overrides: dict[str, bool], *, include_content: bool = 
             "enabled": overrides.get(skill_id, True),
             **doc["metadata"],
         }
+        author = doc["catalog_source"].get("author")
+        if isinstance(author, str) and author.strip():
+            entry["author"] = author
         for key in ("scripts", "references", "assets"):
             entry[f"{key}_count"] = len(doc[key])
             if include_content:
@@ -76,17 +83,23 @@ def build_skills_router(
     def list_skills() -> dict[str, Any]:
         user = deps.current_user()
         overrides = storage.get_user_skill_overrides(user)
-        return {
-            "builtin_skills": _load_builtin_skills(overrides, include_content=False),
-            "user_skills": storage.list_user_skills(user),
-        }
+        custom = storage.list_user_skills(user)
+        try:
+            builtin = _load_builtin_skills(overrides, report_failure=True)
+        except HTTPException as exc:
+            return {"builtin_skills": [], "user_skills": custom, "catalog_error": exc.detail}
+        return {"builtin_skills": builtin, "user_skills": custom}
 
     @router.get("/api/v1/skills/builtin/{skill_id}")
     def get_builtin_skill(skill_id: str) -> dict[str, Any]:
         user = deps.current_user()
         overrides = storage.get_user_skill_overrides(user)
         item = next(
-            (skill for skill in _load_builtin_skills(overrides, include_content=True) if skill["id"] == skill_id),
+            (
+                skill
+                for skill in _load_builtin_skills(overrides, include_content=True, report_failure=True)
+                if skill["id"] == skill_id
+            ),
             None,
         )
         if item is None:
@@ -97,7 +110,7 @@ def build_skills_router(
     def toggle_builtin_skill(skill_id: str, payload: BuiltinSkillToggleRequest) -> dict[str, Any]:
         user = deps.current_user()
         overrides = storage.get_user_skill_overrides(user)
-        builtin_ids = {skill["id"] for skill in _load_builtin_skills(overrides, include_content=False)}
+        builtin_ids = {skill["id"] for skill in _load_builtin_skills(overrides, report_failure=True)}
         if skill_id not in builtin_ids:
             raise HTTPException(status_code=404, detail="Built-in skill not found")
         storage.set_user_skill_override(skill_id, payload.enabled, user)

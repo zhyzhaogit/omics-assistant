@@ -29,6 +29,7 @@ from omics_assistant.agent.runtime_factory import RuntimeConfig
 from services.agent_runtime.app.execution_bridge import ExecutionLedger
 from services.agent_runtime.app.native_agent import NativeAgentAdapter
 from services.agent_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
+from services.skill_snapshot import DOCUMENTS_KEY, run_documents, verify_skill_snapshot
 
 if TYPE_CHECKING:
     from starlette.types import Send
@@ -119,9 +120,20 @@ class _RuntimeRunCancelled(Exception):
     pass
 
 
+def _matches_identity(event: AgentEvent, session_id: str, run_id: str) -> bool:
+    if event.session_id not in (None, session_id) or event.run_id not in (None, run_id):
+        return False
+    for evidence in (event.metadata, event.metadata.get("provenance")):
+        if isinstance(evidence, dict) and (
+            evidence.get("session_id") not in (None, session_id) or evidence.get("run_id") not in (None, run_id)
+        ):
+            return False
+    return True
+
+
 def _retire_approval(session: RuntimeSession, run_id: str, approval_id: str) -> bool:
     """Called under run_lock. End a detached wait without executing the approved work."""
-    if session.pending_approval_id != approval_id or session.bound_run_id != run_id:
+    if session.active_run_id != run_id or session.bound_run_id != run_id or session.pending_approval_id != approval_id:
         return False
     if session.releasing is not None:
         return True
@@ -417,7 +429,8 @@ def create_app(
             done_seen = False
             pending_final: AgentEvent | None = None
             cancelled_before_stream = False
-            provenance_emitted = False
+            last_provenance: dict[str, Any] | None = None
+            adapter_events: Generator[Any, None, None] | None = None
             generator_closed = False
             model_loop_finished = False
             execution = ExecutionLedger(run_id)
@@ -436,15 +449,25 @@ def create_app(
                 if project_env is not None:
                     tracker.set_project_env(project_env)
 
-            def emit_provenance() -> AgentEvent:
-                if tracker is not None:
-                    refresh_project_env(env_id)
-                return _provenance_event(tracker, session_id=session_id, run_id=run_id)
+            def emit_provenance() -> Iterator[str]:
+                nonlocal last_provenance
+                if tracker is None:
+                    return
+                refresh_project_env(env_id)
+                event = _provenance_event(tracker, session_id=session_id, run_id=run_id)
+                snapshot = event.metadata["provenance"]
+                if snapshot != last_provenance:
+                    last_provenance = snapshot
+                    yield _format_sse(event)
 
-            def retain_unresolved_execution(adapter: Any) -> AgentEvent:
+            def cancel_adapter() -> None:
                 run_cancel_event.set()
                 cancel = getattr(adapter, "cancel_run", None)
-                downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                try:
+                    downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
+                except Exception:
+                    # A failed cancellation supplies no proof of termination.
+                    downstream = _cancel_ack()
                 with runtime_session.run_lock:
                     if runtime_session.active_run_id == run_id:
                         runtime_session.cancel_ack = _merge_cancel_ack(
@@ -452,6 +475,9 @@ def create_app(
                             {"accepted": True, "terminated": False, "namespace_reset": False},
                             downstream,
                         )
+
+            def retain_unresolved_execution() -> AgentEvent:
+                cancel_adapter()
                 return error_event(
                     "executor_stream_incomplete",
                     "Executor action ended without a confirmed terminal result.",
@@ -481,7 +507,8 @@ def create_app(
                 tracker = getattr(adapter, "_runtime_provenance_tracker", None)
                 if not isinstance(tracker, RunProvenanceTracker):
                     tracker = RunProvenanceTracker(environment=runtime_environment_identity())
-                    tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
+                    if isinstance(adapter, NativeAgentAdapter):
+                        adapter._runtime_provenance_tracker = tracker
                 tracker.bind_run(run_id)
                 if not getattr(adapter, "supports_native_provenance", False):
                     tracker.mark_not_reported("adapter_retrieval_hook_unavailable")
@@ -500,17 +527,11 @@ def create_app(
                         runtime_session.bound_run_id = run_id
                 if run_cancel_event.is_set():
                     cancelled_before_stream = True
-                    cancel = getattr(adapter, "cancel_run", None)
-                    downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
-                    with runtime_session.run_lock:
-                        if runtime_session.active_run_id == run_id:
-                            runtime_session.cancel_ack = _merge_cancel_ack(
-                                runtime_session.cancel_ack,
-                                {"accepted": True, "terminated": False, "namespace_reset": False},
-                                downstream,
-                            )
+                    cancel_adapter()
                     raise _RuntimeRunCancelled()
-                for event in _iter_with_keepalive(
+                # Keep the producer alive until GeneratorExit can resolve the exact
+                # pending gate. Closing the native iterator first cancels that gate.
+                adapter_events = _iter_with_keepalive(
                     _stream_adapter_message(
                         adapter,
                         request.message,
@@ -521,10 +542,24 @@ def create_app(
                     ),
                     cancel_event=run_cancel_event,
                     keepalive_seconds=_sse_keepalive_seconds(),
-                ):
+                )
+                for event in adapter_events:
                     if event is _KEEPALIVE_SENTINEL:
                         yield ": keepalive\n\n"
                         continue
+                    if not _matches_identity(event, session_id, run_id):
+                        ok = False
+                        cancel_adapter()
+                        yield _format_sse(
+                            error_event(
+                                "runtime_evidence_identity_mismatch",
+                                "Runtime evidence identity does not match the current session and run.",
+                                session_id=session_id,
+                                run_id=run_id,
+                                details={"retryable": False},
+                            )
+                        )
+                        return
                     error_code = str(event.metadata.get("error_code") or "")
                     execution.observe(event)
                     if event.type == "enter_plan_mode" and not execution.has_unresolved:
@@ -553,18 +588,9 @@ def create_app(
                         pending_final = None
                     if event.type == "done" and execution.has_unresolved and not run_cancel_event.is_set():
                         ok = False
-                        yield _format_sse(retain_unresolved_execution(adapter))
+                        yield _format_sse(retain_unresolved_execution())
                     if event.type == "error" and event.metadata.get("execution_uncertain") is True:
-                        run_cancel_event.set()
-                        cancel = getattr(adapter, "cancel_run", None)
-                        downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
-                        with runtime_session.run_lock:
-                            if runtime_session.active_run_id == run_id:
-                                runtime_session.cancel_ack = _merge_cancel_ack(
-                                    runtime_session.cancel_ack,
-                                    {"accepted": True, "terminated": False, "namespace_reset": False},
-                                    downstream,
-                                )
+                        cancel_adapter()
                     if event.type == "error" and error_code == "run_cancelled" and not run_cancel_event.is_set():
                         run_cancel_event.set()
                         cancellation_outcome = getattr(adapter, "cancellation_outcome", None)
@@ -596,9 +622,8 @@ def create_app(
                         # executing after it. Commit only the terminal candidate.
                         pending_final = None if execution.has_unresolved else event
                         continue
-                    if event.type == "done" and not provenance_emitted:
-                        yield _format_sse(emit_provenance())
-                        provenance_emitted = True
+                    if event.type in {"enter_plan_mode", "done"}:
+                        yield from emit_provenance()
                     if event.type == "done":
                         telemetry_meta = {
                             **event.metadata,
@@ -631,10 +656,9 @@ def create_app(
                 model_loop_finished = True
                 if execution.has_unresolved and not run_cancel_event.is_set():
                     ok = False
-                    yield _format_sse(retain_unresolved_execution(adapter))
-                if not provenance_emitted:
-                    yield _format_sse(emit_provenance())
-                    provenance_emitted = True
+                    yield _format_sse(retain_unresolved_execution())
+                if not done_seen:
+                    yield from emit_provenance()
             except GeneratorExit:
                 generator_closed = True
                 ok = False
@@ -651,23 +675,12 @@ def create_app(
                         pending = runtime_session.pending_approval_id
                         if pending and _retire_approval(runtime_session, run_id, pending):
                             raise
-                run_cancel_event.set()
-                adapter = runtime_session.adapter
-                cancel = getattr(adapter, "cancel_run", None)
-                downstream = _cancel_ack(cancel(run_id)) if callable(cancel) else _cancel_ack()
-                with runtime_session.run_lock:
-                    if runtime_session.active_run_id == run_id:
-                        runtime_session.cancel_ack = _merge_cancel_ack(
-                            runtime_session.cancel_ack,
-                            {"accepted": True, "terminated": False, "namespace_reset": False},
-                            downstream,
-                        )
+                cancel_adapter()
                 raise
             except _RuntimeRunCancelled:
                 ok = False
-                if tracker is not None and not provenance_emitted:
-                    yield _format_sse(emit_provenance())
-                    provenance_emitted = True
+                if not done_seen:
+                    yield from emit_provenance()
                 yield _format_sse(
                     error_event(
                         "run_cancelled",
@@ -680,14 +693,13 @@ def create_app(
             except Exception as exc:
                 ok = False
                 if execution.has_unresolved and not run_cancel_event.is_set():
-                    yield _format_sse(retain_unresolved_execution(adapter))
+                    yield _format_sse(retain_unresolved_execution())
                 if tracker is None:
                     tracker = RunProvenanceTracker(environment=runtime_environment_identity())
                     tracker.bind_run(run_id)
                     tracker.mark_not_reported("adapter_factory_error")
-                if not provenance_emitted:
-                    yield _format_sse(emit_provenance())
-                    provenance_emitted = True
+                if not done_seen:
+                    yield from emit_provenance()
                 yield _format_sse(
                     error_event(
                         "runtime_error",
@@ -699,6 +711,8 @@ def create_app(
                 )
             finally:
                 try:
+                    if adapter_events is not None:
+                        adapter_events.close()
                     if run_cancel_event.is_set():
                         ok = False
                     if not generator_closed and not ok and not done_seen:
@@ -761,6 +775,13 @@ def create_app(
     @app.post("/sessions/{session_id}/runs/{run_id}/resume")
     def resume_run(session_id: str, run_id: str, request: ResumeRunRequest) -> StreamingResponse:
         checkpoint = request.checkpoint if isinstance(request.checkpoint, dict) else {}
+        raw_tc = checkpoint.get("task_context")
+        task_context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
+        if checkpoint.get("version") == 2 or "skill_snapshot" in checkpoint:
+            try:
+                verify_skill_snapshot(task_context, checkpoint.get("skill_snapshot"))
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail="Missing or inconsistent frozen skill documents.") from exc
         now = time.monotonic()
         with sessions_lock:
             _evict_sessions_locked(now=now, max_keep=None)
@@ -816,8 +837,6 @@ def create_app(
         history = (
             [dict(item) for item in raw_history if isinstance(item, dict)] if isinstance(raw_history, list) else []
         )
-        raw_tc = checkpoint.get("task_context")
-        task_context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
         task_context["execution_mode"] = "run"
         task_context["resumed_from_checkpoint"] = True
         task_context["approval_id"] = request.approval_id
@@ -1108,7 +1127,7 @@ def _iter_with_keepalive(
     *,
     cancel_event: threading.Event,
     keepalive_seconds: float,
-) -> Iterator[Any]:
+) -> Generator[Any, None, None]:
     item_queue: queue.Queue[tuple[str, Any, threading.Event | None]] = queue.Queue()
     stop_event = threading.Event()
     pending_consumed: threading.Event | None = None
@@ -1145,12 +1164,10 @@ def _iter_with_keepalive(
                 continue
             if kind == "event":
                 pending_consumed = consumed
-                try:
-                    yield payload
-                finally:
-                    if pending_consumed is not None:
-                        pending_consumed.set()
-                        pending_consumed = None
+                yield payload
+                if pending_consumed is not None:
+                    pending_consumed.set()
+                    pending_consumed = None
             elif kind == "error":
                 raise payload
             else:
@@ -1226,8 +1243,17 @@ def _stream_adapter_message(
     kwargs: dict[str, Any] = {"files": files}
     if accepts_history:
         kwargs["history"] = history
+    documents = None
+    if task_context is not None and DOCUMENTS_KEY in task_context:
+        task_context = dict(task_context)
+        documents = task_context.pop(DOCUMENTS_KEY)
     if accepts_task_context:
         kwargs["task_context"] = task_context
     if accepts_execution_mode:
         kwargs["execution_mode"] = execution_mode
-    return stream_message(message, **kwargs)
+    # Bind inside the keepalive producer thread, across the adapter's lazy iteration.
+    token = run_documents.set(documents)
+    try:
+        yield from stream_message(message, **kwargs)
+    finally:
+        run_documents.reset(token)

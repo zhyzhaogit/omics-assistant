@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from scripts.build_skill_catalog import COVERAGE, build_catalog, reviewed_guides
 from scripts.install_skills import install
 from services.agent_runtime.app.native_agent.skills import SkillRegistry
 from services.agent_runtime.app.provenance import RunProvenanceTracker
@@ -16,14 +20,120 @@ from services.fusion_api.app.routers.skills import _load_builtin_skills
 from services.skill_catalog import DEFAULT_SKILL_DIR, audit_catalog, enabled_builtin_skill_ids, summarize_catalog
 
 
+def test_approved_guides_are_retrievable_in_both_languages(monkeypatch):
+    monkeypatch.delenv("BIOMNI_KNOW_HOW_DIR", raising=False)
+    view, _ = SkillRegistry().build_run_view()
+    queries = {}
+    for path in sorted(Path("tests/fixtures").glob("skill-queries-*.json")):
+        batch = json.loads(path.read_text(encoding="utf-8"))
+        assert not queries.keys() & batch.keys(), path
+        queries.update(batch)
+    assert queries.keys() == view.documents.keys()
+    for language, offset in (("zh", 0), ("en", 2)):
+        misses = []
+        for sid, questions in queries.items():
+            assert len(questions) == len(set(questions)) == 4, sid
+            hits = 0
+            for question in questions[offset : offset + 2]:
+                assert question.strip() and sid not in question.casefold(), question
+                assert bool(re.search("[一-鿿]", question)) == (language == "zh"), question
+                results = [item["id"] for item in view.search(question, limit=3)]
+                if sid in results:
+                    hits += 1
+                else:
+                    misses.append((sid, question, results))
+            assert hits, (sid, language, misses[-2:])
+        assert len(misses) <= len(queries) * 2 * 0.05, (language, misses)
+
+
+@pytest.mark.parametrize("change", ["renamed", "in-review", "archive"])
+def test_publication_cannot_silently_drop_a_historical_skill(tmp_path, change):
+    header, first, *rest = COVERAGE.read_text().splitlines()
+    fields = first.split("\t")
+    if change == "renamed":
+        fields[0] = "different-historical-id"
+    else:
+        fields[3] = ""
+        fields[7] = change
+    path = tmp_path / "coverage.tsv"
+    path.write_text("\n".join([header, "\t".join(fields), *rest]))
+    with pytest.raises(ValueError, match="historical IDs|Unapproved"):
+        reviewed_guides(path)
+
+
+@pytest.mark.parametrize("broken", ["duplicate", "missing", "malformed"])
+def test_broken_catalog_surfaces_api_error_and_preserves_private_guides(tmp_path, monkeypatch, broken):
+    root = tmp_path / "library"
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(root))
+    if broken == "malformed":
+        root.mkdir()
+        (root / "catalog.json").write_text("{")
+    elif broken == "duplicate":
+        for category in ("first", "second"):
+            bundle = root / category / "review"
+            bundle.mkdir(parents=True)
+            (bundle / "SKILL.md").write_text("# Review")
+        with pytest.raises(ValueError, match="first/review/SKILL.md and second/review/SKILL.md"):
+            audit_catalog(root)
+    with TestClient(create_app(storage_path=str(tmp_path / "db"), workspace_root=str(tmp_path / "ws"))) as client:
+        custom = client.post("/api/v1/skills", json={"name": "Private", "content": "Check rows."}).json()["skill"]
+        listing = client.get("/api/v1/skills").json()
+        assert listing["builtin_skills"] == []
+        assert listing["catalog_error"] and str(root) not in listing["catalog_error"]
+        assert [item["id"] for item in listing["user_skills"]] == [custom["id"]]
+        assert client.get("/api/v1/skills/builtin/review").status_code == 503
+        assert client.patch("/api/v1/skills/builtin/review", json={"enabled": False}).status_code == 503
+
+
+def test_guide_provenance_belongs_to_bytes_in_the_run_view(tmp_path):
+    root = tmp_path / "library"
+    shutil.copytree(DEFAULT_SKILL_DIR, root)
+    registry = SkillRegistry(know_how_dir=str(root))
+    before, _ = registry.build_run_view()
+    sid = "verify-research-claims"
+    path = Path(before.documents[sid]["filepath"])
+    original = hashlib.sha256(path.read_bytes()).hexdigest()
+    path.write_text("# Replacement")
+    after, _ = registry.build_run_view()
+    for view, status in ((before, "known"), (after, "not_reported")):
+        _, doc = view.read(sid)
+        tracker = RunProvenanceTracker(environment={})
+        tracker.bind_run(status)
+        tracker.record_loaded_skills([doc], view.documents, view.know_how_dir)
+        skill = tracker.snapshot()["retrieval"]["skills"][0]
+        assert skill["source_status"] == status
+        assert (skill["document_sha256"] == original) is (view is before)
+
+
+@pytest.mark.parametrize("change", ["unlisted", "script", "missing", "attribution", "empty"])
+def test_catalog_builder_rejects_unreviewed_or_missing_guides(tmp_path, change):
+    root = tmp_path / "library"
+    shutil.copytree(DEFAULT_SKILL_DIR, root)
+    bundle = root / "verification" / "verify-analysis-outputs"
+    path = bundle / "SKILL.md"
+    if change == "unlisted":
+        shutil.copytree(bundle, root / "extra")
+    elif change == "script":
+        (bundle / "scripts").mkdir()
+        (bundle / "scripts" / "extra.py").write_text("pass")
+    elif change == "missing":
+        path.unlink()
+    elif change == "attribution":
+        path.write_text(path.read_text().replace("Omics Assistant original", "unknown"))
+    else:
+        path.write_text("")
+    with pytest.raises(ValueError):
+        build_catalog(root)
+
+
 def test_embedded_catalog_matches_runtime_and_verified_evidence(monkeypatch):
     monkeypatch.delenv("BIOMNI_KNOW_HOW_DIR", raising=False)
     view, _ = SkillRegistry().build_run_view()
-    assert set(view.documents) == {
-        "verify-analysis-outputs",
-        "verify-research-claims",
-        "evidence-synthesis-meta-analysis",
-    }
+    approved = build_catalog()
+    assert approved == json.loads((DEFAULT_SKILL_DIR / "catalog.json").read_text())
+    docs = {row["id"]: row for row in approved["documents"]}
+    assert set(view.documents) == set(docs)
+    assert {"verify-analysis-outputs", "verify-research-claims", "evidence-synthesis-meta-analysis"} <= docs.keys()
     assert summarize_catalog()["count"] == len(view.documents)
     tracker = RunProvenanceTracker(environment={})
     tracker.bind_run("catalog")
@@ -33,8 +143,10 @@ def test_embedded_catalog_matches_runtime_and_verified_evidence(monkeypatch):
         sid = item["id"]
         assert "content" not in item
         assert item["provenance"] == "original"
-        assert item["version"] == "1.0.0"
-        assert item["test_status"] == "offline-catalog-tested"
+        assert item["author"] == docs[sid]["source"]["author"]
+        assert item["version"] == docs[sid]["source"]["version"]
+        assert item["test_status"] == docs[sid]["source"]["test_status"]
+        assert item["scope"] and item["aliases"] and item["requirements"]
         assert item["license"]["declaration"] == "Apache-2.0"
         assert view.search(sid)[0]["id"] == sid
         body, doc = view.read(sid)
@@ -49,11 +161,18 @@ def test_embedded_catalog_matches_runtime_and_verified_evidence(monkeypatch):
         assert evidence["license"] == item["license"]
 
 
-def test_changed_bundle_loses_manifest_attribution(tmp_path):
+def test_changed_bundle_loses_manifest_attribution(tmp_path, monkeypatch):
     root = tmp_path / "library"
     shutil.copytree(DEFAULT_SKILL_DIR, root)
+    monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(root))
     path = next(root.rglob("SKILL.md"))
-    path.write_text("# Changed\n")
+    before = {item["id"]: item for item in _load_builtin_skills({})}
+    assert before[path.parent.name]["author"] == "Omics Assistant"
+    path.write_text(path.read_text() + "\nChanged.\n")
+    after = {item["id"]: item for item in _load_builtin_skills({}, include_content=True)}
+    changed = after[path.parent.name]
+    assert "Omics Assistant original" in changed["content"]
+    assert "author" not in changed and changed["provenance"] is None
     view, _ = SkillRegistry(know_how_dir=str(root)).build_run_view()
     metadata = view.documents[path.parent.name]["metadata"]
     assert metadata["provenance_status"] == "content_changed"
@@ -155,7 +274,15 @@ def test_unlisted_or_replaced_resource_is_rejected(tmp_path):
         assert evidence is None
 
 
-@pytest.mark.parametrize("manifest", ["null", "{", '{"schema_version":1,"documents":[{}]}'])
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "null",
+        "{",
+        '{"schema_version":1,"documents":[{}]}',
+        '{"schema_version":1,"documents":[{"id":"review","source":{"origin":[]}}]}',
+    ],
+)
 def test_invalid_catalog_does_not_disable_custom_skills(tmp_path, monkeypatch, manifest):
     monkeypatch.setenv("BIOMNI_KNOW_HOW_DIR", str(tmp_path))
     (tmp_path / "catalog.json").write_text(manifest)

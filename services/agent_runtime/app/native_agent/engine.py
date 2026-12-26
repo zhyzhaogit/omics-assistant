@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import threading
@@ -130,6 +131,37 @@ def compact_tool_messages(
             )
         )
     return compacted
+
+
+def _record_skill_inputs(ctx: RunToolContext, original: list[BaseMessage], prepared: list[BaseMessage]) -> None:
+    """Commit new reads once, at the boundary where they reach the model."""
+    pending = ctx.pending_skill_reads
+    if not pending or ctx.provenance_tracker is None:
+        return
+    delivered = []
+    # Only the last tool batch is new. Earlier reads have already been accounted for.
+    for index in range(len(original) - 1, -1, -1):
+        message = original[index]
+        if not isinstance(message, ToolMessage):
+            break
+        if message.name != "read_skill" or message.status != "success":
+            continue
+        doc = pending.pop(message.tool_call_id, None)
+        if doc is None:
+            continue
+        if prepared[index] is not message:
+            # Intersect the retained head/tail with the document, excluding wrappers and notices.
+            start, end = doc["_body_span"]
+            text = extract_text_content(message.content)
+            head = text[start : min(end, HISTORICAL_OBSERVATION_HEAD_CHARS)]
+            tail = text[max(start, len(text) - HISTORICAL_OBSERVATION_TAIL_CHARS) : end]
+            doc["delivered_sha256"] = hashlib.sha256((head + tail).encode()).hexdigest()
+            doc["truncated"] = doc["truncated"] or len(head) + len(tail) < end - start
+            if not head and not tail:
+                doc["delivery"] = "omitted"
+        delivered.append(doc)
+    ctx.provenance_tracker.record_loaded_skills(delivered[::-1], ctx.skill_view.documents, ctx.skill_view.know_how_dir)
+    ctx.pending_skill_reads = None
 
 
 def _build_conversation_messages(
@@ -313,6 +345,7 @@ def stream_native_agent_events(
                 ctx.terminal_error = err
                 emit(err)
                 return {"messages": []}
+            _record_skill_inputs(ctx, state["messages"], prepared)
             candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
             usage.record(candidate)
             invalid_calls = list(getattr(candidate, "invalid_tool_calls", None) or [])
@@ -402,6 +435,7 @@ def stream_native_agent_events(
         last = state["messages"][-1]
         if not isinstance(last, AIMessage) or not last.tool_calls:
             return {"messages": []}
+        ctx.pending_skill_reads = {}
         outputs: list[BaseMessage] = []
         for call in last.tool_calls:
             if ctx.cancel_event.is_set():

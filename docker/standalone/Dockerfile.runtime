@@ -23,7 +23,7 @@ RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --retries 5 --time
 
 COPY LICENSE NOTICE ./
 COPY omics_assistant ./omics_assistant
-COPY services/__init__.py services/skill_catalog.py services/mcp_registry.py services/chem_mcp.py ./services/
+COPY services/__init__.py services/skill_catalog.py services/skill_snapshot.py services/mcp_registry.py services/chem_mcp.py ./services/
 COPY services/tooluniverse_provider.py ./services/
 COPY services/agent_runtime ./services/agent_runtime
 

@@ -455,23 +455,6 @@ class NativeAgentAdapter:
 
             skill_view, preloaded_skills = self.skill_registry.build_run_view(task_context)
             tracker = self._runtime_provenance_tracker
-            if tracker is not None:
-                preloaded_for_prov = [
-                    {
-                        "id": doc["id"],
-                        "name": doc["name"],
-                        "content": str(doc.get("content_without_metadata", doc.get("content", ""))),
-                        "metadata": doc.get("metadata") or {},
-                    }
-                    for doc in preloaded_skills
-                ]
-                tracker.record_loaded_skills(
-                    preloaded_for_prov,
-                    skill_view.documents,
-                    skill_view.know_how_dir,
-                    replace=True,
-                )
-
             # Bind tools (core + MCP). Event queue emitter is attached by engine.py.
             tool_ctx = RunToolContext(
                 session_id=self.session_id,
@@ -524,7 +507,9 @@ class NativeAgentAdapter:
                         "`request_package_install` for the same packages; explain the installation failure clearly "
                         "or continue with already-installed alternatives if scientifically valid."
                     )
+            deliveries: list[dict[str, Any]] = []
             system_prompt = build_system_prompt(
+                skill_deliveries=deliveries,
                 skill_view=skill_view,
                 preloaded_skills=preloaded_skills,
                 task_context=task_context,
@@ -535,6 +520,8 @@ class NativeAgentAdapter:
                 mcp_warnings=mcp_warnings,
             )
             llm = self._resolve_llm_for_run(task_context)
+            if tracker is not None:
+                tracker.record_loaded_skills(deliveries, skill_view.documents, skill_view.know_how_dir, replace=True)
 
             for payload in stream_native_agent_events(
                 llm=llm,
@@ -680,6 +667,8 @@ class NativeAgentAdapter:
             return None
         content = payload.get("content")
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        if event_type == "tool_result" and metadata.get("tool_name") == "read_skill" and metadata.get("ok"):
+            content = "Skill text retrieved."
         if event_type == "todo_write":
             todo_payload = metadata.get("payload") if isinstance(metadata.get("payload"), dict) else metadata
             return todo_write(dict(todo_payload), session_id=self.session_id, run_id=run_id)

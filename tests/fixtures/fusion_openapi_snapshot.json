@@ -87,6 +87,14 @@
 						"title": "Orchestrator",
 						"type": "boolean"
 					},
+					"selected_custom_skill_ids": {
+						"additionalProperties": {
+							"type": "string"
+						},
+						"maxProperties": 20,
+						"title": "Selected Custom Skill Ids",
+						"type": "object"
+					},
 					"selected_skills": {
 						"items": {
 							"type": "string"
@@ -1406,7 +1414,7 @@
 	},
 	"info": {
 		"title": "Omics Assistant API",
-		"version": "3.0.0"
+		"version": "3.1.0"
 	},
 	"openapi": "3.1.0",
 	"paths": {

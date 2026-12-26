@@ -1,5 +1,6 @@
 """Plan, tasks, runs, plan-approval, and SSE message streaming routes (/api/v1)."""
 
+import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Callable
@@ -25,6 +26,7 @@ from services.fusion_api.app.governance_pipeline import (
 from services.fusion_api.app.main_models import (
     ChatSession,
     EventRecord,
+    PlanApprovalRecord,
     RunRecord,
     StoredMessage,
 )
@@ -37,6 +39,8 @@ from services.fusion_api.app.run_manager import (
 )
 from services.fusion_api.app.schemas import ChatMessageRequest, PlanApprovalDecisionRequest
 from services.fusion_api.app.storage import FusionStorage
+from services.skill_catalog import load_skill_documents
+from services.skill_snapshot import DOCUMENTS_KEY, SkillSnapshotTooLarge, prepare_skills
 
 _logger = logging.getLogger("biomni.fusion")
 
@@ -338,6 +342,13 @@ def build_runs_router(
     @router.post("/api/v1/sessions/{session_id}/runs/{run_id}/plan-approval")
     def decide_plan_approval(session_id: str, run_id: str, request: PlanApprovalDecisionRequest) -> dict[str, Any]:
         session = _get_session_meta_or_404(storage, session_id)
+        # The request and its checkpoint are published atomically. Read the
+        # checkpoint only after observing the exact pending request.
+        pending = storage.get_plan_approval(session_id)
+        if pending is None or pending.run_id != run_id or pending.approval_id != request.approval_id:
+            raise HTTPException(status_code=404, detail="Plan approval not found")
+        if pending.status != "pending":
+            raise HTTPException(status_code=409, detail="Plan approval is not pending")
         run = storage.get_run_for_user(session_id, run_id, _current_user())
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
@@ -350,20 +361,34 @@ def build_runs_router(
             if request.feedback and request.feedback.strip()
             else None
         )
-        pending = storage.get_plan_approval(session_id)
-        if pending is None or pending.run_id != run_id or pending.approval_id != request.approval_id:
-            raise HTTPException(status_code=404, detail="Plan approval not found")
-        if pending.status != "pending":
-            raise HTTPException(status_code=409, detail="Plan approval is not pending")
         try:
             client = make_runtime_client()
         except Exception as exc:
             raise HTTPException(status_code=503, detail="Unable to contact the runtime. Retry the decision.") from exc
         decide = getattr(client, "decide_plan_approval", None)
         resume = getattr(client, "resume_run", None)
-        if decision == "approved" and callable(resume) and not run_manager.is_active(run_id):
-            checkpoint = storage.get_run_checkpoint(session_id, run_id)
-            if checkpoint is not None:
+        if decision == "approved" and run.checkpoint_json:
+            try:
+                checkpoint = json.loads(run.checkpoint_json)
+                if not isinstance(checkpoint, dict):
+                    raise ValueError("Invalid checkpoint")
+                identity = {"session_id": session_id, "run_id": run_id, "approval_id": request.approval_id}
+                for key, value in identity.items():
+                    if (key in checkpoint or checkpoint.get("version") == 2) and checkpoint.get(key) != value:
+                        raise HTTPException(status_code=409, detail="Checkpoint does not belong to this approval.")
+                documents = None
+                if "skill_snapshot" in checkpoint or checkpoint.get("version") == 2:
+                    binding = checkpoint["skill_snapshot"]
+                    if not isinstance(binding, dict) or not isinstance(checkpoint.get("task_context"), dict):
+                        raise ValueError("Invalid skill binding")
+                    _, documents = prepare_skills(checkpoint["task_context"], binding)
+            except SkillSnapshotTooLarge as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise HTTPException(
+                    status_code=409, detail="Skill version conflict. Restore the original catalog and retry approval."
+                ) from exc
+            if callable(resume) and not run_manager.is_active(run_id):
                 # A surviving runtime may still have a gate on the previous API's
                 # disconnected socket. Never send an approval to that stream.
                 _deliver_decision(decide, session_id, run_id, request.approval_id, "release", None)
@@ -374,16 +399,31 @@ def build_runs_router(
                     action=action,
                     feedback=feedback,
                     checkpoint=checkpoint,
+                    expected_checkpoint_json=run.checkpoint_json,
+                    documents=documents,
                     resume_fn=resume,
                 )
         with run_manager.cancel_guard(run_id):
             if storage.has_cancellation_request(session_id, run_id):
                 raise HTTPException(status_code=409, detail="Cancellation is pending.")
             current = storage.get_plan_approval(session_id)
-            if current is None or current.approval_id != request.approval_id or current.status != "pending":
+            if (
+                current is None
+                or current.run_id != run_id
+                or current.approval_id != request.approval_id
+                or current.status != "pending"
+            ):
                 raise HTTPException(status_code=409, detail="Plan approval is not pending")
+            current_run = storage.get_run_for_user(session_id, run_id, _current_user())
+            if current_run is None or current_run.checkpoint_json != run.checkpoint_json:
+                raise HTTPException(status_code=409, detail="Approval checkpoint changed. Retry the decision.")
             runtime_ack = _deliver_decision(decide, session_id, run_id, request.approval_id, action, feedback)
             if decision == "approved" and callable(decide) and not runtime_ack["accepted"]:
+                # A suspended runtime can release its gate before the stream worker retires.
+                if run.checkpoint_json and callable(resume):
+                    raise HTTPException(
+                        status_code=409, detail="Approval checkpoint retained. Retry after stream closure."
+                    )
                 storage.decide_plan_approval(
                     session_id,
                     request.approval_id,
@@ -396,41 +436,53 @@ def build_runs_router(
                     status_code=409,
                     detail="Runtime is no longer awaiting this approval; the session has been unlocked for retry.",
                 )
-            return _record_decision(session_id, run_id, request, decision, feedback, runtime_ack["resumed"])
+            return _record_decision(run, request, decision, feedback, runtime_ack["resumed"])
 
-    def _record_decision(
+    def _commit_approval(
         session_id: str,
         run_id: str,
+        approval_id: str,
+        action: str,
+        feedback: str | None,
+        resumed: bool,
+        expected_checkpoint_json: str | None,
+    ) -> tuple[PlanApprovalRecord, EventRecord]:
+        event = plan_approved(
+            approval_id, action=action, feedback=feedback, resumed=resumed, session_id=session_id, run_id=run_id
+        )
+        record = EventRecord.from_event(session_id, run_id, event)
+        approval = storage.claim_checkpoint(
+            approval_id,
+            record,
+            feedback=feedback,
+            worker_instance_id=worker_instance_id,
+            expected_checkpoint_json=expected_checkpoint_json,
+        )
+        if approval is None:
+            raise HTTPException(status_code=409, detail="Approval or checkpoint changed. Refresh and retry.")
+        return approval, record
+
+    def _record_decision(
+        run: RunRecord,
         request: PlanApprovalDecisionRequest,
         decision: str,
         feedback: str | None,
         resumed: bool,
     ) -> dict[str, Any]:
+        session_id, run_id = run.session_id, run.id
         action = request.action
-        approval = storage.decide_plan_approval(
-            session_id,
-            request.approval_id,
-            status=decision,
-            reason=feedback,
-        )
-        if approval is None:
-            current = storage.get_plan_approval(session_id)
-            if current is not None and current.approval_id == request.approval_id:
-                raise HTTPException(status_code=409, detail="Plan approval is not pending")
-            raise HTTPException(status_code=404, detail="Plan approval not found")
         emit_post_restart_rejected_done = False
         if decision == "approved":
-            storage.update_run_status(session_id, run_id, status="running")
-            storage.touch_run_heartbeat(session_id, run_id, worker_instance_id=worker_instance_id)
-            event = plan_approved(
-                request.approval_id,
-                action=action,
-                feedback=feedback,
-                resumed=resumed,
-                session_id=session_id,
-                run_id=run_id,
+            approval, record = _commit_approval(
+                session_id, run_id, request.approval_id, action, feedback, resumed, run.checkpoint_json
             )
         else:
+            approval = storage.decide_plan_approval(session_id, request.approval_id, status=decision, reason=feedback)
+            if approval is None:
+                current = storage.get_plan_approval(session_id)
+                if current is not None and current.approval_id == request.approval_id:
+                    raise HTTPException(status_code=409, detail="Plan approval is not pending")
+                raise HTTPException(status_code=404, detail="Plan approval not found")
             event = plan_rejected(
                 request.approval_id,
                 reason=feedback,
@@ -452,7 +504,7 @@ def build_runs_router(
                 )
                 if cancelled_run is not None and not run_manager.is_active(run_id):
                     emit_post_restart_rejected_done = True
-        record = _append_control_event(storage, session_id, run_id, event)
+            record = _append_control_event(storage, session_id, run_id, event)
         if emit_post_restart_rejected_done:
             _append_control_event(
                 storage,
@@ -483,14 +535,13 @@ def build_runs_router(
         action: str,
         feedback: str | None,
         checkpoint: dict[str, Any],
+        expected_checkpoint_json: str,
+        documents: dict | None,
         resume_fn: Callable[..., Any],
     ) -> dict[str, Any]:
         session_id = session.id
         raw_tc = checkpoint.get("task_context")
         context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
-        for key, value in (("session_id", session_id), ("run_id", run_id), ("approval_id", approval_id)):
-            if key in checkpoint and checkpoint[key] != value:
-                raise HTTPException(status_code=409, detail="Checkpoint does not belong to this approval.")
         context.update(
             tenant_uid=tenant_uid_for_user(session.owner_user_id),
             project_id=session.project_id,
@@ -504,8 +555,16 @@ def build_runs_router(
         )
 
         def open_stream() -> RunStream:
+            runtime_checkpoint = checkpoint
+            if documents is not None:
+                runtime_checkpoint = {**checkpoint, "task_context": {**context, DOCUMENTS_KEY: documents}}
             events = resume_fn(
-                session_id, run_id, approval_id=approval_id, action=action, feedback=feedback, checkpoint=checkpoint
+                session_id,
+                run_id,
+                approval_id=approval_id,
+                action=action,
+                feedback=feedback,
+                checkpoint=runtime_checkpoint,
             )
             return RunStream(events=events, checkpoint=checkpoint)
 
@@ -516,10 +575,6 @@ def build_runs_router(
             if release.result():
                 worker(cancel)
 
-        event = plan_approved(
-            approval_id, action=action, feedback=feedback, resumed=True, session_id=session_id, run_id=run_id
-        )
-        record = EventRecord.from_event(session_id, run_id, event)
         with run_manager.cancel_guard(run_id):
             if run_manager.is_active(run_id) or storage.has_cancellation_request(session_id, run_id):
                 raise HTTPException(status_code=409, detail="Run is already active or cancellation is pending.")
@@ -529,11 +584,9 @@ def build_runs_router(
                 raise HTTPException(status_code=503, detail="Unable to start recovery. Retry the approval.") from exc
             approval = None
             try:
-                approval = storage.claim_checkpoint(
-                    approval_id, record, feedback=feedback, worker_instance_id=worker_instance_id
+                approval, record = _commit_approval(
+                    session_id, run_id, approval_id, action, feedback, True, expected_checkpoint_json
                 )
-                if approval is None:
-                    raise HTTPException(status_code=409, detail="Plan approval is no longer pending.")
             finally:
                 release.set_result(approval is not None)
         run_manager.notify(run_id)
@@ -634,7 +687,38 @@ def build_runs_router(
                 confirmed_design=confirmed_design,
                 prior_context=reusable_input_context,
             )
-            task_context = build_task_context(storage, session, request, input_context, resolved_profile)
+            orchestrated = _use_fusion_orchestrator(request)
+            catalog = None
+            if not orchestrated:
+                try:
+                    catalog = load_skill_documents()
+                except (ValueError, OSError):
+                    catalog = {}
+                    warning = AgentEvent(
+                        type="trace",
+                        session_id=session_id,
+                        run_id=run_id,
+                        content="内置技能目录加载失败，本轮仅可使用已启用的个人技能。",
+                        metadata={"phase": "skill_catalog_error"},
+                    )
+                    _append_control_event(storage, session_id, run_id, warning)
+            task_context = build_task_context(
+                storage,
+                session,
+                request,
+                input_context,
+                resolved_profile,
+                builtin_ids=set(catalog) if catalog is not None else None,
+            )
+            checkpoint_fields: dict[str, Any] = {"version": 1}
+            if catalog is not None:
+                try:
+                    manifest, documents = prepare_skills(task_context, catalog=catalog)
+                except SkillSnapshotTooLarge:
+                    raise
+                except (OSError, ValueError) as exc:
+                    raise ValueError("Could not freeze the skill catalog. Check the installed resources.") from exc
+                checkpoint_fields = {"version": 2, "skill_snapshot": manifest}
             if not suppress_lifecycle_noise:
                 event_task_context = {
                     **task_context,
@@ -655,7 +739,7 @@ def build_runs_router(
                 )
                 _append_control_event(storage, session_id, run_id, started)
                 run_manager.notify(run_id)
-            if _use_fusion_orchestrator(request):
+            if catalog is None:
                 if _use_model_tool_loop(request):
                     orchestrator_tools = make_orchestrator_tools(session)
                     try:
@@ -695,13 +779,13 @@ def build_runs_router(
                     files=request.files,
                     history=history,
                     run_id=run_id,
-                    task_context=task_context,
+                    task_context={**task_context, DOCUMENTS_KEY: documents},
                     execution_mode=request.execution_mode,
                 )
             return RunStream(
                 events=runtime_events,
                 checkpoint={
-                    "version": 1,
+                    **checkpoint_fields,
                     "run_id": run_id,
                     "session_id": session_id,
                     "workspace_path": session.workspace_path or session.id,

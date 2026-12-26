@@ -1,6 +1,8 @@
 """Regression checks for release boundaries, independent of the build backend."""
 
+import hashlib
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -10,7 +12,7 @@ import pytest
 
 from scripts import verify_distribution as release
 
-METADATA = b"Name: omics-assistant\nVersion: 3.0.0\n\nOmics Assistant\n"
+METADATA = b"Name: omics-assistant\nVersion: 3.1.0\n\nOmics Assistant\n"
 WEB_NOTICES = b"## react - 19\n## KaTeX fonts\nSIL OPEN FONT LICENSE\n"
 REQUIREMENTS = (
     b"Requires-Dist: fastapi<1,>=0.115\n",
@@ -28,7 +30,20 @@ def build(tmp_path, monkeypatch):
         '[project]\ndependencies = ["fastapi>=0.115,<1"]\n'
         '[project.optional-dependencies]\nruntime = ["langgraph"]\nexecutor = ["scanpy"]\n'
     )
+    guide = b"# Verify the exported analysis"
+    catalog = {
+        "documents": [
+            {
+                "id": "verify-analysis-outputs",
+                "path": "verification/verify-analysis-outputs/SKILL.md",
+                "sha256": hashlib.sha256(guide).hexdigest(),
+                "source": {"origin": "original"},
+            }
+        ]
+    }
     assets = {
+        f"{release.LIBRARY}/catalog.json": json.dumps(catalog).encode(),
+        f"{release.LIBRARY}/verification/verify-analysis-outputs/SKILL.md": guide,
         "LICENSE": b"Apache License",
         "NOTICE": b"Biomni",
         f"{release.WEB}/index.html": b"<html></html>",
@@ -76,6 +91,9 @@ def test_wheel_requires_every_dependency_and_extra(tmp_path, build, header):
     "name",
     [
         "extra.csv",
+        f"{release.LIBRARY}/catalog.json",
+        f"{release.LIBRARY}/verification/verify-analysis-outputs/SKILL.md",
+        f"{release.LIBRARY}/verification/verify-analysis-outputs/scripts/unreviewed.py",
         "services/executor/stale.py",
         f"{release.WEB}/extra.csv",
         f"{release.WEB}/assets/stale.js",
@@ -142,9 +160,9 @@ def test_sdist_rejects_link_without_extracting(tmp_path):
 
 @pytest.mark.parametrize("header", [b"Version: 2.0.0", b"Requires-Dist: biomni>=1.0"])
 def test_rejects_wrong_release_metadata(header):
-    metadata = METADATA.replace(b"Version: 3.0.0", header)
+    metadata = METADATA.replace(b"Version: 3.1.0", header)
     if header.startswith(b"Requires"):
-        metadata = b"Version: 3.0.0\n" + metadata
+        metadata = b"Version: 3.1.0\n" + metadata
     with pytest.raises(ValueError, match="version|Upstream dependency"):
         release.check_contents(set(), metadata, wheel=True, require_web=False)
 

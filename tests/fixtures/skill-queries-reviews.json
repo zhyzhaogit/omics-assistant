@@ -1,0 +1,86 @@
+{
+	"author-workbench-guides": [
+		"我写了个组学助手技能，想知道文件该放哪、作者信息有没有漏。",
+		"两个不同分类里的工作台指南用了同一个英文名，收录时会冲突吗？",
+		"Would my new workbench skill collide with a document in another folder?",
+		"Can you check the authorship and header of my draft before it joins the skill catalog?"
+	],
+	"review-run-reproducibility": [
+		"上周那次分析的卷宗里有两个同名文件，怎么确认复算用的是当时那份？",
+		"这份历史任务显示验证通过，连回归系数也重算了吗？",
+		"Which archived input did the replay use for this run?",
+		"Does the verification receipt in my dossier cover the fitted model or just the tables?"
+	],
+	"compare-analysis-scorecards": [
+		"两版内部评分卡总分涨了，去掉新加的题还剩多少提升？",
+		"帮我对一下评测基线，找出重试后过关却掩盖了首次失败的任务。",
+		"Which checks regressed between our two scorecards despite a higher overall pass rate?",
+		"Can you separate newly added tasks from real gains in our baseline and candidate eval cards?"
+	],
+	"antibody-study-report-review": [
+		"抗体论文随访时少了十个人，摘要里的百分比到底按谁算？",
+		"这份抗体报告把样本数当成人数了，置信区间还能照抄吗？",
+		"Does the antibody survey percentage refer to people or repeat visits?",
+		"Can I quote the uncertainty bounds in this antibody report when some participants were missing?"
+	],
+	"binding-study-citation-review": [
+		"综述说两者会结合，能帮我追到最初发表的那张子图吗？",
+		"这篇结合论文引的是示意图还是作者自己的观察结果？",
+		"Trace this binding assertion through the review to the original figure panel.",
+		"Does the cited interaction paper actually show binding, or does its caption describe a hypothesis?"
+	],
+	"cell-therapy-literature-review": [
+		"这两篇细胞治疗随访文章是不是同一拨病人，人数能直接相加吗？",
+		"细胞疗法主论文和生活质量附文为什么写了不同的人数？",
+		"Are the CAR T follow-up paper and the original trial reporting the same participants?",
+		"Why does this cell therapy quality-of-life paper include fewer people than the primary report?"
+	],
+	"generative-model-benchmark-review": [
+		"生成模型论文拿两个排行榜当外部验证，它们会不会用了同一批测试数据？",
+		"这篇生成式模型文章只写了最好的一次成绩，和别人报的平均分能比吗？",
+		"Did the generative model see any of the benchmark examples during training?",
+		"Does this published generator leaderboard support generalization beyond the original test set?"
+	],
+	"antigen-study-population-review": [
+		"抗原论文的样本全来自一家医院，作者能代表哪些人群？",
+		"这两份抗原研究共用了供者，算得上另一个人群的证据吗？",
+		"How representative are the donors behind the published antigen data?",
+		"Does the second antigen paper cover an independent population or reuse the first cohort?"
+	],
+	"degradation-study-claims-review": [
+		"降解论文里写的是还剩多少，综述是不是抄成降了多少了？",
+		"帮我从降解研究的补表追回摘要中的百分比，看看引用方向对不对。",
+		"Does this degradation paper report the amount remaining or the percentage lost?",
+		"Can you trace the reduction quoted in this degradation review back to the original table note?"
+	],
+	"model-organism-study-review": [
+		"这篇模式生物论文图上有三十六个点，为什么样本量只有十二？",
+		"两张动物研究补图都标了 n，怎么从图注判断能不能加起来？",
+		"In this model organism paper, does each plotted dot stand for a different animal?",
+		"Can I add the animal counts across panels if the paper reports repeated observations?"
+	],
+	"assay-table-record-audit": [
+		"旧检测表和登记簿的总行数一样，能帮我查下有没有重号把漏号抵消了？",
+		"这张历史实验表里空白和零混在一起，哪些记录找不到来源编号？",
+		"Do the row identifiers in this archived assay table reconcile with the source ledger?",
+		"Which assay records have blank keys or duplicate IDs after the spreadsheet export?"
+	],
+	"assay-publication-source-review": [
+		"检测文献原表只写了两种记录的一致率，怎么被引成了灵敏度？",
+		"引用这篇检测论文时能把存档样本的结论推广到一般筛查人群吗？",
+		"Does the original assay publication establish diagnostic accuracy or only agreement?",
+		"What population and intended use does the cited diagnostic study actually cover?"
+	],
+	"screen-study-evidence-review": [
+		"这篇筛选论文的排除原因有交集，为什么最后还剩八十三份样本？",
+		"筛选研究摘要说有几百个样本，补表里看起来是比较次数，帮我核一下。",
+		"How many independent samples made it into this published screen after overlapping exclusions?",
+		"Did the screening paper count comparisons as specimens when it described the study size?"
+	],
+	"editing-literature-evidence-review": [
+		"这篇基因编辑论文后来出了更正，引用旧表的那句话要改吗？",
+		"同一项编辑研究有预印本、期刊版和一条公告，参考文献该怎么标全？",
+		"Was the table cited from this gene editing article affected by its later correction?",
+		"Can you reconcile the preprint and corrected journal records for this genome editing publication?"
+	]
+}

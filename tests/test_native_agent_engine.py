@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -201,6 +202,20 @@ def test_real_know_how_l1_index_is_much_smaller_than_full_l2_bodies():
     assert len(l1) < full_l2_chars
     assert all(len(line) < 240 for line in l1.splitlines())
 
+    # The compact category list hides the two cross-domain review descriptions.
+    # Search suggestions should resolve through the live catalog without preloading a body.
+    delivered = []
+    prompt = build_system_prompt(skill_view=view, skill_deliveries=delivered)
+    for phrase, expected in (
+        ("verifying analysis outputs", "verify-analysis-outputs"),
+        ("checking research claims", "verify-research-claims"),
+    ):
+        assert phrase in prompt
+        assert view.search(phrase, limit=1)[0]["id"] == expected
+    assert delivered == []
+    selected = build_system_prompt(skill_view=view, preloaded_skills=[view.documents["verify-analysis-outputs"]])
+    assert "When asked to audit existing work" not in selected
+
     matches = view.search("verify-research-claims", limit=3)
     assert matches and matches[0]["id"] == "verify-research-claims"
 
@@ -319,6 +334,26 @@ def test_execute_code_streaming_uncertain_failure_and_plan_mode_gate(tmp_path: P
     blocked = tools["execute_code"].invoke({"code": "print('retry')", "language": "python"})
     assert "no retry was started" in blocked
     assert len(exec_client.calls) == 3  # no 4th call!
+
+
+def test_streamed_start_without_executor_identity_cannot_prove_execution(tmp_path: Path):
+    client = _FakeStreamingExecutor(
+        [
+            [
+                {"type": "execution_started", "content": "print(1)", "metadata": {}},
+                {
+                    "type": "execution_completed",
+                    "metadata": {"run_id": "run-test", "exit_code": 0, "timed_out": False, "cancelled": False},
+                },
+            ]
+        ]
+    )
+    ctx, events = _make_tool_ctx(tmp_path, executor_client=client)
+    execute = next(tool for tool in build_core_tools(ctx) if tool.name == "execute_code")
+    execute.invoke({"code": "print(1)", "language": "python"})
+    start = next(e["metadata"] for e in events if e["type"] == "execution_started")
+    assert start["run_id"] == ctx.run_id
+    assert start["unverified_run_id"] is True
 
 
 def test_package_install_validation_and_hitl_approval_flows(tmp_path: Path):
@@ -581,6 +616,60 @@ def test_engine_streams_deltas_tools_usage_and_compacts_old_outputs(tmp_path: Pa
     assert done_evt.metadata["usage"]["output_tokens"] == 35
     assert done_evt.metadata["usage"]["total_tokens"] == 305
     assert tracker.snapshot()["retrieval"]["status"] == "known"
+
+
+@pytest.mark.parametrize("resource", [False, True])
+def test_skill_receipts_cover_only_text_reaching_the_model(tmp_path: Path, resource: bool):
+    body = "左" * 1600 + "UNSEEN-MIDDLE" + "右" * 1800
+    bundle = tmp_path / "notes"
+    (bundle / "references").mkdir(parents=True)
+    (bundle / "SKILL.md").write_text(body, encoding="utf-8")
+    (bundle / "references/table.md").write_text(body, encoding="utf-8")
+    args = {"skill_id": "notes"}
+    if resource:
+        args["resource_path"] = "references/table.md"
+    calls = [{"id": "first", "name": "read_skill", "args": args}]
+    calls.extend({"id": f"lookup{i}", "name": "search_skills", "args": {"query": "notes"}} for i in range(3))
+    model = _FakeChatModel(
+        [
+            AIMessage(content="", tool_calls=calls),
+            AIMessage(content="", tool_calls=[{"id": "second", "name": "read_skill", "args": args}]),
+            AIMessage(content="", tool_calls=[{"id": "over-budget", "name": "read_skill", "args": args}]),
+        ]
+    )
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("run-test")
+    tracker.record_loaded_skills([], {}, tmp_path, replace=True)
+    ctx, _ = _make_tool_ctx(tmp_path, skill_registry=SkillRegistry(know_how_dir=str(tmp_path)), tracker=tracker)
+    saver = SqliteCheckpointSaver(":memory:")
+    try:
+        events = list(
+            stream_native_agent_events(
+                llm=model,
+                tools=build_core_tools(ctx),
+                system_prompt="sys",
+                user_message="verify",
+                history=None,
+                ctx=ctx,
+                checkpointer=saver,
+                max_generate_calls=3,
+            )
+        )
+    finally:
+        saver.close()
+    assert any(e["metadata"].get("error_code") == "agent_iteration_limit" for e in events)
+    first_input = next(m for m in model.recorded_inputs[1] if isinstance(m, ToolMessage))
+    assert "UNSEEN-MIDDLE" not in first_input.content
+    fragment = "".join(ch for ch in first_input.content if ch in "左右")
+    assert "左" in fragment and "右" in fragment
+    reads = tracker.snapshot()["retrieval"]["skills"]
+    assert [read["tool_call_id"] for read in reads] == ["first", "second"]
+    assert reads[0]["truncated"] and not reads[1]["truncated"]
+    assert reads[0]["delivered_sha256"] == hashlib.sha256(fragment.encode()).hexdigest()
+    assert reads[1]["delivered_sha256"] == hashlib.sha256(body.encode()).hexdigest()
+    assert all(read["content_sha256"] == reads[1]["delivered_sha256"] for read in reads)
+    if resource:
+        assert reads[0]["resource_sha256"] == reads[1]["resource_sha256"] == reads[0]["content_sha256"]
 
 
 def test_engine_enforces_max_generate_calls_budget(tmp_path: Path):
