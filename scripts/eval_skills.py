@@ -194,6 +194,27 @@ def skill_calls(events: list[dict], run_id: str) -> dict:
 
 def evidence(events: list[dict], trial: Trial, hashes: dict, references: dict | None = None) -> dict:
     """Require an unambiguous snapshot after the tool calls and before commit."""
+    return retrieval_evidence(
+        events,
+        hashes,
+        references,
+        target=trial.case.target,
+        version=trial.version,
+        selected=trial.selected,
+        rule=trial.case.rule,
+    )
+
+
+def retrieval_evidence(
+    events: list[dict],
+    hashes: dict,
+    references: dict | None,
+    *,
+    target: str,
+    version: str,
+    selected: bool,
+    rule: str = "",
+) -> dict:
     done = next(e for e in reversed(events) if e["type"] == "done")
     rid = done["run_id"]
     snapshots = [
@@ -218,20 +239,19 @@ def evidence(events: list[dict], trial: Trial, hashes: dict, references: dict | 
     if retrieval.get("status") != "known" or not isinstance(skills, list):
         return {"known": False, "error": "unknown retrieval"}
     calls = skill_calls(events[:index], rid)
-    target = trial.case.target
     bodies = []
     verified = []
     invalid = []
     matches = [sid for search in retrieval.get("searches", []) for sid in search["ids"]]
     resources = []
-    if trial.version == "candidate":
+    if version == "candidate":
         for search in retrieval.get("searches", []):
             if calls.pop(search.get("tool_call_id"), None) != ("search_skills", None, None):
                 invalid.append("search_skills")
     for item in skills:
         sid = item["id"]
         mode = item.get("delivery")
-        if trial.version == "baseline":
+        if version == "baseline":
             # v3.0 deduplicates by skill ID and omits call IDs in its snapshot.
             mode = "legacy"
             if ("read_skill", sid, None) not in calls.values():
@@ -242,7 +262,7 @@ def evidence(events: list[dict], trial: Trial, hashes: dict, references: dict | 
                 invalid.append(sid)
                 bodies.append(sid)
                 continue
-        elif mode == "preload" and (item.get("tool_call_id") or not trial.selected or sid != target):
+        elif mode == "preload" and (item.get("tool_call_id") or not selected or sid != target):
             invalid.append(sid)
         if mode == "resource":
             resources.append(sid)
@@ -258,13 +278,13 @@ def evidence(events: list[dict], trial: Trial, hashes: dict, references: dict | 
             continue
         bodies.append(sid)
         expected = hashes.get(sid)
-        if sid == CUSTOM and trial.case.rule:
-            expected = [None, digest(trial.case.rule.encode())]
+        if sid == CUSTOM and rule:
+            expected = [None, digest(rule.encode())]
         if (
             not expected
             or [item.get("document_sha256"), item.get("content_sha256")] != expected
             or (
-                trial.version == "candidate"
+                version == "candidate"
                 and (
                     mode not in {"preload", "read"}
                     or item.get("delivered_sha256") != expected[1]
@@ -275,15 +295,15 @@ def evidence(events: list[dict], trial: Trial, hashes: dict, references: dict | 
             invalid.append(sid)
         elif sid == target:
             verified.append(mode)
-    if trial.version == "candidate":
+    if version == "candidate":
         invalid.extend(sid or tool for tool, sid, _ in calls.values())
-    required = "preload" if trial.selected else "read"
-    if trial.version == "baseline":
+    required = "preload" if selected else "read"
+    if version == "baseline":
         required = "legacy"
     return {
         "known": True,
         "matches": matches,
-        "search_observable": trial.version == "candidate",
+        "search_observable": version == "candidate",
         "bodies": bodies,
         "verified_modes": verified,
         "invalid": invalid,
@@ -600,6 +620,13 @@ def identity_violations(trials: list[Trial], results: dict) -> dict[str, str]:
     return violations
 
 
+def complete_schedule(trials: list[Trial]) -> bool:
+    # The seed changes order only. Require every slot of each requested phase exactly once.
+    phases = {t.phase for t in trials}
+    expected = {t.key: t for t in schedule(0, extended="extended" in phases) if t.phase in phases}
+    return bool(expected) and len(trials) == len(expected) and {t.key: t for t in trials} == expected
+
+
 def report(trials: list[Trial], results: dict) -> dict:
     tasks = defaultdict(dict)
     failures = {}
@@ -627,35 +654,55 @@ def report(trials: list[Trial], results: dict) -> dict:
             pending.append(trial.key)
             continue
         result = results[trial.key]
-        ok = result["correct"] is True and trial.key not in violations
+        ok = result.get("correct") is True and trial.key not in violations
         if not ok:
             failures[trial.key] = result.get("failure", violations.get(trial.key, "interrupted"))
         if trial.repeat == 1:
             row["first"] = ok
         row["attempts"] += 1
         row["correct"] += ok
-        ev = result["evidence"]
-        row["unknown"] += not ev["known"]
+        ev = result.get("evidence")
+        if not isinstance(ev, dict) or any(
+            not isinstance(ev.get(field, []), list) for field in ("matches", "bodies", "resources")
+        ):
+            ev = {}
+        known = ev.get("known") is True
+        row["unknown"] += not known
         verified = (
-            ev.get("target_verified") is True and ev["known"] and not ev.get("invalid") and trial.key not in violations
+            bool(trial.case.target)
+            and ev.get("target_verified") is True
+            and known
+            and not ev.get("invalid")
+            and trial.key not in violations
         )
         row["verified"] += verified
         row["correct_with_target"] += ok and verified
-        row["target_seen"] += ev.get("target_seen", False)
+        row["target_seen"] += ev.get("target_seen") is True
         loaded = bool(ev.get("bodies") or ev.get("resources"))
         matched = trial.case.target in ev.get("matches", []) if trial.case.target else bool(ev.get("matches"))
         row["matched"] += matched
         row["matched_only"] += matched and not (ev.get("target_seen") if trial.case.target else loaded)
         row["body_loaded"] += loaded
-        if result.get("invalid_trial", bool(result.get("failure"))):
+        if (
+            not isinstance(result.get("correct"), bool)
+            or result.get("invalid_trial", bool(result.get("failure"))) is not False
+            or (ok and result.get("failure"))
+        ):
             violations[trial.key] = "incomplete trial or invalid evidence"
-        elif not ev["known"]:
+        elif not known:
             violations[trial.key] = "unknown provenance"
-        elif ev.get("invalid"):
+        elif ev.get("invalid") or any(
+            not isinstance(ev.get(field, False), bool) for field in ("target_seen", "target_verified")
+        ):
             violations[trial.key] = "invalid skill evidence"
-        elif trial.selected and not ev.get("target_verified"):
+        elif trial.selected and ev.get("target_verified") is not True:
             violations[trial.key] = "missing verified preload"
-        elif trial.phase == "disabled" and (not ev["known"] or ev["target_seen"] or matched):
+        elif trial.phase == "disabled" and (
+            ev.get("target_seen") is not False
+            or verified
+            or matched
+            or trial.case.target in ev.get("bodies", []) + ev.get("resources", [])
+        ):
             violations[trial.key] = "disabled target found or unverified"
 
     groups = defaultdict(list)
@@ -663,7 +710,7 @@ def report(trials: list[Trial], results: dict) -> dict:
         for group, row in arms.items():
             groups[group].append(row)
 
-    gates = {}
+    gates = {"complete_schedule": complete_schedule(trials)}
     for group, rows in groups.items():
         if group.startswith("auto-"):
             for target in BASELINE:
@@ -672,20 +719,24 @@ def report(trials: list[Trial], results: dict) -> dict:
             if group == "auto-candidate":
                 counts = [r["correct"] for r in rows if r["target"] and r["target"] not in BASELINE]
                 gates["new_tasks"] = len(counts) == 6 and min(counts) >= 2 and sum(counts) >= 15
+                shared = sum(r["correct_with_target"] for r in rows if r["target"] in BASELINE)
+                new = sum(r["correct_with_target"] for r in rows if r["target"] and r["target"] not in BASELINE)
+                gates["auto_shared_delivery"] = shared >= 17
+                gates["auto_new_delivery"] = new >= 16
         elif group in {"selected-candidate", "extended-candidate"}:
             phase = group.removesuffix("-candidate")
             expected = EXTENDED_COUNT if phase == "extended" else 7
             gates[phase] = len(rows) == expected and all(r["verified"] == 3 and r["correct"] >= 2 for r in rows)
         elif group == "disabled-candidate":
             gates["disabled"] = len(rows) == 3 and all(
-                r["attempts"] == 3 and not r["unknown"] and not r["target_seen"] for r in rows
+                r["correct"] == 3 and not r["unknown"] and not r["target_seen"] for r in rows
             )
         elif group.startswith("rules-"):
             gates[group] = len(rows) == 3 and all(r["correct"] == r["verified"] == 3 for r in rows)
         elif group == "unrelated-candidate":
             gates["unrelated"] = (
                 len(rows) == 40
-                and all(r["attempts"] and not r["unknown"] for r in rows)
+                and all(r["correct"] == 1 and not r["unknown"] for r in rows)
                 and sum(r["body_loaded"] for r in rows) <= 2
             )
 
@@ -731,9 +782,24 @@ def report(trials: list[Trial], results: dict) -> dict:
     if "auto-baseline" in totals:
         for row in [totals["auto-baseline"], *groups["auto-baseline"]]:
             row["matched"] = row["matched_only"] = None
+    first_regressions = sorted(
+        name
+        for name, arms in tasks.items()
+        if arms.get("auto-baseline", {}).get("first") is True and arms.get("auto-candidate", {}).get("first") is False
+    )
+    if any(t.phase == "auto" for t in trials):
+        paired = comparisons.get("auto-candidate minus auto-baseline", {})
+        gates["auto_paired"] = len(paired.get("delta_out_of_three", {})) == 15 and paired["losses"] == 0
+        baseline = totals.get("auto-baseline", {})
+        candidate = totals.get("auto-candidate", {})
+        gates["auto_correct"] = candidate.get("correct", 0) >= max(42, baseline.get("correct", 0))
+        gates["auto_first"] = (
+            baseline.get("first_attempts") == candidate.get("first_attempts") == 15 and not first_regressions
+        )
     return {
         "totals": totals,
         "paired_tasks": comparisons,
+        "first_regressions": first_regressions,
         "scheduled": len(trials),
         "finished": len(trials) - len(pending),
         "pending": pending,
@@ -798,10 +864,7 @@ def execute(args, config: dict) -> int:
         if not target.exists():
             # A lost connection/process may already have submitted the chat.
             save(target, {"key": trial.key, "correct": False, "failure": "interrupted", "evidence": {"known": False}})
-        result = json.loads(target.read_text())
-        if result["key"] != trial.key:
-            raise ValueError(f"mismatched result: {target}")
-        results[trial.key] = result
+        results[trial.key] = recheck(directory, trial, config)
     selected = [t for t in trials if t.phase in args.phase]
     todo = [t for t in selected if t.key not in results][: args.limit]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -843,6 +906,8 @@ def recheck(directory, trial, config):
         result["original_sha256"] = digest(raw)
         original = json.loads(raw, object_pairs_hook=_unique_object)
         json.dumps(original, allow_nan=False)
+        if not isinstance(original, dict):
+            raise ValueError("invalid trial result")
         result["original"] = original
         if original.get("correct") is not True:
             result["original_failure"] = str(original.get("failure") or "original failure")
@@ -960,7 +1025,9 @@ def selftest() -> int:
             "correct": True,
             "evidence": {
                 "known": True,
-                "target_verified": bool(t.case.target) and t.phase != "disabled",
+                "target_verified": bool(t.case.target)
+                and t.phase != "disabled"
+                and (t.version != "baseline" or t.case.target in BASELINE),
                 "target_seen": False,
             },
         }

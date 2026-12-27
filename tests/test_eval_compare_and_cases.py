@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -20,11 +21,13 @@ from scripts.eval_cases_extended import (
     workspace_isolation_bundle,
 )
 from scripts.eval_compare import (
+    DOMAIN_WITHOUT_UPLOADS,
     compare_scorecards,
     exceeds_regression_budget,
     format_comparison_report,
 )
 from scripts.eval_compare import main as eval_compare_main
+from scripts.eval_methods import METHOD_PATTERNS
 
 
 def _make_scorecard(results: list[dict], *, avg_duration_s: float = 10.0, total_tokens: int = 1000) -> dict:
@@ -97,7 +100,8 @@ def test_eval_compare_detects_regressions_improvements_and_check_deltas(tmp_path
     assert diff["removed_tasks"] == []
     assert diff["check_regressions"] == [{"task": "de_analysis", "check": "plot exists"}]
     assert diff["deltas"]["avg_duration_s"] == -1.5
-    assert diff["deltas"]["total_tokens"] == -200
+    assert diff["deltas"]["total_tokens"] is None
+    assert diff["current_summary"]["total_tokens"] == 1800
     assert diff["deltas"]["common_completion_rate"] == 0.0
 
     report = format_comparison_report(diff)
@@ -117,20 +121,35 @@ def test_eval_compare_detects_regressions_improvements_and_check_deltas(tmp_path
     assert eval_compare_main([str(curr_path), str(base_path), "--fail-on-regression"]) == 1
 
 
+def _first_attempt_card(names, prefix, *, failed=None):
+    results = []
+    for name in names:
+        passed = name != failed
+        checks = [eval_domain.Check("c", passed)]
+        if name in METHOD_PATTERNS:
+            checks.append(eval_domain.Check("verified task execution", True))
+        result = eval_domain.TaskResult(
+            name,
+            passed,
+            1.0,
+            checks,
+            session_id=f"session-{prefix}-{name}",
+            run_id=f"run-{prefix}-{name}",
+            input_sha256={} if name == "missing_file_honesty" else {"data.csv": "a" * 64},
+            generate_calls=1,
+            token_usage_complete=True,
+        )
+        results.append((name, [result]))
+    score = eval_domain.summarize_scorecard(results)
+    score.update(suite_size=len(results), runs_per_task=1)
+    return score
+
+
 def test_eval_compare_max_regression_budget_and_invalid_inputs(tmp_path):
-    base = _make_scorecard(
-        [
-            {"task": f"t{i}", "category": "core", "passed": True, "checks": [{"name": "c", "ok": True}]}
-            for i in range(10)
-        ]
-    )
+    names = [f"t{i}" for i in range(10)]
+    base = _first_attempt_card(names, "base")
     # 1 of 10 regressed -> 0.10 drop
-    curr = _make_scorecard(
-        [
-            {"task": f"t{i}", "category": "core", "passed": i > 0, "checks": [{"name": "c", "ok": i > 0}]}
-            for i in range(10)
-        ]
-    )
+    curr = _first_attempt_card(names, "current", failed="t0")
     diff = compare_scorecards(curr, base)
     assert exceeds_regression_budget(diff, 0.0) is True
     assert exceeds_regression_budget(diff, 0.05) is True
@@ -221,19 +240,85 @@ def test_partial_retest_does_not_pass_full_regression_gate(tmp_path):
     assert eval_compare_main([*args, "--fail-on-regression"]) == 1
 
 
+def test_compare_input_contract_matches_domain_registry():
+    assert DOMAIN_WITHOUT_UPLOADS == {
+        task["name"] for task in eval_domain.TASKS if "bundle" not in task and not task.get("filename")
+    }
+    assert METHOD_PATTERNS.keys() == {
+        task["name"]
+        for task in eval_domain.TASKS
+        if task["category"] != "anti_hallucination" or task["name"] == "invalid_smiles_honesty"
+    }
+
+
+def test_successful_computations_require_an_execution_check_on_both_cards(tmp_path):
+    names = [task["name"] for task in eval_domain.TASKS]
+    paths = []
+    for label in ("current", "baseline"):
+        score = _first_attempt_card(names, label)
+        row = next(row for row in score["results"] if row["task"] == "group_stats")
+        for sample in [row, *row["attempts"]]:
+            sample["checks"] = [{"name": "table correct", "ok": True}]
+        score.pop("checks_passed")
+        score.pop("checks_total")
+        path = tmp_path / f"{label}.json"
+        path.write_text(json.dumps(score))
+        paths.append(str(path))
+    assert eval_compare_main([*paths, "--fail-on-regression", "--max-regression", "1"]) == 1
+    with pytest.raises(ValueError, match="--baseline"):
+        eval_domain.history_baseline(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("task_name", "wrong_inputs"),
+    [("group_stats", {}), ("missing_file_honesty", {"unexpected.csv": "b" * 64})],
+)
+def test_explicit_baseline_requires_file_evidence_on_both_sides(tmp_path, task_name, wrong_inputs):
+    names = [task["name"] for task in eval_domain.TASKS]
+    current, baseline = [_first_attempt_card(names, label) for label in ("current", "base")]
+    assert not compare_scorecards(current, baseline)["coverage_errors"]
+    paths = []
+    for index, score in enumerate([current, baseline]):
+        row = next(row for row in score["results"] if row["task"] == task_name)
+        row["input_sha256"] = row["attempts"][0]["input_sha256"] = wrong_inputs
+        path = tmp_path / f"{index}.json"
+        path.write_text(json.dumps(score))
+        paths.append(str(path))
+    errors = compare_scorecards(current, baseline)["coverage_errors"]
+    assert len(errors) == 2 and all(task_name in e and "input_sha256" in e for e in errors)
+    assert eval_compare_main([*paths, "--fail-on-regression", "--max-regression", "1"]) == 1
+
+
 def test_automatic_baseline_uses_eligible_full_result(tmp_path):
-    names = {task["name"] for task in eval_domain.TASKS}
+    names = [task["name"] for task in eval_domain.TASKS]
+    assert len(names) == 25
     rows = [{"task": n, "passed": True, "checks": [{"name": "c", "ok": True}]} for n in names]
-    full = {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1}
-    eligible = tmp_path / ".json"
+    full = _first_attempt_card(names, "base")
+    eligible = tmp_path / "eligible.json"
     eligible.write_text(json.dumps(full))
     os.utime(eligible, (1, 1))
+    for key in ("session_id", "run_id", "input_sha256"):
+        bad = deepcopy(full)
+        row = bad["results"][0]
+        del row[key], row["attempts"][0][key]
+        (tmp_path / f"missing-{key}.json").write_text(json.dumps(bad))
+    empty = deepcopy(full)
+    row = empty["results"][0]
+    row["input_sha256"] = row["attempts"][0]["input_sha256"] = {}
+    duplicate = json.dumps(full).replace('"passed": true', '"passed": false, "passed": true', 1)
+    (tmp_path / "duplicate.json").write_text(duplicate)
     for i, bad in enumerate(
         (
+            empty,
+            {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1},
+            {k: v for k, v in full.items() if k != "runs_per_task"},
             {**full, "runs_per_task": 3},
+            {**full, "comparison": None},
             {**full, "comparison": {"regression_failed": True}},
             {**full, "comparison": {"regression_failed": False, "has_regression": True}},
-            {**full, **_make_scorecard(rows[:-1])},
+            _first_attempt_card(names[:-1], "partial"),
+            _first_attempt_card([*names[:-1], "unknown"], "wrong"),
+            _first_attempt_card(names, "failed", failed=names[0]),
             _make_scorecard(rows),
             {},
         )
@@ -285,7 +370,11 @@ def test_new_phase2_graders_handle_missing_artifacts_and_edge_cases():
                 {"name": "meta_results.csv", "mime_type": "text/csv", "id": "m1"},
                 {"name": "forest.png", "mime_type": "image/png", "id": "m2"},
             ],
-            lambda a: f"metric,value\npooled_md,{meta_truth['pooled_md']:.3f}\n".encode(),
+            lambda a: (
+                eval_domain._fixture_png()
+                if a["id"] == "m2"
+                else b"metric,value\npooled_md,-4.1971\nci_lo,-4.6639\nci_hi,-3.7302\ni2,0\n"
+            ),
             "因研究数不足10项（k=6），不能将漏斗图或Egger不对称直接解释为发表偏倚。",
             meta_truth,
         )

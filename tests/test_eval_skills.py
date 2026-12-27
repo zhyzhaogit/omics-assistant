@@ -166,6 +166,136 @@ def trial_ids(trial):
     return {field: f"{field}-{trial.key}" for field in ("user_id", "session_id", "run_id")}
 
 
+@pytest.fixture
+def auto_trials():
+    trials = [t for t in ev.schedule(310) if t.phase == "auto"]
+    results = {}
+    for t in trials:
+        target = t.case.target
+        delivered = bool(target) and (t.arm == "candidate" or target in ev.BASELINE)
+        results[t.key] = {
+            **trial_ids(t),
+            "correct": True,
+            "evidence": {"known": True, "target_verified": delivered, "target_seen": delivered},
+        }
+    return trials, results
+
+
+def test_auto_rejects_previous_false_pass(auto_trials):
+    trials, results = auto_trials
+    for t in trials:
+        if t.arm == "candidate":
+            results[t.key]["evidence"] = {"known": True, "matches": [t.case.target], "target_verified": False}
+            if not t.case.target or (
+                t.repeat == 1 and t.case.name in {"duplicates", "interval", "meta", "km", "ora", "counts"}
+            ):
+                results[t.key]["correct"] = False
+    summary = ev.report(trials, results)
+    totals = summary["totals"]
+    assert totals["auto-baseline"]["correct"] == 45
+    candidate = totals["auto-candidate"]
+    assert (candidate["correct"], candidate["first_correct"], candidate["correct_with_target"]) == (30, 6, 0)
+    assert summary["paired_tasks"]["auto-candidate minus auto-baseline"]["losses"] == 9
+    gates = summary["gates"]
+    assert gates["new_tasks"] and all(gates[f"auto-candidate/{target}"] for target in ev.BASELINE)
+    assert not any(
+        gates[k] for k in ("auto_paired", "auto_first", "auto_correct", "auto_shared_delivery", "auto_new_delivery")
+    )
+    assert not summary["passed"] and not summary["violations"]
+
+
+def test_auto_reference_counts_and_separate_delivery_floors(auto_trials):
+    trials, results = auto_trials
+    for key in (
+        "auto-baseline-duplicates-1",
+        "auto-candidate-duplicates-1",
+        "auto-candidate-counts-1",
+        "auto-candidate-counts-2",
+    ):
+        results[key]["evidence"] = {"known": True, "target_verified": False}
+    summary = ev.report(trials, results)
+    assert summary["passed"]
+    assert summary["totals"]["auto-baseline"]["correct_with_target"] == 17
+    candidate = summary["totals"]["auto-candidate"]
+    assert (candidate["correct"], candidate["correct_with_target"]) == (45, 33)
+
+
+@pytest.mark.parametrize("group,names", [("shared", ["duplicates", "meta"]), ("new", ["counts", "km", "ora"])])
+def test_high_total_delivery_cannot_hide_one_group_regressing(auto_trials, group, names):
+    trials, results = auto_trials
+    for name in names:
+        results[f"auto-candidate-{name}-1"]["evidence"] = {"known": True, "target_verified": False}
+    summary = ev.report(trials, results)
+    assert summary["totals"]["auto-candidate"]["correct_with_target"] >= 33
+    assert not summary["passed"] and not summary["gates"][f"auto_{group}_delivery"]
+
+
+def test_auto_compares_independent_repeats_by_task_and_first_score(auto_trials):
+    trials, results = auto_trials
+    results["auto-baseline-books-2"]["correct"] = False
+    results["auto-candidate-books-3"]["correct"] = False
+    assert ev.report(trials, results)["passed"]
+    results["auto-candidate-books-3"]["correct"] = True
+    results["auto-candidate-books-1"]["correct"] = False
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and not summary["gates"]["auto_first"] and summary["gates"]["auto_paired"]
+    results["auto-candidate-books-1"]["correct"] = True
+    results["auto-candidate-stock-2"]["correct"] = False
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and not summary["gates"]["auto_paired"] and summary["gates"]["auto_correct"]
+
+
+def test_auto_first_loss_cannot_be_offset_by_another_task(auto_trials):
+    trials, results = auto_trials
+    for key in ("auto-baseline-km-2", "auto-candidate-km-1", "auto-baseline-books-1", "auto-candidate-books-2"):
+        results[key]["correct"] = False
+    summary = ev.report(trials, results)
+    totals = summary["totals"]
+    assert totals["auto-candidate"]["first_correct"] == totals["auto-baseline"]["first_correct"] == 14
+    assert summary["first_regressions"] == ["km"]
+    assert not summary["passed"] and not summary["gates"]["auto_first"]
+    assert all(value for gate, value in summary["gates"].items() if gate != "auto_first")
+
+
+def test_low_accuracy_cannot_pass_on_a_weak_baseline(auto_trials):
+    trials, results = auto_trials
+    for t in trials:
+        if t.case.name in {"km", "ora", "travel", "books"} and t.repeat == 3:
+            results[t.key]["correct"] = False
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and [k for k, ok in summary["gates"].items() if not ok] == ["auto_correct"]
+
+
+def test_auto_requires_complete_distinct_schedule_and_known_evidence(auto_trials):
+    trials, results = auto_trials
+    for subset in (trials[1:], trials[1:] + [trials[1]], [t for t in trials if t.arm == "candidate"]):
+        summary = ev.report(subset, results)
+        assert not summary["passed"] and not summary["gates"]["complete_schedule"]
+    for evidence in (
+        None,
+        {},
+        {"known": "false"},
+        {"known": True, "invalid": ["bad read"]},
+        {"known": True, "matches": None},
+        {"known": True, "target_verified": "false"},
+    ):
+        results["auto-candidate-books-1"]["evidence"] = evidence
+        summary = ev.report(trials, results)
+        assert not summary["passed"] and "auto-candidate-books-1" in summary["violations"]
+
+
+@pytest.mark.parametrize("phase", ["disabled", "unrelated"])
+def test_clean_retrieval_cannot_hide_wrong_answers(phase):
+    trials = [t for t in ev.schedule(310) if t.phase == phase]
+    results = {
+        t.key: {**trial_ids(t), "correct": True, "evidence": {"known": True, "target_seen": False}} for t in trials
+    }
+    assert ev.report(trials, results)["passed"]
+    results[trials[0].key].update(correct=False, failure="wrong answer", invalid_trial=False)
+    summary = ev.report(trials, results)
+    assert not summary["passed"] and not summary["gates"][phase] and not summary["violations"]
+
+
 def test_first_and_all_repetitions_preserved_even_if_last_succeeds():
     trials = [t for t in ev.schedule(1) if t.phase == "auto"]
     results = {
@@ -264,13 +394,14 @@ def simulated(monkeypatch):
             )
             self.selected = body.get("selected_skills")
             skills = []
-            if self.selected:
-                assert self.selected == [self.case.target]
-                doc, content = (None, ev.digest(self.rule.encode())) if self.rule else hashes[self.case.target]
+            catalog = ev.BASELINE if self.url.endswith("1001") else hashes
+            if self.selected or (self.case.target in catalog and not self.disabled):
+                doc, content = (None, ev.digest(self.rule.encode())) if self.rule else catalog[self.case.target]
                 skills = [
                     {
                         "id": self.case.target,
-                        "delivery": "preload",
+                        "delivery": "preload" if self.selected else "read",
+                        "tool_call_id": None if self.selected else "read",
                         "truncated": False,
                         "content_sha256": content,
                         "document_sha256": doc,
@@ -303,6 +434,8 @@ def simulated(monkeypatch):
                 "disabled_builtin_skill_ids": [self.disabled] if self.disabled else [],
             }
             prefix = [{"type": "trace", "metadata": {"phase": "runtime_started", "task_context": context}}]
+            if skills and not self.selected:
+                prefix.extend(skill_pair("read_skill", "read", skill_id=self.case.target))
             if self.case.expected and self.error != "missing_execution":
                 meta = {
                     "action_id": "action",
@@ -415,6 +548,21 @@ def test_full_offline_api_matrix_fresh_accounts_and_resume(tmp_path, simulated):
     with pytest.raises(SystemExit):
         ev.main([*args(tmp_path), "--timeout", "9"])
     assert len(clients) == 178
+
+
+def test_resume_replays_raw_events_even_when_cached_score_passes(tmp_path, simulated):
+    clients, _ = simulated
+    cli = [*args(tmp_path), "--phase", "auto"]
+    assert ev.main(cli) == 0
+    trial_key = next(t.key for t in ev.schedule(310) if t.phase == "auto" and t.arm == "candidate")
+    directory = tmp_path / trial_key
+    events = directory / "events.jsonl"
+    events.write_bytes(events.read_bytes() + b"{}\n")
+    before = {f.name: f.read_bytes() for f in directory.iterdir()}
+    assert ev.main(cli) == 1
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert "event archive digest mismatch" in summary["failures"][trial_key]
+    assert len(clients) == 90 and before == {f.name: f.read_bytes() for f in directory.iterdir()}
 
 
 @pytest.mark.parametrize("error", ["download", "timeout", "cancel", "truncated"])
@@ -612,6 +760,11 @@ def test_rescore_preserves_original_failure_and_detects_corrupted_trials(tmp_pat
     edit_events("selected-candidate-ora-1", lambda es: es[0].update(session_id="foreign"))
     edit_events("selected-candidate-ora-2", lambda es: es[-1].update(run_id="foreign"))
     edit_events("selected-candidate-ora-3", lambda es: es[-1]["metadata"].update(ok=False))
+    for index, kind in enumerate(("run_cancelled", "failure_converged"), start=1):
+        edit_events(
+            f"selected-candidate-counts-{index}",
+            lambda es, kind=kind: es.insert(-1, {**es[-1], "type": kind, "metadata": {}}),
+        )
     csv_path = source / "selected-candidate-meta-1" / "result.csv"
     csv_path.write_bytes(csv_path.read_bytes() + b"\n")
     first = source / "selected-candidate-meta-2" / "result.json"
@@ -620,7 +773,9 @@ def test_rescore_preserves_original_failure_and_detects_corrupted_trials(tmp_pat
     first.write_text(json.dumps(old))
     assert ev.main(review_args(source, target)) == 1
     summary = json.loads((target / "summary.json").read_text())
-    assert len(summary["violations"]) == len(summary["failures"]) == 8
+    assert len(summary["violations"]) == len(summary["failures"]) == 10
+    assert "run_cancelled" in summary["failures"]["selected-candidate-counts-1"]
+    assert "failure_converged" in summary["failures"]["selected-candidate-counts-2"]
     assert "execution_completed" in summary["failures"]["selected-candidate-km-1"]
     assert "code_sha256" in summary["failures"]["selected-candidate-km-2"]
     assert "original timeout" in summary["failures"]["selected-candidate-meta-2"]

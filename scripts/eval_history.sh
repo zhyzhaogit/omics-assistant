@@ -20,7 +20,7 @@ for arg in "$@"; do
         --json-out|--json-out=*|--baseline-history|--baseline-history=*)
             echo "Archive paths are managed by eval_history.sh. Use eval_domain.py for custom paths." >&2
             exit 2 ;;
-        # Filtered and best-of-N scores must never become the daily baseline.
+        # The daily baseline requires the full suite with exactly one attempt per task.
         --task|--task=*|--category|--category=*|--runs|--runs=*|--selftest) HISTORY=.runtime/eval-history/partial ;;
     esac
 done

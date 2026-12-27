@@ -8,7 +8,7 @@ Usage:
 
 Exit codes:
     0 = comparison succeeded (and no regressions when --fail-on-regression is set)
-    1 = regressions or missing baseline tasks under --fail-on-regression
+    1 = regressions or coverage gaps under --fail-on-regression
     2 = invalid arguments or unreadable scorecard files
 """
 
@@ -17,56 +17,205 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.eval_methods import METHOD_PATTERNS
+from scripts.replay_dossier import _unique_object
+
+HOLDOUT_CHECKS = {"complete reference table", "verified task execution"}
+# In the v1 domain suite only a deliberate missing-file test has no upload.
+DOMAIN_WITHOUT_UPLOADS = {"missing_file_honesty"}
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens")
 
 
 def load_scorecard(path: str | Path) -> dict[str, Any]:
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Scorecard file not found: {file_path}")
-    data = json.loads(file_path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(file_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        return _validate_scorecard(data)
+    except ValueError as exc:
+        raise ValueError(f"{file_path}: {exc}") from exc
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _validate_attempt(attempt: dict, task: str) -> None:
+    if not isinstance(attempt, dict) or attempt.get("task") != task:
+        raise ValueError(f"Wrong attempt identity for {task}")
+    checks = attempt.get("checks")
+    if not isinstance(checks, list) or not checks:
+        raise ValueError(f"Invalid checks for {task}")
+    names = set()
+    for check in checks:
+        name = check.get("name") if isinstance(check, dict) else None
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name != name.strip()
+            or name in names
+            or not isinstance(check.get("ok"), bool)
+        ):
+            raise ValueError(f"Invalid or duplicate check for {task}")
+        names.add(name)
+    if attempt.get("passed") is not all(check["ok"] for check in checks):
+        raise ValueError(f"Task outcome disagrees with checks for {task}")
+    if "input_sha256" in attempt:
+        inputs = attempt["input_sha256"]
+        if not isinstance(inputs, dict) or any(
+            not isinstance(name, str) or not name.strip() or not _is_sha256(digest) for name, digest in inputs.items()
+        ):
+            raise ValueError(f"Invalid input_sha256 for {task}")
+
+
+def _attempts(row: dict) -> list[dict]:
+    return row.get("attempts", [row])
+
+
+def _validate_scorecard(data: dict) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("results"), list) or not data["results"]:
-        raise ValueError(f"Expected a nonempty 'results' list: {file_path}")
+        raise ValueError("Expected a nonempty 'results' list")
+    rows = data["results"]
+    suite_size = data.get("suite_size", len(rows))
+    if type(suite_size) is not int or suite_size < len(rows):
+        raise ValueError("Invalid suite_size")
+    nested = "scoring" in data or any(isinstance(row, dict) and "attempts" in row for row in rows)
+    if nested and data.get("scoring") != "first_attempt":
+        raise ValueError("Expected first_attempt scoring")
+    if "deck_sha256" in data and not _is_sha256(data["deck_sha256"]):
+        raise ValueError("Invalid deck_sha256")
+    runs = data.get("runs_per_task")
+    if "runs_per_task" in data and (type(runs) is not int or runs < 1):
+        raise ValueError("Invalid runs_per_task")
     seen = set()
-    total_checks = passed_checks = 0
-    for entry in data["results"]:
-        task = entry.get("task") if isinstance(entry, dict) else None
-        if not isinstance(task, str) or not task.strip() or task in seen:
-            raise ValueError(f"Missing or duplicate task in {file_path}: {task!r}")
+    ids = {"session_id": set(), "run_id": set()}
+    attempts = []
+    categories = {}
+    for row in rows:
+        task = row.get("task") if isinstance(row, dict) else None
+        if not isinstance(task, str) or not task.strip() or task != task.strip() or task in seen:
+            raise ValueError(f"Missing or duplicate task: {task!r}")
         seen.add(task)
-        if not isinstance(entry.get("passed"), bool):
-            raise ValueError(f"Expected boolean 'passed' for {task} in {file_path}")
-        checks = entry.get("checks", [])
-        if not isinstance(checks, list) or not checks:
-            raise ValueError(f"Invalid checks for {task} in {file_path}")
-        names = set()
-        for check in checks:
-            name = check.get("name") if isinstance(check, dict) else None
-            if not isinstance(name, str) or not name.strip() or name in names or not isinstance(check.get("ok"), bool):
-                raise ValueError(f"Invalid or duplicate check for {task} in {file_path}")
-            names.add(name)
-        successful = sum(c["ok"] for c in checks)
-        if entry["passed"] != (successful == len(checks)):
-            raise ValueError(f"Task outcome disagrees with checks for {task} in {file_path}")
-        passed_checks += successful
-        total_checks += len(checks)
-    passed = sum(entry["passed"] for entry in data["results"])
+        _validate_attempt(row, task)
+        samples = _attempts(row)
+        if not isinstance(samples, list) or not samples or (nested and "attempts" not in row):
+            raise ValueError(f"Missing attempts for {task}")
+        if runs is None:
+            runs = len(samples)
+        if len(samples) != runs:
+            raise ValueError(f"Attempt count disagrees with runs_per_task for {task}")
+        category = row.get("category", "core")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError(f"Invalid category for {task}")
+        bucket = categories.setdefault(category, {"passed": 0, "total": 0})
+        bucket["passed"] += int(row["passed"])
+        bucket["total"] += 1
+        for sample in samples:
+            if nested:
+                _validate_attempt(sample, task)
+                if "attempts" in sample or sample.get("category", "core") != category:
+                    raise ValueError(f"Inconsistent attempt for {task}")
+                if sample.get("input_sha256") != row.get("input_sha256"):
+                    raise ValueError(f"Inconsistent input_sha256 for {task}")
+            if sample.get("deck_sha256") != row.get("deck_sha256") or (
+                "deck_sha256" in sample and ("deck_sha256" not in data or sample["deck_sha256"] != data["deck_sha256"])
+            ):
+                raise ValueError(f"Inconsistent deck_sha256 for {task}")
+            for key, used in ids.items():
+                identity = sample.get(key, "")
+                if not isinstance(identity, str) or identity.strip() != identity or identity in used:
+                    raise ValueError(f"Invalid or reused {key} for {task}")
+                if identity:
+                    used.add(identity)
+        if nested and (
+            {k: v for k, v in row.items() if k != "attempts"} != samples[0]
+            or any(type(row[k]) is not type(v) for k, v in samples[0].items())
+        ):
+            raise ValueError(f"Scored result disagrees with first attempt for {task}")
+        attempts.extend(samples)
+
+    passed = sum(row["passed"] for row in rows)
+    attempts_passed = sum(a["passed"] for a in attempts)
+    final_passed = sum(_attempts(row)[-1]["passed"] for row in rows)
     expected = {
-        "tasks_total": len(seen),
+        "tasks_total": len(rows),
         "tasks_passed": passed,
-        "completion_rate": round(passed / len(seen), 4),
-        "checks_total": total_checks,
-        "checks_passed": passed_checks,
+        "completion_rate": round(passed / len(rows), 4),
+        "first_attempt_passed": passed,
+        "attempts_total": len(attempts),
+        "attempts_passed": attempts_passed,
+        "attempt_completion_rate": round(attempts_passed / len(attempts), 4),
+        "final_passed": final_passed,
+        "final_completion_rate": round(final_passed / len(rows), 4),
+        "checks_total": sum(len(row["checks"]) for row in rows),
+        "checks_passed": sum(check["ok"] for row in rows for check in row["checks"]),
+        "categories": categories,
     }
+    expected.update(_cost_summary(data, attempts, nested=nested))
     for key, value in expected.items():
-        if isinstance(data.setdefault(key, value), bool) or data[key] != value:
-            raise ValueError(f"{key} disagrees with task results in {file_path}")
-    return data
+        if key not in data:
+            continue
+        actual = data[key]
+        if isinstance(actual, bool) or actual != value or (type(value) is int and type(actual) is not int):
+            raise ValueError(f"{key} disagrees with task results")
+    if "categories" in data and any(
+        type(n) is not int for counts in data["categories"].values() for n in counts.values()
+    ):
+        raise ValueError("Invalid category counts")
+    return {**data, **expected}
+
+
+def _cost_summary(data: dict, attempts: list[dict], *, nested: bool) -> dict:
+    rows = data["results"]
+    expected = {}
+    for field in (
+        *TOKEN_FIELDS,
+        "tool_calls",
+        "generate_calls",
+        "duration_s",
+        "execution_failures",
+    ):
+        key = "total_tool_calls" if field == "tool_calls" else field
+        if not nested and not any(field in a for a in attempts):
+            if (
+                key in data
+                and field != "duration_s"
+                and (type(data[key]) is not int or _valid_number(data[key]) is None)
+            ):
+                raise ValueError(f"Invalid {key}")
+            continue
+        values = [a.get(field) for a in attempts]
+        if any(_valid_number(v) is None or (field != "duration_s" and type(v) is not int) for v in values):
+            raise ValueError(f"Invalid or missing {field} in attempts")
+        total = sum(values)
+        if _valid_number(total) is None:
+            raise ValueError(f"Invalid total for {field}")
+        if field == "duration_s":
+            expected["total_duration_s"] = round(total, 2)
+            expected["avg_duration_s"] = round(total / len(rows), 2)
+        else:
+            expected[key] = total
+    if nested:
+        if any(type(a.get("self_heal_recovered")) is not bool for a in attempts):
+            raise ValueError("Invalid or missing self_heal_recovered in attempts")
+        expected["self_heal_recovered"] = sum(a["self_heal_recovered"] for a in attempts)
+        if any(a.get("ttft_s") is not None and _valid_number(a["ttft_s"]) is None for a in attempts):
+            raise ValueError("Invalid ttft_s in attempts")
+        samples = [round(v, 3) for row in rows if (v := _valid_number(row.get("ttft_s"))) is not None]
+        expected["avg_ttft_s"] = round(sum(samples) / len(samples), 3) if samples else None
+    return expected
 
 
 def _valid_number(value: Any, *, allow_negative: bool = False) -> float | None:
+    if isinstance(value, int) and abs(value) > sys.float_info.max:
+        return None
     if (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
@@ -77,168 +226,236 @@ def _valid_number(value: Any, *, allow_negative: bool = False) -> float | None:
     return None
 
 
-def _index_results(scorecard: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    indexed: dict[str, dict[str, Any]] = {}
-    raw_results = scorecard.get("results")
-    for entry in raw_results if isinstance(raw_results, list) else []:
-        if isinstance(entry, dict) and entry.get("task"):
-            indexed[str(entry["task"])] = entry
-    return indexed
+def _summary(card: dict) -> dict:
+    rows = card["results"]
+    ttft = _valid_number(card.get("avg_ttft_s"))
+    if ttft is None:
+        samples = [v for row in rows if (v := _valid_number(row.get("ttft_s"))) is not None]
+        if samples:
+            ttft = sum(samples) / len(samples)
+    counts = (
+        "tasks_passed",
+        "tasks_total",
+        "checks_passed",
+        "checks_total",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "total_tool_calls",
+        "generate_calls",
+    )
+    return {
+        **{key: card.get(key, 0) for key in counts},
+        "completion_rate": card.get("completion_rate", 0),
+        "first_attempt_passed": card.get("first_attempt_passed", 0),
+        "attempts_passed": card.get("attempts_passed", 0),
+        "attempts_total": card.get("attempts_total", 0),
+        "attempt_completion_rate": card.get("attempt_completion_rate"),
+        "final_passed": card.get("final_passed", 0),
+        "final_completion_rate": card.get("final_completion_rate"),
+        "avg_duration_s": _valid_number(card.get("avg_duration_s")) or 0,
+        "total_duration_s": _valid_number(card.get("total_duration_s")) or 0,
+        "avg_ttft_s": round(ttft, 3) if ttft is not None else None,
+    }
 
 
-def _index_checks(task_entry: dict[str, Any]) -> dict[str, bool]:
-    checks: dict[str, bool] = {}
-    for check in task_entry.get("checks", []):
-        if isinstance(check, dict) and check.get("name"):
-            checks[str(check["name"])] = bool(check.get("ok"))
-    return checks
+def _token_errors(card: dict) -> list[str]:
+    errors = []
+    if card.get("token_usage_complete") is not True:
+        errors.append("missing or incomplete scorecard token_usage_complete")
+    for row in card["results"]:
+        for index, attempt in enumerate(_attempts(row), 1):
+            label = f"{row['task']} #{index}"
+            if attempt.get("token_usage_complete") is not True:
+                errors.append(f"{label}: missing or incomplete token_usage_complete")
+            elif not attempt.get("generate_calls"):
+                errors.append(f"{label}: token_usage_complete requires a recorded model call")
+            if any(field not in attempt for field in TOKEN_FIELDS):
+                errors.append(f"{label}: missing token counts")
+            elif attempt["input_tokens"] + attempt["output_tokens"] != attempt["total_tokens"]:
+                errors.append(f"{label}: input_tokens + output_tokens differs from total_tokens")
+    return errors
+
+
+def scorecard_coverage_errors(card: dict) -> list[str]:
+    """Check run evidence after structural validation, keeping historical rows readable."""
+    return _token_errors(card) + _suite_errors(card)
+
+
+def _suite_errors(card: dict) -> list[str]:
+    errors = []
+    suite = card.get("suite")
+    version = card.get("suite_version")
+    if suite not in ("domain", "holdout") or type(version) is not int or version != 1:
+        errors.append("missing or unsupported suite or suite_version")
+    if suite == "holdout":
+        if not _is_sha256(card.get("deck_sha256")):
+            errors.append("holdout missing deck_sha256")
+        if card.get("runs_per_task") != 1:
+            errors.append("holdout requires exactly one attempt per task")
+        for row in card["results"]:
+            if not row.get("input_sha256"):
+                errors.append(f"{row['task']}: holdout requires nonempty input_sha256")
+            names = {check["name"] for check in row["checks"]}
+            for name in sorted(HOLDOUT_CHECKS - names):
+                errors.append(f"{row['task']}: missing holdout check {name}")
+            for name in sorted(names - HOLDOUT_CHECKS):
+                errors.append(f"{row['task']}: unexpected holdout check {name}")
+            if not row["passed"]:
+                errors.append(f"{row['task']}: failed holdout attempt")
+    elif "deck_sha256" in card:
+        errors.append("deck_sha256 requires suite holdout")
+    if card.get("suite_size", card["tasks_total"]) > card["tasks_total"]:
+        errors.append(f"incomplete suite {card['tasks_total']}/{card['suite_size']}")
+    if card.get("scoring") == "first_attempt":
+        for row in card["results"]:
+            if suite == "domain":
+                if "input_sha256" not in row:
+                    errors.append(f"{row['task']}: missing input_sha256")
+                elif bool(row["input_sha256"]) != (row["task"] not in DOMAIN_WITHOUT_UPLOADS):
+                    errors.append(f"{row['task']}: input_sha256 disagrees with required uploads")
+            for index, attempt in enumerate(row["attempts"], 1):
+                if not (attempt.get("run_id") and attempt.get("session_id")):
+                    outcome = "successful" if attempt["passed"] else "failed"
+                    errors.append(f"{row['task']} #{index} missing {outcome} run identity")
+                if suite == "domain" and row["task"] in METHOD_PATTERNS and attempt["passed"]:
+                    if not any(check["name"] == "verified task execution" for check in attempt["checks"]):
+                        errors.append(f"{row['task']} #{index}: missing verified task execution")
+    return errors
 
 
 def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dict[str, Any]:
-    curr_map = _index_results(current)
-    base_map = _index_results(baseline)
+    coverage_errors = []
 
-    common_tasks = sorted(set(curr_map) & set(base_map))
-    added_tasks = sorted(set(curr_map) - set(base_map))
-    removed_tasks = sorted(set(base_map) - set(curr_map))
+    def validated(card: dict, label: str) -> dict:
+        try:
+            card = _validate_scorecard(card)
+        except ValueError as exc:
+            coverage_errors.append(f"{label}: {exc}")
+            return {"results": []}
+        token_errors = _token_errors(card)
+        coverage_errors.extend(f"{label}: {error}" for error in token_errors + _suite_errors(card))
+        return {**card, "token_usage_complete": not token_errors}
 
-    regressions: list[dict[str, Any]] = []
-    improvements: list[dict[str, Any]] = []
-    unchanged_pass: list[str] = []
-    unchanged_fail: list[str] = []
-    check_regressions: list[dict[str, str]] = []
+    current = validated(current, "current")
+    baseline = validated(baseline, "baseline")
+    if current.get("suite") != baseline.get("suite"):
+        coverage_errors.append("Different suite")
+    if current.get("deck_sha256") != baseline.get("deck_sha256"):
+        coverage_errors.append("Different deck_sha256")
+    if current.get("scoring") != baseline.get("scoring"):
+        coverage_errors.append("Different scoring semantics")
+    unverified_scoring = any(
+        card.get("scoring") != "first_attempt" or "runs_per_task" not in card or "suite_size" not in card
+        for card in (current, baseline)
+    )
+    curr_map = {row["task"]: row for row in current["results"]}
+    base_map = {row["task"]: row for row in baseline["results"]}
+    common_tasks = sorted(curr_map.keys() & base_map.keys())
+    added_tasks = sorted(curr_map.keys() - base_map.keys())
+    removed_tasks = sorted(base_map.keys() - curr_map.keys())
+    failed_attempts = [
+        {"task": task, "attempt": index, "failed_checks": [c["name"] for c in sample["checks"] if not c["ok"]]}
+        for task, row in curr_map.items()
+        for index, sample in enumerate(_attempts(row), 1)
+        if not sample["passed"]
+    ]
+    if not common_tasks:
+        coverage_errors.append("No common tasks")
+    for key in ("session_id", "run_id"):
+        base_ids = {a[key] for row in base_map.values() for a in _attempts(row) if a.get(key)}
+        if any(a.get(key) in base_ids for row in curr_map.values() for a in _attempts(row)):
+            coverage_errors.append(f"Reused baseline {key}")
 
+    regressions = []
+    improvements = []
+    unchanged_pass = []
+    unchanged_fail = []
+    check_regressions = []
+    attempt_regressions = []
+    final_regressions = []
     for task in common_tasks:
-        curr_entry = curr_map[task]
-        base_entry = base_map[task]
-        curr_passed = bool(curr_entry.get("passed"))
-        base_passed = bool(base_entry.get("passed"))
-
-        if base_passed and not curr_passed:
-            failed_checks = [
-                str(c.get("name")) for c in curr_entry.get("checks", []) if isinstance(c, dict) and not c.get("ok")
-            ]
-            regressions.append(
-                {
-                    "task": task,
-                    "category": str(curr_entry.get("category", base_entry.get("category", "core"))),
-                    "failed_checks": failed_checks,
-                }
-            )
-        elif not base_passed and curr_passed:
-            improvements.append(
-                {
-                    "task": task,
-                    "category": str(curr_entry.get("category", base_entry.get("category", "core"))),
-                }
-            )
-        elif curr_passed:
+        curr = curr_map[task]
+        base = base_map[task]
+        if curr.get("input_sha256") != base.get("input_sha256"):
+            coverage_errors.append(f"{task}: different input_sha256")
+        category = curr.get("category", "core")
+        if category != base.get("category", "core"):
+            coverage_errors.append(f"{task}: category changed")
+        curr_samples, base_samples = _attempts(curr), _attempts(base)
+        if len(curr_samples) != len(base_samples):
+            coverage_errors.append(f"{task}: different attempt counts")
+        elif sum(a["passed"] for a in curr_samples) < sum(a["passed"] for a in base_samples):
+            attempt_regressions.append(task)
+        if base_samples[-1]["passed"] and not curr_samples[-1]["passed"]:
+            final_regressions.append(task)
+        for index, (sample, reference) in enumerate(zip(curr_samples, base_samples, strict=False), 1):
+            curr_checks = {c["name"]: c["ok"] for c in sample["checks"]}
+            base_checks = {c["name"]: c["ok"] for c in reference["checks"]}
+            for name in sorted(base_checks):
+                if name not in curr_checks:
+                    coverage_errors.append(f"{task} #{index}: missing check {name}")
+                if base_checks[name] and not curr_checks.get(name):
+                    item = {"task": task, "check": name}
+                    if index > 1:
+                        item["attempt"] = index
+                    check_regressions.append(item)
+        if base["passed"] and not curr["passed"]:
+            failed = [check["name"] for check in curr["checks"] if not check["ok"]]
+            regressions.append({"task": task, "category": category, "failed_checks": failed})
+        elif not base["passed"] and curr["passed"]:
+            improvements.append({"task": task, "category": category})
+        elif curr["passed"]:
             unchanged_pass.append(task)
         else:
             unchanged_fail.append(task)
 
-        curr_checks = _index_checks(curr_entry)
-        base_checks = _index_checks(base_entry)
-        for check_name in sorted(base_checks):
-            if base_checks[check_name] and not curr_checks.get(check_name):
-                check_regressions.append({"task": task, "check": check_name})
-
-    def _num(d: dict[str, Any], key: str) -> float:
-        value = _valid_number(d.get(key, 0), allow_negative=True)
-        return value if value is not None else 0.0
-
-    def _result_entries(scorecard: dict[str, Any]) -> list[dict[str, Any]]:
-        raw_results = scorecard.get("results")
-        if not isinstance(raw_results, list):
-            return []
-        return [entry for entry in raw_results if isinstance(entry, dict)]
-
-    def _avg_ttft(scorecard: dict[str, Any]) -> float | None:
-        top = _valid_number(scorecard.get("avg_ttft_s"))
-        if top is not None:
-            return round(top, 3)
-        samples = [
-            val for entry in _result_entries(scorecard) if (val := _valid_number(entry.get("ttft_s"))) is not None
-        ]
-        return round(sum(samples) / len(samples), 3) if samples else None
-
-    def _input_tokens(scorecard: dict[str, Any]) -> int:
-        if "input_tokens" in scorecard:
-            top = _valid_number(scorecard.get("input_tokens"))
-            if top is not None:
-                return int(top)
-        return sum(
-            int(val)
-            for entry in _result_entries(scorecard)
-            if (val := _valid_number(entry.get("input_tokens"))) is not None
+    now, before = _summary(current), _summary(baseline)
+    deltas = {}
+    for key, value in now.items():
+        previous = before[key]
+        delta = value - previous if value is not None and previous is not None else None
+        deltas[key] = round(delta, 4) if isinstance(delta, float) else delta
+    if not (current.get("token_usage_complete") and baseline.get("token_usage_complete")):
+        deltas.update(dict.fromkeys(TOKEN_FIELDS))
+    for key in ("avg_ttft_s", "input_tokens"):
+        delta = deltas[key]
+        deltas[key.removesuffix("_s") + "_pct"] = (
+            round(delta / before[key] * 100, 1) if delta is not None and before[key] else None
         )
-
-    def _pct_change(curr_val: float | int | None, base_val: float | int | None) -> float | None:
-        if curr_val is None or base_val is None or base_val <= 0:
-            return None
-        return round((curr_val - base_val) / base_val * 100.0, 1)
-
-    curr_avg_ttft = _avg_ttft(current)
-    base_avg_ttft = _avg_ttft(baseline)
-    ttft_delta = (
-        round(curr_avg_ttft - base_avg_ttft, 3) if curr_avg_ttft is not None and base_avg_ttft is not None else None
+    deltas["common_completion_rate"] = (
+        round((len(improvements) - len(regressions)) / len(common_tasks), 4) if common_tasks else None
     )
-    curr_input_tokens = _input_tokens(current)
-    base_input_tokens = _input_tokens(baseline)
-    input_tokens_delta = curr_input_tokens - base_input_tokens
-
-    common_total = len(common_tasks)
-    base_common_passed = len(unchanged_pass) + len(regressions)
-    curr_common_passed = len(unchanged_pass) + len(improvements)
-    common_rate_delta = round((curr_common_passed - base_common_passed) / common_total, 4) if common_total else 0.0
-
-    deltas = {
-        "tasks_passed": int(_num(current, "tasks_passed") - _num(baseline, "tasks_passed")),
-        "tasks_total": int(_num(current, "tasks_total") - _num(baseline, "tasks_total")),
-        "completion_rate": round(_num(current, "completion_rate") - _num(baseline, "completion_rate"), 4),
-        "common_completion_rate": common_rate_delta,
-        "checks_passed": int(_num(current, "checks_passed") - _num(baseline, "checks_passed")),
-        "checks_total": int(_num(current, "checks_total") - _num(baseline, "checks_total")),
-        "avg_duration_s": round(_num(current, "avg_duration_s") - _num(baseline, "avg_duration_s"), 2),
-        "avg_ttft_s": ttft_delta,
-        "avg_ttft_pct": _pct_change(curr_avg_ttft, base_avg_ttft),
-        "input_tokens": input_tokens_delta,
-        "input_tokens_pct": _pct_change(curr_input_tokens, base_input_tokens),
-        "total_tokens": int(_num(current, "total_tokens") - _num(baseline, "total_tokens")),
-    }
-
+    now["token_usage_complete"] = current.get("token_usage_complete", False)
+    before["token_usage_complete"] = baseline.get("token_usage_complete", False)
     return {
-        "has_regression": bool(regressions or check_regressions or removed_tasks),
+        "has_regression": bool(
+            coverage_errors
+            or unverified_scoring
+            or removed_tasks
+            or regressions
+            or check_regressions
+            or attempt_regressions
+            or final_regressions
+            or deltas["completion_rate"] < 0
+            or (deltas["attempt_completion_rate"] or 0) < 0
+            or (deltas["final_completion_rate"] or 0) < 0
+        ),
+        "coverage_errors": coverage_errors,
+        "unverified_scoring": unverified_scoring,
+        "failed_attempts": failed_attempts,
         "common_tasks": len(common_tasks),
         "added_tasks": added_tasks,
         "removed_tasks": removed_tasks,
         "regressions": regressions,
+        "attempt_regressions": attempt_regressions,
+        "final_regressions": final_regressions,
         "improvements": improvements,
         "check_regressions": check_regressions,
         "unchanged_pass": unchanged_pass,
         "unchanged_fail": unchanged_fail,
-        "current_summary": {
-            "tasks_passed": int(_num(current, "tasks_passed")),
-            "tasks_total": int(_num(current, "tasks_total")),
-            "completion_rate": _num(current, "completion_rate"),
-            "checks_passed": int(_num(current, "checks_passed")),
-            "checks_total": int(_num(current, "checks_total")),
-            "avg_duration_s": _num(current, "avg_duration_s"),
-            "avg_ttft_s": curr_avg_ttft,
-            "input_tokens": curr_input_tokens,
-            "total_tokens": int(_num(current, "total_tokens")),
-        },
-        "baseline_summary": {
-            "tasks_passed": int(_num(baseline, "tasks_passed")),
-            "tasks_total": int(_num(baseline, "tasks_total")),
-            "completion_rate": _num(baseline, "completion_rate"),
-            "checks_passed": int(_num(baseline, "checks_passed")),
-            "checks_total": int(_num(baseline, "checks_total")),
-            "avg_duration_s": _num(baseline, "avg_duration_s"),
-            "avg_ttft_s": base_avg_ttft,
-            "input_tokens": base_input_tokens,
-            "total_tokens": int(_num(baseline, "total_tokens")),
-        },
+        "current_summary": now,
+        "baseline_summary": before,
         "deltas": deltas,
     }
 
@@ -248,7 +465,9 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
     base = diff["baseline_summary"]
     deltas = diff["deltas"]
 
-    def sign(n: int | float) -> str:
+    def sign(n: int | float | None) -> str:
+        if n is None:
+            return "n/a"
         return f"+{n}" if n > 0 else str(n)
 
     def fmt_signed_float(n: float, digits: int = 3) -> str:
@@ -281,7 +500,7 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
     lines = [
         "== baseline comparison ==",
         (
-            f"  tasks:      {curr['tasks_passed']}/{curr['tasks_total']} "
+            f"  tasks:      {curr['tasks_passed']}/{curr['tasks_total']} first attempt "
             f"(baseline {base['tasks_passed']}/{base['tasks_total']}, "
             f"delta {sign(deltas['tasks_passed'])}, rate {rate_delta_str})"
         ),
@@ -302,23 +521,50 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
         ),
     ]
 
+    if "attempts_total" in curr and "attempts_total" in base:
+        lines[2:2] = [
+            (
+                f"  attempts:   {curr['attempts_passed']}/{curr['attempts_total']} "
+                f"(baseline {base['attempts_passed']}/{base['attempts_total']})"
+            ),
+            (
+                f"  final:      {curr['final_passed']}/{curr['tasks_total']} last attempt "
+                f"(baseline {base['final_passed']}/{base['tasks_total']})"
+            ),
+        ]
+
     if diff["regressions"]:
         lines.append(f"  REGRESSIONS ({len(diff['regressions'])}):")
         for item in diff["regressions"]:
             failed = ", ".join(item["failed_checks"]) if item["failed_checks"] else "failed"
             lines.append(f"    - [PASS -> FAIL] {item['task']} [{item['category']}]: {failed}")
-    elif not diff["removed_tasks"]:
+    elif diff.get("has_regression") is False:
         lines.append("  REGRESSIONS: none")
 
+    if diff.get("unverified_scoring"):
+        lines.append("  First-attempt scoring unverified. Strict comparison failed.")
+    for error in diff.get("coverage_errors", []):
+        lines.append(f"  COVERAGE ERROR: {error}")
+    for failure in diff.get("failed_attempts", []):
+        lines.append(
+            f"  FAILED ATTEMPT: {failure['task']} #{failure['attempt']}: {', '.join(failure['failed_checks'])}"
+        )
+    if diff.get("attempt_regressions"):
+        lines.append(f"  ATTEMPT REGRESSIONS: {', '.join(diff['attempt_regressions'])}")
+    if diff.get("final_regressions"):
+        lines.append(f"  FINAL REGRESSIONS: {', '.join(diff['final_regressions'])}")
+
     if diff["improvements"]:
-        lines.append(f"  IMPROVEMENTS ({len(diff['improvements'])}):")
+        qualifier = "UNVERIFIED " if diff.get("coverage_errors") or diff.get("unverified_scoring") else ""
+        lines.append(f"  {qualifier}IMPROVEMENTS ({len(diff['improvements'])}):")
         for item in diff["improvements"]:
             lines.append(f"    + [FAIL -> PASS] {item['task']} [{item['category']}]")
 
     if diff["check_regressions"]:
         lines.append(f"  CHECK REGRESSIONS ({len(diff['check_regressions'])}):")
         for item in diff["check_regressions"]:
-            lines.append(f"    - {item['task']}: {item['check']}")
+            attempt = f" #{item['attempt']}" if "attempt" in item else ""
+            lines.append(f"    - {item['task']}{attempt}: {item['check']}")
 
     if diff["added_tasks"]:
         lines.append(f"  ADDED TASKS: {', '.join(diff['added_tasks'])}")
@@ -331,23 +577,25 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
 def exceeds_regression_budget(diff: dict[str, Any], max_regression: float = 0.0) -> bool:
     """Return True when comparison violates the tolerated regression budget.
 
-    Missing baseline tasks always fail the gate, regardless of the budget.
-    At the strict default ``max_regression == 0.0``, any task/check regression
-    or drop in overall/common completion rate triggers failure. When a positive
-    budget is configured (e.g. ``0.05`` for 5 percentage points), failure occurs
-    when either overall or common-task completion rate drops by more than
-    ``max_regression``.
+    Coverage gaps always fail. Zero tolerance also checks individual regressions.
+    Positive budgets apply to first, common, all-attempt and last-attempt rates.
     """
-    if not math.isfinite(max_regression) or max_regression < 0:
+    if _valid_number(max_regression) is None:
         raise ValueError(f"max_regression must be finite and >= 0, got {max_regression}")
-    if diff.get("removed_tasks"):
+    if diff.get("unverified_scoring") or diff.get("removed_tasks") or diff.get("coverage_errors"):
         return True
-    deltas = diff.get("deltas") or {}
-    overall_drop = -float(deltas.get("completion_rate", 0.0))
-    common_drop = -float(deltas.get("common_completion_rate", 0.0))
     if max_regression == 0.0:
-        return bool(diff.get("has_regression") or overall_drop > 1e-9 or common_drop > 1e-9)
-    return bool(overall_drop > max_regression + 1e-9 or common_drop > max_regression + 1e-9)
+        return diff["has_regression"]
+    # Display rates are rounded to four decimals. Compare the original counts at the budget boundary.
+    current, baseline = diff["current_summary"], diff["baseline_summary"]
+    drops = [(len(diff["regressions"]) - len(diff["improvements"])) / diff["common_tasks"]]
+    for passed, total in (
+        ("tasks_passed", "tasks_total"),
+        ("attempts_passed", "attempts_total"),
+        ("final_passed", "tasks_total"),
+    ):
+        drops.append(baseline[passed] / baseline[total] - current[passed] / current[total])
+    return max(drops) > max_regression + 1e-9
 
 
 def main(argv: list[str] | None = None) -> int:
