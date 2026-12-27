@@ -11,7 +11,7 @@ export interface ComposerAttachmentChipsProps {
   catalogError?: string;
   loadFailed: boolean;
   onToggleSkill: (skillId: string) => void;
-  artifactAnchors: ArtifactAnchor[];
+  artifactAnchors: (ArtifactAnchor & { runTag?: string })[];
   onRemoveArtifactAnchor: (path: string) => void;
   onClearArtifactAnchors: () => void;
   pendingAttachments: string[];
@@ -81,32 +81,37 @@ export function ComposerAttachmentChips({
           className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 text-[11.5px]"
         >
           <span className="select-none font-medium text-muted-foreground">{t('artifactAnchorsLabel')}</span>
-          {artifactAnchors.map((anchor) => (
-            <span
-              key={anchor.path}
-              data-testid="artifact-anchor-chip"
-              title={anchor.path}
-              className={cn(
-                'inline-flex max-w-[260px] items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-medium',
-                anchor.kind === 'task'
-                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
-                  : 'border-border/25 bg-accent text-accent-foreground',
-              )}
-            >
-              <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate font-mono">{anchor.name}</span>
-              <button
-                type="button"
-                data-testid="remove-artifact-anchor"
-                aria-label={t('removeArtifactAnchorAria', { name: anchor.name })}
-                title={t('removeArtifactAnchorAria', { name: anchor.name })}
-                onClick={() => onRemoveArtifactAnchor(anchor.path)}
-                className="cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
+          {artifactAnchors.map((anchor) => {
+            const name = anchor.runTag ? `${anchor.name} ${anchor.runTag}` : anchor.name;
+            const removeLabel = t('removeArtifactAnchorAria', { name });
+            return (
+              <span
+                key={anchor.path}
+                data-testid="artifact-anchor-chip"
+                title={anchor.path}
+                className={cn(
+                  'inline-flex max-w-[min(100%,260px)] items-center gap-1 rounded-full border py-0.5 pl-2 pr-1 text-[11px] font-medium',
+                  anchor.kind === 'task'
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                    : 'border-border/25 bg-accent text-accent-foreground',
+                )}
               >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate font-mono">{anchor.name}</span>
+                {anchor.runTag ? <span className="shrink-0 font-mono text-[10.5px]">{anchor.runTag}</span> : null}
+                <button
+                  type="button"
+                  data-testid="remove-artifact-anchor"
+                  aria-label={removeLabel}
+                  title={removeLabel}
+                  onClick={() => onRemoveArtifactAnchor(anchor.path)}
+                  className="shrink-0 cursor-pointer rounded-full p-0.5 opacity-70 transition hover:bg-background/60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
           {artifactAnchors.length > 1 ? (
             <button
               type="button"

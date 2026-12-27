@@ -153,25 +153,89 @@ def temporary_password() -> str:
     return "Aa1-" + secrets.token_urlsafe(24)
 
 
+def _terminal_conflict(events: list[dict]) -> str | None:
+    for index, event in enumerate(events):
+        kind = event.get("type")
+        meta = event.get("metadata", {})
+        if not isinstance(meta, dict):
+            return f"invalid {kind} metadata"
+        if kind in {"run_cancelled", "failure_converged", "run_failed", "plan_rejected"}:
+            return kind
+        if kind == "trace" and meta.get("phase") == "plan_rejected_terminated":
+            return meta["phase"]
+        if kind != "done":
+            continue
+        if index != len(events) - 1:
+            return "duplicate or non-terminal done"
+        failed_statuses = ("failed", "cancelled", "rejected", "error", "timed_out", "interrupted")
+        if (
+            any(meta.get(key) is True for key in failed_statuses)
+            or any(meta.get(key) in failed_statuses for key in ("status", "run_status", "terminal_status"))
+            or event.get("status") in failed_statuses
+            or meta.get("error_code")
+            or meta.get("error")
+        ):
+            return "done reports a failed run"
+        if meta.get("unverified_run_id") or any(
+            key in meta and meta[key] != event.get(key) for key in ("session_id", "run_id")
+        ):
+            return "inconsistent done identity"
+    return None
+
+
 def stream_failure(events: list[dict]) -> str | None:
-    """A usable answer or artifact can arrive before the server commits the run."""
-    done = next((event for event in reversed(events) if event.get("type") == "done"), None)
-    committed = done is not None and (done.get("metadata") or {}).get("ok") is True
+    """Require one final commit and verify any executor recovery before accepting it."""
+    conflict = _terminal_conflict(events)
+    if conflict:
+        return conflict
+    done = events[-1] if events and events[-1].get("type") == "done" else {}
+    run_id = done.get("run_id")
+    session_id = done.get("session_id")
+    seen_actions = set()
+    pending_failure = None
     for event in events:
-        if event.get("type") in {"error", "http_error"}:
-            # Fusion retains a rejected action for audit even after a verified recovery.
-            if (
-                done is not None
-                and committed
-                and event["type"] == "error"
-                and (event.get("metadata") or {}).get("error_code") == "executor_execution_rejected"
-                and event.get("run_id") == done.get("run_id")
-            ):
-                continue
-            return str(event.get("content") or event.get("metadata") or event["type"])[:200]
-    if done is None:
+        kind = event.get("type")
+        meta = event.get("metadata", {})
+        rejected = kind == "error" and meta.get("error_code") == "executor_execution_rejected"
+        if kind in {"error", "http_error"} and not rejected:
+            return str(event.get("content") or meta or kind)[:200]
+        if not rejected and kind != "execution_completed":
+            continue
+
+        # Fusion retains rejected actions for audit. Only a later, distinct action
+        # with an original executor receipt can establish recovery for this run.
+        action = meta.get("action_id")
+        if (
+            not isinstance(run_id, str)
+            or not run_id.strip()
+            or event.get("run_id") != run_id
+            or event.get("session_id") != session_id
+            or meta.get("session_id", session_id) != session_id
+            or meta.get("run_id", run_id if rejected else None) != run_id
+            or meta.get("unverified_run_id")
+            or not isinstance(action, str)
+            or not action.strip()
+            or action in seen_actions
+        ):
+            return "unverified or duplicate executor action for this run"
+        seen_actions.add(action)
+        if rejected or meta.get("ok") is False:
+            pending_failure = str(event.get("content") or meta.get("error_code") or "execution failed")[:200]
+        elif (
+            meta.get("ok") is not True
+            or type(meta.get("exit_code")) is not int
+            or meta["exit_code"] != 0
+            or meta.get("cancelled") is not False
+            or meta.get("timed_out") is not False
+        ):
+            return "invalid execution_completed success receipt"
+        else:
+            pending_failure = None
+    if pending_failure:
+        return pending_failure
+    if not done:
         return "stream ended without done"
-    if not committed:
+    if done.get("metadata", {}).get("ok") is not True:
         return "run did not complete successfully"
     return None
 
@@ -203,7 +267,12 @@ def chat_step(turn: int, events: list[dict]) -> Step:
     failure = stream_failure(events)
     if failure:
         errors = [event for event in events if event.get("type") in {"error", "http_error"}]
-        unavailable = not answered and bool(errors) and all(_model_unavailable(e) for e in errors)
+        unavailable = (
+            not answered
+            and bool(errors)
+            and not _terminal_conflict(events)
+            and all(_model_unavailable(e) for e in errors)
+        )
         return Step(name, "SKIP" if unavailable else "FAIL", failure)
     if not answered:
         return Step(name, "FAIL", "no assistant response")

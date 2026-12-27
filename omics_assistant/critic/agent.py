@@ -324,18 +324,19 @@ class CriticAgent:
 
         # 2. Dual-Engine Discordance Arbitration
         if consensus_metrics:
-            jaccard = float(consensus_metrics.get("jaccard_index", 1.0))
+            jaccard = consensus_metrics.get("jaccard_index")
+            overlap = f"{jaccard:.1%}" if jaccard is not None else "not applicable"
             status = str(consensus_metrics.get("arbitration_status", "HIGH_CONCORDANCE"))
             conflicts = int(consensus_metrics.get("direction_conflicts_count", 0))
 
-            if status == "DISCORDANT_ARBITRATION_REQUIRED" or jaccard < 0.60:
+            if status == "DISCORDANT_ARBITRATION_REQUIRED" or (jaccard is not None and jaccard < 0.60):
                 findings.append(
                     CriticFinding(
                         severity="HIGH",
                         category="ENGINE_DISCORDANCE",
                         target_gene_or_claim="Cross-Engine Concordance",
                         description=(
-                            f"PyDESeq2 and edgeR exhibit low concordance (Jaccard index: {jaccard * 100:.1f}%, status: {status}). "
+                            f"Python and R exhibit low concordance (Jaccard index: {overlap}, status: {status}). "
                             "Significant algorithm-specific divergence detected."
                         ),
                         recommendation="Prioritize consensus high-confidence partition and withhold claims on discordant single-engine DEGs.",
@@ -351,14 +352,14 @@ class CriticAgent:
                         recommendation="Exclude directionally conflicting features from downstream biological conclusions.",
                     )
                 )
-            elif status == "MODERATE_CONCORDANCE" or (0.60 <= jaccard < 0.80):
+            elif status == "MODERATE_CONCORDANCE" or (jaccard is not None and 0.60 <= jaccard < 0.80):
                 findings.append(
                     CriticFinding(
                         severity="MODERATE",
                         category="ENGINE_DISCORDANCE",
                         target_gene_or_claim="Cross-Engine Concordance",
                         description=(
-                            f"Moderate cross-engine concordance observed (Jaccard index: {jaccard * 100:.1f}%). "
+                            f"Moderate cross-engine concordance observed (Jaccard index: {overlap}). "
                             "A subset of calls are engine-specific."
                         ),
                         recommendation="Explicitly report consensus high-confidence features separately from engine-specific hits.",

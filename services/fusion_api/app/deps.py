@@ -45,11 +45,11 @@ class FusionAppDeps:
     safe_workspace_write_file: Callable[[Path, str | None, str], Path]
     stored_file_preview: Callable[..., dict[str, Any]]
     artifact_preview: Callable[[str, StoredFile, Path], dict[str, Any]]
-    stream_request_body_to_file: Callable[[Request, Path, int], Awaitable[int]]
+    stream_request_body_to_file: Callable[[Request, Path, int], Awaitable[tuple[int, str]]]
     workspace_file_snapshot: Callable[[Path, ChatSession], dict[str, dict[str, int]]]
     run_workspace_snapshot: Callable[[dict[str, Any] | None], dict[str, dict[str, int]]]
     reconcile_workspace_artifacts: Callable[..., Any]
-    snapshot_run_artifact: Callable[[Path, ChatSession, StoredFile, str], StoredFile | None]
+    snapshot_run_artifact: Callable[[Path, ChatSession, StoredFile, str, bool], StoredFile | None]
     has_analysis_evidence: Callable[[FusionStorage, str, str], bool]
     compute_file_sha256: Callable[[Path], str]
 

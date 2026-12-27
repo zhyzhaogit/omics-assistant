@@ -4,13 +4,13 @@
 
 Omics Assistant is an independent, self-hosted workbench for omics research. Upload study files, inspect the design, and follow Python, Bash, or R execution from a project workspace. Review the code, tables, figures, and run records together before sharing a report.
 
-The [v3.1.0](omics_assistant/version.py) standalone build uses the agent, skill catalog and execution services maintained in this repository.
+The [v3.1.1](omics_assistant/version.py) standalone build uses the agent, skill catalog and execution services maintained in this repository.
 
 ## Quick start from source
 
 Use a fresh v3 checkout, a running Docker engine with the Compose plugin, and network access for the first build. Run the commands from the directory containing [docker-compose.yml](docker-compose.yml). For an existing installation, read the [upgrade notes](DETAILS.md#moving-to-v3) first.
 
-The release archive `omics-assistant-v3.1.0.zip` includes Compose files for the full workbench. The wheel and Python source distribution package the individual service modules.
+The release archive `omics-assistant-v3.1.1.zip` includes Compose files for the full workbench. The wheel and Python source distribution package the individual service modules.
 
 ### 1. Configure local login and a model
 
@@ -53,9 +53,10 @@ The database, workspace, project packages, and executor state use named volumes.
 ## Workflows and limits
 
 - **Projects and tasks** — Use chat or the guided study form to inspect uploads and specify comparisons. Check sample independence, pairing, and batch effects before approving a plan. Model requests can send research context to the configured provider.
+- **Attachments and retries** — Attaching files from the project home page starts a new task. Uploads keep the existing file on a name conflict by default. Retrying a message restores its inputs, study design and earlier conversation. Your draft stays available for the next turn. If an input has changed, select the current files and start a new analysis.
 - **Protocols** — Open `/app/protocols` for staged workflows. The bulk RNA protocol compares a Python normal approximation and an R pooled two-sample t-test on `log2(CPM + 1)` for independent groups. Installing additional R packages does not change the protocol. See [methods and input limits](DETAILS.md#protocol-methods).
 - **Skills** — Search 93 first-party guides in English or Chinese at `/app/skills`. Review input requirements, versions and references, add your own instructions, and select guides in the composer or let the assistant search. Run dossiers identify the text and resources actually delivered. See the [mapping of all 92 historical entries](docs/skill-coverage.tsv) and [validation results](docs/skill-validation.md).
-- **Review** — Inspect execution traces, reports, and scientist sign-off. Share a revocable read-only snapshot or export a dossier. SHA-256 checksums let you compare archived files with the manifest. Review the [scope of replay](DETAILS.md#run-evidence) before interpreting a verification result.
+- **Review** — Open a report from the reply that produced it to inspect the run, scientist sign-off and dossier. Share a revocable read-only snapshot or export a dossier. SHA-256 checksums let you compare archived files with the manifest. Review the [scope of replay](DETAILS.md#run-evidence) before interpreting a verification result.
 
 ## Moving from Biomni
 

@@ -88,6 +88,7 @@ describe('App Step 1 routing and global orchestration', () => {
       locale: 'zh',
       activeProjectId: 'proj-alpha',
       activeSessionId: 'session-1',
+      loadedSessionId: 'session-1',
       isLoading: false,
       isStreaming: false,
       hydrateFromApi: hydrateMock as unknown as () => Promise<void>,

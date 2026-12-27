@@ -1,11 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { fusionClient } from '../../api/fusionClient';
+import { useUiStore } from '../../store/uiStore';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useOmicsStore } from '../../store/useOmicsStore';
+
+function artifact(path: string, id = path) {
+  return { id, path, filename: path.split('/').pop()!, size: '1 B', type: 'data' as const, generatedAt: 'now' };
+}
+
+function mockPreview(...paths: string[]) {
+  useOmicsStore.setState({ activeSessionId: 'session-a', artifacts: paths.map((path) => artifact(path)) });
+  return vi.spyOn(fusionClient, 'previewArtifact').mockResolvedValue({ kind: 'text', content: 'selected' });
+}
 
 describe('MarkdownRenderer', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    useUiStore.getState().clearDockedTabs();
   });
 
   it('renders only HTTPS citations in static guides and never embeds remote resources or opens artifacts', () => {
@@ -76,10 +88,7 @@ After execution
   });
 
   it('renders artifact filenames as blue clickable pills and triggers preview on click', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({
-      previewArtifactByName: previewSpy,
-    });
+    const previewSpy = mockPreview('de_results.csv', 'volcano.png');
 
     const content = '差异分析已生成 `de_results.csv` 以及火山图 `volcano.png`。';
     render(<MarkdownRenderer content={content} density="chat" />);
@@ -92,15 +101,51 @@ After execution
 
     // Click the pill
     fireEvent.click(pills[0]);
-    expect(previewSpy).toHaveBeenCalledWith('de_results.csv');
+    expect(previewSpy).toHaveBeenCalledWith('session-a', 'de_results.csv');
+  });
+
+  it('opens each retry reply’s own inventory and never reopens a tab after switching sessions', async () => {
+    let finish!: (value: { kind: string; content: string }) => void;
+    const slow = new Promise<{ kind: string; content: string }>((resolve) => {
+      finish = resolve;
+    });
+    const preview = mockPreview().mockReturnValueOnce(slow);
+    const original = artifact(`.artifacts/run-a/${'a'.repeat(64)}/results/inventory.csv`, 'original');
+    const retry = artifact(`.artifacts/run-b/${'b'.repeat(64)}/results/inventory.csv`, 'retry');
+    useOmicsStore.setState({ artifacts: [original, retry] });
+    render(
+      <>
+        <MarkdownRenderer content="查看 `inventory.csv`" runId="run-a" />
+        <MarkdownRenderer content="[清单](./results/inventory.csv)" runId="run-b" />
+      </>,
+    );
+    const [first, second] = screen.getAllByTestId('artifact-file-pill');
+    fireEvent.click(first);
+    expect(preview).toHaveBeenNthCalledWith(1, 'session-a', 'original');
+    expect(useUiStore.getState().activeDockedTabId).toBe('artifact:original');
+    fireEvent.click(second);
+    expect(preview).toHaveBeenNthCalledWith(2, 'session-a', 'retry');
+    expect(useUiStore.getState().activeDockedTabId).toBe('artifact:retry');
+    expect(useUiStore.getState().dockedTabs[1]).toMatchObject({ sessionId: 'session-a', path: retry.path });
+
+    useUiStore.getState().clearDockedTabs();
+    useOmicsStore.setState({ activeSessionId: 'session-b', artifacts: [original], artifactPreview: { kind: 'empty' } });
+    finish({ kind: 'text', content: 'late' });
+    await slow;
+    expect(useUiStore.getState().dockedTabs).toEqual([]);
+    expect(useOmicsStore.getState().artifactPreview.kind).toBe('empty');
+  });
+
+  it('rejects an inventory belonging only to a different run', async () => {
+    const preview = mockPreview(`.artifacts/run-a/${'a'.repeat(64)}/inventory.csv`);
+    render(<MarkdownRenderer content="`inventory.csv`" runId="run-b" />);
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(await screen.findByRole('status')).toBeInTheDocument();
+    expect(preview).not.toHaveBeenCalled();
+    expect(useUiStore.getState().dockedTabs).toEqual([]);
   });
 
   it('renders bare filenames in prose as clickable pills', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({
-      previewArtifactByName: previewSpy,
-    });
-
     const content = '结果已保存至 summary_report.md 文件中。';
     render(<MarkdownRenderer content={content} density="chat" />);
 
@@ -110,28 +155,25 @@ After execution
   });
 
   it('uses a relative link target rather than its filename label', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('results/metabolomics/actual.csv');
     render(<MarkdownRenderer content="[summary.csv](results/metabolomics/actual.csv)" />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/metabolomics/actual.csv');
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('session-a', 'results/metabolomics/actual.csv');
   });
 
   it('preserves an exact frozen target for a generically labelled file link', () => {
     const path = `.artifacts/run-original/${'a'.repeat(64)}/results/summary.csv`;
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview(path);
     render(<MarkdownRenderer content={`[查看结果](${path})`} />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(previewSpy).toHaveBeenCalledExactlyOnceWith(path);
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('session-a', path);
   });
 
   it('recognizes a relative source path in inline code without dropping directories', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('results/metabolomics/summary.csv');
     render(<MarkdownRenderer content="查看 `results/metabolomics/summary.csv`。" />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/metabolomics/summary.csv');
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('session-a', 'results/metabolomics/summary.csv');
   });
 
   it.each([
@@ -142,8 +184,7 @@ After execution
     'mailto:help@example.org',
     '../summary.csv',
   ])('preserves %s as an ordinary link rather than opening a local namesake', (href) => {
-    const previewSpy = vi.fn();
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('summary.csv');
     render(<MarkdownRenderer content={`[summary.csv](${href})`} />);
     expect(screen.getByRole('link', { name: 'summary.csv' })).toHaveAttribute('href', href);
     expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
@@ -160,8 +201,7 @@ After execution
   });
 
   it('does not reinterpret a custom-scheme link as a local file or bypass URL sanitization', () => {
-    const previewSpy = vi.fn();
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('summary.csv');
     const { container } = render(<MarkdownRenderer content="[`summary.csv`](sandbox:/results/summary.csv)" />);
     expect(container.querySelector('a')).toBeInTheDocument();
     expect(container.querySelector('a')).not.toHaveAttribute('href', 'sandbox:/results/summary.csv');
@@ -170,25 +210,23 @@ After execution
   });
 
   it('uses the relative href with a formatted filename label', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('results/actual.csv');
     render(<MarkdownRenderer content="[**`summary.csv`**](results/actual.csv)" />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/actual.csv');
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('session-a', 'results/actual.csv');
   });
 
   it('decodes a relative URL path before locating the actual artifact', () => {
-    const previewSpy = vi.fn().mockResolvedValue(true);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy });
+    const previewSpy = mockPreview('results/代谢组/summary.csv');
     render(<MarkdownRenderer content="[summary.csv](results/%E4%BB%A3%E8%B0%A2%E7%BB%84/summary.csv)" />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('results/代谢组/summary.csv');
+    expect(previewSpy).toHaveBeenCalledExactlyOnceWith('session-a', 'results/代谢组/summary.csv');
   });
 
   it('explains an unresolved relative reference without opening an unrelated URL', async () => {
-    const previewSpy = vi.fn().mockResolvedValue(false);
+    mockPreview('other/summary.csv');
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
-    useOmicsStore.setState({ previewArtifactByName: previewSpy, locale: 'zh' });
+    useOmicsStore.setState({ locale: 'zh' });
     render(<MarkdownRenderer content="[summary.csv](results/summary.csv)" />);
     fireEvent.click(screen.getByTestId('artifact-file-pill'));
     expect(await screen.findByRole('status')).toHaveTextContent('无法唯一定位');

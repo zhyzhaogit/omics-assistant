@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import tempfile
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,7 +20,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.executor_client import retry_workspace_path
 from services.fusion_api.app.artifact_policy import code_language, is_core_dump, is_text_preview, preview_kind
+from services.fusion_api.app.file_publication import STAGING_PREFIX, copy_to_stage
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import ChatSession, EventRecord, StoredFile
 
@@ -41,33 +44,102 @@ MAX_PREVIEW_COLUMNS = 30
 MAX_PREVIEW_CELL_CHARS = 500
 
 
-def _workspace_file_snapshot(root: Path, session: ChatSession) -> dict[str, dict[str, int]]:
+_NON_OUTPUT_ROOTS = {".artifacts", ".scratch", ".cache", "uploads", "inputs"}
+
+
+def _excluded_artifact_path(parts: tuple[str, ...]) -> bool:
+    return bool(parts) and (
+        parts[0] in _NON_OUTPUT_ROOTS
+        or "__pycache__" in parts
+        or any(part.startswith((STAGING_PREFIX, ".previous-")) for part in parts)
+    )
+
+
+def _retry_directory(root: Path, session: ChatSession, run_id: str) -> Path:
+    relative = retry_workspace_path(".", run_id)
+    return _safe_workspace_write_file(root, session.workspace_path or session.id, str(relative))
+
+
+def prepare_retry_workspace(root: Path, session: ChatSession, run_id: str, inputs: list[dict]) -> Path:
+    """Give a retry its own working files and executor namespace, never links to the originals."""
+    target = _retry_directory(root, session, run_id)
+    target.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=STAGING_PREFIX) as tmp:
+        staging = Path(tmp)
+        for item in inputs:
+            relative = item["path"]
+            if not _is_safe_relative_path(relative):
+                raise ValueError("Invalid original input path.")
+            source = _safe_artifact_file(root, session.workspace_path or session.id, relative)
+            destination = staging / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            copy_to_stage(source, destination)
+            if not item["sha256"] or compute_file_sha256(destination) != item["sha256"]:
+                raise ValueError("Original inputs changed while preparing the retry.")
+        staging.chmod(0o750)
+        staging.rename(target)
+    return target
+
+
+def discard_retry_workspace(root: Path, session: ChatSession, run_id: str) -> None:
+    """Release scratch copies only once the retry is terminal and its outputs are archived."""
+    try:
+        shutil.rmtree(_retry_directory(root, session, run_id))
+    except FileNotFoundError:
+        pass
+    except (HTTPException, OSError):
+        _logger.warning("Could not remove retry working files for %s", run_id, exc_info=True)
+
+
+def _workspace_file_snapshot(root: Path, session: ChatSession, *, strict: bool = False) -> dict[str, dict[str, int]]:
+    """A retry tree is disposable only after the entire output scan succeeds."""
+
+    def on_error(exc: OSError) -> None:
+        if strict:
+            raise exc
+
     try:
         workspace = _ensure_workspace_dir(root, session.workspace_path or session.id)
     except (HTTPException, OSError):
+        if strict:
+            raise
         return {}
-    if not workspace.is_dir():
+    if not strict and not workspace.is_dir():
         return {}
     snapshot: dict[str, dict[str, int]] = {}
-    excluded = {".artifacts", ".scratch", ".cache"}
     try:
-        for directory, dirs, files, dir_fd in os.fwalk(workspace, topdown=True, follow_symlinks=False):
+        for directory, dirs, files, dir_fd in os.fwalk(
+            workspace, topdown=True, follow_symlinks=False, onerror=on_error
+        ):
             parent = Path(directory).relative_to(workspace)
-            if not parent.parts:
-                dirs[:] = [name for name in dirs if name not in excluded]
+            dirs[:] = [name for name in dirs if not _excluded_artifact_path((*parent.parts, name))]
             for name in files:
-                if not parent.parts and name in excluded:
+                if _excluded_artifact_path((*parent.parts, name)):
                     continue
                 try:
                     info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-                except OSError:
+                except OSError as exc:
+                    on_error(exc)
                     continue
                 if stat.S_ISREG(info.st_mode):
                     relative = (parent / name).as_posix()
                     snapshot[relative] = {"size_bytes": info.st_size, "mtime_ns": info.st_mtime_ns}
-    except OSError:
-        return snapshot
+    except OSError as exc:
+        on_error(exc)
     return snapshot
+
+
+def retry_input_paths(storage: FusionStorage, session_id: str, run_id: str) -> set[str]:
+    """Only the frozen inputs were staged in this retry's private workspace."""
+    run = storage.get_run(session_id, run_id)
+    context = run.metadata.get("input_context") if run else None
+    inputs = context.get("inputs") if isinstance(context, dict) else None
+    if not isinstance(inputs, list):
+        raise ValueError("Missing frozen retry inputs.")
+    paths = {item["path"] for item in inputs}
+    if any(not isinstance(path, str) or not _is_safe_relative_path(path) for path in paths):
+        raise ValueError("Invalid frozen retry input path.")
+    return paths
 
 
 def _reconcile_workspace_artifacts(
@@ -77,18 +149,39 @@ def _reconcile_workspace_artifacts(
     before: dict[str, dict[str, int]],
     *,
     run_id: str | None = None,
+    retry: bool = False,
 ) -> None:
-    current = _workspace_file_snapshot(workspace_root, session)
+    source_session = session
+    if retry:
+        if not run_id:
+            raise ValueError("A retry requires a run identifier.")
+        directory = _retry_directory(workspace_root, session, run_id)
+        try:
+            if not stat.S_ISDIR(directory.stat(follow_symlinks=False).st_mode):
+                raise NotADirectoryError("Invalid retry workspace.")
+        except FileNotFoundError:
+            # A pending cancellation may precede input staging.
+            return
+        source_session = replace(session, workspace_path=str(directory))
+    current = _workspace_file_snapshot(workspace_root, source_session, strict=retry)
     stored_session = storage.get_session(session.id, include_traces=False) or session
-    registered_inputs = {stored_file.path for stored_file in stored_session.files}
+    registered_inputs = (
+        retry_input_paths(storage, session.id, run_id)
+        if retry and run_id
+        else {stored_file.path for stored_file in stored_session.files}
+    )
     registered_artifacts = {artifact.path for artifact in stored_session.artifacts}
     changed_paths = [
         path
         for path, signature in current.items()
-        if before.get(path) != signature and path not in registered_inputs and path not in registered_artifacts
+        if before.get(path) != signature
+        and path not in registered_inputs
+        and (retry or path not in registered_artifacts)
     ]
     for relative_path in sorted(changed_paths):
-        path = _safe_artifact_file(workspace_root, session.workspace_path, relative_path)
+        path = _safe_artifact_file(workspace_root, source_session.workspace_path, relative_path)
+        if retry and not stat.S_ISREG(path.stat(follow_symlinks=False).st_mode):
+            raise OSError("Retry output changed during archival.")
         if not path.is_file() or is_core_dump(path):
             continue
         artifact = StoredFile(
@@ -99,11 +192,11 @@ def _reconcile_workspace_artifacts(
             size_bytes=path.stat().st_size,
         )
         if run_id:
-            artifact = _snapshot_run_artifact(workspace_root, session, artifact, run_id)
+            artifact = _snapshot_run_artifact(workspace_root, session, artifact, run_id, retry=retry)
             if artifact is None:
                 continue
-        existing = next((item for item in stored_session.artifacts if item.path == artifact.path), None)
-        if existing is not None:
+        # A retry shares only its archive paths with the session, never its working paths.
+        if artifact.path in registered_artifacts:
             continue
         storage.add_file(session.id, artifact, kind="artifact")
         if run_id:
@@ -152,16 +245,22 @@ def _has_analysis_evidence(
     )
 
 
-def _snapshot_run_artifact(root: Path, session: ChatSession, artifact: StoredFile, run_id: str) -> StoredFile | None:
+def _snapshot_run_artifact(
+    root: Path, session: ChatSession, artifact: StoredFile, run_id: str, retry: bool = False
+) -> StoredFile | None:
     """Freeze downloadable output bytes without changing the agent's working paths."""
     source_parts = Path(artifact.path).parts
-    if source_parts and source_parts[0] in {".artifacts", ".scratch", ".cache"}:
+    if _excluded_artifact_path(source_parts):
         return None
-    source = _safe_artifact_file(root, session.workspace_path or session.id, artifact.path)
+    workspace = (
+        _retry_directory(root, session, run_id)
+        if retry
+        else _safe_artifact_file(root, session.workspace_path or session.id, ".")
+    )
+    source = _safe_artifact_file(root, str(workspace), artifact.path)
     if not source.is_file() or is_core_dump(source):
         return None
-    workspace = _safe_artifact_file(root, session.workspace_path or session.id, ".")
-    if source.relative_to(workspace).parts[0] in {".artifacts", ".scratch", ".cache"}:
+    if _excluded_artifact_path(source.relative_to(workspace).parts):
         return None
     snapshot_root = _safe_artifact_file(root, session.workspace_path or session.id, f".artifacts/{run_id}")
     snapshot_root.mkdir(parents=True, exist_ok=True)
@@ -736,7 +835,7 @@ def _safe_workspace_write_file(root: Path, workspace_path: str | None, relative_
         candidate = workspace / relative_path
         parent = candidate.parent.resolve()
         parent.relative_to(workspace)
-        if candidate.is_symlink():
+        if candidate.is_symlink() or parent != candidate.parent:
             raise ValueError("upload target is a symlink")
     except (OSError, ValueError):
         raise HTTPException(status_code=400, detail="Unsafe path") from None

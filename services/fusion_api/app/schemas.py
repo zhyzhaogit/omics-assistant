@@ -41,6 +41,7 @@ class UpdateProjectRequest(BaseModel):
 
 class ChatMessageRequest(BaseModel):
     message: str = Field(min_length=1)
+    retry_run_id: str | None = Field(default=None, min_length=1, max_length=128)
     files: list[str] = Field(default_factory=list)
     design_context: StudyDesign | None = None
     orchestrator: bool = False

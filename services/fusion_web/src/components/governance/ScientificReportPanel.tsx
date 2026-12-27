@@ -25,7 +25,6 @@ import type { ScientistSignoffRequest } from '../../api/types';
 import { fusionClient, type ValidationPrimersResponse } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
-import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { useI18n } from '../../i18n';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
 import { extractGovernanceCaveats } from './GovernanceCaveatBanner';
@@ -294,7 +293,7 @@ function SessionValidationReview({ sessionId }: { sessionId: string }) {
 type ReviewDecision = ScientistSignoffRequest['decision'] | '';
 
 export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: () => void; runId?: string }) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const isZh = locale === 'zh';
 
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
@@ -315,33 +314,11 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const submitScientistSignoff = useOmicsStore((state) => state.submitScientistSignoff);
   const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
-  const artifacts = useOmicsStore((state) => state.artifacts);
-  const openDockedTab = useUiStore((state) => state.openDockedTab);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const handleOpenArtifactByName = async (filename: string) => {
-    const found = await previewArtifactByName(filename);
-    if (!found) return;
-    const reference = filename.trim().replace(/^(\.\/)+/, '');
-    const matches = artifacts.filter((item) => {
-      const path = item.path || item.filename;
-      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
-      return (
-        path === reference ||
-        sourcePath === reference ||
-        (!reference.includes('/') && sourcePath.split('/').pop() === reference)
-      );
-    });
-    if (matches.length === 1) {
-      const art = matches[0];
-      openDockedTab({
-        id: `artifact:${art.id}`,
-        kind: 'artifact',
-        artifactId: art.id,
-        title: art.filename,
-        path: art.path || art.filename,
-      });
-    }
+    const found = await previewArtifactByName(filename, report?.run_id ?? effectiveRunId);
+    if (!found) pushToast(t('artifactReferenceUnresolved'), 'info');
   };
 
   const [showNotRunChecks, setShowNotRunChecks] = useState(false);
@@ -1127,13 +1104,13 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
                           {report.abstract}
                         </p>
                       ) : null}
-                      <MarkdownRenderer content={report.markdown_content} density="preview" />
+                      <MarkdownRenderer content={report.markdown_content} density="preview" runId={report.run_id} />
                     </div>
                   ) : null}
                 </div>
               ) : (
                 <div className="overflow-x-auto text-[13px] leading-relaxed text-foreground">
-                  <MarkdownRenderer content={report.markdown_content} density="preview" />
+                  <MarkdownRenderer content={report.markdown_content} density="preview" runId={report.run_id} />
                 </div>
               )}
             </div>
@@ -1143,9 +1120,13 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
               className="rounded-lg border border-dashed border-border/25 bg-sidebar/30 px-3 py-3 text-[12px] text-muted-foreground"
             >
               <p>
-                {isZh
-                  ? '当前会话尚未生成冻结版归档报告，完成分析后可在此查看或导出卷宗。'
-                  : 'No frozen archived report is available yet for this session.'}
+                {effectiveRunId
+                  ? isZh
+                    ? '无法加载此运行的归档报告。'
+                    : 'The archived report for this run is unavailable.'
+                  : isZh
+                    ? '当前会话尚未生成冻结版归档报告，完成分析后可在此查看或导出卷宗。'
+                    : 'No frozen archived report is available yet for this session.'}
               </p>
             </div>
           )}

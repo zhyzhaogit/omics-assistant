@@ -5,6 +5,61 @@ export function parseArtifactSnapshotPath(path: string): { runId: string; source
   return snapshot ? { runId: snapshot[1], sourcePath: snapshot[2] } : null;
 }
 
+function groupArtifactSnapshots(artifacts: ArtifactRecord[], groupBy: 'filename' | 'sourcePath') {
+  const runsByKey = new Map<string, Set<string>>();
+  return artifacts.map((artifact) => {
+    const snapshot = parseArtifactSnapshotPath(artifact.path ?? '');
+    const sourcePath = snapshot?.sourcePath ?? artifact.path ?? artifact.filename;
+    const key = groupBy === 'filename' ? artifact.filename : sourcePath;
+    const runs = runsByKey.get(key) ?? new Set<string>();
+    if (snapshot) {
+      runs.add(snapshot.runId);
+      runsByKey.set(key, runs);
+    }
+    return { artifact, sourcePath, runId: snapshot?.runId, runs };
+  });
+}
+
+export function getArtifactRunLabels(artifacts: ArtifactRecord[]) {
+  const labels = new Map<string, { runId: string; tag: string; name: string; title: string }>();
+  for (const { artifact, sourcePath, runId, runs } of groupArtifactSnapshots(artifacts, 'filename')) {
+    if (!runId || runs.size < 2) continue;
+    const tag = `#${runId.slice(-8)}`;
+    labels.set(artifact.id, { runId, tag, name: `${artifact.filename} ${tag}`, title: `${sourcePath} ${tag}` });
+  }
+  return labels;
+}
+
+export function getArtifactZipTargets(artifacts: ArtifactRecord[]) {
+  return groupArtifactSnapshots(artifacts, 'sourcePath').map(({ artifact, sourcePath, runId, runs }) => ({
+    id: artifact.id,
+    name: artifact.filename,
+    path: runId && runs.size > 1 ? `${runId}/${sourcePath}` : sourcePath,
+    sizeBytes: artifact.sizeBytes,
+  }));
+}
+
+export function resolveArtifactReference(
+  artifacts: ArtifactRecord[],
+  filename: string,
+  runId?: string,
+): ArtifactRecord | undefined {
+  const reference = filename.trim().replace(/^(\.\/)+/, '');
+  if (!reference) return;
+  const matches = artifacts.filter((item) => {
+    const path = item.path || item.filename;
+    const snapshot = parseArtifactSnapshotPath(path);
+    if (runId && snapshot?.runId !== runId) return false;
+    const sourcePath = snapshot?.sourcePath ?? path;
+    return (
+      path === reference ||
+      sourcePath === reference ||
+      (!reference.includes('/') && sourcePath.split('/').pop() === reference)
+    );
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function formatBytes(sizeBytes: number | undefined): string {
   const bytes = Number.isFinite(sizeBytes) ? Number(sizeBytes) : 0;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

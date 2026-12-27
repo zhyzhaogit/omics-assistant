@@ -48,6 +48,7 @@ import {
 import { useUiStore } from './uiStore';
 import { clearActiveSessionId, persistActiveSessionId } from './storeHelpers';
 import { ApiStatusError, FusionClient } from '../api/fusionClient';
+import { AuthExpiredError } from '../auth/authClient';
 
 const storageValues = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {
@@ -231,12 +232,69 @@ describe('project context transitions', () => {
   });
 
   it('disconnects only after termination is confirmed and explains namespace reset', async () => {
+    client.getProjection.mockRejectedValueOnce(new Error('offline'));
     client.cancelRun.mockResolvedValue({ accepted: true, terminated: true, namespace_reset: true });
     useOmicsStore.setState({ isStreaming: true, activeRunId: 'run-active' });
     await useOmicsStore.getState().stopStreaming();
     expect(client.disconnectActiveStream).toHaveBeenCalledOnce();
     expect(useOmicsStore.getState().isStreaming).toBe(false);
     expect(useOmicsStore.getState().messages.some((message) => message.content.includes('变量已重置'))).toBe(true);
+  });
+
+  it('restores retry ownership after a confirmed stop while keeping the draft and reset notice', async () => {
+    client.cancelRun.mockResolvedValueOnce({ accepted: true, terminated: true, namespace_reset: true });
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'session-old', project_id: 'project-old' },
+      messages: [{ role: 'user', content: 'same', run_id: 'stopped', can_retry: true }],
+    });
+    client.listRuns.mockResolvedValueOnce([{ id: 'stopped', status: 'cancelled' }]);
+    useOmicsStore.setState({
+      isStreaming: true,
+      activeRunId: 'stopped',
+      composerDraft: 'next question',
+      messages: [{ id: 'local', role: 'user', content: 'same' }],
+      traces: [{ id: 'failed', runId: 'stopped', title: 'tool', status: 'failed', duration: '1s', details: 'error' }],
+    });
+    await useOmicsStore.getState().stopStreaming();
+    const state = useOmicsStore.getState();
+    expect(state.messages).toMatchObject([
+      { role: 'user', runId: 'stopped', canRetry: true },
+      { id: 'namespace-reset-stopped' },
+    ]);
+    expect(state.traces.map((trace) => trace.id)).toContain('failed');
+    expect(state.latestStopProof?.runId).toBe('stopped');
+    expect(state.composerDraft).toBe('next question');
+    expect(state.pendingMessageFiles).toEqual(['old.csv']);
+    client.getProjection.mockResolvedValueOnce(null);
+    await state.retryMessage('stopped');
+    expect(client.streamMessage).toHaveBeenCalledWith(
+      'session-old',
+      'same',
+      { retryRunId: 'stopped' },
+      expect.any(Function),
+    );
+  });
+
+  it('ignores late stop results after another load of the same session', async () => {
+    const projection = deferred<Record<string, unknown>>();
+    client.cancelRun.mockResolvedValueOnce({ accepted: true, terminated: true, namespace_reset: false });
+    client.getProjection.mockReturnValueOnce(projection.promise);
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'stopped' });
+    const stop = useOmicsStore.getState().stopStreaming();
+    await vi.waitFor(() => expect(client.getProjection).toHaveBeenCalledWith('session-old'));
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'session-old' },
+      messages: [{ role: 'user', content: 'new' }],
+      runs: [{ id: 'new', status: 'completed' }],
+      plan_approval: null,
+    });
+    await useOmicsStore.getState().switchSession('session-old');
+    projection.resolve({
+      session: { id: 'session-old' },
+      messages: [{ role: 'user', content: 'old', run_id: 'stopped', can_retry: true }],
+    });
+    await stop;
+    expect(useOmicsStore.getState()).toMatchObject({ messages: [{ content: 'new' }], runs: [{ id: 'new' }] });
   });
 
   it('does not let a stale hydration overwrite a newly created project', async () => {
@@ -1058,6 +1116,26 @@ describe('project context transitions', () => {
     );
   });
 
+  it('keeps only the requested report across overlapping runs and sessions', async () => {
+    const first = deferred<unknown>();
+    const next = { session_id: 'session-old', run_id: 'second' };
+    client.getScientificReport.mockReturnValueOnce(first.promise).mockResolvedValueOnce(next);
+    const load = useOmicsStore.getState().loadScientificReport;
+    const pending = load('first');
+    await load('second');
+    first.resolve({ session_id: 'session-old', run_id: 'first' });
+    expect(await pending).toBeNull();
+    expect(useOmicsStore.getState().scientificReport).toEqual(next);
+    client.getScientificReport.mockResolvedValueOnce(next);
+    expect(await load('first')).toBeNull();
+    expect(useOmicsStore.getState().scientificReport).toBeNull();
+    client.getScientificReport.mockResolvedValueOnce(next);
+    const switched = load('second');
+    useOmicsStore.setState({ activeSessionId: 'session-new', isLoadingScientificReport: false });
+    expect(await switched).toBeNull();
+    expect(useOmicsStore.getState().scientificReport).toBeNull();
+  });
+
   it('exports the dossier for the analysis run projected by governance', async () => {
     useOmicsStore.setState({
       activeSessionId: 'session-old',
@@ -1197,6 +1275,7 @@ describe('project context transitions', () => {
     });
     useOmicsStore.setState({
       activeSessionId: 'session-new',
+      scientificReport: null,
       governance: {
         analysis_run_id: 'run-analysis-new',
         contract: null,
@@ -1232,6 +1311,7 @@ describe('project context transitions', () => {
       analysis_run_id: 'run-analysis-new',
     });
     expect(useOmicsStore.getState().governance?.signoff).toBeUndefined();
+    expect(useOmicsStore.getState().scientificReport).toBeNull();
   });
 
   it('surfaces sign-off warnings without rejecting a valid same-session response', async () => {
@@ -1369,7 +1449,15 @@ describe('project context transitions', () => {
   it('rolls back only the rejected optimistic design message and restores user input on 422', async () => {
     const originalMessages = [{ id: 'existing', role: 'assistant' as const, content: 'previous result' }];
     const originalSessions = [{ id: 'session-old', project_id: 'project-old', title: null }];
+    const reference = {
+      id: 'archive',
+      name: 'inventory.csv',
+      path: `.artifacts/run-old/${'a'.repeat(64)}/inventory.csv`,
+    };
     useOmicsStore.setState({
+      loadedSessionId: 'session-old',
+      artifacts: [{ ...useOmicsStore.getState().artifacts[0], ...reference, filename: reference.name }],
+      artifactAnchors: [reference],
       messages: originalMessages,
       sessions: originalSessions,
       composerDraft: 'Compare treated and control',
@@ -1394,6 +1482,12 @@ describe('project context transitions', () => {
     const state = useOmicsStore.getState();
     expect(state.messages).toEqual(originalMessages);
     expect(state.sessions).toEqual(originalSessions);
+    expect(client.streamMessage.mock.calls[0][2]).toEqual([
+      'uploads/counts.csv',
+      'uploads/metadata.csv',
+      reference.path,
+    ]);
+    expect(state.artifactAnchors).toEqual([reference]);
     expect(state.pendingMessageFiles).toEqual(['uploads/counts.csv', 'uploads/metadata.csv']);
     expect(state.composerDraft).toBe('Compare treated and control');
     expect(state.isStreaming).toBe(false);
@@ -1668,6 +1762,32 @@ describe('artifact references', () => {
     });
     expect(await useOmicsStore.getState().previewArtifactByName(reference)).toBe(true);
     expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', 'metabolomics');
+  });
+
+  it.each([
+    ['inventory.csv', 'run-old', 'original'],
+    ['./results/inventory.csv', 'run-new', 'retry'],
+    [snapshot('run-new', 'results/inventory.csv'), 'run-new', 'retry'],
+  ])('resolves %s within the owning run %s', async (reference, runId, expectedId) => {
+    useOmicsStore.setState({
+      artifacts: [
+        artifact('original', snapshot('run-old', 'results/inventory.csv')),
+        artifact('retry', snapshot('run-new', 'results/inventory.csv')),
+      ],
+    });
+    expect(await useOmicsStore.getState().previewArtifactByName(reference, runId)).toBe(true);
+    expect(client.previewArtifact).toHaveBeenCalledExactlyOnceWith('session-links', expectedId);
+  });
+
+  it.each([
+    ['inventory.csv', snapshot('other', 'results/inventory.csv')],
+    ['results/inventory.csv', snapshot('other', 'results/inventory.csv')],
+    [snapshot('other', 'results/inventory.csv'), snapshot('other', 'results/inventory.csv')],
+    ['inventory.csv', 'results/inventory.csv'],
+  ])('rejects %s when only %s exists outside the owning run', async (reference, path) => {
+    useOmicsStore.setState({ artifacts: [artifact('other', path)] });
+    expect(await useOmicsStore.getState().previewArtifactByName(reference, 'run-new')).toBe(false);
+    expect(client.previewArtifact).not.toHaveBeenCalled();
   });
 
   it('resolves the exact frozen path without substituting another run', async () => {
@@ -2093,6 +2213,16 @@ describe('Phase 1 telemetry parsing, hydration & artifact-to-trace jump (P1-3 & 
 });
 
 describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anchor context', () => {
+  const archives = ['run-old', 'run-new'].map((runId) => ({
+    id: `artifact-${runId}`,
+    filename: 'inventory.csv',
+    path: `.artifacts/${runId}/${'a'.repeat(64)}/results/inventory.csv`,
+    type: 'data' as const,
+    size: '1 B',
+    generatedAt: 'now',
+  }));
+  const upload = { ...archives[0], id: 'file-1', filename: 'counts.csv', path: 'uploads/counts.csv' };
+
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -2107,6 +2237,7 @@ describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anch
     useOmicsStore.setState({
       activeProjectId: 'proj-hitl',
       activeSessionId: 'sess-hitl',
+      loadedSessionId: 'sess-hitl',
       sessions: [{ id: 'sess-hitl', project_id: 'proj-hitl' }],
       messages: [],
       traces: [],
@@ -2124,6 +2255,59 @@ describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anch
       executionMode: 'run',
       planApproval: { status: 'idle' },
     });
+  });
+
+  it('sends both selected snapshots and uploaded references once per full path, keeping virtual references textual', async () => {
+    const extra = { ...upload, id: 'file-2', filename: 'extra.csv', path: 'uploads/extra.csv' };
+    useOmicsStore.setState({
+      artifacts: archives,
+      cloudFiles: [upload, extra],
+      pendingMessageFiles: [upload.path],
+    });
+    const { addArtifactAnchor, submitMessage } = useOmicsStore.getState();
+    for (const file of [...archives, upload, extra, archives[0]]) {
+      addArtifactAnchor({ id: file.id, name: file.filename, path: file.path });
+    }
+    addArtifactAnchor({ id: 'task:other', name: 'Prior task', kind: 'task', path: 'task://other' });
+    addArtifactAnchor({ id: 'chem:O', name: 'Water', kind: 'molecule', path: 'SMILES:O' });
+    await submitMessage('Compare them');
+
+    const [session, message, files] = client.streamMessage.mock.calls[0];
+    expect(session).toBe('sess-hitl');
+    expect(files).toEqual([upload.path, archives[0].path, archives[1].path, extra.path]);
+    expect(message).toContain('[Referenced Artifacts]');
+    for (const path of [...files, 'task://other', 'SMILES:O']) expect(message.split(path)).toHaveLength(2);
+    expect(useOmicsStore.getState()).toMatchObject({ artifactAnchors: [], pendingMessageFiles: [] });
+  });
+
+  it.each([
+    ['sess-hitl', 'deleted', archives[0].path],
+    ['sess-hitl', archives[0].id, archives[1].path],
+    ['sess-hitl', 'old-upload', upload.path],
+    ['other-session', upload.id, upload.path],
+  ])('keeps unresolved file references in the draft (%s, %s)', async (loadedSessionId, id, path) => {
+    const draft = { composerDraft: 'Inspect', artifactAnchors: [{ id, name: 'file.csv', path }] };
+    useOmicsStore.setState({ ...draft, loadedSessionId, artifacts: archives, cloudFiles: [upload] });
+    await useOmicsStore.getState().submitMessage('Inspect');
+    expect(client.streamMessage).not.toHaveBeenCalled();
+    expect(useOmicsStore.getState()).toMatchObject({ ...draft, isStreaming: false });
+    expect(useUiStore.getState().toasts.slice(-1)[0]?.variant).toBe('error');
+  });
+
+  it.each([
+    new AuthExpiredError(),
+    new ApiStatusError('SSE', new Response('', { status: 429 }), 'busy'),
+  ])('restores the draft, pending files and references separately after %s', async (error) => {
+    const draft = {
+      composerDraft: '  Inspect  ',
+      pendingMessageFiles: [upload.path],
+      artifactAnchors: [{ id: archives[0].id, name: archives[0].filename, path: archives[0].path }],
+    };
+    useOmicsStore.setState({ ...draft, artifacts: archives, cloudFiles: [upload] });
+    client.streamMessage.mockRejectedValueOnce(error);
+    await useOmicsStore.getState().submitMessage('Inspect');
+    expect(client.streamMessage.mock.calls[0][2]).toEqual([upload.path, archives[0].path]);
+    expect(useOmicsStore.getState()).toMatchObject(draft);
   });
 
   it('forwards executionMode="plan" and attaches structured artifact anchor context without polluting files[]', async () => {
@@ -2425,32 +2609,119 @@ describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example
     expect(useOmicsStore.getState().composerPrefill).toBeNull();
   });
 
-  it('retryMessage linearly submits prompt when idle and ignores calls while streaming', async () => {
-    client.getProjection.mockResolvedValue({
-      session: { id: 'sess-p3', messages: [{ role: 'user', content: 'Retry DE analysis' }] },
-      messages: [{ role: 'user', content: 'Retry DE analysis' }],
-      runs: [],
-      files: [],
-      artifacts: [],
-      plan: { steps: [] },
+  it('retries a failed historical run without using or clearing pending composer state', async () => {
+    const original = { role: 'user', content: '  original  ', run_id: 'failed', can_retry: true };
+    const later = { role: 'user', content: 'later', run_id: 'newer', can_retry: true };
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'sess-p3' },
+      messages: [original, later, { ...original, run_id: 'retry' }],
     });
+    const composer = {
+      composerDraft: 'draft',
+      composerHistory: ['last'],
+      composerHistoryCursor: 0,
+      artifactAnchors: [
+        { id: 'pending', name: 'pending', path: 'pending.csv' },
+        { id: 'deleted', name: 'draft.csv', path: `.artifacts/draft/${'a'.repeat(64)}/draft.csv` },
+      ],
+      pendingMessageFiles: ['new.csv'],
+      executionMode: 'plan' as const,
+    };
+    const selections = {
+      selectedSkills: ['custom:next'],
+      selectedCustomIds: { 'custom:next': 'row' },
+      selectedModelProfileId: 'next',
+    };
+    const previousUi = useUiStore.getState();
+    const previous = useOmicsStore.getState();
+    useUiStore.setState(selections);
+    useOmicsStore.setState({
+      ...composer,
+      messages: [
+        { id: 'one', role: 'user', content: original.content, runId: 'failed', canRetry: true },
+        { id: 'two', role: 'user', content: later.content, runId: 'newer', canRetry: true },
+      ],
+    });
+    try {
+      client.streamMessage.mockImplementationOnce(async (_session, _message, _input, onEvent) => {
+        expect(useOmicsStore.getState()).toMatchObject(composer);
+        expect(useUiStore.getState()).toMatchObject(selections);
+        onEvent.onRunId('retry');
+      });
+      await useOmicsStore.getState().retryMessage('failed');
+      expect(client.streamMessage).toHaveBeenCalledWith(
+        'sess-p3',
+        original.content,
+        { retryRunId: 'failed' },
+        expect.any(Function),
+      );
+      expect(useOmicsStore.getState()).toMatchObject(composer);
+      expect(useUiStore.getState()).toMatchObject(selections);
+      expect(useOmicsStore.getState().messages[2]).toMatchObject({ runId: 'retry', canRetry: true });
+      client.streamMessage.mockRejectedValueOnce(new Error('unavailable'));
+      const messages = useOmicsStore.getState().messages;
+      await useOmicsStore.getState().retryMessage('failed');
+      expect(useOmicsStore.getState()).toMatchObject({ ...composer, messages, errorMessage: 'unavailable' });
+      expect(useUiStore.getState()).toMatchObject(selections);
+    } finally {
+      useOmicsStore.setState(previous);
+      useUiStore.setState(previousUi);
+    }
+  });
 
-    await useOmicsStore.getState().retryMessage('  Retry DE analysis  ');
-    expect(client.streamMessage).toHaveBeenCalledTimes(1);
-    expect(client.streamMessage).toHaveBeenCalledWith(
-      'sess-p3',
-      'Retry DE analysis',
-      [],
-      expect.any(Function),
-      undefined,
-      undefined,
-      'run',
-    );
+  it('restores historical controls from the session projection on reload', async () => {
+    client.getProjection.mockResolvedValueOnce({
+      session: {
+        id: 'reloaded',
+        messages: [
+          { role: 'user', content: 'query', run_id: 'first', can_retry: true },
+          { role: 'assistant', content: 'reply', run_id: 'first', has_report: true },
+          { role: 'user', content: 'query', run_id: 'failed', can_retry: true },
+        ],
+      },
+    });
+    await useOmicsStore.getState().switchSession('reloaded');
+    expect(useOmicsStore.getState().messages).toMatchObject([
+      { runId: 'first', canRetry: true },
+      { runId: 'first', hasReport: true },
+      { runId: 'failed', canRetry: true },
+    ]);
+  });
 
-    client.streamMessage.mockClear();
+  it('rejects unavailable, unbound and busy retries', async () => {
+    useOmicsStore.setState({
+      messages: [
+        { id: 'a', role: 'user', content: 'legacy' },
+        { id: 'b', role: 'user', content: 'protocol', runId: 'protocol', canRetry: false },
+        { id: 'c', role: 'user', content: 'chat', runId: 'chat', canRetry: true },
+      ],
+    });
+    await useOmicsStore.getState().retryMessage('legacy');
+    await useOmicsStore.getState().retryMessage('protocol');
     useOmicsStore.setState({ isStreaming: true });
-    await useOmicsStore.getState().retryMessage('Blocked while streaming');
+    await useOmicsStore.getState().retryMessage('chat');
     expect(client.streamMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['completed', 'failed'])('syncs bound messages on a %s stream even with partial output', async (status) => {
+    client.streamMessage.mockImplementationOnce(async (_sid, _message, _input, onEvent) => {
+      onEvent({ type: 'assistant_delta', run_id: 'bound', content: 'partial' });
+    });
+    client.listRuns.mockResolvedValueOnce([{ id: 'bound', status }]);
+    client.getProjection.mockResolvedValueOnce({
+      messages: [
+        { role: 'user', content: 'query', run_id: 'bound', can_retry: true },
+        ...(status === 'completed' ? [{ role: 'assistant', content: 'final', run_id: 'bound', has_report: true }] : []),
+      ],
+    });
+    await useOmicsStore.getState().submitMessage('query');
+    const messages = useOmicsStore.getState().messages;
+    expect(messages[0]).toMatchObject({ runId: 'bound', canRetry: true });
+    if (status === 'completed') {
+      expect(messages[1]).toMatchObject({ runId: 'bound', hasReport: true, content: 'final' });
+    } else {
+      expect(messages).toHaveLength(1);
+    }
   });
 
   it('loads, creates, and deletes prompt templates via /api/v1/templates', async () => {

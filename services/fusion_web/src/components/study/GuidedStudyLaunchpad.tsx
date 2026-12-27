@@ -11,11 +11,17 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { fusionClient, type ApiProjectFile, type ApiStudyPreflightResponse } from '../../api/fusionClient';
+import {
+  ApiStatusError,
+  fusionClient,
+  type ApiProjectFile,
+  type ApiStudyPreflightResponse,
+} from '../../api/fusionClient';
 import { formatCheckName } from '../../domain/qualityChecks';
 import type { StudyDesignContext, StudyModality } from '../../domain/agentEvents';
 import { mapFileToArtifact, persistActiveProjectId, persistActiveSessionId } from '../../store/storeHelpers';
 import { useOmicsStore } from '../../store/useOmicsStore';
+import { storeRuntime } from '../../store/slices/runtimeContext';
 import { useUiStore } from '../../store/uiStore';
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
@@ -37,10 +43,12 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
   const [question, setQuestion] = useState('');
 
   const [driveFiles, setDriveFiles] = useState<ApiProjectFile[]>([]);
+  const driveRequest = useRef(0);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [conflictingName, setConflictingName] = useState('');
   const [matrixFileId, setMatrixFileId] = useState('');
   const [metadataFileId, setMetadataFileId] = useState('');
 
@@ -93,24 +101,30 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
 
   const loadDriveFiles = useCallback(async () => {
     if (!projectId) return;
+    const request = ++driveRequest.current;
     setLoadingFiles(true);
     try {
       const files = await fusionClient.listProjectFiles(projectId);
-      setDriveFiles(files);
+      if (request === driveRequest.current) setDriveFiles(files.filter((file) => file.project_id === projectId));
     } catch {
-      setDriveFiles([]);
+      if (request === driveRequest.current) setDriveFiles([]);
     } finally {
-      setLoadingFiles(false);
+      if (request === driveRequest.current) setLoadingFiles(false);
     }
   }, [projectId]);
 
   useEffect(() => {
     void loadDriveFiles();
+    return () => {
+      driveRequest.current += 1;
+      preflightRequest.current += 1;
+    };
   }, [loadDriveFiles]);
 
   // Auto-select obvious matrix + metadata files if present and unselected
   useEffect(() => {
-    if (tabularFiles.length === 0) return;
+    // An existing file with a rejected upload's name must be selected explicitly.
+    if (tabularFiles.length === 0 || tabularFiles.some((file) => file.name === conflictingName)) return;
     if (tabularFiles.length === 1 && allowSingleFile) {
       if (!matrixFileId) setMatrixFileId(tabularFiles[0].id);
       if (!metadataFileId) setMetadataFileId(tabularFiles[0].id);
@@ -128,23 +142,43 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
         tabularFiles.find((f) => f.id !== matrixFileId);
       if (candidateMeta) setMetadataFileId(candidateMeta.id);
     }
-  }, [tabularFiles, matrixFileId, metadataFileId, allowSingleFile]);
+  }, [tabularFiles, matrixFileId, metadataFileId, allowSingleFile, conflictingName]);
 
   const handleUploadTabular = async (event: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (selected.length === 0 || !projectId) return;
+    const ownsProject = () => fileInputRef.current && useOmicsStore.getState().activeProjectId === projectId;
+    if (!selected.length || uploading || launching || !ownsProject()) return;
     setUploading(true);
+    let done = 0;
     try {
       for (const file of selected) {
-        await fusionClient.uploadProjectFile(projectId, file, 'uploads', true);
+        await fusionClient.uploadProjectFile(projectId, file, 'uploads', false);
+        if (!ownsProject()) return;
+        done += 1;
       }
-      pushToast(t('driveUploaded', { name: selected.map((f) => f.name).join(', ') }), 'success');
-      await loadDriveFiles();
-      onAssetsChanged?.();
+      pushToast(t('driveUploaded', { name: selected.map((file) => file.name).join(', ') }), 'success');
     } catch (err) {
-      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+      if (!ownsProject()) return;
+      const name = selected[done].name;
+      const conflict = err instanceof ApiStatusError && err.status === 409;
+      if (conflict) {
+        setConflictingName(name);
+        if (tabularFiles.some((file) => file.id === matrixFileId && file.name === name)) setMatrixFileId('');
+        if (tabularFiles.some((file) => file.id === metadataFileId && file.name === name)) setMetadataFileId('');
+      }
+      const message = conflict
+        ? t('driveFileConflict', { name })
+        : t('toastActionFailed', { message: `${name}: ${err instanceof Error ? err.message : String(err)}` });
+      pushToast(
+        selected.length > 1 ? t('driveBatchProgress', { done, total: selected.length, message }) : message,
+        'error',
+      );
     } finally {
+      if (done && ownsProject()) {
+        onAssetsChanged?.();
+        await loadDriveFiles();
+      }
       setUploading(false);
     }
   };
@@ -342,18 +376,43 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
       refLevel &&
       testLevel !== refLevel,
   );
-  const canLaunch = passedPreflight && !launching && !isStreaming;
+  const canLaunch = passedPreflight && !launching && !isStreaming && !uploading && !loadingFiles;
 
   const handleLaunchGovernedStudy = async () => {
-    if (!canLaunch) return;
+    const matrix = tabularFiles.find((file) => file.id === matrixFileId);
+    const metadata = tabularFiles.find((file) => file.id === metadataFileId);
+    if (!canLaunch || !matrix || !metadata) return;
+    if (matrix.id !== metadata.id && matrix.name === metadata.name) {
+      pushToast(t('launchpadDuplicateName', { name: matrix.name }), 'error');
+      return;
+    }
+    const generation = storeRuntime.activeStreamGeneration;
+    const previousSession = useOmicsStore.getState().activeSessionId;
+    const ownsLaunch = () =>
+      fileInputRef.current &&
+      useOmicsStore.getState().activeProjectId === projectId &&
+      useOmicsStore.getState().activeSessionId === previousSession &&
+      generation === storeRuntime.activeStreamGeneration;
+    if (!ownsLaunch()) return;
     setLaunching(true);
+    let importing = '';
     try {
       const session = await fusionClient.createSession(projectId);
-      const matrixStored = await fusionClient.importProjectFileToSession(session.id, matrixFileId, true);
+      if (!ownsLaunch() || (session.project_id && session.project_id !== projectId)) return;
+      // Keep a partially imported task discoverable without switching away from the current task.
+      useOmicsStore.setState((state) => ({
+        sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
+      }));
+      importing = matrix.name;
+      const matrixStored = await fusionClient.importProjectFileToSession(session.id, matrix.id, false);
+      if (!ownsLaunch()) return;
+      importing = metadata.name;
       const metadataStored =
-        metadataFileId === matrixFileId
+        metadata.id === matrix.id
           ? matrixStored
-          : await fusionClient.importProjectFileToSession(session.id, metadataFileId, true);
+          : await fusionClient.importProjectFileToSession(session.id, metadata.id, false);
+      if (!ownsLaunch()) return;
+      importing = '';
 
       const cleanQuestion = question.trim() || `${modality} (${testLevel} vs ${refLevel})`;
       const cleanSubject = subjectCol.trim() || null;
@@ -373,6 +432,7 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
         minimum_replicates_per_group: 2,
       });
 
+      if (!ownsLaunch()) return;
       const designContext: StudyDesignContext = {
         modality,
         organism: organism.trim() || 'Homo sapiens',
@@ -386,24 +446,19 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
 
       const uniqueStored = metadataStored.id === matrixStored.id ? [matrixStored] : [matrixStored, metadataStored];
       const mappedFiles = uniqueStored.map(mapFileToArtifact);
+      useOmicsStore.getState().startNewSession();
       persistActiveSessionId(session.id);
       persistActiveProjectId(projectId);
       useOmicsStore.setState((state) => ({
         activeSessionId: session.id,
+        loadedSessionId: session.id,
         activeProjectId: projectId,
         sessions: [
           { ...session, title: cleanQuestion.slice(0, 120) },
           ...state.sessions.filter((item) => item.id !== session.id),
         ],
-        messages: [],
-        traces: [],
-        planSteps: [],
-        artifacts: [],
         cloudFiles: mappedFiles,
         pendingMessageFiles: uniqueStored.map((item) => item.path),
-        runs: [],
-        planApproval: { status: 'idle' },
-        governance: null,
         scientificReport: null,
       }));
 
@@ -424,7 +479,13 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
       void useOmicsStore.getState().submitMessage(prompt, designContext, goTask);
       goTask();
     } catch (err) {
-      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+      if (!ownsLaunch()) return;
+      pushToast(
+        importing && err instanceof ApiStatusError && err.status === 409
+          ? t('taskFileConflict', { name: importing })
+          : t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+        'error',
+      );
     } finally {
       setLaunching(false);
     }
@@ -465,7 +526,7 @@ export function GuidedStudyLaunchpad({ projectId, onLaunched, onAssetsChanged }:
           />
           <button
             type="button"
-            disabled={uploading}
+            disabled={uploading || launching}
             onClick={() => fileInputRef.current?.click()}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/25 bg-sidebar px-3 text-[12px] font-medium text-foreground transition hover:bg-sidebar-accent disabled:opacity-50"
           >

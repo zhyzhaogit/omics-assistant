@@ -9,11 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+import pytest
 from fastapi.testclient import TestClient
 
 from omics_assistant.agent.events import AgentEvent, enter_plan_mode
+from omics_assistant.agent.executor_client import retry_workspace_path
 from omics_assistant.agent.runtime_client import AgentRuntimeClient
 from services.agent_runtime.app.main import create_app as create_runtime_app
+from services.fusion_api.app.artifact_helpers import _workspace_file_snapshot
 from services.fusion_api.app.db.base import FUSION_SCHEMA_VERSION
 from services.fusion_api.app.db.migrations import migrate_database_file
 from services.fusion_api.app.db.schema import (
@@ -51,8 +54,8 @@ def test_schema_v5_to_v6_migration_and_active_runs_partial_index(tmp_path: Path)
     conn.close()
 
     result = migrate_database_file(db_path)
-    assert result["version"] == FUSION_SCHEMA_VERSION == 6
-    assert result["applied"] == ["v6_run_durability_heartbeat_and_checkpoints"]
+    assert result["version"] == FUSION_SCHEMA_VERSION == 7
+    assert result["applied"] == ["v6_run_durability_heartbeat_and_checkpoints", "v7_message_run_ownership"]
 
     with sqlite3.connect(str(db_path)) as check:
         apply_schema_v6(check)  # idempotent
@@ -497,7 +500,22 @@ def test_concurrent_post_restart_plan_approvals_do_not_cancel_winner(tmp_path: P
         assert resume_count == 1
 
 
-def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenced(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("kind", "archive_fails"),
+    [
+        ("retry", False),
+        ("retry", True),
+        ("missing_inputs", False),
+        ("chat", False),
+        ("chat", True),
+        ("invalid_snapshot", False),
+        ("empty", False),
+        ("legacy", False),
+    ],
+)
+def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenced(
+    tmp_path: Path, monkeypatch, kind: str, archive_fails: bool
+) -> None:
     db_path = tmp_path / "reject_and_orphan.sqlite3"
     ws_root = tmp_path / "ws"
 
@@ -510,8 +528,30 @@ def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenc
 
     storage = SQLiteFusionStorage(str(db_path))
     # 1. Valid checkpointed awaiting_approval run with matching pending approval
-    storage.save_session(ChatSession(id="s-rej", workspace_path="s-rej"))
-    storage.create_run(RunRecord(id="run-rej", session_id="s-rej", status="awaiting_approval"))
+    session = ChatSession(id="s-rej", workspace_path="s-rej")
+    storage.save_session(session)
+    workspace = ws_root / session.id
+    workspace.mkdir(parents=True)
+    original = workspace / ("uploads/input.csv" if kind == "empty" else "input.csv")
+    original.parent.mkdir(exist_ok=True)
+    original.write_text("session file")
+    metadata = {}
+    working = workspace
+    if kind in {"retry", "missing_inputs"}:
+        working = retry_workspace_path(workspace, "run-rej")
+        working.mkdir(parents=True)
+        (working / "input.csv").write_text("frozen copy")
+        metadata = {"retry_run_id": "source"}
+        if kind == "retry":
+            metadata["input_context"] = {"inputs": [{"path": "input.csv"}]}
+    elif kind in {"chat", "empty"}:
+        metadata = {"workspace_snapshot": _workspace_file_snapshot(ws_root, session)}
+    elif kind == "invalid_snapshot":
+        metadata = {"workspace_snapshot": {"input.csv": {}}}
+    storage.create_run(RunRecord(id="run-rej", session_id="s-rej", status="awaiting_approval", metadata=metadata))
+    partial = working / "results/partial.csv"
+    partial.parent.mkdir()
+    partial.write_text("saved before approval")
     storage.save_plan_approval(
         PlanApprovalRecord(
             approval_id="appr-rej",
@@ -538,8 +578,17 @@ def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenc
     with TestClient(app) as client:
         # Orphaned checkpoint run was fenced on startup instead of wedging the session
         assert app.state.storage.get_run("s-orphan", "run-orphan").status == "cancelled"
+        if kind == "retry":
+            file = {"name": "partial.csv", "path": "results/partial.csv", "mime_type": "text/csv", "size_bytes": 1}
+            assert client.post("/api/v1/sessions/s-rej/files", json=file).is_success
 
         # Valid checkpoint run survived; rejecting after restart appends plan_rejected + terminal done
+        if archive_fails:
+
+            def fail_archive(*args, **kwargs):
+                raise OSError("archive unavailable")
+
+            monkeypatch.setattr(app.state.deps, "reconcile_workspace_artifacts", fail_archive)
         resp = client.post(
             "/api/v1/sessions/s-rej/runs/run-rej/plan-approval",
             json={"approval_id": "appr-rej", "action": "reject", "feedback": "Stop here"},
@@ -548,9 +597,25 @@ def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenc
         detail = client.get("/api/v1/sessions/s-rej/runs/run-rej").json()
         assert detail["run"]["status"] == "cancelled"
         event_types = [e["type"] for e in detail["events"]]
-        assert event_types == ["plan_rejected", "done"]
+        assert event_types[-2:] == ["plan_rejected", "done"]
         assert detail["events"][-1]["metadata"]["rejected"] is True
         assert detail["events"][-1]["metadata"]["ok"] is False
+        if archive_fails or kind in {"missing_inputs", "invalid_snapshot"}:
+            assert event_types[0] == "error"
+            assert detail["events"][0]["metadata"]["error_code"] == "finalization_failed"
+        elif kind == "legacy":
+            assert event_types == ["plan_rejected", "done"]
+            assert client.get("/api/v1/sessions/s-rej/artifacts").json()["artifacts"] == []
+        else:
+            assert event_types == ["artifact_created", "plan_rejected", "done"]
+            [item] = client.get("/api/v1/sessions/s-rej/artifacts").json()["artifacts"]
+            assert item["path"].startswith(".artifacts/run-rej/")
+            assert (ws_root / "s-rej" / item["path"]).read_text() == "saved before approval"
+        if kind == "retry" and not archive_fails:
+            assert not working.exists()
+        else:
+            assert partial.read_text() == "saved before approval"
+        assert original.read_text() == "session file"
 
 
 def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details() -> None:

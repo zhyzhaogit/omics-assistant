@@ -1,11 +1,4 @@
-import {
-  buildApiPath,
-  jsonHeaders,
-  readJson,
-  requireArray,
-  requireOk,
-  type FusionHttpClient,
-} from './http';
+import { buildApiPath, jsonHeaders, readJson, requireArray, requireOk, type FusionHttpClient } from './http';
 import type {
   ApiFile,
   ApiTabularSliceResponse,
@@ -18,16 +11,14 @@ export function createFilesArtifactsApi(http: FusionHttpClient) {
   return {
     async listFiles(sessionId: string): Promise<ApiFile[]> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(buildApiPath('/api/v1/sessions/{session_id}/files', { session_id: sessionId })),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/files', { session_id: sessionId }))),
         'File list',
       );
       return requireArray<ApiFile>(await readJson(response), 'files');
     },
 
     async uploadFile(sessionId: string, file: File): Promise<ApiFile> {
-      const params = new URLSearchParams({ filename: file.name, overwrite: 'true' });
+      const params = new URLSearchParams({ filename: file.name, overwrite: 'false' });
       const response = await requireOk(
         await http.fetch(
           http.url(
@@ -83,11 +74,7 @@ export function createFilesArtifactsApi(http: FusionHttpClient) {
       );
     },
 
-    async importProjectFileToSession(
-      sessionId: string,
-      projectFileId: string,
-      overwrite = false,
-    ): Promise<ApiFile> {
+    async importProjectFileToSession(sessionId: string, projectFileId: string, overwrite = false): Promise<ApiFile> {
       const body: OpenApiImportProjectFileRequest = {
         project_file_id: projectFileId,
         overwrite,
@@ -112,11 +99,7 @@ export function createFilesArtifactsApi(http: FusionHttpClient) {
 
     async listArtifacts(sessionId: string): Promise<ApiFile[]> {
       const response = await requireOk(
-        await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/artifacts', { session_id: sessionId }),
-          ),
-        ),
+        await http.fetch(http.url(buildApiPath('/api/v1/sessions/{session_id}/artifacts', { session_id: sessionId }))),
         'Artifact list',
       );
       return requireArray<ApiFile>(await readJson(response), 'artifacts');
@@ -125,9 +108,7 @@ export function createFilesArtifactsApi(http: FusionHttpClient) {
     async getArtifactTree(sessionId: string): Promise<ArtifactTreeNode[]> {
       const response = await requireOk(
         await http.fetch(
-          http.url(
-            buildApiPath('/api/v1/sessions/{session_id}/artifacts/tree', { session_id: sessionId }),
-          ),
+          http.url(buildApiPath('/api/v1/sessions/{session_id}/artifacts/tree', { session_id: sessionId })),
         ),
         'Artifact tree load',
       );

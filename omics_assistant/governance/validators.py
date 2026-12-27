@@ -659,13 +659,13 @@ class DeterministicGateRunner:
 
     @staticmethod
     def validate_dual_engine_consensus(
-        jaccard_index: float,
-        pearson_r: float,
+        jaccard_index: float | None,
+        pearson_r: float | None,
         direction_conflicts: list[str] | int = 0,
         min_jaccard: float = 0.70,
         min_pearson_r: float = 0.85,
     ) -> ValidationResult:
-        """Evaluate cross-engine consensus concordance between PyDESeq2 and edgeR."""
+        """Evaluate cross-engine consensus concordance between Python and R logCPM results."""
         conflict_count = len(direction_conflicts) if isinstance(direction_conflicts, list) else direction_conflicts
 
         if conflict_count > 0:
@@ -678,13 +678,23 @@ class DeterministicGateRunner:
                 details={"jaccard_index": jaccard_index, "pearson_r": pearson_r, "direction_conflicts": conflict_count},
             )
 
-        if jaccard_index >= min_jaccard and pearson_r >= min_pearson_r:
+        correlation = f"{pearson_r:.2f}" if pearson_r is not None else "not applicable (constant effects)"
+        if jaccard_index is None:
             return ValidationResult(
                 gate_type="statistical",
                 check_name="dual_engine_consensus_concordance",
                 passed=True,
                 severity="INFO",
-                message=f"High cross-engine consensus: Jaccard index {jaccard_index * 100:.1f}%, log2FC Pearson r = {pearson_r:.2f}, zero direction conflicts.",
+                message=f"Neither engine reported hits. Jaccard is not applicable. LogCPM effect Pearson r = {correlation}.",
+                details={"jaccard_index": None, "pearson_r": pearson_r, "arbitration_status": "NO_DISCOVERIES"},
+            )
+        if jaccard_index >= min_jaccard and pearson_r is not None and pearson_r >= min_pearson_r:
+            return ValidationResult(
+                gate_type="statistical",
+                check_name="dual_engine_consensus_concordance",
+                passed=True,
+                severity="INFO",
+                message=f"High cross-engine consensus: Jaccard index {jaccard_index * 100:.1f}%, logCPM effect Pearson r = {correlation}, zero direction conflicts.",
                 details={
                     "jaccard_index": jaccard_index,
                     "pearson_r": pearson_r,
@@ -697,7 +707,7 @@ class DeterministicGateRunner:
                 check_name="dual_engine_consensus_concordance",
                 passed=True,
                 severity="WARN",
-                message=f"Moderate engine concordance: Jaccard index {jaccard_index * 100:.1f}%, Pearson r = {pearson_r:.2f}. Single-tool borderline genes flagged for review.",
+                message=f"Moderate engine concordance: Jaccard index {jaccard_index * 100:.1f}%, Pearson r = {correlation}. Review engine results.",
                 details={
                     "jaccard_index": jaccard_index,
                     "pearson_r": pearson_r,
@@ -790,8 +800,9 @@ class DeterministicGateRunner:
         if resolved_mt_col and resolved_mt_col in metadata.columns:
             raw_mt = pd.to_numeric(metadata[resolved_mt_col], errors="coerce").dropna()
             if not raw_mt.empty:
-                # Normalize 0..1 fraction to 0..100%
-                mt_pct_series = raw_mt * 100.0 if float(raw_mt.max()) <= 1.0 else raw_mt
+                # pct_counts_mt is already a percentage, even when every cell is below 1%.
+                is_fraction = resolved_mt_col != "pct_counts_mt" and float(raw_mt.max()) <= 1.0
+                mt_pct_series = raw_mt * 100.0 if is_fraction else raw_mt
         elif working_counts is not None:
             num_counts = working_counts.apply(pd.to_numeric, errors="coerce").fillna(0.0)
             gene_names = num_counts.index.astype(str)

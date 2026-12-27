@@ -315,6 +315,9 @@ export interface PlanStep extends PlanStepState {}
 export interface Artifact extends ArtifactRecord {}
 
 export interface ChatMessage {
+  runId?: string;
+  hasReport?: boolean;
+  canRetry?: boolean;
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -435,7 +438,7 @@ export interface OmicsState {
   setComposerDraft: (draft: string) => void;
   prefillComposer: (text: string) => void;
   clearComposerPrefill: () => void;
-  retryMessage: (content: string) => Promise<void>;
+  retryMessage: (runId: string) => Promise<void>;
   recallPreviousComposerHistory: () => void;
   recallNextComposerHistory: () => void;
   loadTemplates: () => Promise<void>;
@@ -463,14 +466,18 @@ export interface OmicsState {
   deleteCloudFile: (fileId: string) => Promise<boolean>;
   removePendingMessageFile: (path: string) => void;
   clearErrorMessage: () => void;
-  submitMessage: (message: string, designContext?: StudyDesignContext, onAccepted?: () => void) => Promise<void>;
+  submitMessage: (
+    message: string | { retryRunId: string },
+    designContext?: StudyDesignContext,
+    onAccepted?: () => void,
+  ) => Promise<void>;
   disconnectActiveStream: () => void;
   stopStreaming: () => Promise<void>;
   createReplayLink: () => Promise<void>;
   exportDossier: (runId?: string) => Promise<boolean>;
   previewCloudFile: (fileId: string) => Promise<void>;
   previewArtifact: (artifactId: string) => Promise<void>;
-  previewArtifactByName: (filename: string) => Promise<boolean>;
+  previewArtifactByName: (filename: string, runId?: string) => Promise<boolean>;
   clearArtifactPreview: () => void;
   addArtifactAnchor: (anchor: ArtifactAnchor) => void;
   removeArtifactAnchor: (path: string) => void;
@@ -896,6 +903,9 @@ export function mapMessage(message: ApiMessage, index: number): ChatMessage | nu
   const role = message.role === 'assistant' ? 'assistant' : 'user';
   return {
     id: `${role}-${message.created_at ?? index}`,
+    runId: message.run_id?.trim() || undefined,
+    hasReport: message.role === 'assistant' && message.has_report === true,
+    canRetry: message.role === 'user' && message.can_retry === true,
     role,
     content: message.content,
     createdAt: message.created_at,

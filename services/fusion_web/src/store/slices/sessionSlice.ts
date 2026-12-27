@@ -1,8 +1,8 @@
 import type { StateCreator } from 'zustand';
+import { ApiStatusError } from '../../api/http';
 import { fusionClient } from '../../api/fusionClient';
 import { dedupeArtifactsByPath } from '../reducers/artifactReducer';
 import {
-  type Artifact,
   type ChatMessage,
   clearActiveSessionId,
   defaultProject,
@@ -23,13 +23,36 @@ import {
 import { useUiStore } from '../uiStore';
 import { normalizePlanApprovalFromApi } from './planSlice';
 import {
+  isCurrentTaskReady,
   createSessionForUpload,
   isSwitchingSession,
   readUrlRouteScope,
   storeRuntime,
+  uploadsForContext,
   type OmicsStoreState,
 } from './runtimeContext';
 import { attachToActiveRun } from './streamSlice';
+
+// Only a session created for an unsent upload can be reused by the home composer.
+// A restored session can have no messages while its projection is still loading.
+let uploadDraftSessionId: string | null = null;
+
+function isUploadDraft(state: OmicsStoreState) {
+  return state.activeSessionId === uploadDraftSessionId && !state.messages.length && !state.runs.length;
+}
+
+export function prepareHomeSession(state: OmicsStoreState) {
+  if (state.isLoadingExample || state.isStreaming) return false;
+  // Project switches keep the old id until the new task list arrives.
+  if (state.isLoading && (state.statusText === 'Loading project tasks' || state.statusText === 'Creating project')) {
+    return false;
+  }
+  if (state.activeSessionId && !isUploadDraft(state)) {
+    state.startNewSession();
+    state.setComposerDraft(state.composerDraft);
+  }
+  return true;
+}
 
 export type SessionSlice = Pick<
   OmicsStoreState,
@@ -46,23 +69,24 @@ export type SessionSlice = Pick<
   | 'removePendingMessageFile'
 >;
 
-export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSlice> = (
-  set,
-  get,
-) => ({
+export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSlice> = (set, get) => ({
   loadExampleIntoSession: async (exampleId = 'rna_seq_mini', options = { autoRun: true }) => {
     if (get().isStreaming || get().isLoadingExample) return;
     const projectId = get().activeProjectId;
+    const generation = storeRuntime.activeStreamGeneration;
+    const stillActive = () => generation === storeRuntime.activeStreamGeneration && get().activeProjectId === projectId;
     set({ isLoadingExample: true, errorMessage: null, statusText: 'Loading example dataset' });
     try {
       let sessionId = get().activeSessionId;
       if (!sessionId) {
         const created = await fusionClient.createSession(projectId);
+        if (!stillActive()) return set({ isLoadingExample: false });
         sessionId = created.id;
         persistActiveSessionId(created.id);
         if (created.project_id) persistActiveProjectId(created.project_id);
         set((state) => ({
           activeSessionId: created.id,
+          loadedSessionId: created.id,
           activeProjectId: created.project_id ?? projectId,
           sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)],
           messages: [],
@@ -78,10 +102,12 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         }));
       }
       const response = await fusionClient.loadExampleDataset(sessionId, exampleId);
+      if (!stillActive()) return set({ isLoadingExample: false });
       const [listedFiles, sessions] = await Promise.all([
         fusionClient.listFiles(sessionId).catch(() => response.files),
-        fusionClient.listProjectTasks(get().activeProjectId).catch(() => get().sessions),
+        fusionClient.listProjectTasks(projectId).catch(() => get().sessions),
       ]);
+      if (!stillActive()) return set({ isLoadingExample: false });
       const effectiveFiles = listedFiles.length > 0 ? listedFiles : response.files;
       const mappedFiles = effectiveFiles.map(mapFileToArtifact);
       const loadedPaths = (response.files.length > 0 ? response.files : effectiveFiles)
@@ -100,12 +126,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         isLoadingExample: false,
         statusText: 'Ready',
       });
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Loaded ${exampleId} example (${loadedNames || 'counts.csv, metadata.csv'})`
-          : `已载入 ${exampleId} 示例数据（${loadedNames || 'counts.csv, metadata.csv'}）`,
-        'success',
-      );
+      useUiStore
+        .getState()
+        .pushToast(
+          get().locale === 'en'
+            ? `Loaded ${exampleId} example (${loadedNames || 'counts.csv, metadata.csv'})`
+            : `已载入 ${exampleId} 示例数据（${loadedNames || 'counts.csv, metadata.csv'}）`,
+          'success',
+        );
       const fallbackPrompt =
         get().locale === 'en'
           ? 'Using the loaded example dataset (counts.csv and metadata.csv), run Bulk RNA-seq differential expression analysis (PyDESeq2/DESeq2): 1. Verify sample alignment, group labels, and count matrix integrity; 2. Normalize and fit the negative binomial model to identify DEGs; 3. Export de_results.csv and plot volcano_plot.png; 4. Summarize top significant DEGs and cite output files.'
@@ -117,22 +145,25 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         get().prefillComposer(prompt);
       }
     } catch (error) {
+      if (!stillActive()) return set({ isLoadingExample: false });
       const message = error instanceof Error ? error.message : String(error);
       set({
         isLoadingExample: false,
         statusText: 'Example load needs attention',
         errorMessage: message,
       });
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Failed to load example: ${message}`
-          : `载入示例数据失败：${message}`,
-        'error',
-      );
+      useUiStore
+        .getState()
+        .pushToast(
+          get().locale === 'en' ? `Failed to load example: ${message}` : `载入示例数据失败：${message}`,
+          'error',
+        );
     }
   },
 
   loadExampleAndRun: async (exampleId = 'rna_seq_mini') => {
+    if (get().isStreaming || get().isLoadingExample) return;
+    get().startNewSession();
     await get().loadExampleIntoSession(exampleId, { autoRun: true });
   },
 
@@ -148,12 +179,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       }
       if (!result.compacted) {
         set({ isCompactingContext: false, statusText: 'Ready' });
-        useUiStore.getState().pushToast(
-          get().locale === 'en'
-            ? 'Conversation is already compact; nothing to summarize.'
-            : '当前对话轮次较少，无需压缩。',
-          'info',
-        );
+        useUiStore
+          .getState()
+          .pushToast(
+            get().locale === 'en'
+              ? 'Conversation is already compact; nothing to summarize.'
+              : '当前对话轮次较少，无需压缩。',
+            'info',
+          );
         return false;
       }
       const refreshed = await refreshSessionProjection(sessionId).catch(() => null);
@@ -163,9 +196,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       }
       const currentState = get();
       const nextMessages = refreshed?.session.messages
-        ? refreshed.session.messages
-            .map(mapMessage)
-            .filter((msg): msg is ChatMessage => msg !== null)
+        ? refreshed.session.messages.map(mapMessage).filter((msg): msg is ChatMessage => msg !== null)
         : currentState.messages;
       const nextTokenEstimate =
         typeof result.estimated_tokens_after === 'number' &&
@@ -194,12 +225,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         isCompactingContext: false,
         statusText: 'Ready',
       });
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Compacted ${result.compacted_message_count} earlier messages; workspace files & SHA-256 artifacts preserved.`
-          : `已压缩 ${result.compacted_message_count} 条早期对话，工作区文件与 SHA-256 产物链已完整保留。`,
-        'success',
-      );
+      useUiStore
+        .getState()
+        .pushToast(
+          get().locale === 'en'
+            ? `Compacted ${result.compacted_message_count} earlier messages; workspace files & SHA-256 artifacts preserved.`
+            : `已压缩 ${result.compacted_message_count} 条早期对话，工作区文件与 SHA-256 产物链已完整保留。`,
+          'success',
+        );
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -208,12 +241,12 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         statusText: 'Compaction needs attention',
         errorMessage: message,
       });
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Context compaction failed: ${message}`
-          : `上下文压缩失败：${message}`,
-        'error',
-      );
+      useUiStore
+        .getState()
+        .pushToast(
+          get().locale === 'en' ? `Context compaction failed: ${message}` : `上下文压缩失败：${message}`,
+          'error',
+        );
       return false;
     }
   },
@@ -228,15 +261,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         const storedActiveId = readStoredActiveSessionId();
         const storedActiveProjectId = readStoredActiveProjectId();
         const { projectId: urlProjectId, sessionId: urlSessionId } = readUrlRouteScope();
-        const prefetchId = urlSessionId
-          ? urlSessionId === storedActiveId
-            ? storedActiveId
-            : null
-          : storedActiveId;
+        const prefetchId = urlSessionId ? (urlSessionId === storedActiveId ? storedActiveId : null) : storedActiveId;
 
-        const prefetchSessionPromise = prefetchId
-          ? refreshSessionProjection(prefetchId).catch(() => null)
-          : null;
+        const prefetchSessionPromise =
+          prefetchId && !isSwitchingSession(prefetchId) ? refreshSessionProjection(prefetchId).catch(() => null) : null;
 
         const [projectsPayload, capabilities] = await Promise.all([
           fusionClient.listProjects(),
@@ -246,28 +274,21 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         const projects = projectsPayload.map(mapProject);
         const preferredProjectId = urlProjectId ?? storedActiveProjectId ?? get().activeProjectId;
         const activeProjectId =
-          projects.find((project) => project.id === preferredProjectId)?.id ??
-          projects[0]?.id ??
-          defaultProject.id;
+          projects.find((project) => project.id === preferredProjectId)?.id ?? projects[0]?.id ?? defaultProject.id;
         const sessions =
           projects.length > 0
-            ? await fusionClient
-                .listProjectTasks(activeProjectId)
-                .catch(() => fusionClient.listSessions())
+            ? await fusionClient.listProjectTasks(activeProjectId).catch(() => fusionClient.listSessions())
             : await fusionClient.listSessions();
         if (workspaceGeneration !== storeRuntime.activeWorkspaceHydrationGeneration) return;
 
         const mergeWorkspaceMetadata = (options?: { clearLoading?: boolean }) => {
           const currentState = get();
           const stateHasValidProject = projects.some((p) => p.id === currentState.activeProjectId);
-          const nextActiveProjectId = stateHasValidProject
-            ? currentState.activeProjectId
-            : activeProjectId;
+          const nextActiveProjectId = stateHasValidProject ? currentState.activeProjectId : activeProjectId;
           if (!stateHasValidProject) {
             persistActiveProjectId(nextActiveProjectId);
           }
-          const shouldMergeSessions =
-            !stateHasValidProject || currentState.activeProjectId === activeProjectId;
+          const shouldMergeSessions = !stateHasValidProject || currentState.activeProjectId === activeProjectId;
           if (sessions.length > 0 && shouldMergeSessions) {
             persistHasSeenOnboarding(true);
           }
@@ -291,11 +312,15 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
           mergeWorkspaceMetadata();
           return;
         }
+        const uploading = uploadsForContext(activeProjectId, storeRuntime.activeStreamGeneration).length > 0;
+        if (!urlSessionId && activeProjectId === get().activeProjectId && (uploading || isUploadDraft(get()))) {
+          mergeWorkspaceMetadata({ clearLoading: !uploading });
+          return;
+        }
         if (
           urlSessionId &&
           (isSwitchingSession(urlSessionId) ||
-            (storeRuntime.lastLoadedSessionId === urlSessionId &&
-              get().activeSessionId === urlSessionId))
+            (get().loadedSessionId === urlSessionId && get().activeSessionId === urlSessionId))
         ) {
           mergeWorkspaceMetadata({ clearLoading: !isSwitchingSession(urlSessionId) });
           return;
@@ -308,10 +333,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         }
 
         const activeId = urlSessionId ?? storedActiveId ?? get().activeSessionId;
-        const target =
-          urlSessionId ??
-          sessions.find((session) => session.id === activeId)?.id ??
-          sessions[0]?.id;
+        const target = urlSessionId ?? sessions.find((session) => session.id === activeId)?.id ?? sessions[0]?.id;
         if (target) {
           if (target === prefetchId && prefetchSessionPromise) {
             const prefetched = await prefetchSessionPromise;
@@ -341,14 +363,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
               fusionClient.disconnectActiveStream();
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
-              storeRuntime.lastLoadedSessionId = session.id;
               set({
                 projects,
-                activeProjectId,
+                activeProjectId: targetProjectId,
                 sessions,
                 capabilities,
                 hasSeenOnboarding: true,
                 activeSessionId: session.id,
+                loadedSessionId: session.id,
                 messages: (session.messages ?? [])
                   .map(mapMessage)
                   .filter((message): message is ChatMessage => message !== null),
@@ -393,13 +415,13 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
           await get().switchSession(target);
         } else {
           clearActiveSessionId();
-          storeRuntime.lastLoadedSessionId = null;
           set({
             projects,
             activeProjectId,
             sessions,
             capabilities,
             activeSessionId: '',
+            loadedSessionId: null,
             messages: [],
             traces: [],
             cloudFiles: [],
@@ -444,9 +466,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     storeRuntime.activeSessionLoadGeneration += 1;
     get().disconnectActiveStream();
     clearActiveSessionId();
-    storeRuntime.lastLoadedSessionId = null;
+    uploadDraftSessionId = null;
     set({
       activeSessionId: '',
+      loadedSessionId: null,
       messages: [],
       traces: [],
       planSteps: [],
@@ -480,11 +503,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     const sessionLoadGeneration = ++storeRuntime.activeSessionLoadGeneration;
     storeRuntime.inFlightSwitchSession = { sessionId, generation: sessionLoadGeneration };
     const current = get();
-    const preservedPendingFiles =
-      current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
+    const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
     get().disconnectActiveStream();
     const streamGeneration = storeRuntime.activeStreamGeneration;
-    set({ isLoading: true, statusText: 'Loading session', errorMessage: null });
+    set({ loadedSessionId: null, isLoading: true, statusText: 'Loading session', errorMessage: null });
     try {
       const {
         session,
@@ -504,9 +526,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       if (sessionLoadGeneration !== storeRuntime.activeSessionLoadGeneration) return;
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
-      storeRuntime.lastLoadedSessionId = session.id;
+      uploadDraftSessionId = null;
       set({
         activeSessionId: session.id,
+        loadedSessionId: session.id,
         activeProjectId,
         messages: (session.messages ?? [])
           .map(mapMessage)
@@ -575,9 +598,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     try {
       const updated = await fusionClient.updateSession(sessionId, cleanTitle);
       set((state) => ({
-        sessions: state.sessions.map((session) =>
-          session.id === sessionId ? { ...session, ...updated } : session,
-        ),
+        sessions: state.sessions.map((session) => (session.id === sessionId ? { ...session, ...updated } : session)),
         statusText: 'Ready',
       }));
     } catch (error) {
@@ -609,84 +630,70 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
   },
 
   uploadCloudFiles: async (files) => {
-    if (files.length === 0) return false;
+    if (files.length === 0 || !isCurrentTaskReady(get())) return false;
+    // The sidebar also uploads directly from the project home route.
+    if (typeof window !== 'undefined' && /^\/app\/projects\/[^/]+\/?$/.test(window.location.pathname)) {
+      if (readUrlRouteScope().projectId !== get().activeProjectId || !prepareHomeSession(get())) return false;
+    }
     const projectId = get().activeProjectId;
-    const originalSessionId = get().activeSessionId;
+    let sessionId = get().activeSessionId;
     const streamGeneration = storeRuntime.activeStreamGeneration;
     storeRuntime.activeHydrationGeneration += 1;
     storeRuntime.activeSessionLoadGeneration += 1;
-    set({ isLoading: true, statusText: 'Uploading files', errorMessage: null });
-    let sessionId = originalSessionId;
+    const pending = () => uploadsForContext(projectId, streamGeneration).length;
+    if (!pending()) set({ isLoading: true, statusText: 'Uploading files', errorMessage: null });
+    const ownsSession = () =>
+      storeRuntime.activeStreamGeneration === streamGeneration &&
+      get().activeProjectId === projectId &&
+      get().activeSessionId === sessionId;
     const uploadTask = (async () => {
+      let filename = '';
       try {
         if (!sessionId) {
           const session = await createSessionForUpload(projectId, streamGeneration);
-          sessionId = session.id;
-          if (
-            storeRuntime.activeStreamGeneration === streamGeneration &&
-            get().activeProjectId === projectId &&
-            get().activeSessionId === ''
-          ) {
+          if (session.project_id && session.project_id !== projectId) throw new Error('Upload project mismatch');
+          if (ownsSession()) {
+            uploadDraftSessionId = session.id;
             persistActiveSessionId(session.id);
-            if (session.project_id) persistActiveProjectId(session.project_id);
-            set({
+            set((state) => ({
               activeSessionId: session.id,
-              activeProjectId: session.project_id ?? projectId,
-              messages: [],
-              traces: [],
-              planSteps: [],
-              artifacts: [],
+              loadedSessionId: session.id,
+              sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
               cloudFiles: [],
               pendingMessageFiles: [],
-            });
+            }));
           }
+          sessionId = session.id;
         }
-        const uploaded: Artifact[] = [];
         for (const file of files) {
-          uploaded.push(mapFileToArtifact(await fusionClient.uploadFile(sessionId, file)));
-        }
-        const uploadedPaths = uploaded.map((file) => file.path ?? file.filename);
-        const sessions = await fusionClient
-          .listProjectTasks(projectId)
-          .catch(() => get().sessions);
-        if (
-          storeRuntime.activeStreamGeneration === streamGeneration &&
-          get().activeProjectId === projectId &&
-          get().activeSessionId === sessionId
-        ) {
-          const uploadedIds = new Set(uploaded.map((file) => file.id));
-          const uploadedPathSet = new Set(uploadedPaths);
+          filename = file.name;
+          const uploaded = mapFileToArtifact(await fusionClient.uploadFile(sessionId, file));
+          if (!ownsSession()) continue;
+          const path = uploaded.path ?? uploaded.filename;
           set((state) => ({
             cloudFiles: [
-              ...state.cloudFiles.filter(
-                (file) =>
-                  !uploadedIds.has(file.id) &&
-                  !uploadedPathSet.has(file.path ?? file.filename),
-              ),
-              ...uploaded,
+              ...state.cloudFiles.filter((item) => item.id !== uploaded.id && (item.path ?? item.filename) !== path),
+              uploaded,
             ],
-            pendingMessageFiles: [
-              ...state.pendingMessageFiles,
-              ...uploadedPaths.filter((p) => !state.pendingMessageFiles.includes(p)),
-            ],
-            sessions,
-            isLoading: false,
-            statusText: 'Ready',
+            pendingMessageFiles: [...new Set([...state.pendingMessageFiles, path])],
           }));
         }
-        return true;
+        const sessions = await fusionClient.listProjectTasks(projectId).catch(() => get().sessions);
+        if (!ownsSession()) return false;
+        if (sessions.some((item) => item.id === sessionId)) set({ sessions });
+        return !get().errorMessage;
       } catch (error) {
-        if (
-          get().activeProjectId === projectId &&
-          storeRuntime.activeStreamGeneration === streamGeneration &&
-          (get().activeSessionId === sessionId ||
-            (!originalSessionId && get().activeSessionId === ''))
-        ) {
-          set({
-            isLoading: false,
-            statusText: 'Upload needs attention',
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
+        if (ownsSession()) {
+          const conflict = error instanceof ApiStatusError && error.status === 409;
+          const errorMessage = conflict
+            ? get().locale === 'en'
+              ? `${filename} already exists. Rename the file and upload again.`
+              : `${filename} 已存在，请重命名后重新上传。`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          set({ errorMessage });
+          if (conflict) useUiStore.getState().pushToast(errorMessage, 'error');
         }
         return false;
       }
@@ -697,12 +704,18 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       return await uploadTask;
     } finally {
       storeRuntime.inFlightUploads.delete(upload);
+      if (ownsSession() && !pending()) {
+        set({ isLoading: false, statusText: get().errorMessage ? 'Upload needs attention' : 'Ready' });
+      }
     }
   },
 
   deleteCloudFile: async (fileId) => {
     const sessionId = get().activeSessionId;
-    if (!sessionId) return false;
+    if (!sessionId || !isCurrentTaskReady(get())) return false;
+    const generation = storeRuntime.activeSessionLoadGeneration;
+    const ownsSession = () =>
+      generation === storeRuntime.activeSessionLoadGeneration && get().activeSessionId === sessionId;
     const previousFiles = get().cloudFiles;
     const previousPendingMessageFiles = get().pendingMessageFiles;
     const target = previousFiles.find((file) => file.id === fileId);
@@ -712,15 +725,15 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       pendingMessageFiles: targetPath
         ? state.pendingMessageFiles.filter((path) => path !== targetPath)
         : state.pendingMessageFiles,
-      artifactPreview:
-        state.artifactPreview.artifactId === fileId ? { kind: 'empty' } : state.artifactPreview,
+      artifactPreview: state.artifactPreview.artifactId === fileId ? { kind: 'empty' } : state.artifactPreview,
       errorMessage: null,
     }));
     try {
       await fusionClient.deleteFile(sessionId, fileId);
-      set({ statusText: 'Ready' });
+      if (ownsSession()) set({ statusText: 'Ready' });
       return true;
     } catch (error) {
+      if (!ownsSession()) return false;
       set({
         cloudFiles: previousFiles,
         pendingMessageFiles: previousPendingMessageFiles,

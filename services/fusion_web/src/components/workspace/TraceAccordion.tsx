@@ -133,20 +133,6 @@ export function extractCodeFromTrace(raw: string | null | undefined): string | n
   return trimmed;
 }
 
-export function extractArtifactFilenamesFromText(text: string | null | undefined): string[] {
-  if (!text) return [];
-  const regex = /(?:[\w\-./]+\/)?([\w\-.]+\.(?:png|jpe?g|svg|csv|tsv|parquet|xlsx?|pdf|h5ad|rds|rda|html|ipynb))\b/gi;
-  const matches = new Set<string>();
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const filename = match[1];
-    if (!/\.(?:py|ts|js|json)$/i.test(filename)) {
-      matches.add(filename);
-    }
-  }
-  return Array.from(matches);
-}
-
 function extractLeadingCommentTitle(code: string): string | null {
   const lines = code.split('\n');
   for (let i = 0; i < Math.min(lines.length, 20); i += 1) {
@@ -161,7 +147,10 @@ function extractLeadingCommentTitle(code: string): string | null {
       if (cleaned.length >= 3) return cleaned;
     }
     if (line.startsWith('"""') || line.startsWith("'''")) {
-      const cleaned = line.replace(/^['"]{3}\s*/, '').replace(/['"]{3}$/, '').trim();
+      const cleaned = line
+        .replace(/^['"]{3}\s*/, '')
+        .replace(/['"]{3}$/, '')
+        .trim();
       if (cleaned.length >= 3) return cleaned;
     }
     if (!line.startsWith('import ') && !line.startsWith('from ') && !line.startsWith('library(')) {
@@ -263,8 +252,7 @@ export function compactTraceInvocations(
   },
 ): TraceAccordionRecord[] {
   const orderedSlots: Array<
-    | { kind: 'invocation'; inv: OpenInvocation }
-    | { kind: 'standalone'; trace: TraceAccordionRecord }
+    { kind: 'invocation'; inv: OpenInvocation } | { kind: 'standalone'; trace: TraceAccordionRecord }
   > = [];
   const openInvocations: OpenInvocation[] = [];
   const byToolCallId = new Map<string, OpenInvocation>();
@@ -274,6 +262,7 @@ export function compactTraceInvocations(
 
   const registerAliases = (inv: OpenInvocation, trace: TraceAccordionRecord) => {
     inv.sourceTraceIds.add(trace.id);
+    for (const name of trace.artifactNames ?? []) inv.artifacts.add(name);
     if (trace.sourceTraceIds) {
       for (const sourceId of trace.sourceTraceIds) {
         inv.sourceTraceIds.add(sourceId);
@@ -307,14 +296,13 @@ export function compactTraceInvocations(
         title: deriveTraceTitle(trace, planSteps, code),
         code,
         language:
-          trace.language ??
-          (typeof trace.metadata?.language === 'string' ? trace.metadata.language : undefined),
+          trace.language ?? (typeof trace.metadata?.language === 'string' ? trace.metadata.language : undefined),
       },
       sections: [],
       code,
       stdout: trace.stdout ? [trace.stdout] : [],
       stderr: trace.stderr ? [trace.stderr] : [],
-      artifacts: new Set(trace.artifactNames ?? []),
+      artifacts: new Set(),
       sourceTraceIds: new Set([trace.id, ...(trace.sourceTraceIds ?? [])]),
       startedAt: trace.startedAt ?? trace.createdAt,
       completedAt: trace.completedAt,
@@ -567,14 +555,6 @@ export function compactTraceInvocations(
     const { inv } = slot;
     const combinedStdout = inv.stdout.join('');
     const combinedStderr = inv.stderr.join('');
-    const detectedArtifacts = Array.from(
-      new Set([
-        ...inv.artifacts,
-        ...(inv.trace.status === 'completed' && inv.artifacts.size === 0
-          ? extractArtifactFilenamesFromText(combinedStdout)
-          : []),
-      ]),
-    );
     const spanMs = computeDurationMs(inv.startedAt, inv.completedAt);
     const metaDurationMs = computeDurationMs(undefined, undefined, inv.trace.metadata);
     const durationMs =
@@ -596,7 +576,7 @@ export function compactTraceInvocations(
       stdout: combinedStdout || null,
       stderr: combinedStderr || null,
       codeLineCount: inv.code ? inv.code.split('\n').length : 0,
-      artifactNames: detectedArtifacts,
+      artifactNames: Array.from(inv.artifacts),
       sourceTraceIds: Array.from(inv.sourceTraceIds),
       details: inv.sections.length > 0 ? inv.sections.join('\n\n---\n\n') : inv.trace.details,
     };
@@ -604,7 +584,8 @@ export function compactTraceInvocations(
 }
 
 export function detectTraceLanguage(trace: TraceAccordionRecord): string | null {
-  const rawLang = trace.language ?? (typeof trace.metadata?.language === 'string' ? trace.metadata.language : undefined);
+  const rawLang =
+    trace.language ?? (typeof trace.metadata?.language === 'string' ? trace.metadata.language : undefined);
   const lower = (rawLang ?? trace.toolName ?? '').toLowerCase();
   if (lower.includes('python') || lower === 'py' || lower === 'legacy_execute') return 'Python';
   if (lower === 'r' || lower === 'rscript' || lower.includes('execute_r')) return 'R';
@@ -752,7 +733,8 @@ export function TraceAccordion({
     () => traces.some((tr) => matchesTraceFocus(tr, focusedStepId)),
     [traces, focusedStepId],
   );
-  const defaultOpen = forceOpen || summary.hasRunning || (summary.hasUnrecoveredFailed && !isSupersededTurn) || hasFocusedMatch;
+  const defaultOpen =
+    forceOpen || summary.hasRunning || (summary.hasUnrecoveredFailed && !isSupersededTurn) || hasFocusedMatch;
 
   const [groupOpen, setGroupOpen] = useState(defaultOpen);
   const [expandedAll, setExpandedAll] = useState(false);
@@ -981,16 +963,17 @@ export function TraceAccordion({
 
                 {showPreview && (tr.stopProof?.summary || (expandedAll && tr.code) || hasStdout || hasStderr) ? (
                   <div className="space-y-1.5 border-t border-border/15 bg-sidebar/30 px-3 py-2 text-[11px]">
-                    {tr.stopProof?.summary ? (
-                      <div className="text-muted-foreground">{tr.stopProof.summary}</div>
-                    ) : null}
+                    {tr.stopProof?.summary ? <div className="text-muted-foreground">{tr.stopProof.summary}</div> : null}
                     {expandedAll && tr.code ? (
                       <pre className="max-h-32 overflow-x-auto rounded border border-border/20 bg-card p-2 font-mono text-[11px] text-foreground">
                         {tr.code}
                       </pre>
                     ) : null}
                     {hasStdout ? (
-                      <div data-testid="trace-accordion-stdout" className="overflow-hidden rounded border border-border/20 bg-card">
+                      <div
+                        data-testid="trace-accordion-stdout"
+                        className="overflow-hidden rounded border border-border/20 bg-card"
+                      >
                         <div className="border-b border-border/15 bg-muted/60 px-2 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                           STDOUT
                         </div>

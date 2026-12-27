@@ -350,6 +350,28 @@ def test_new_attachment_does_not_reuse_historical_confirmed_design(tmp_path):
     assert changed_context["manifest"]["validation_status"] == "NOT_RUN"
 
 
+def test_retry_inherited_inputs_preserves_original_design_after_an_unrelated_run(tmp_path):
+    client, storage, contexts, design, _ = _client(tmp_path)
+    assert _send(client, design).status_code == 200
+    first = _send(client, message="Check again")
+    original = contexts[-1]
+    url = "/api/v1/sessions/study"
+    new = client.post(f"{url}/files/upload?filename=later.csv", content=b"x,y\n1,2\n")
+    assert new.status_code == 201
+    assert client.post(f"{url}/messages", json={"message": "Check again", "files": [new.json()["path"]]}).is_success
+    assert contexts[-1]["confirmed_design"] is None
+    retry = client.post(
+        f"{url}/messages", json={"message": "Check again", "files": [], "retry_run_id": first.headers["x-run-id"]}
+    )
+    assert retry.is_success
+    assert contexts[-1]["inputs"] == original["inputs"]
+    assert contexts[-1]["confirmed_design"] == original["confirmed_design"]
+    assert contexts[-1]["confirmed_design"]["contrast"] == design["contrast"]
+    retried = storage.get_run("study", retry.headers["x-run-id"])
+    assert retried.metadata["files"] == ["a.csv", "b.csv"]
+    assert retried.metadata["retry_run_id"] == first.headers["x-run-id"]
+
+
 def test_unknown_message_attachment_is_rejected_before_run(tmp_path):
     client, storage, contexts, _, _ = _client(tmp_path)
 

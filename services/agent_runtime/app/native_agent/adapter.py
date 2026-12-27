@@ -23,7 +23,7 @@ from omics_assistant.agent.events import (
     final_answer,
     todo_write,
 )
-from omics_assistant.agent.executor_client import ExecutorClient
+from omics_assistant.agent.executor_client import ExecutorClient, retry_workspace_path
 from omics_assistant.agent.failure_tracker import FailureTracker, sanitize_error_message
 from omics_assistant.agent.plan_approval import GateAction, PlanApprovalGate
 from omics_assistant.agent.runtime_factory import RuntimeConfig
@@ -114,7 +114,7 @@ class NativeAgentAdapter:
         self._plan_approval_gate: PlanApprovalGate | None = None
         self._runtime_provenance_tracker: RunProvenanceTracker | None = None
         self._on_project_env_changed: Callable[[str | None], None] | None = None
-        self._last_run_usage: dict[str, int] = {}
+        self._last_run_usage: dict[str, int | bool] = {}
 
     def bind_run(self, run_id: str) -> None:
         self.run_id = run_id
@@ -406,13 +406,17 @@ class NativeAgentAdapter:
             raise ValueError("message is required")
         normalized_mode = "plan" if str(execution_mode or "").strip().lower() == "plan" else "run"
         task_context = dict(task_context or {})
+        retry_run_id = task_context.pop("retry_run_id", None)
         approved_plan = task_context.pop("approved_plan", None)
         if self._plan_approval_gate is None:
             self._plan_approval_gate = PlanApprovalGate()
         run_id = self.run_id or "run-native"
-        workspace_before = self._workspace_file_snapshot()
+        workspace_path = self.workspace_path
+        workspace_before = None
+        scan_options: dict[str, Path] = {}
         emitted_artifact_paths: set[str] = set()
-        usage = RunUsageTracker()
+        # A cold resume cannot attest to the calls before the saved approval.
+        usage = RunUsageTracker(token_usage_complete=not task_context.get("resumed_from_checkpoint"))
         ok = True
         non_exec_error = False
         plan_rejected_terminated = False
@@ -435,6 +439,16 @@ class NativeAgentAdapter:
             )
 
         try:
+            if retry_run_id:
+                session_workspace = self._resolved_workspace()
+                if session_workspace is None or not self.run_id:
+                    raise ValueError("Retry requires a session workspace and a bound run ID.")
+                retry_workspace = retry_workspace_path(session_workspace, run_id)
+                if not retry_workspace.is_dir() or retry_workspace.resolve() != retry_workspace:
+                    raise ValueError("Retry workspace is missing or invalid.")
+                workspace_path = str(retry_workspace)
+                scan_options["workspace"] = retry_workspace
+            workspace_before = self._workspace_file_snapshot(**scan_options)
             if self._cancel_event.is_set():
                 raise RunCancelledSignal()
             yield AgentEvent(
@@ -459,7 +473,7 @@ class NativeAgentAdapter:
             tool_ctx = RunToolContext(
                 session_id=self.session_id,
                 run_id=run_id,
-                workspace_path=self.workspace_path,
+                workspace_path=workspace_path,
                 executor_client=self.executor_client,
                 executor_timeout_seconds=self.executor_timeout_seconds,
                 env_id=self.env_id,
@@ -515,7 +529,8 @@ class NativeAgentAdapter:
                 task_context=task_context,
                 execution_mode=normalized_mode,
                 files=list(files) if files else None,
-                workspace_inventory=self._session_workspace_inventory(),
+                # Fusion restores the complete input list for a retry, including an empty list.
+                workspace_inventory=None if retry_run_id else self._session_workspace_inventory(),
                 project_env_note=self._project_env_context_note(self.env_id),
                 mcp_warnings=mcp_warnings,
             )
@@ -630,7 +645,10 @@ class NativeAgentAdapter:
         finally:
             self._last_run_usage = usage.to_dict()
             if sys.exc_info()[0] is not GeneratorExit:
-                yield from self._discover_workspace_artifacts(workspace_before, emitted_artifact_paths)
+                if workspace_before is not None:
+                    yield from self._discover_workspace_artifacts(
+                        workspace_before, emitted_artifact_paths, **scan_options
+                    )
                 if ok:
                     self.failure_tracker.reset(scope=self.session_id)
                 done_metadata: dict[str, Any] = {"ok": ok, "engine": "native_tool_calling"}
@@ -729,19 +747,24 @@ class NativeAgentAdapter:
         for path in workspace.rglob("*"):
             try:
                 rel_parts = path.relative_to(workspace).parts
-                if rel_parts and rel_parts[0] in {"uploads", ".artifacts", ".scratch"}:
+                if "__pycache__" in rel_parts or rel_parts[0] in {"uploads", ".artifacts", ".scratch"}:
                     continue
                 if not path.is_file():
                     continue
                 resolved_rel = path.resolve().relative_to(workspace)
-                if resolved_rel.parts and resolved_rel.parts[0] in {"uploads", ".artifacts", ".scratch"}:
+                if "__pycache__" in resolved_rel.parts or resolved_rel.parts[0] in {
+                    "uploads",
+                    ".artifacts",
+                    ".scratch",
+                }:
                     continue
             except (OSError, ValueError):
                 continue
             yield path
 
-    def _workspace_file_snapshot(self) -> dict[str, tuple[int, int, str | None]]:
-        workspace = self._resolved_workspace()
+    def _workspace_file_snapshot(self, *, workspace: Path | None = None) -> dict[str, tuple[int, int, str | None]]:
+        if workspace is None:
+            workspace = self._resolved_workspace()
         if workspace is None:
             return {}
         return {
@@ -753,8 +776,11 @@ class NativeAgentAdapter:
         self,
         before: dict[str, tuple[int, int, str | None]],
         emitted_artifact_paths: set[str],
+        *,
+        workspace: Path | None = None,
     ) -> Iterator[AgentEvent]:
-        workspace = self._resolved_workspace()
+        if workspace is None:
+            workspace = self._resolved_workspace()
         if workspace is None:
             return
         current = {
@@ -785,7 +811,11 @@ class NativeAgentAdapter:
         for path in sorted(workspace.rglob("*")):
             try:
                 rel = path.relative_to(workspace)
-                if len(rel.parts) > max_depth or (rel.parts and rel.parts[0] in {".artifacts", ".scratch"}):
+                if (
+                    len(rel.parts) > max_depth
+                    or "__pycache__" in rel.parts
+                    or rel.parts[0] in {".artifacts", ".scratch"}
+                ):
                     continue
                 if not path.is_file() or path.is_symlink():
                     continue

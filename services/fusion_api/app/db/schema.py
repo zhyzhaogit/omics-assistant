@@ -485,3 +485,30 @@ def apply_schema_v6(conn: sqlite3.Connection) -> None:
         WHERE status IN ('running', 'awaiting_approval', 'queued')
         """
     )
+
+
+def apply_schema_v7(conn: sqlite3.Connection) -> None:
+    """Bind messages to runs. Only recover unambiguous historical final answers."""
+    if "run_id" in {row[1] for row in conn.execute("PRAGMA table_info(messages)")}:
+        return
+    conn.execute("ALTER TABLE messages ADD COLUMN run_id TEXT")
+    # Old requests have no reliable request/options receipt. Never infer an
+    # association from turn order, which also changes during forks and compaction.
+    conn.execute(
+        """
+        WITH matches AS (
+            SELECT m.id AS message_id, r.id AS run_id,
+                   count(*) OVER (PARTITION BY m.id) AS matching_events,
+                   count(*) OVER (PARTITION BY r.id) AS matching_messages
+            FROM events AS e
+            JOIN runs AS r ON r.id = e.run_id AND r.session_id = e.session_id
+            JOIN messages AS m ON m.session_id = r.session_id AND m.role = 'assistant'
+            WHERE e.type = 'final_answer' AND r.status = 'completed'
+              AND m.created_at BETWEEN r.started_at AND r.ended_at
+              AND m.content <> ''
+              AND m.content = CASE WHEN json_valid(e.payload) THEN json_extract(e.payload, '$.content') END
+        )
+        UPDATE messages SET run_id = matches.run_id FROM matches
+        WHERE messages.id = matches.message_id AND matches.matching_events = 1 AND matches.matching_messages = 1
+        """
+    )

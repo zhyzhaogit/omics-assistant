@@ -235,7 +235,6 @@ def build_protocols_router(
                         contract["subject_col"] = merged_params["donor_col"]
                 contract["primary_question"] = f"{spec['title_zh']} ({spec['title_en']})"
                 storage.save_research_contract(session_id, contract)
-                storage.add_message(session_id, StoredMessage(role="user", content=prompt_summary))
 
                 run_id = f"run-{uuid4().hex}"
                 workspace_before = _workspace_file_snapshot(
@@ -255,6 +254,7 @@ def build_protocols_router(
                         },
                     )
                 )
+                storage.add_message(session_id, StoredMessage(role="user", content=prompt_summary, run_id=run_id))
                 try:
                     staging.replace(workspace)
                 except OSError:
@@ -291,13 +291,30 @@ def build_protocols_router(
         def _cancel_pending() -> bool:
             return deps.has_cancellation_request(storage, session_id, run_id)
 
+        def _finish(content: str, *, ok: bool) -> None:
+            outcome = AgentEvent(
+                type="final_answer" if ok else "error",
+                session_id=session_id,
+                run_id=run_id,
+                content=content,
+                metadata={} if ok else {"error_code": "protocol_failed"},
+            )
+            done = AgentEvent(type="done", session_id=session_id, run_id=run_id, metadata={"ok": ok})
+            _apply_plan_event(storage, session_id, done)
+            storage.complete_run(
+                session_id,
+                run_id,
+                status="completed" if ok else "failed",
+                assistant_message=StoredMessage(role="assistant", content=content) if ok else None,
+                error_summary=None if ok else content,
+                terminal_events=tuple(EventRecord.from_event(session_id, run_id, event) for event in (outcome, done)),
+            )
+            run_manager.notify(run_id)
+
         def _fail(exc: Exception) -> None:
             message = sanitize_failure_message(str(exc))[:500] or "Protocol failed"
             _logger.warning("Protocol %s run %s failed: %s", protocol_id, run_id, message)
-            _emit(AgentEvent(type="error", content=message, metadata={"error_code": "protocol_failed"}))
-            _emit(AgentEvent(type="done", metadata={"ok": False}))
-            storage.complete_run(session_id, run_id, status="failed", error_summary=message)
-            run_manager.notify(run_id)
+            _finish(message, ok=False)
 
         def _settle_pending() -> None:
             if _cancel_pending() and storage.get_run_status(session_id, run_id) == "running":
@@ -383,11 +400,7 @@ def build_protocols_router(
                 with run_manager.cancel_guard(run_id):
                     if cancel_event.is_set() or _cancel_pending():
                         return
-                    storage.add_message(session_id, StoredMessage(role="assistant", content=summary))
-                    _emit(AgentEvent(type="final_answer", content=summary))
-                    _emit(AgentEvent(type="done", metadata={"ok": True}))
-                    storage.complete_run(session_id, run_id, status="completed")
-                    run_manager.notify(run_id)
+                    _finish(summary, ok=True)
             finally:
                 _settle_pending()
 

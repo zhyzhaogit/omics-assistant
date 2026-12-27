@@ -1,12 +1,8 @@
 import type { StateCreator } from 'zustand';
 import { fusionClient } from '../../api/fusionClient';
-import { parseArtifactSnapshotPath } from '../reducers/artifactReducer';
-import {
-  type ArtifactPreviewState,
-  type OmicsState,
-  previewErrorMessage,
-  previewToState,
-} from '../storeHelpers';
+import { resolveArtifactReference } from '../reducers/artifactReducer';
+import { useUiStore } from '../uiStore';
+import { type ArtifactPreviewState, type OmicsState, previewErrorMessage, previewToState } from '../storeHelpers';
 
 export interface ArtifactAnchor {
   id: string;
@@ -66,7 +62,10 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       const replayUrl = await fusionClient.createReplay(sessionId);
       set({ replayUrl, statusText: 'Replay ready' });
     } catch (error) {
-      set({ statusText: 'Replay needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+      set({
+        statusText: 'Replay needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
     }
   },
   exportDossier: async (runId?: string) => {
@@ -74,10 +73,7 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
     if (!sessionId) return false;
     set({ isExportingDossier: true, statusText: 'Exporting dossier', errorMessage: null });
     try {
-      await fusionClient.downloadResearchDossier(
-        sessionId,
-        runId ?? get().governance?.analysis_run_id ?? undefined,
-      );
+      await fusionClient.downloadResearchDossier(sessionId, runId ?? get().governance?.analysis_run_id ?? undefined);
       set({ isExportingDossier: false, statusText: 'Dossier exported' });
       return true;
     } catch (error) {
@@ -101,7 +97,10 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       return;
     }
     const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', artifactId: fileId, name: storedFile?.filename, content: 'Loading preview…',
+      kind: 'text',
+      artifactId: fileId,
+      name: storedFile?.filename,
+      content: 'Loading preview…',
     };
     set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
     try {
@@ -124,13 +123,20 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
     if (!sessionId) {
       set({
         artifactPreview: artifact
-          ? { kind: 'text', name: artifact.filename, content: `${artifact.filename}\n${artifact.size} · ${artifact.generatedAt}` }
+          ? {
+              kind: 'text',
+              name: artifact.filename,
+              content: `${artifact.filename}\n${artifact.size} · ${artifact.generatedAt}`,
+            }
           : { kind: 'text', content: 'Preview unavailable.' },
       });
       return;
     }
     const pendingPreview: ArtifactPreviewState = {
-      kind: 'text', artifactId, name: artifact?.filename, content: 'Loading preview…',
+      kind: 'text',
+      artifactId,
+      name: artifact?.filename,
+      content: 'Loading preview…',
     };
     set({ artifactPreview: pendingPreview, statusText: 'Loading preview', errorMessage: null });
     try {
@@ -147,18 +153,21 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       });
     }
   },
-  previewArtifactByName: async (filename: string) => {
-    const reference = filename.trim().replace(/^(\.\/)+/, '');
-    if (!reference) return false;
-    const matches = get().artifacts.filter((item) => {
-      const path = item.path || item.filename;
-      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
-      return path === reference || sourcePath === reference
-        || (!reference.includes('/') && sourcePath.split('/').pop() === reference);
+  previewArtifactByName: async (filename, runId) => {
+    const { activeSessionId, artifacts, previewArtifact } = get();
+    const artifact = resolveArtifactReference(artifacts, filename, runId);
+    if (!artifact) return false;
+    // Bind the tab at click time. A late response must never reopen a previous session's tab.
+    const pending = previewArtifact(artifact.id);
+    useUiStore.getState().openDockedTab({
+      id: `artifact:${artifact.id}`,
+      kind: 'artifact',
+      sessionId: activeSessionId,
+      artifactId: artifact.id,
+      title: artifact.filename,
+      path: artifact.path || artifact.filename,
     });
-    // A source path can have several frozen run versions; never guess which one a message meant.
-    if (matches.length !== 1) return false;
-    await get().previewArtifact(matches[0].id);
+    await pending;
     return true;
   },
   clearArtifactPreview: () => set({ artifactPreview: { kind: 'empty' } }),
@@ -167,12 +176,11 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
     if (!sessionId) return;
     try {
       const res = await fusionClient.submitScientistSignoff(sessionId, payload);
-      const responseMatchesRequest = (
-        res.signoff.run_id === payload.run_id
-        && res.report.run_id === payload.run_id
-        && res.signoff.session_id === sessionId
-        && res.report.session_id === sessionId
-      );
+      const responseMatchesRequest =
+        res.signoff.run_id === payload.run_id &&
+        res.report.run_id === payload.run_id &&
+        res.signoff.session_id === sessionId &&
+        res.report.session_id === sessionId;
       if (!responseMatchesRequest) {
         throw new Error('Scientist sign-off response identity mismatch.');
       }
@@ -188,9 +196,11 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       });
       return res;
     } catch (error) {
-      set((state) => state.activeSessionId === sessionId
-        ? { errorMessage: error instanceof Error ? error.message : String(error) }
-        : {});
+      set((state) =>
+        state.activeSessionId === sessionId
+          ? { errorMessage: error instanceof Error ? error.message : String(error) }
+          : {},
+      );
       throw error;
     }
   },

@@ -344,11 +344,12 @@ def test_sqlite_v3_to_v4_migration_and_approval_metadata_roundtrip(tmp_path: Pat
     conn.close()
 
     res = migrate_database_file(db_path)
-    assert res["version"] == FUSION_SCHEMA_VERSION == 6
+    assert res["version"] == FUSION_SCHEMA_VERSION == 7
     assert res["applied"] == [
         "v4_plan_approval_metadata",
         "v5_step2_workbench_features",
         "v6_run_durability_heartbeat_and_checkpoints",
+        "v7_message_run_ownership",
     ]
 
     # apply_schema_v4 is idempotent

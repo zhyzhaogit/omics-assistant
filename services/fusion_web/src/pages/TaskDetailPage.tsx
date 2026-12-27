@@ -17,11 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { useOmicsStore, type TraceEvent } from '../store/useOmicsStore';
-import {
-  getEffectiveContextTokens,
-  getRunLifecycleStatus,
-  selectLatestRun,
-} from '../store/storeHelpers';
+import { getEffectiveContextTokens, getRunLifecycleStatus, selectLatestRun } from '../store/storeHelpers';
+import { isSwitchingSession, isTaskRouteReady } from '../store/slices/runtimeContext';
 import { useUiStore } from '../store/uiStore';
 import { fusionClient, type ApiFollowUpSuggestion, type ApiMessageFeedback } from '../api/fusionClient';
 import { computeDurationMs, formatDurationMs } from '../store/reducers/traceReducer';
@@ -53,6 +50,8 @@ export function TaskDetailPage() {
   const navigate = useNavigate();
   const { t, locale } = useI18n();
 
+  const taskReady = useOmicsStore((state) => isTaskRouteReady(state, projectId, taskId));
+  const loadedSessionId = useOmicsStore((state) => state.loadedSessionId);
   const projects = useOmicsStore((state) => state.projects);
   const sessions = useOmicsStore((state) => state.sessions);
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
@@ -66,7 +65,6 @@ export function TaskDetailPage() {
   const telemetry = useOmicsStore((state) => state.telemetry);
   const planApproval = useOmicsStore((state) => state.planApproval);
   const latestStopProof = useOmicsStore((state) => state.latestStopProof);
-  const governance = useOmicsStore((state) => state.governance);
   const focusedStepId = useOmicsStore((state) => state.focusedStepId);
   const isLoading = useOmicsStore((state) => state.isLoading);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
@@ -81,7 +79,6 @@ export function TaskDetailPage() {
   const prefillComposer = useOmicsStore((state) => state.prefillComposer);
   const clearErrorMessage = useOmicsStore((state) => state.clearErrorMessage);
   const compactCurrentSession = useOmicsStore((state) => state.compactCurrentSession);
-  const loadScientificReport = useOmicsStore((state) => state.loadScientificReport);
   const setFocusedStepId = useOmicsStore((state) => state.setFocusedStepId);
 
   const layoutConfig = useUiStore((state) => state.layoutConfig);
@@ -133,7 +130,7 @@ export function TaskDetailPage() {
       setForkedFromMessageIndex(null);
     }
 
-    if (!activeSessionId || isStreaming) {
+    if (!taskReady || !activeSessionId || isStreaming) {
       return;
     }
     let cancelled = false;
@@ -150,9 +147,7 @@ export function TaskDetailPage() {
         setFeedbackMap(nextFb);
         setParentSessionId(proj.session?.parent_session_id ?? null);
         setForkedFromMessageIndex(
-          typeof proj.session?.forked_from_message_index === 'number'
-            ? proj.session.forked_from_message_index
-            : null,
+          typeof proj.session?.forked_from_message_index === 'number' ? proj.session.forked_from_message_index : null,
         );
       })
       .catch(() => {});
@@ -167,7 +162,7 @@ export function TaskDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, isStreaming, locale]);
+  }, [activeSessionId, isStreaming, locale, taskReady]);
 
   const handleForkFromMessage = async (messageIndex: number) => {
     if (!activeSessionId || isStreaming || forkingIdx !== null) return;
@@ -258,12 +253,7 @@ export function TaskDetailPage() {
   const handleSubmitFeedbackComment = async (messageIndex: number) => {
     if (!activeSessionId) return;
     try {
-      const saved = await fusionClient.submitMessageFeedback(
-        activeSessionId,
-        messageIndex,
-        'down',
-        feedbackComment,
-      );
+      const saved = await fusionClient.submitMessageFeedback(activeSessionId, messageIndex, 'down', feedbackComment);
       setFeedbackMap((prev) => ({ ...prev, [messageIndex]: saved }));
       setFeedbackDraftIdx(null);
       setFeedbackComment('');
@@ -276,7 +266,6 @@ export function TaskDetailPage() {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
-  const [reviewingMsgId, setReviewingMsgId] = useState<string | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [centerRatio, setCenterRatio] = useState(46);
@@ -312,14 +301,14 @@ export function TaskDetailPage() {
     }
     prevTaskIdRef.current = taskId;
 
-    if (activeSessionId === taskId) {
+    if (loadedSessionId === taskId || isSwitchingSession(taskId)) {
       lastRequestedTaskRef.current = taskId;
       return;
     }
     if (lastRequestedTaskRef.current === taskId) return;
     lastRequestedTaskRef.current = taskId;
     void switchSession(taskId);
-  }, [taskId, activeSessionId, switchSession, clearDockedTabs]);
+  }, [taskId, loadedSessionId, switchSession, clearDockedTabs]);
 
   // Auto-collapse ProjectSidebar when opening DockedFileViewer on viewport < 1440px (or resizing below 1440px while open), and restore on close.
   const isViewerOpen = dockedTabs.length > 0;
@@ -383,10 +372,7 @@ export function TaskDetailPage() {
     activeSession?.title?.trim() ||
     (firstUserContent ? summarizeTaskTitle(firstUserContent, t('untitledTask')) : t('untitledTask'));
 
-  const deliverables = useMemo(
-    () => artifacts.filter((a) => classifyArtifactTier(a) === 'deliverable'),
-    [artifacts],
-  );
+  const deliverables = useMemo(() => artifacts.filter((a) => classifyArtifactTier(a) === 'deliverable'), [artifacts]);
 
   const runStatusById = useMemo(
     () =>
@@ -451,7 +437,7 @@ export function TaskDetailPage() {
 
   const elapsedLabel = useMemo(() => {
     if (!currentRun?.startedAt) return null;
-    const endRef = runPillState === 'running' ? new Date(nowTick).toISOString() : currentRun.endedAt ?? undefined;
+    const endRef = runPillState === 'running' ? new Date(nowTick).toISOString() : (currentRun.endedAt ?? undefined);
     const ms = computeDurationMs(currentRun.startedAt, endRef);
     if (ms === null && runPillState !== 'running') return null;
     return formatDurationMs(ms, { running: runPillState === 'running' });
@@ -467,7 +453,9 @@ export function TaskDetailPage() {
   const liveStepCount = useMemo(() => {
     if (runPillState === 'running') {
       const target = activeRunId ? traces.filter((tr) => tr.runId === activeRunId) : traces;
-      const starts = target.filter((tr) => tr.eventType === 'tool_call_started' || tr.eventType === 'execution_started');
+      const starts = target.filter(
+        (tr) => tr.eventType === 'tool_call_started' || tr.eventType === 'execution_started',
+      );
       if (starts.length > 0) return starts.length;
     }
     return telemetry.lastRunUsage?.generateCalls ?? telemetry.generateCalls ?? 0;
@@ -497,7 +485,7 @@ export function TaskDetailPage() {
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   }, []);
 
-  const latestMsgLen = messages.length > 0 ? messages[messages.length - 1]?.content.length ?? 0 : 0;
+  const latestMsgLen = messages.length > 0 ? (messages[messages.length - 1]?.content.length ?? 0) : 0;
   useEffect(() => {
     if (turns.length === 0) {
       setShowScrollToBottom(false);
@@ -535,25 +523,15 @@ export function TaskDetailPage() {
     }
   };
 
-  const handleReviewMessage = async (msgId: string) => {
-    if (!activeSessionId || reviewingMsgId) return;
-    setReviewingMsgId(msgId);
-    try {
-      await fusionClient.finalizeGovernance(activeSessionId);
-      const report = await loadScientificReport(governance?.analysis_run_id ?? undefined);
-      pushToast(t('taskDetailGovernanceFinalized'), 'success');
-      openDockedTab({
-        id: 'report',
-        kind: 'report',
-        runId: report?.run_id ?? governance?.analysis_run_id ?? undefined,
-        title: t('viewerTabReport'),
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      pushToast(t('taskDetailGovernanceFailed', { message }), 'error');
-    } finally {
-      setReviewingMsgId(null);
-    }
+  const handleReviewMessage = (runId: string) => {
+    if (!activeSessionId) return;
+    openDockedTab({
+      id: 'report',
+      kind: 'report',
+      sessionId: activeSessionId,
+      runId,
+      title: t('viewerTabReport'),
+    });
   };
 
   const handleCopyText = async (id: string, text: string, successKey: 'taskDetailMessageCopied' | 'toastCopied') => {
@@ -633,7 +611,16 @@ export function TaskDetailPage() {
   const showCompactionNotice =
     !isStreaming && messages.length >= 16 && (contextPercent === null || contextPercent >= 65);
 
-  if (taskId && !isLoading && activeSessionId !== taskId && lastRequestedTaskRef.current === taskId && errorMessage) {
+  if (!taskReady) {
+    const failed = !isLoading && lastRequestedTaskRef.current === taskId && errorMessage;
+    if (!failed && loadedSessionId !== taskId) {
+      return (
+        <div role="status" className="flex h-full items-center justify-center gap-2 text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          {t('taskDetailLoadingSession')}
+        </div>
+      );
+    }
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-background p-6 text-center text-muted-foreground">
         <p className="text-[14px] text-foreground">{t('taskDetailMissingSession')}</p>
@@ -766,6 +753,7 @@ export function TaskDetailPage() {
                   turns.map((turn, turnIndex) => {
                     const isSupersededTurn = turnIndex < turns.length - 1;
                     const turnDone = hasCompletedAssistant(turn);
+                    const retryRunId = turn.user?.canRetry ? turn.user.runId : undefined;
 
                     return (
                       <section key={turn.id} className="space-y-3.5">
@@ -776,19 +764,23 @@ export function TaskDetailPage() {
                               {turn.user.content}
                             </div>
                             <div className="flex items-center gap-1 pr-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                              <button
-                                type="button"
-                                disabled={isStreaming}
-                                title={t('taskDetailRetryPrompt')}
-                                onClick={() => void retryMessage(turn.user!.content)}
-                                className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                              </button>
+                              {retryRunId ? (
+                                <button
+                                  type="button"
+                                  disabled={isStreaming}
+                                  title={t('taskDetailRetryPrompt')}
+                                  onClick={() => void retryMessage(retryRunId)}
+                                  className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 title={t('taskDetailCopyPrompt')}
-                                onClick={() => void handleCopyText(`u-${turn.user!.id}`, turn.user!.content, 'toastCopied')}
+                                onClick={() =>
+                                  void handleCopyText(`u-${turn.user!.id}`, turn.user!.content, 'toastCopied')
+                                }
                                 className="rounded p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground cursor-pointer"
                               >
                                 <Copy className="h-3.5 w-3.5" />
@@ -825,8 +817,8 @@ export function TaskDetailPage() {
                           if (node.kind !== 'message') return null;
 
                           const msg = node.message;
+                          const reportRunId = msg.hasReport ? msg.runId : undefined;
                           const isPendingEmpty = Boolean(msg.isPending && !msg.content.trim());
-                          const isReviewing = reviewingMsgId === msg.id;
 
                           return (
                             <div key={node.id} className="space-y-2">
@@ -836,25 +828,23 @@ export function TaskDetailPage() {
                                   <span>{msg.pendingLabel ?? t('taskDetailStreamingLabel')}</span>
                                 </div>
                               ) : (
-                                <MarkdownRenderer content={msg.content} density="chat" />
+                                <MarkdownRenderer content={msg.content} density="chat" runId={msg.runId} />
                               )}
 
                               {!msg.isPending && msg.content.trim() ? (
                                 <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                  <button
-                                    type="button"
-                                    data-testid="assistant-review-button"
-                                    disabled={!activeSessionId || isReviewing}
-                                    onClick={() => void handleReviewMessage(msg.id)}
-                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-border/25 bg-card px-2.5 text-[12px] font-medium text-foreground/90 hover:bg-sidebar-accent disabled:opacity-50 cursor-pointer"
-                                  >
-                                    {isReviewing ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
+                                  {reportRunId ? (
+                                    <button
+                                      type="button"
+                                      data-testid="assistant-review-button"
+                                      disabled={!activeSessionId}
+                                      onClick={() => handleReviewMessage(reportRunId)}
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border/25 bg-card px-2.5 text-[12px] font-medium text-foreground/90 hover:bg-sidebar-accent disabled:opacity-50 cursor-pointer"
+                                    >
                                       <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                                    )}
-                                    <span>{isReviewing ? t('taskDetailReviewing') : t('taskDetailReview')}</span>
-                                  </button>
+                                      <span>{t('taskDetailReview')}</span>
+                                    </button>
+                                  ) : null}
 
                                   <button
                                     type="button"
@@ -870,13 +860,13 @@ export function TaskDetailPage() {
                                     )}
                                   </button>
 
-                                  {turn.user?.content.trim() ? (
+                                  {retryRunId && msg.runId === retryRunId ? (
                                     <button
                                       type="button"
                                       disabled={isStreaming}
                                       aria-label={t('taskDetailRetryTurn')}
                                       title={t('taskDetailRetryTurn')}
-                                      onClick={() => void retryMessage(turn.user!.content)}
+                                      onClick={() => void retryMessage(retryRunId)}
                                       className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12px] text-muted-foreground hover:bg-sidebar-accent hover:text-foreground disabled:opacity-45 cursor-pointer"
                                     >
                                       <RotateCcw className="h-3.5 w-3.5" />
@@ -983,10 +973,7 @@ export function TaskDetailPage() {
                 )}
 
                 {!isStreaming && followUps.length > 0 ? (
-                  <div
-                    data-testid="follow-up-suggestions"
-                    className="space-y-2 border-t border-border/15 pt-4"
-                  >
+                  <div data-testid="follow-up-suggestions" className="space-y-2 border-t border-border/15 pt-4">
                     <div className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.08em] text-muted-foreground">
                       <Sparkles className="h-3 w-3" />
                       <span>{t('followUpsHeading')}</span>
@@ -1059,11 +1046,7 @@ export function TaskDetailPage() {
 
         {/* Desktop Right Resizable Inspector */}
         <div className="hidden h-full md:flex">
-          <TaskInspector
-            sessionTitle={sessionTitle}
-            traces={compactedTraces}
-            onLocateTrace={handleLocateTrace}
-          />
+          <TaskInspector sessionTitle={sessionTitle} traces={compactedTraces} onLocateTrace={handleLocateTrace} />
         </div>
       </div>
 

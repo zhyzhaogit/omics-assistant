@@ -11,19 +11,11 @@ import { storeRuntime, type OmicsStoreState } from './runtimeContext';
 
 export type ProjectSlice = Pick<
   OmicsStoreState,
-  | 'toggleProjectTasksExpanded'
-  | 'switchProject'
-  | 'createProject'
-  | 'renameProject'
-  | 'deleteProject'
+  'toggleProjectTasksExpanded' | 'switchProject' | 'createProject' | 'renameProject' | 'deleteProject'
 >;
 
-export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSlice> = (
-  set,
-  get,
-) => ({
-  toggleProjectTasksExpanded: () =>
-    set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
+export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSlice> = (set, get) => ({
+  toggleProjectTasksExpanded: () => set((state) => ({ projectTasksExpanded: !state.projectTasksExpanded })),
 
   switchProject: async (projectId) => {
     storeRuntime.activeHydrationGeneration += 1;
@@ -36,11 +28,11 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
       if (sessionLoadGeneration !== storeRuntime.activeSessionLoadGeneration) return;
       clearActiveSessionId();
       persistActiveProjectId(projectId);
-      storeRuntime.lastLoadedSessionId = null;
       set({
         activeProjectId: projectId,
         sessions,
         activeSessionId: '',
+        loadedSessionId: null,
         messages: [],
         traces: [],
         planSteps: [],
@@ -86,19 +78,17 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
     set({ isLoading: true, statusText: 'Creating project', errorMessage: null });
     try {
       const project = mapProject(
-        await fusionClient.createProject(
-          get().locale === 'zh' ? '新建组学助手项目' : 'New Omics Assistant Project',
-        ),
+        await fusionClient.createProject(get().locale === 'zh' ? '新建组学助手项目' : 'New Omics Assistant Project'),
       );
       const sessions = await fusionClient.listProjectTasks(project.id);
       clearActiveSessionId();
       persistActiveProjectId(project.id);
-      storeRuntime.lastLoadedSessionId = null;
       set((state) => ({
         projects: [...state.projects, project],
         activeProjectId: project.id,
         sessions,
         activeSessionId: '',
+        loadedSessionId: null,
         messages: [],
         traces: [],
         planSteps: [],
@@ -149,9 +139,7 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
     try {
       const project = mapProject(await fusionClient.updateProject(projectId, nextTitle));
       set((state) => ({
-        projects: state.projects.map((candidate) =>
-          candidate.id === projectId ? project : candidate,
-        ),
+        projects: state.projects.map((candidate) => (candidate.id === projectId ? project : candidate)),
         statusText: 'Ready',
       }));
     } catch (error) {

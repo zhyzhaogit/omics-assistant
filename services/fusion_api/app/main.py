@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -104,9 +105,10 @@ MODEL_TOOL_LOOP_MODES = {"tool_loop", "tool-loop", "model_tool_loop", "model-own
 CURRENT_AUTH_USER: ContextVar[AuthenticatedUser | None] = ContextVar("biomni_current_auth_user", default=None)
 
 
-async def _stream_request_body_to_file(request: Request, path: Path, max_bytes: int) -> int:
-    """Write an upload incrementally and remove partial files on failure."""
+async def _stream_request_body_to_file(request: Request, path: Path, max_bytes: int) -> tuple[int, str]:
+    """Hash the exact bytes written, without buffering or rereading large uploads."""
     size_bytes = 0
+    digest = hashlib.sha256()
     created = False
     try:
         with path.open("xb") as handle:
@@ -118,13 +120,14 @@ async def _stream_request_body_to_file(request: Request, path: Path, max_bytes: 
                 if size_bytes > max_bytes:
                     raise HTTPException(status_code=413, detail="Upload exceeds size limit")
                 handle.write(chunk)
+                digest.update(chunk)
     except FileExistsError:
         raise HTTPException(status_code=409, detail="File already exists") from None
     except Exception:
         if created:
             path.unlink(missing_ok=True)
         raise
-    return size_bytes
+    return size_bytes, digest.hexdigest()
 
 
 class JsonFormatter(logging.Formatter):

@@ -88,8 +88,12 @@ def test_v4_to_v5_migration_is_idempotent_and_preserves_existing_data(tmp_path: 
     conn.close()
 
     res = migrate_database_file(db_path)
-    assert res["version"] == FUSION_SCHEMA_VERSION == 6
-    assert res["applied"] == ["v5_step2_workbench_features", "v6_run_durability_heartbeat_and_checkpoints"]
+    assert res["version"] == FUSION_SCHEMA_VERSION == 7
+    assert res["applied"] == [
+        "v5_step2_workbench_features",
+        "v6_run_durability_heartbeat_and_checkpoints",
+        "v7_message_run_ownership",
+    ]
 
     with sqlite3.connect(str(db_path)) as check:
         apply_schema_v5(check)

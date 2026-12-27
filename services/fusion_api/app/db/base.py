@@ -22,7 +22,7 @@ from services.fusion_api.app.main_models import (
     UserSessionRecord,
 )
 
-FUSION_SCHEMA_VERSION = 6
+FUSION_SCHEMA_VERSION = 7
 OWNED_SESSION_EVENTS_SQL = """
     FROM events AS e
     JOIN sessions AS s ON s.id = e.session_id AND s.owner_user_id = e.owner_user_id
@@ -97,6 +97,7 @@ class FusionStorage:
         self, session_id: str, user_scope: UserScope | AuthenticatedUser | str, *, include_traces: bool = True
     ) -> ChatSession | None: ...
     def create_session(self, session: ChatSession) -> None: ...
+    def save_cloned_session(self, session: ChatSession, note: str | None) -> None: ...
     def create_session_for_user(
         self, session: ChatSession, user_scope: UserScope | AuthenticatedUser | str
     ) -> None: ...
@@ -111,6 +112,9 @@ class FusionStorage:
     def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None: ...
     def add_file_for_user(
         self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> None: ...
+    def add_files_for_user(
+        self, session_id: str, files: list[StoredFile], user_scope: UserScope | AuthenticatedUser | str
     ) -> None: ...
     def delete_file_for_user(
         self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str

@@ -60,6 +60,17 @@ describe('ProjectSidebar', () => {
     });
   });
 
+  it('keeps the previous drive inaccessible until the routed task is loaded', () => {
+    useOmicsStore.setState({ loadedSessionId: 'sess-1' });
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-1/tasks/sess-2']}>
+        <ProjectSidebar />
+      </MemoryRouter>,
+    );
+    expect(document.getElementById('file-upload-input')).toBeDisabled();
+    expect(screen.queryByText('matrix.csv')).toBeNull();
+  });
+
   it('lists project tasks with status dots, switches projects, and opens Drive files in DockedFileViewer', async () => {
     const user = userEvent.setup();
     render(
@@ -85,6 +96,31 @@ describe('ProjectSidebar', () => {
     expect(screen.getByTestId('workspace-switcher-menu')).toHaveTextContent('Proteomics');
     await user.click(screen.getByRole('button', { name: /新建项目|New project/i }));
     expect(useUiStore.getState().createProjectOpen).toBe(true);
+  });
+
+  it('labels only results from distinct runs and opens the selected snapshot with its original name', async () => {
+    const user = userEvent.setup();
+    const artifacts = ['run-11111111', 'run-22222222'].map((runId) => ({
+      ...useOmicsStore.getState().cloudFiles[0],
+      id: `artifact-${runId}`,
+      path: `.artifacts/${runId}/${'a'.repeat(64)}/matrix.csv`,
+    }));
+    useOmicsStore.setState({ artifacts });
+    render(
+      <MemoryRouter initialEntries={['/app/projects/proj-1']}>
+        <ProjectSidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: '预览 matrix.csv' })).not.toHaveTextContent('#');
+    await user.click(screen.getByRole('button', { name: /分析产物/ }));
+    expect(screen.getByRole('button', { name: '预览 matrix.csv #11111111' })).toHaveTextContent('#11111111');
+    const second = screen.getByRole('button', { name: '预览 matrix.csv #22222222' });
+    expect(second).toHaveAttribute('title', 'matrix.csv #22222222');
+    second.focus();
+    await user.keyboard('{Enter}');
+    expect(useUiStore.getState().dockedTabs).toEqual([
+      expect.objectContaining({ artifactId: artifacts[1].id, title: 'matrix.csv', path: artifacts[1].path }),
+    ]);
   });
 
   it('renders compact collapsed rail when sidebarCollapsed is true and expands on click', async () => {

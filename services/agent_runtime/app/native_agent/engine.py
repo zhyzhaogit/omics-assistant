@@ -23,6 +23,7 @@ from omics_assistant.agent.context_budget import (
     compute_recursion_limit,
     resolve_max_generate_calls,
 )
+from omics_assistant.agent.token_usage import parse_token_usage
 from services.agent_runtime.app.native_agent.tools import RunCancelledSignal, RunToolContext, approval_tool_result
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ class RunUsageTracker:
     output_tokens: int = 0
     total_tokens: int = 0
     last_input_tokens: int = 0
+    token_usage_complete: bool = True
 
     def record(self, message: Any) -> None:
         self.generate_calls += 1
@@ -61,23 +63,22 @@ class RunUsageTracker:
                 fallback = resp_meta.get("token_usage") or resp_meta.get("usage")
                 if isinstance(fallback, dict):
                     meta = fallback
-        if isinstance(meta, dict):
-            prompt_tokens = int(meta.get("input_tokens") or meta.get("prompt_tokens") or 0)
-            completion_tokens = int(meta.get("output_tokens") or meta.get("completion_tokens") or 0)
-            total_tokens = int(meta.get("total_tokens") or (prompt_tokens + completion_tokens))
-            self.input_tokens += max(0, prompt_tokens)
-            self.output_tokens += max(0, completion_tokens)
-            self.total_tokens += max(0, total_tokens)
-            if prompt_tokens > 0:
-                self.last_input_tokens = prompt_tokens
+        counts = parse_token_usage(meta if isinstance(meta, dict) else {})
+        self.input_tokens += counts.input_tokens
+        self.output_tokens += counts.output_tokens
+        self.total_tokens += counts.total_tokens
+        if counts.input_tokens > 0:
+            self.last_input_tokens = counts.input_tokens
+        self.token_usage_complete = self.token_usage_complete and counts.complete
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, int | bool]:
         return {
             "generate_calls": self.generate_calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "total_tokens": self.total_tokens,
             "last_input_tokens": self.last_input_tokens,
+            "token_usage_complete": self.generate_calls > 0 and self.token_usage_complete,
         }
 
 
@@ -367,8 +368,11 @@ def stream_native_agent_events(
                 emit(err)
                 return {"messages": []}
             _record_skill_inputs(ctx, state["messages"], prepared)
-            candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
-            usage.record(candidate)
+            candidate = None
+            try:
+                candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
+            finally:
+                usage.record(candidate)
             invalid_calls = list(getattr(candidate, "invalid_tool_calls", None) or [])
             if candidate.tool_calls:
                 if invalid_calls:

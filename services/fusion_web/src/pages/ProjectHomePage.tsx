@@ -76,10 +76,11 @@ export function ProjectHomePage() {
   const driveSectionRef = useRef<HTMLElement | null>(null);
 
   const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
+  const projectReady = hasLoadedActiveProject && activeProjectId === projectId;
   const currentProject = projects.find((project) => project.id === activeProjectId) ?? null;
 
   useEffect(() => {
-    if (!projectId || isLoading || projects.length === 0) return;
+    if (!projectId || projects.length === 0) return;
     if (projects.some((project) => project.id === projectId)) {
       if (projectId !== activeProjectId) {
         void switchProject(projectId);
@@ -89,7 +90,7 @@ export function ProjectHomePage() {
     if (hasLoadedActiveProject) {
       navigate(`/app/projects/${encodeURIComponent(activeProjectId)}`, { replace: true });
     }
-  }, [projectId, activeProjectId, isLoading, projects, hasLoadedActiveProject, switchProject, navigate]);
+  }, [projectId, activeProjectId, projects, hasLoadedActiveProject, switchProject, navigate]);
 
   const refreshOverview = useCallback(async () => {
     if (!activeProjectId || !hasLoadedActiveProject) return;
@@ -187,27 +188,18 @@ export function ProjectHomePage() {
     overview?.project_id === activeProjectId && count !== undefined ? t('studyHubAssetsUnitItems', { count }) : '—';
 
   const handleLoadExample = () => {
-    if (isLoadingExample || isStreaming) return;
-    const prevSessionId = useOmicsStore.getState().activeSessionId;
-    let navigated = false;
-    const tryNavigate = (sid: string, pid: string) => {
-      if (navigated || !sid || sid === prevSessionId) return;
-      navigated = true;
-      unsubscribe();
-      navigate(`/app/projects/${pid || activeProjectId}/tasks/${sid}`);
-    };
-    const unsubscribe = useOmicsStore.subscribe((state) => {
-      if (state.activeSessionId && state.activeSessionId !== prevSessionId) {
-        tryNavigate(state.activeSessionId, state.activeProjectId);
+    if (isLoadingExample || isStreaming || isLoading || !projectReady) return;
+    const unsubscribe = useOmicsStore.subscribe((state, previous) => {
+      if (state.activeProjectId !== projectId || (previous.isLoadingExample && !state.isLoadingExample)) {
+        unsubscribe();
+        return;
+      }
+      if (state.isLoadingExample && !previous.activeSessionId && state.activeSessionId) {
+        unsubscribe();
+        navigate(`/app/projects/${projectId}/tasks/${state.activeSessionId}`);
       }
     });
-    void loadExampleAndRun('rna_seq_mini').finally(() => {
-      unsubscribe();
-      const latest = useOmicsStore.getState();
-      if (!navigated && latest.activeSessionId && latest.activeSessionId !== prevSessionId) {
-        tryNavigate(latest.activeSessionId, latest.activeProjectId);
-      }
-    });
+    void loadExampleAndRun('rna_seq_mini').finally(unsubscribe);
   };
 
   const handleSelectCapability = (item: ExploreCardItem) => {
@@ -347,14 +339,17 @@ export function ProjectHomePage() {
         {hubMode === 'explore' ? (
           <>
             {/* Natural-Language Exploration PromptComposer */}
-            <PromptComposer
-              variant="home"
-              autoFocus
-              placeholder={t('composerPlaceholderHome')}
-              onSubmitted={({ sessionId, projectId: pid }) => {
-                navigate(`/app/projects/${pid}/tasks/${sessionId}`);
-              }}
-            />
+            {projectReady && (
+              <PromptComposer
+                key={projectId}
+                variant="home"
+                autoFocus
+                placeholder={t('composerPlaceholderHome')}
+                onSubmitted={({ sessionId, projectId: pid }) => {
+                  navigate(`/app/projects/${pid}/tasks/${sessionId}`);
+                }}
+              />
+            )}
 
             {/* Real Runtime Capability Summary Button & Popover */}
             <div ref={computePopRef} className="relative mt-3 flex justify-end">
@@ -451,7 +446,7 @@ export function ProjectHomePage() {
               <button
                 type="button"
                 data-testid="onboarding-rna-seq-mini-card"
-                disabled={isLoadingExample || isStreaming}
+                disabled={!projectReady || isLoadingExample || isStreaming || isLoading}
                 onClick={handleLoadExample}
                 className="oa-box group flex w-full flex-col gap-4 rounded-xl bg-card p-5 text-left transition hover:bg-accent/25 disabled:cursor-wait disabled:opacity-75 sm:flex-row sm:items-center sm:justify-between"
               >
@@ -475,7 +470,7 @@ export function ProjectHomePage() {
               </button>
             </section>
           </>
-        ) : (
+        ) : projectReady ? (
           <GuidedStudyLaunchpad
             key={activeProjectId}
             projectId={activeProjectId}
@@ -487,7 +482,7 @@ export function ProjectHomePage() {
               void refreshOverview();
             }}
           />
-        )}
+        ) : null}
 
         {/* Collapsible Explore Capabilities Grid */}
         <section className="mt-9">
@@ -574,7 +569,7 @@ export function ProjectHomePage() {
         </section>
 
         {/* Project-Scoped Shared Drive */}
-        {activeProjectId && hasLoadedActiveProject ? (
+        {projectReady ? (
           <section ref={driveSectionRef} className="mx-auto mt-10 w-full max-w-[920px] pb-12">
             <ProjectDrivePanel key={driveReloadKey} projectId={activeProjectId} />
           </section>

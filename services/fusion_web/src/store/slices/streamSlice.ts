@@ -11,7 +11,7 @@ import { AuthExpiredError } from '../../auth/authClient';
 import type { AgentEvent } from '../../domain/agentEvents';
 import { routeAgentEvent } from '../../services/agentEventRouter';
 import { summarizeTaskTitle } from '../../utils/taskTitler';
-import { dedupeArtifactsByPath, handleArtifactCreated } from '../reducers/artifactReducer';
+import { dedupeArtifactsByPath, handleArtifactCreated, parseArtifactSnapshotPath } from '../reducers/artifactReducer';
 import { handlePlanStepEvent } from '../reducers/planReducer';
 import { extractStopProofFromAgentEvent, handleTraceUpdate } from '../reducers/traceReducer';
 import {
@@ -41,6 +41,7 @@ import {
 } from './planSlice';
 import {
   buildMessageWithArtifactAnchors,
+  isCurrentTaskReady,
   finalizeStreamingAssistant,
   isAbortError,
   isAwaitingStopConfirmation,
@@ -59,6 +60,20 @@ type StreamEventHandler = MessageStreamHandler & {
 };
 
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000] as const;
+
+function collectMessageFiles(state: OmicsStoreState): string[] | null {
+  const paths = new Set(state.pendingMessageFiles);
+  for (const { id, path } of state.artifactAnchors) {
+    const isUpload = path.startsWith('uploads/');
+    if (!isUpload && !path.startsWith('.artifacts/')) continue;
+    if (!state.activeSessionId || state.loadedSessionId !== state.activeSessionId) return null;
+    if (!isUpload && !parseArtifactSnapshotPath(path)) return null;
+    const records = isUpload ? state.cloudFiles : state.artifacts;
+    if (!records.some((file) => file.id === id && file.path === path)) return null;
+    paths.add(path);
+  }
+  return [...paths];
+}
 
 function defaultReconnectDelay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -417,12 +432,21 @@ function createStreamEventHandler(
   return handler;
 }
 
+function withLocalResetNotices(projected: ChatMessage[], local: ChatMessage[]): ChatMessage[] {
+  const notices = local.filter(
+    (message) =>
+      message.id.startsWith('namespace-reset-') &&
+      !projected.some((candidate) => candidate.content === message.content),
+  );
+  return [...projected, ...notices];
+}
+
 async function reconcileRunState(
   sessionId: string,
   streamGeneration: number,
   get: StoreGet,
   set: StoreSet,
-  options: { syncMessages?: boolean; streamError?: unknown; replayRunId?: string } = {},
+  options: { streamError?: unknown; replayRunId?: string },
 ): Promise<boolean> {
   if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) {
     return false;
@@ -492,22 +516,15 @@ async function reconcileRunState(
     (run) => run.id === (currentRunState.activeRunId ?? runActivity.activeRunId) && run.status === 'failed',
   );
   let nextMessages: ChatMessage[] | undefined;
-  if (options.syncMessages && !runActivity.isStreaming) {
+  if (!runActivity.isStreaming) {
     const localCleaned = finalizeStreamingAssistant(currentRunState.messages);
-    const projectedMessages = (projection?.messages ?? [])
+    const projectedMessages = (projection?.messages ?? projection?.session?.messages ?? [])
       .map(mapMessage)
       .filter((message): message is ChatMessage => message !== null);
-    if (
-      projectedMessages.length > 0 &&
-      (projectedMessages.length >= localCleaned.length ||
-        projectedMessages[projectedMessages.length - 1]?.role === 'assistant')
-    ) {
-      const localResetNotices = localCleaned.filter(
-        (message) =>
-          message.id.startsWith('namespace-reset-') &&
-          !projectedMessages.some((candidate) => candidate.content === message.content),
-      );
-      nextMessages = [...projectedMessages, ...localResetNotices];
+    // A failed run can persist only the user message even after streaming partial output.
+    const includesRun = replayRunId && projectedMessages.some((message) => message.runId === replayRunId);
+    if (projectedMessages.length > 0 && (includesRun || projectedMessages.length >= localCleaned.length)) {
+      nextMessages = withLocalResetNotices(projectedMessages, localCleaned);
     } else {
       nextMessages = localCleaned;
     }
@@ -579,7 +596,6 @@ export async function attachToActiveRun(
     }
     const canRetry = attempt < RECONNECT_BACKOFF_MS.length && !isNonRetryableStreamError(streamError);
     const shouldReconnect = await reconcileRunState(sessionId, streamGeneration, get, set, {
-      syncMessages: true,
       streamError,
       replayRunId: canRetry ? runId : undefined,
     });
@@ -626,42 +642,52 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     void attachToActiveRun(sessionId, runId, afterSequence, streamGeneration, get, set);
   },
 
-  retryMessage: async (content) => {
-    const trimmed = content.trim();
-    if (!trimmed || get().isStreaming) return;
-    await get().submitMessage(trimmed);
-  },
+  retryMessage: (retryRunId) => get().submitMessage({ retryRunId }),
 
   submitMessage: async (message, designContext, onAccepted) => {
-    const trimmed = message.trim();
-    if (!trimmed) return;
+    if (!isCurrentTaskReady(get())) return;
+    const retry = typeof message === 'string' ? null : message;
+    const original = retry
+      ? get().messages.find((item) => item.role === 'user' && item.canRetry && item.runId === retry.retryRunId)
+      : undefined;
+    if (retry && (!retry.retryRunId || !original || !get().activeSessionId)) return;
+    const trimmed = typeof message === 'string' ? message.trim() : original?.content.trim();
+    if (!trimmed || get().isStreaming) return;
     const requestGeneration = storeRuntime.activeStreamGeneration;
     const { selectedSkills, selectedCustomIds, uiPrefsUserId, selectedModelProfileId } = useUiStore.getState();
     const requestProjectId = get().activeProjectId;
     if (uploadsForContext(requestProjectId, requestGeneration).length > 0) {
       const uploadsSucceeded = await waitForUploads(requestProjectId, requestGeneration);
-      if (!uploadsSucceeded || requestGeneration !== storeRuntime.activeStreamGeneration) return;
+      if ((!retry && !uploadsSucceeded) || requestGeneration !== storeRuntime.activeStreamGeneration) return;
     }
     const currentUi = useUiStore.getState();
     if (
+      !isCurrentTaskReady(get()) ||
       get().isStreaming ||
       currentUi.uiPrefsUserId !== uiPrefsUserId ||
-      currentUi.selectedSkills !== selectedSkills ||
-      currentUi.selectedCustomIds !== selectedCustomIds
+      (!retry && (currentUi.selectedSkills !== selectedSkills || currentUi.selectedCustomIds !== selectedCustomIds))
     )
       return;
     const previousMessages = get().messages;
     const previousSessions = get().sessions;
-    const previousComposerDraft = get().composerDraft;
+    const messageFiles = retry ? [] : collectMessageFiles(get());
+    if (!messageFiles) {
+      currentUi.pushToast(translate(get().locale, 'artifactReferenceUnresolved'), 'error');
+      return;
+    }
+    const previousInput = {
+      composerDraft: get().composerDraft || trimmed,
+      pendingMessageFiles: get().pendingMessageFiles,
+      artifactAnchors: get().artifactAnchors,
+    };
     const previousComposerHistory = get().composerHistory;
     const previousComposerHistoryCursor = get().composerHistoryCursor;
     storeRuntime.activeHydrationGeneration += 1;
     storeRuntime.activeSessionLoadGeneration += 1;
     const streamGeneration = ++storeRuntime.activeStreamGeneration;
-    const messageFiles = get().pendingMessageFiles;
-    const activeAnchors = get().artifactAnchors;
     const executionMode = get().executionMode;
-    const outgoingMessage = buildMessageWithArtifactAnchors(trimmed, activeAnchors);
+    const outgoingMessage =
+      original?.content ?? buildMessageWithArtifactAnchors(trimmed, previousInput.artifactAnchors);
     let sessionId = get().activeSessionId;
     const optimisticTitle = summarizeTaskTitle(trimmed);
     const now = Date.now();
@@ -682,22 +708,25 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     persistHasSeenOnboarding(true);
     set((state) => ({
       hasSeenOnboarding: true,
-      composerDraft: '',
-      composerHistory:
-        state.composerHistory[state.composerHistory.length - 1] === trimmed
-          ? state.composerHistory
-          : [...state.composerHistory, trimmed].slice(-50),
-      composerHistoryCursor: null,
-      pendingMessageFiles: [],
-      artifactAnchors: [],
+      ...(!retry && {
+        composerDraft: '',
+        composerHistory:
+          state.composerHistory[state.composerHistory.length - 1] === trimmed
+            ? state.composerHistory
+            : [...state.composerHistory, trimmed].slice(-50),
+        composerHistoryCursor: null,
+        pendingMessageFiles: [],
+        artifactAnchors: [],
+      }),
       messages: [...state.messages, userMessage, streamingPlaceholder],
-      sessions: sessionId
-        ? state.sessions.map((session) =>
-            session.id === sessionId && (!session.title || session.title === session.id)
-              ? { ...session, title: optimisticTitle }
-              : session,
-          )
-        : state.sessions,
+      sessions:
+        sessionId && !retry
+          ? state.sessions.map((session) =>
+              session.id === sessionId && (!session.title || session.title === session.id)
+                ? { ...session, title: optimisticTitle }
+                : session,
+            )
+          : state.sessions,
       traces: state.traces,
       isStreaming: true,
       isStoppingRun: false,
@@ -720,6 +749,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         if (session.project_id) persistActiveProjectId(session.project_id);
         set({
           activeSessionId: session.id,
+          loadedSessionId: session.id,
           activeProjectId: session.project_id ?? get().activeProjectId,
           sessions: [
             { ...session, title: optimisticTitle },
@@ -754,9 +784,12 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
                 .catch(() => {});
             }, 7500)
           : null;
-      if (useUiStore.getState().selectedSkills === selectedSkills) useUiStore.getState().clearSelectedSkills();
+      if (!retry && useUiStore.getState().selectedSkills === selectedSkills)
+        useUiStore.getState().clearSelectedSkills();
       try {
-        if (selectedModelProfileId || selectedSkills.length) {
+        if (retry) {
+          await fusionClient.streamMessage(sessionId, outgoingMessage, retry, onEvent);
+        } else if (selectedModelProfileId || selectedSkills.length) {
           await fusionClient.streamMessage(
             sessionId,
             outgoingMessage,
@@ -804,21 +837,36 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       ) {
         return;
       }
+      if (retry && !get().activeRunId) {
+        set({
+          messages: previousMessages,
+          isStreaming: false,
+          isStoppingRun: false,
+          statusText: 'Ready',
+          errorMessage: isAbortError(error) ? null : error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
       const ui = useUiStore.getState();
+      const input = get();
+      const canRestoreInput =
+        ui.uiPrefsUserId === uiPrefsUserId &&
+        !input.composerDraft &&
+        !input.pendingMessageFiles.length &&
+        !input.artifactAnchors.length;
       const restoreSkills = () => {
         if (selectedSkills.length && ui.uiPrefsUserId === uiPrefsUserId && !ui.selectedSkills.length) {
           useUiStore.setState({ selectedSkills, selectedCustomIds });
         }
       };
-      const rejectedDesign = Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
+      const rejectedDesign =
+        !retry && Boolean(designContext) && error instanceof ApiStatusError && error.status === 422;
       if (rejectedDesign) {
         restoreSkills();
         set({
           messages: previousMessages,
           sessions: previousSessions,
-          pendingMessageFiles: messageFiles,
-          artifactAnchors: activeAnchors,
-          composerDraft: previousComposerDraft || trimmed,
+          ...(canRestoreInput && previousInput),
           composerHistory: previousComposerHistory,
           composerHistoryCursor: previousComposerHistoryCursor,
           isStreaming: false,
@@ -881,8 +929,6 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         }));
         return;
       }
-      const authExpired =
-        error instanceof AuthExpiredError || (error instanceof Error && error.name === 'AuthExpiredError');
       const rateLimited = error instanceof ApiStatusError && error.status === 429;
       restoreSkills();
       set((state) => ({
@@ -899,7 +945,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         isStreaming: false,
         isStoppingRun: false,
         activeRunId: null,
-        composerDraft: authExpired ? trimmed : state.composerDraft,
+        ...(canRestoreInput && previousInput),
         statusText: rateLimited ? 'Retry later' : 'Connection needs attention',
         errorMessage: error instanceof Error ? error.message : String(error),
       }));
@@ -917,6 +963,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     try {
       if (sessionId && !runId) {
         runId = (await fusionClient.listRuns(sessionId)).find((run) => !isTerminalRunStatus(run.status))?.id ?? null;
+        if (streamGeneration !== storeRuntime.activeStreamGeneration || get().activeSessionId !== sessionId) return;
       }
       if (!sessionId || !runId) {
         set({
@@ -947,6 +994,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
       return;
     }
     get().disconnectActiveStream();
+    const refreshGeneration = storeRuntime.activeStreamGeneration;
 
     set((curr) => {
       const messages = finalizeStreamingAssistant(curr.messages);
@@ -1005,18 +1053,35 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
         errorMessage: null,
       };
     });
-    if (!sessionId) return;
-    try {
-      const refreshed = await refreshCancelledSession(sessionId, projectId);
-      if (get().activeSessionId !== sessionId) return;
-      set({
-        sessions: refreshed.sessions,
-        runs: refreshed.runs.map(mapRun),
-        artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
-        planSteps: refreshed.planSteps.map(mapPlanStep),
-      });
-    } catch {
-      // The stopped stream is already cleared locally; refresh is best-effort.
-    }
+    const [refreshed, projection] = await Promise.all([
+      refreshCancelledSession(sessionId, projectId).catch(() => null),
+      fusionClient.getProjection(sessionId).catch(() => null),
+    ]);
+    const current = get();
+    if (
+      refreshGeneration !== storeRuntime.activeStreamGeneration ||
+      current.activeSessionId !== sessionId ||
+      current.activeProjectId !== projectId
+    )
+      return;
+
+    const projected = (projection?.messages ?? projection?.session?.messages ?? [])
+      .map(mapMessage)
+      .filter((message): message is ChatMessage => message !== null);
+    const ownsTurn =
+      projection?.session?.id === sessionId &&
+      (!projection.session.project_id || projection.session.project_id === projectId) &&
+      projected.some((message) => message.role === 'user' && message.runId === runId);
+    set({
+      ...(ownsTurn ? { messages: withLocalResetNotices(projected, current.messages) } : {}),
+      ...(refreshed
+        ? {
+            sessions: refreshed.sessions,
+            runs: refreshed.runs.map(mapRun),
+            artifacts: dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact)),
+            planSteps: refreshed.planSteps.map(mapPlanStep),
+          }
+        : {}),
+    });
   },
 });

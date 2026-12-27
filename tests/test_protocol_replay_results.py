@@ -125,6 +125,49 @@ def test_zero_effect_cutoff_and_empty_union(dossier):
     assert replay() == {"status": "failed"}
 
 
+def test_identical_null_contrasts_and_undefined_scores(dossier, tmp_path):
+    receipt, outputs, governance, replay = dossier
+    receipt["inputs"][0] = _write(tmp_path, "uploads/counts.csv", b"gene,a,b,c,d\n01,2,2,2,2\nB,4,4,4,4\n")
+    outputs[PYTHON] = "gene,baseMean,log2FoldChange,pvalue,padj\n01,2,0,1,1\nB,4,0,1,1\n"
+    outputs[R] = "gene,log2FoldChange_r,pvalue_r,padj_r\nB,0,1,1\n01,0,1,1\n"
+    outputs[TABLE] = (
+        "gene,baseMean,log2FoldChange,pvalue,padj,consensus_significant\n01,2,0,1,1,False\nB,4,0,1,1,False\n"
+    )
+    outputs[METRICS].update(
+        py_sig_count=0,
+        r_sig_count=0,
+        direction_conflicts_count=0,
+        consensus_sig_count=0,
+        jaccard_index=None,
+        log2fc_pearson_r=None,
+    )
+    governance["consensus_metrics"] = outputs[METRICS].copy()
+    assert replay()["status"] == "verified"
+    governance["consensus_metrics"]["log2fc_pearson_r"] = 1
+    assert replay()["status"] == "failed"
+    governance["consensus_metrics"]["log2fc_pearson_r"] = None
+    outputs[METRICS]["log2fc_pearson_r"] = 0
+    assert replay()["status"] == "failed"
+
+
+def test_shared_effects_and_adjusted_values_require_independent_raw_evidence(dossier):
+    _, outputs, _, replay = dossier
+    outputs[R] = (
+        "gene,log2FoldChange_r,pvalue_r,padj_r\n01,0.5,0.03,0.08\nB,-1,0.03,0.08\nC,2,0.06,0.08\nD,0.25,0.08,0.08\n"
+    )
+    outputs[TABLE] = (
+        "gene,baseMean,log2FoldChange,pvalue,padj,consensus_significant\n"
+        "01,2,0.5,0.03,0.08,True\nB,4,-1,0.03,0.08,True\nC,6,2,0.06,0.08,True\nD,8,0.25,0.08,0.08,False\n"
+    )
+    outputs[METRICS].update(
+        r_sig_count=3, direction_conflicts_count=0, consensus_sig_count=3, jaccard_index=1, log2fc_pearson_r=1
+    )
+    assert replay()["status"] == "verified"
+    outputs[R] = outputs[R].replace("0.5,0.03", "0.5,0.02")
+    outputs[TABLE] = outputs[TABLE].replace("0.5,0.03", "0.5,0.02")
+    assert replay()["status"] == "failed"
+
+
 @pytest.mark.parametrize("key,value", [("fdr_threshold", 0), ("log2fc_threshold", False), ("log2fc_threshold", -1)])
 def test_invalid_matching_thresholds(dossier, key, value):
     receipt, outputs, _, replay = dossier

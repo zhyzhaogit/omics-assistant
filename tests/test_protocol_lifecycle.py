@@ -186,14 +186,16 @@ def test_empty_identifier_is_not_implicit_demo_selection(client, key):
 
 
 @pytest.mark.parametrize("ok", [False, True])
-def test_done_persisted_once_before_terminal_transition(client, monkeypatch, ok):
+def test_done_commits_once_with_terminal_transition(client, monkeypatch, ok):
     state = client.app.state
     complete = state.storage.complete_run
     observed = []
 
     def record_transition(session_id, run_id, **kwargs):
         events = state.storage.list_events(session_id, run_id)
-        observed.append([event.metadata["ok"] for event in events if event.type == "done"])
+        assert not any(event.type == "done" for event in events)
+        assert state.storage.get_run_status(session_id, run_id) == "running"
+        observed.append([event.metadata["ok"] for event in kwargs["terminal_events"] if event.type == "done"])
         return complete(session_id, run_id, **kwargs)
 
     monkeypatch.setattr(state.storage, "complete_run", record_transition)
@@ -211,7 +213,11 @@ def test_done_persisted_once_before_terminal_transition(client, monkeypatch, ok)
     assert result["status"] == ("completed" if ok else "failed")
     assert observed == [[ok]]
     events = state.storage.list_events(result["session_id"], result["run_id"])
-    assert [event.type for event in events].count("done") == 1
+    assert [event.metadata["ok"] for event in events if event.type == "done"] == [ok]
+    assert [event.type for event in events[-2:]] == ["final_answer" if ok else "error", "done"]
+    messages = state.storage.get_session(result["session_id"]).messages
+    assert [m.role for m in messages] == (["user", "assistant"] if ok else ["user"])
+    assert all(m.run_id == result["run_id"] for m in messages)
 
 
 @pytest.mark.parametrize("early_proof", [True, False])
@@ -289,6 +295,9 @@ def test_uploaded_input_is_frozen_before_worker_start(client):
     ).json()
     run = client.app.state.storage.get_run(result["session_id"], result["run_id"])
     assert observed == [content]
-    assert run.metadata["protocol_execution"]["inputs"][0]["sha256"] == uploaded["sha256"]
-    assert run.metadata["workspace_snapshot"]["uploads/input.csv"]["size_bytes"] == len(content)
+    (frozen,) = run.metadata["protocol_execution"]["inputs"]
+    assert frozen["sha256"] == uploaded["sha256"]
+    assert frozen["path"] == "uploads/input.csv" and frozen["size_bytes"] == len(content)
+    assert frozen["path"] not in run.metadata["workspace_snapshot"]
+    assert all(a.name != "input.csv" for a in client.app.state.storage.get_session(result["session_id"]).artifacts)
     assert run.status == "failed"

@@ -94,7 +94,7 @@ export function createRunsApi(http: FusionHttpClient) {
     async streamMessage(
       sessionId: string,
       message: string,
-      files: string[],
+      input: string[] | { retryRunId: string },
       onEvent: MessageStreamHandler,
       signal?: AbortSignal,
       designContext?: StudyDesignContext,
@@ -108,20 +108,25 @@ export function createRunsApi(http: FusionHttpClient) {
       if (controller) {
         registerActiveFusionStream(controller);
       }
-      const customRows = Object.entries(selectedCustomIds ?? {}).filter(
-        ([id, rowId]) => id.startsWith('custom:') && selectedSkills?.includes(id) && rowId.trim(),
-      );
-      const body: Partial<OpenApiChatMessageRequest> & { message: string; files: string[] } = {
-        message,
-        files,
-        ...(designContext
-          ? { design_context: designContext as unknown as OpenApiChatMessageRequest['design_context'] }
-          : {}),
-        ...(executionMode ? { execution_mode: executionMode } : {}),
-        ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
-        ...(customRows.length ? { selected_custom_skill_ids: Object.fromEntries(customRows) } : {}),
-        ...(modelProfileId ? { model_profile_id: modelProfileId } : {}),
-      };
+      let body: Partial<OpenApiChatMessageRequest> & { message: string; files: string[] };
+      if (Array.isArray(input)) {
+        const customRows = Object.entries(selectedCustomIds ?? {}).filter(
+          ([id, rowId]) => id.startsWith('custom:') && selectedSkills?.includes(id) && rowId.trim(),
+        );
+        body = {
+          message,
+          files: input,
+          ...(designContext
+            ? { design_context: designContext as unknown as OpenApiChatMessageRequest['design_context'] }
+            : {}),
+          ...(executionMode ? { execution_mode: executionMode } : {}),
+          ...(selectedSkills && selectedSkills.length > 0 ? { selected_skills: selectedSkills } : {}),
+          ...(customRows.length ? { selected_custom_skill_ids: Object.fromEntries(customRows) } : {}),
+          ...(modelProfileId ? { model_profile_id: modelProfileId } : {}),
+        };
+      } else {
+        body = { message, files: [], retry_run_id: input.retryRunId };
+      }
       try {
         const response = await requireOk(
           await http.fetch(

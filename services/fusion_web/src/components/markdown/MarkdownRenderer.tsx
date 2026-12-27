@@ -17,8 +17,6 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useOmicsStore } from '../../store/useOmicsStore';
-import { useUiStore } from '../../store/uiStore';
-import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { useI18n } from '../../i18n';
 
 type MarkdownDensity = 'chat' | 'preview' | 'compact';
@@ -28,6 +26,7 @@ interface MarkdownRendererProps {
   density?: MarkdownDensity;
   className?: string;
   staticGuide?: boolean;
+  runId?: string;
 }
 
 function densityClass(density: MarkdownDensity): string {
@@ -62,43 +61,27 @@ function getArtifactFileType(filename: string): 'image' | 'table' | 'data' {
   return 'data';
 }
 
-export function ArtifactFilePill({ filename, reference }: { filename: string; reference?: string }) {
+export function ArtifactFilePill({
+  filename,
+  reference,
+  runId,
+}: {
+  filename: string;
+  reference?: string;
+  runId?: string;
+}) {
   const { t } = useI18n();
   const withinLink = useContext(MarkdownLinkContext);
   const [unresolved, setUnresolved] = useState(false);
   const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
-  const openDockedTab = useUiStore((state) => state.openDockedTab);
   const type = getArtifactFileType(filename);
   const Icon = type === 'image' ? Image : type === 'table' ? FileSpreadsheet : FileText;
 
   const handleClick = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const targetRef = reference ?? filename;
-    const found = await previewArtifactByName(targetRef);
+    const found = await previewArtifactByName(reference ?? filename, runId);
     setUnresolved(!found);
-    if (found) {
-      const normalized = targetRef.trim().replace(/^(\.\/)+/, '');
-      const matches = useOmicsStore.getState().artifacts.filter((item) => {
-        const path = item.path || item.filename;
-        const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
-        return (
-          path === normalized ||
-          sourcePath === normalized ||
-          (!normalized.includes('/') && sourcePath.split('/').pop() === normalized)
-        );
-      });
-      if (matches.length === 1) {
-        const art = matches[0];
-        openDockedTab({
-          id: `artifact:${art.id}`,
-          kind: 'artifact',
-          artifactId: art.id,
-          title: art.filename,
-          path: art.path || art.filename,
-        });
-      }
-    }
   };
 
   // Inline code inside a normal link must not turn into a nested interactive button.
@@ -375,6 +358,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   density = 'chat',
   className = '',
   staticGuide = false,
+  runId,
 }: MarkdownRendererProps) {
   const artifacts = useOmicsStore((state) => state.artifacts);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
@@ -430,7 +414,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         if (isInline) {
           const trimmed = codeText.trim();
           if (!staticGuide && isArtifactReference(trimmed, knownArtifactNames)) {
-            return <ArtifactFilePill filename={trimmed} />;
+            return <ArtifactFilePill filename={trimmed} runId={runId} />;
           }
           return (
             <code
@@ -465,7 +449,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           }
           if (isArtifactReference(reference, knownArtifactNames)) {
             const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split('/').pop()!;
-            return <ArtifactFilePill filename={label} reference={reference} />;
+            return <ArtifactFilePill filename={label} reference={reference} runId={runId} />;
           }
         }
         return (
@@ -482,7 +466,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         );
       },
     }),
-    [knownArtifactNames, staticGuide],
+    [knownArtifactNames, runId, staticGuide],
   );
 
   return (

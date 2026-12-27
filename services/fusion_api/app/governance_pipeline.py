@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 
 from omics_assistant.critic import CriticAgent
@@ -35,7 +36,8 @@ from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.main_models import StoredFile
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG, stage_scripts
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
-from services.fusion_api.app.protocol_catalog.scripts.count_inputs import count_inputs
+from services.fusion_api.app.protocol_catalog.scripts.count_inputs import count_inputs, read_table
+from services.fusion_api.app.protocol_catalog.scripts.scrna_qc_stage1 import filter_cells
 from services.fusion_api.app.run_evidence import chat_execution_receipt
 
 if TYPE_CHECKING:
@@ -109,6 +111,20 @@ def _contract_values(prompt: str) -> dict[str, Any]:
     }
 
 
+def _primary_question(user_prompt: str) -> str:
+    lines = [line.strip() for line in user_prompt.splitlines() if line.strip()]
+    first_line = lines[0] if lines else "Untitled analysis"
+    if len(first_line) > 240:
+        clipped = first_line[:240]
+        for sep in ("。", "；", "！", "？", ". ", "; ", "，", ", ", " "):
+            cut = clipped.rfind(sep)
+            if cut >= 120:
+                clipped = clipped[: cut + (1 if sep in ("。", "！", "？") else 0)]
+                break
+        return clipped.rstrip("，,;； ") + ("" if clipped.endswith(("。", "！", "？", ".")) else "…")
+    return first_line
+
+
 def ensure_session_contract(
     storage: FusionStorage,
     session: ChatSession,
@@ -142,22 +158,10 @@ def ensure_session_contract(
             storage.save_research_contract(session.id, updated)
         return updated
 
-    lines = [line.strip() for line in user_prompt.splitlines() if line.strip()]
-    first_line = lines[0] if lines else "Untitled analysis"
-    if len(first_line) > 240:
-        clipped = first_line[:240]
-        for sep in ("。", "；", "！", "？", ". ", "; ", "，", ", ", " "):
-            cut = clipped.rfind(sep)
-            if cut >= 120:
-                clipped = clipped[: cut + (1 if sep in ("。", "！", "？") else 0)]
-                break
-        primary_question = clipped.rstrip("，,;； ") + ("" if clipped.endswith(("。", "！", "？", ".")) else "…")
-    else:
-        primary_question = first_line
     contract = ResearchContract(
         session_id=session.id,
         project_id=session.project_id,
-        primary_question=primary_question,
+        primary_question=_primary_question(user_prompt),
         **inferred,
         forbidden_claim_types=["direct_causation"],
         decision_rights={
@@ -483,6 +487,27 @@ def _protocol_inputs(
     return paths[matrix], None
 
 
+def _scrna_cohort(
+    workspace: Path,
+    artifacts: list[StoredFile],
+    params: dict[str, Any],
+    counts: pd.DataFrame,
+    obs: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    def archived(filename: str) -> Path:
+        matches = [item for item in artifacts if item.name == filename and Path(item.path).name == filename]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one current-run archive for {filename}.")
+        return workspace / matches[0].path
+
+    expected_counts, expected_obs = filter_cells(counts, obs, params)
+    retained = read_table(archived("scrna_filtered_counts.csv")).apply(pd.to_numeric)
+    metadata = read_table(archived("scrna_filtered_obs.csv"))
+    if not retained.equals(expected_counts) or not metadata.equals(expected_obs.astype(str)):
+        raise ValueError("Archived filtered cells, counts or metadata disagree with protocol QC on registered inputs.")
+    return retained, metadata
+
+
 def _completed_protocol_stages(events: list[EventRecord], run: RunRecord) -> bool:
     scripts = stage_scripts(run.metadata["protocol_id"])
     receipt = run.metadata.get("protocol_execution")
@@ -530,49 +555,74 @@ def _read_consensus_metrics(
     summary: dict[str, Any],
 ) -> dict[str, Any]:
     """Recompute concordance from the two archived stage outputs before trusting metrics."""
-    raw = json.loads(metrics_path.read_text(encoding="utf-8"))
-    py = pd.read_csv(python_path, index_col="gene")
-    r = pd.read_csv(r_path, index_col="gene")
-    for frame in (py, r):
-        frame.index = frame.index.astype(str)
-        if not frame.index.is_unique:
-            raise ValueError("Duplicate engine feature identifiers.")
-    if set(py.index) != set(r.index):
-        raise ValueError("Engine feature sets differ.")
-    paired = py[["log2FoldChange", "padj"]].join(r[["log2FoldChange_r", "padj_r"]])
-    if len(paired) < 2 or set(paired.index) != set(result.index):
-        raise ValueError("Consensus features do not match paired engine outputs.")
-    paired = paired.loc[result.index].astype(float)
-    if not paired.apply(lambda col: col.map(math.isfinite).all()).all():
-        raise ValueError("Non-finite engine results.")
+
+    def unique_metrics(pairs: list) -> dict:
+        metrics = dict(pairs)
+        if len(metrics) != len(pairs):
+            raise ValueError("Duplicate consensus metric.")
+        return metrics
+
+    raw = json.loads(metrics_path.read_text(encoding="utf-8"), object_pairs_hook=unique_metrics)
+    py = pd.read_csv(python_path, dtype={"gene": str}, keep_default_na=False).set_index("gene")
+    r = pd.read_csv(r_path, dtype={"gene": str}, keep_default_na=False).set_index("gene")
+    if result.index.name != "gene" or list(result.columns) != [
+        "baseMean",
+        "log2FoldChange",
+        "pvalue",
+        "padj",
+        "consensus_significant",
+    ]:
+        raise ValueError("Invalid consensus table.")
+    for frame, suffix in ((py, ""), (r, "_r")):
+        fields = [field + suffix for field in ("log2FoldChange", "pvalue", "padj")]
+        if list(frame.columns) != (fields if suffix else ["baseMean", *fields]):
+            raise ValueError("Invalid engine columns.")
+        if frame.empty or not frame.index.is_unique or set(frame.index) != set(result.index):
+            raise ValueError("Consensus features do not match paired engine outputs.")
+    for numeric in (py, r, result.drop(columns="consensus_significant")):
+        if not numeric.select_dtypes(include="bool").empty:
+            raise ValueError("Boolean values in numeric consensus columns.")
+    paired = py.join(r).loc[result.index].astype(float)
+    if not paired.apply(lambda col: col.map(math.isfinite).all()).all() or (paired["baseMean"] < 0).any():
+        raise ValueError("Invalid engine results.")
     x, y = paired["log2FoldChange"], paired["log2FoldChange_r"]
     p, q = paired["padj"], paired["padj_r"]
-    if not p.between(0, 1).all() or not q.between(0, 1).all():
-        raise ValueError("Invalid engine adjusted p-values.")
-    if x.eq(y).all() and p.eq(q).all():
+    python_p, r_p = paired["pvalue"], paired["pvalue_r"]
+    for raw_p, adjusted in ((python_p, p), (r_p, q)):
+        if not ((0 <= raw_p) & (raw_p <= adjusted) & (adjusted <= 1)).all():
+            raise ValueError("Invalid engine p-values.")
+    # Both stages use the same logCPM contrast. A null contrast can also give identical unit p-values.
+    if x.eq(y).all() and p.eq(q).all() and python_p.eq(r_p).all() and not (x.eq(0).all() and python_p.eq(1).all()):
         raise ValueError("Duplicated engine results cannot establish independent completion.")
-    if not all(
-        math.isclose(observed, expected, abs_tol=1e-12)
-        for column, values in (("log2FoldChange", (x + y) / 2), ("padj", paired[["padj", "padj_r"]].max(axis=1)))
-        for observed, expected in zip(result[column], values, strict=True)
-    ):
-        raise ValueError("Consensus table disagrees with engine outputs.")
+    expected_columns = {
+        "baseMean": paired["baseMean"],
+        "log2FoldChange": (x + y) / 2,
+        "pvalue": paired[["pvalue", "pvalue_r"]].max(axis=1),
+        "padj": paired[["padj", "padj_r"]].max(axis=1),
+    }
+    for column, values in expected_columns.items():
+        tolerance = 1e-15 if column == "log2FoldChange" else 0.0
+        if not all(
+            math.isclose(observed, expected, rel_tol=1e-12, abs_tol=tolerance)
+            for observed, expected in zip(result[column], values, strict=True)
+        ):
+            raise ValueError("Consensus table disagrees with engine outputs.")
     fdr, lfc = summary["adjusted_p_threshold"], summary["abs_log2fc_threshold"]
     py_sig = (p < fdr) & (x.abs() >= lfc)
     r_sig = (q < fdr) & (y.abs() >= lfc)
     both = py_sig & r_sig
     consensus = both & (x * y > 0)
-    if not (consensus.to_numpy() == result["consensus_significant"].to_numpy()).all():
+    flags_match = (consensus.to_numpy() == result["consensus_significant"].to_numpy()).all()
+    if not flags_match or summary["total_degs"] != int(consensus.sum()):
         raise ValueError("Consensus significance disagrees with engine outputs.")
     for key, threshold in (("fdr_threshold", fdr), ("log2fc_threshold", lfc)):
         if type(raw[key]) not in (int, float) or raw[key] != threshold:
             raise ValueError(f"Recorded {key} disagrees with consensus metrics.")
     union = int((py_sig | r_sig).sum())
-    if not union or x.nunique() < 2 or y.nunique() < 2:
-        raise ValueError("Insufficient data for Jaccard or Pearson concordance.")
+    pearson = float(x.corr(y)) if x.nunique() > 1 and y.nunique() > 1 else None
     expected = {
-        "jaccard_index": float(both.sum() / union),
-        "log2fc_pearson_r": float(x.corr(y)),
+        "jaccard_index": float(both.sum() / union) if union else None,
+        "log2fc_pearson_r": pearson,
         "direction_conflicts_count": int((both & ~consensus).sum()),
         "py_sig_count": int(py_sig.sum()),
         "r_sig_count": int(r_sig.sum()),
@@ -580,13 +630,16 @@ def _read_consensus_metrics(
     }
     for key, value in expected.items():
         actual = raw[key]
-        if isinstance(value, int):
+        if value is None:
+            if actual is not None:
+                raise ValueError(f"Invalid {key}.")
+        elif isinstance(value, int):
             if type(actual) is not int or actual != value:
                 raise ValueError(f"Invalid {key}.")
         elif (
             type(actual) not in (int, float)
             or not (-1 if key == "log2fc_pearson_r" else 0) <= actual <= 1
-            or not math.isclose(actual, value, abs_tol=0.00005)
+            or actual != round(value, 4)
         ):
             raise ValueError(f"Invalid {key}.")
     return expected
@@ -706,6 +759,7 @@ def _parse_de_result(
     *,
     parameters: dict[str, Any] | None = None,
     clinical_protocol: bool = False,
+    expected_pseudobulk: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame | None, dict[str, Any] | None, list[str], str | None]:
     if result_file is None or workspace_dir is None:
         return None, None, [], None
@@ -714,7 +768,20 @@ def _parse_de_result(
         return None, None, [], "Registered differential-expression result is missing on disk."
     try:
         sep = "\t" if csv_path.suffix.lower() == ".tsv" else ","
-        result = pd.read_csv(csv_path, sep=sep, encoding_errors="replace")
+        if expected_pseudobulk is not None:
+            result = pd.read_csv(csv_path, dtype={"gene": str}, keep_default_na=False, float_precision="round_trip")
+            if not result.columns.equals(expected_pseudobulk.columns):
+                return None, None, [], "Unexpected single-cell pseudobulk result columns."
+            observed = result.set_index("gene").sort_index()
+            expected = expected_pseudobulk.set_index("gene").sort_index()
+            if not observed.index.equals(expected.index) or not np.allclose(
+                observed.to_numpy(dtype=float), expected.to_numpy(), rtol=1e-8, atol=1e-12
+            ):
+                return None, None, [], "Archived pseudobulk result disagrees with retained donors' Welch tests or BH."
+        elif csv_path.name == "consensus_de_results.csv":
+            result = pd.read_csv(csv_path, dtype={"gene": str}, keep_default_na=False)
+        else:
+            result = pd.read_csv(csv_path, sep=sep, encoding_errors="replace")
     except Exception as exc:
         return None, None, [], f"Differential-expression result could not be read: {exc}"
 
@@ -944,17 +1011,20 @@ def finalize_session_governance(
 
     artifacts = list(session.artifacts)
     is_dual = protocol_id == "dual_engine_consensus_deg"
+    is_scrna = protocol_id == "scanpy_scrna_qc_annotation"
     is_clinical = protocol_id == "clinical_survival_cox_km"
     demo = run_metadata.get("use_demo_cohort") is True
     source = {"use_demo_cohort": True, "data_source": "synthetic_demo"} if demo else {}
     parameters = _protocol_parameters(run) if run and protocol_id else run_metadata.get("parameters", {})
     if run_events is None:
         run_events = storage.list_evidence_events(session_id, run_id) if run_id else []
+    if is_scrna:
+        run_events = [event for event in run_events if event.session_id == session_id and event.run_id == run_id]
     current_ids = {
         (event.payload.get("metadata") or {}).get("id") for event in run_events if event.type == "artifact_created"
     }
     artifacts = [artifact for artifact in artifacts if artifact.id in current_ids]
-    if input_context is not None and workspace_dir is not None:
+    if (input_context is not None or is_scrna) and workspace_dir is not None:
         for artifact in artifacts:
             path = (workspace_dir / artifact.path).resolve()
             if (
@@ -986,6 +1056,9 @@ def finalize_session_governance(
     consensus_table = find_registered("consensus_de_results.csv")
     if is_dual:
         target_result = consensus_table
+    elif is_scrna:
+        results = [item for item in artifacts if item.name == Path(item.path).name == "scrna_pseudobulk_de_results.csv"]
+        target_result = results[0] if len(results) == 1 else None
     elif is_clinical:
         target_result = find_registered("cox_hazard_ratios.csv")
     else:
@@ -996,6 +1069,10 @@ def finalize_session_governance(
     contract = deepcopy(
         input_context["contract"] if input_context is not None else storage.get_research_contract(session_id) or {}
     )
+    if input_context is not None and run_id and not protocol_id:
+        # Follow-ups reuse input bindings, but the question belongs to this chat run.
+        prompt = next((m.content for m in session.messages if m.run_id == run_id and m.role == "user"), "")
+        contract["primary_question"] = _primary_question(prompt)
     contract.update(source)
     has_confirmation = bool(contract.get("design_confirmed_at"))
     confirmed = current_confirmed_design(contract, session, workspace_dir, input_hashes=input_hashes)
@@ -1040,6 +1117,9 @@ def finalize_session_governance(
     counts_frame: pd.DataFrame | None = None
     metadata_frame: pd.DataFrame | None = None
 
+    execution_records = [event for event in run_events if event.type in {"execution_started", "execution_completed"}]
+    expected_de = None
+    donor_groups = None
     if protocol_error:
         input_status = "FAILED"
         validation_results.append(
@@ -1066,6 +1146,23 @@ def finalize_session_governance(
                         metadata_frame[contract["condition_col"]].isin(contract["contrast"])
                     ]
                     counts_frame = counts_frame.loc[:, metadata_frame.index]
+                elif is_scrna and (artifacts or execution_records or run.metadata["protocol_execution"].get("stages")):
+                    from services.fusion_api.app.protocol_catalog.scripts.scrna_qc_stage2 import pseudobulk_de
+
+                    if not _completed_protocol_stages(execution_records, run):
+                        raise ValueError("Missing or invalid single-cell stage receipt or execution events.")
+                    counts_frame, metadata_frame = _scrna_cohort(
+                        workspace_dir, artifacts, parameters, counts_frame, metadata_frame
+                    )
+                    condition, donor = contract["condition_col"], contract["subject_col"]
+                    expected_de, levels = pseudobulk_de(counts_frame, metadata_frame, condition, donor)
+                    donor_groups = metadata_frame.groupby(condition)[donor].nunique().to_dict()
+                    contract.update(
+                        experimental_unit="donor",
+                        minimum_replicates_per_group=max(2, int(contract.get("minimum_replicates_per_group", 2))),
+                        contrast=[levels[1], levels[0]],
+                        comparison=f"{levels[1]}_vs_{levels[0]}",
+                    )
                 else:
                     subject = contract["subject_col"]
                     if subject not in metadata_frame:
@@ -1290,7 +1387,6 @@ def finalize_session_governance(
         file_hashes=file_hashes,
     )
 
-    execution_records = [event for event in run_events if event.type in {"execution_started", "execution_completed"}]
     execution_metadata = next(
         (event.metadata for event in reversed(execution_records) if event.type == "execution_completed"), {}
     )
@@ -1303,6 +1399,8 @@ def finalize_session_governance(
         result_error = "Missing differential-expression thresholds in the current run receipt."
     elif is_dual and not _completed_protocol_stages(execution_records, run):
         result_error = "Missing or invalid current-run protocol stage receipt or execution events."
+    elif is_scrna and target_result is None:
+        result_error = "Expected one registered single-cell pseudobulk result for this run."
     elif is_clinical and target_result is None:
         result_error = "Missing registered Cox hazard-ratio result for this run."
     elif (
@@ -1313,7 +1411,11 @@ def finalize_session_governance(
         result_error = "Registered Cox hazard-ratio result is missing or changed."
     elif input_status != "FAILED":
         de_results, effect_summary, _, result_error = _parse_de_result(
-            target_result, workspace_dir, parameters=parameters, clinical_protocol=is_clinical
+            target_result,
+            workspace_dir,
+            parameters=parameters,
+            clinical_protocol=is_clinical,
+            expected_pseudobulk=expected_de,
         )
     if effect_summary is not None:
         keys = {"fdr_threshold", "log2fc_threshold"} if "result_schema" not in effect_summary else {"fdr_threshold"}
@@ -1339,6 +1441,8 @@ def finalize_session_governance(
             or python_table is None
             or r_table is None
             or de_results is None
+            or counts_frame is None
+            or set(de_results.index) != set(counts_frame.index)
             or effect_summary is None
             or any(
                 not artifact.sha256 or compute_file_sha256(workspace_dir / artifact.path) != artifact.sha256
@@ -1397,6 +1501,16 @@ def finalize_session_governance(
                 details={"status": "FAILED"},
             ).to_dict()
         )
+    elif is_scrna and effect_summary is not None:
+        validation_results.append(
+            ValidationResult(
+                gate_type="statistical",
+                check_name="multiple_testing_control",
+                passed=True,
+                severity="INFO",
+                message="Donor pseudobulk Welch tests and BH adjustment verified against the archived QC cohort.",
+            ).to_dict()
+        )
     elif is_clinical and effect_summary is not None:
         validation_results.append(
             ValidationResult(
@@ -1440,12 +1554,15 @@ def finalize_session_governance(
                 pearson_r=consensus_metrics["log2fc_pearson_r"],
                 arbitration_status=(consensus_gate.details.get("arbitration_status") if consensus_gate else "UNKNOWN"),
             )
+            jaccard = effect_summary["jaccard_index"]
+            pearson = effect_summary["pearson_r"]
+            overlap = f"{jaccard:.1%}" if jaccard is not None else "not applicable (neither engine reported hits)"
+            correlation = f"{pearson:.2f}" if pearson is not None else "not applicable (constant effects)"
             statement = (
                 "Dual-engine consensus analysis identified "
                 f"{effect_summary['total_degs']} genes meeting {thresholds} in both engines with matching direction "
-                f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated) "
-                f"with Jaccard {consensus_metrics['jaccard_index'] * 100:.1f}% and "
-                f"fold-change Pearson r={consensus_metrics['log2fc_pearson_r']:.2f}."
+                f"({effect_summary['up']} upregulated, {effect_summary['down']} downregulated). "
+                f"Jaccard: {overlap}. LogCPM effect Pearson r: {correlation}."
             )
             confidence = "moderate"
         elif effect_summary.get("result_schema") == "survival_cox":
@@ -1515,7 +1632,9 @@ def finalize_session_governance(
         # CSV contents do not prove which execution generated an individual output.
         claim_status = "provisional"
         limitations.append("Execution provenance is partial; the generating execution is not verified for each output.")
-        if groups:
+        if donor_groups:
+            limitations.append(f"Retained cells: {groups}. Independent donors: {donor_groups}.")
+        elif groups:
             limitations.append(f"Observed group sizes: {groups}.")
         if consensus_metrics is None and effect_summary.get("result_schema") != "survival_cox":
             limitations.append("No validated dual-engine consensus metrics were available.")
@@ -1583,7 +1702,7 @@ def finalize_session_governance(
             claims=[claim.to_dict()],
             consensus_metrics=consensus_metrics or {},
             de_results=de_results,
-            groups=groups,
+            groups=donor_groups if is_scrna else groups,
             memories=recalled_memories,
         )
     evidence = {

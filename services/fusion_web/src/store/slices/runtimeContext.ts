@@ -7,6 +7,7 @@ export const STOP_CONFIRMATION_STATUS_TEXT = '正在停止，等待执行结束�
 
 export interface OmicsStoreState extends BaseOmicsStoreState {
   isStoppingRun: boolean;
+  loadedSessionId: string | null;
 }
 
 export type StoreGet = () => OmicsStoreState;
@@ -37,7 +38,7 @@ export const storeRuntime = {
   activeWorkspaceHydrationGeneration: 0,
   activeSessionLoadGeneration: 0,
   inFlightSwitchSession: null as { sessionId: string; generation: number } | null,
-  lastLoadedSessionId: null as string | null,
+  activeReportGeneration: 0,
   activeStreamGeneration: 0,
   activeStreamTarget: null as { sessionId: string; runId: string | null; generation: number } | null,
 };
@@ -72,6 +73,20 @@ export function readUrlRouteScope(): { projectId: string | null; sessionId: stri
     }
   }
   return { projectId: null, sessionId: null };
+}
+
+export function isTaskRouteReady(
+  state: OmicsStoreState,
+  projectId: string | null | undefined,
+  taskId: string | null | undefined,
+): boolean {
+  if (!taskId) return true;
+  return state.activeProjectId === projectId && state.activeSessionId === taskId && state.loadedSessionId === taskId;
+}
+
+export function isCurrentTaskReady(state: OmicsStoreState): boolean {
+  const route = readUrlRouteScope();
+  return isTaskRouteReady(state, route.projectId, route.sessionId);
 }
 
 export function buildMessageWithArtifactAnchors(message: string, anchors: ArtifactAnchor[]): string {

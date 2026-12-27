@@ -1037,7 +1037,11 @@ def build_core_tools(ctx: RunToolContext) -> list[StructuredTool]:
         StructuredTool.from_function(
             func=execute_code,
             name="execute_code",
-            description="Execute Python, R, or Bash code inside the isolated session container.",
+            description=(
+                "Execute Python, R, or Bash in the isolated container. Each call starts in this run's writable "
+                "working directory. Save results and scripts here using relative paths so they can be archived. "
+                "Run a Bash analysis separately from output checks to record its own exit status."
+            ),
             args_schema=ExecuteCodeInput,
         ),
         StructuredTool.from_function(
