@@ -1044,6 +1044,11 @@ export const en = {
   driveAttachSuccess: 'Copied into current task: {name}',
   driveDeleteConfirm: 'Delete {name} from the project shared drive?',
   driveDeleted: 'Removed from project drive: {name}',
+  driveFileConflict:
+    '“{name}” already exists in the project drive. Use the existing file or rename the new one and try again.',
+  taskFileConflict: '“{name}” already exists in the task inputs. Use a different filename or import into a new task.',
+  launchpadDuplicateName: 'The matrix and metadata are both named “{name}”. Choose files with different names.',
+  driveBatchProgress: 'Uploaded {done} of {total} files. {message}',
   driveUploaded: 'Uploaded to project drive: {name}',
   driveEmpty: 'No files in project shared drive yet',
   driveFromTask: 'From task',

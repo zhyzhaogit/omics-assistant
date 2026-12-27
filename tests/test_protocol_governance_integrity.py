@@ -70,6 +70,15 @@ def test_workspace_thresholds_ignored_and_explicit_zero_kept(tmp_path):
         "wrong_run",
         "missing_threshold",
         "discordant",
+        "no_hits",
+        "constant",
+        "fake_overlap",
+        "fake_correlation",
+        "missing_correlation",
+        "fake_count",
+        "fake_boolean",
+        "fake_pvalue",
+        "one_sided",
         "missing_completion",
         "bad_digest",
         "changed_output",
@@ -90,8 +99,11 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
     storage.save_session(session)
     ensure_session_contract(storage, session, "bulk RNA-seq differential expression")
     inputs = []
+    counts = "gene,a,b,c,d\nA,2,3,4,5\nB,9,8,7,6\n"
+    if failure in {"constant", "fake_correlation"}:
+        counts = "gene,a,b,c,d\nA,3,4,3,4\nB,8,7,8,7\n"
     for name, content in {
-        "counts.csv": "gene,a,b,c,d\nA,2,3,4,5\nB,9,8,7,6\n",
+        "counts.csv": counts,
         "metadata.csv": "sample,condition\na,control\nb,control\nc,treated\nd,treated\n",
     }.items():
         item = _protocol_upload(tmp_path, name, content)
@@ -163,22 +175,57 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         "fdr_threshold": 0.05 if failure == "bad_threshold" else 0.03,
         "log2fc_threshold": 0,
     }
-    py_rows = "A,2,0.01\nB,-2,0.02\n"
-    r_rows = py_rows if failure == "copied_r" else "A,3,0.01\nB,-3,0.02\n"
-    merged = "A,2.5,0.01,True\nB,-2.5,0.02,True\n"
+    py_rows = "A,3.5,2,0.01,0.01\nB,7.5,-2,0.02,0.02\n"
+    r_rows = "A,3,0.01,0.01\nB,-3,0.02,0.02\n"
+    merged = "A,3.5,2.5,0.01,0.01,True\nB,7.5,-2.5,0.02,0.02,True\n"
+    if failure == "copied_r":
+        r_rows = "A,2,0.01,0.01\nB,-2,0.02,0.02\n"
     if failure in {"bad_table", "copied_r"}:
         merged = merged.replace("2.5", "2")
     if failure == "bad_flag":
         merged = merged.replace("True", "False")
     if failure == "discordant":
-        r_rows = "A,-3,0.01\nB,3,0.02\n"
-        merged = "A,-0.5,0.01,False\nB,0.5,0.02,False\n"
+        r_rows = "A,-3,0.01,0.01\nB,3,0.02,0.02\n"
+        merged = "A,3.5,-0.5,0.01,0.01,False\nB,7.5,0.5,0.02,0.02,False\n"
         metrics.update(direction_conflicts_count=2, consensus_sig_count=0)
         metrics["log2fc_pearson_r"] = -1.0
+    if failure == "one_sided":
+        r_rows = "A,2,0.4,0.5\nB,-2,0.5,0.5\n"
+        merged = "A,3.5,2,0.4,0.5,False\nB,7.5,-2,0.5,0.5,False\n"
+        metrics.update(jaccard_index=0, r_sig_count=0, consensus_sig_count=0)
+    if failure in {
+        "no_hits",
+        "constant",
+        "fake_overlap",
+        "fake_correlation",
+        "missing_correlation",
+        "fake_count",
+        "fake_boolean",
+        "fake_pvalue",
+    }:
+        py_rows = "A,3.5,2,0.3,0.5\nB,7.5,-2,0.5,0.5\n"
+        r_rows = "A,2,0.4,0.5\nB,-2,0.5,0.5\n"
+        merged = "A,3.5,2,0.4,0.5,False\nB,7.5,-2,0.5,0.5,False\n"
+        metrics.update(jaccard_index=None, py_sig_count=0, r_sig_count=0, consensus_sig_count=0)
+        if failure in {"constant", "fake_correlation"}:
+            py_rows = "A,3.5,0,1,1\nB,7.5,0,1,1\n"
+            r_rows = "A,0,1,1\nB,0,1,1\n"
+            merged = "A,3.5,0,1,1,False\nB,7.5,0,1,1,False\n"
+            metrics["log2fc_pearson_r"] = 1 if failure == "fake_correlation" else None
+        if failure == "fake_overlap":
+            metrics["jaccard_index"] = 1
+        if failure == "missing_correlation":
+            metrics["log2fc_pearson_r"] = None
+        if failure == "fake_count":
+            metrics["py_sig_count"] = 1
+        if failure == "fake_boolean":
+            py_rows = py_rows.replace("0.3,0.5", "False,0.5").replace("0.5,0.5", "False,0.5")
+        if failure == "fake_pvalue":
+            merged = merged.replace("0.4", "0.3")
     outputs = {
-        "py_de_results.csv": "gene,log2FoldChange,padj\n" + py_rows,
-        "r_de_results.csv": "gene,log2FoldChange_r,padj_r\n" + r_rows,
-        "consensus_de_results.csv": "gene,log2FoldChange,padj,consensus_significant\n" + merged,
+        "py_de_results.csv": "gene,baseMean,log2FoldChange,pvalue,padj\n" + py_rows,
+        "r_de_results.csv": "gene,log2FoldChange_r,pvalue_r,padj_r\n" + r_rows,
+        "consensus_de_results.csv": "gene,baseMean,log2FoldChange,pvalue,padj,consensus_significant\n" + merged,
         "consensus_metrics.json": json.dumps(metrics),
     }
     for name, content in outputs.items():
@@ -193,13 +240,27 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
     gate = next(v for v in evidence["validation_results"] if v["check_name"] == "dual_engine_consensus_concordance")
     report = evidence["report"]
     assert report["run_id"] == run.id
-    if failure:
+    if failure in {"no_hits", "constant"}:
+        assert gate["passed"], gate["message"]
+        assert gate["details"]["arbitration_status"] == "NO_DISCOVERIES"
+        assert "Validation status**: `FAILED`" not in report["markdown_content"]
+        assert evidence["consensus_metrics"]["jaccard_index"] is None
+        claim = evidence["claims"][0]
+        assert claim["effect_summary"]["total_degs"] == 0
+        assert "Jaccard: not applicable" in claim["statement"]
+        assert "Jaccard index**: `不适用`" in report["markdown_content"]
+        expected = "not applicable" if failure == "constant" else "1.00"
+        assert f"Pearson r: {expected}" in claim["statement"]
+        assert "ENGINE_DISCORDANCE" not in str(evidence["critic_review"])
+    elif failure:
         assert gate["severity"] == "HARD_FAIL" and not gate["passed"]
         assert not evidence["claims"]
         assert "Validation status**: `FAILED`" in report["markdown_content"]
         assert "Top reported features" not in report["markdown_content"]
         if failure == "discordant":
             assert "Direction conflict" in gate["message"]
+        elif failure == "one_sided":
+            assert "Severe engine discordance" in gate["message"]
         else:
             assert evidence["consensus_metrics"] is None
     else:

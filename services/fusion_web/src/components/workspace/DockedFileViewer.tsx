@@ -27,7 +27,7 @@ import {
 import { useUiStore, type DockedTab } from '../../store/uiStore';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { fusionClient } from '../../api/fusionClient';
-import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
+import { getArtifactRunLabels, parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { formatLanguageBadge, highlightCode, isCodeFilename } from '../../utils/codeHighlight';
 import { formatTraceDisplayTitle, type TraceAccordionRecord } from './TraceAccordion';
 import { cn } from '../../lib/utils';
@@ -131,10 +131,7 @@ function TraceCodeBlock({
                   {idx + 1}
                 </td>
                 <td className="px-3 align-top whitespace-pre text-foreground">
-                  <code
-                    className="hljs !bg-transparent !p-0"
-                    dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }}
-                  />
+                  <code className="hljs !bg-transparent !p-0" dangerouslySetInnerHTML={{ __html: lineHtml || ' ' }} />
                 </td>
               </tr>
             ))}
@@ -151,22 +148,18 @@ export interface DockedFileViewerProps {
   className?: string;
 }
 
-export function DockedFileViewer({
-  traces = [],
-  onLocateTrace,
-  className,
-}: DockedFileViewerProps) {
+export function DockedFileViewer({ traces = [], onLocateTrace, className }: DockedFileViewerProps) {
   const { t } = useI18n();
   const dockedTabs = useUiStore((state) => state.dockedTabs);
   const activeDockedTabId = useUiStore((state) => state.activeDockedTabId);
   const setActiveDockedTab = useUiStore((state) => state.setActiveDockedTab);
   const closeDockedTab = useUiStore((state) => state.closeDockedTab);
   const clearDockedTabs = useUiStore((state) => state.clearDockedTabs);
-  const openDockedTab = useUiStore((state) => state.openDockedTab);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const artifacts = useOmicsStore((state) => state.artifacts);
+  const runLabels = useMemo(() => getArtifactRunLabels(artifacts), [artifacts]);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const rawTraces = useOmicsStore((state) => state.traces);
   const artifactPreview = useOmicsStore((state) => state.artifactPreview);
@@ -214,17 +207,19 @@ export function DockedFileViewer({
   }, [activeTab?.id]);
 
   if (!activeTab) return null;
+  if (
+    (activeTab.kind === 'report' || activeTab.kind === 'artifact') &&
+    activeTab.sessionId &&
+    activeTab.sessionId !== activeSessionId
+  )
+    return null;
 
   const matchedArtifact =
-    activeTab.kind === 'artifact'
-      ? artifacts.find((a) => a.id === activeTab.artifactId) ?? null
-      : null;
-  const matchedFile =
-    activeTab.kind === 'file'
-      ? cloudFiles.find((f) => f.id === activeTab.fileId) ?? null
-      : null;
+    activeTab.kind === 'artifact' ? (artifacts.find((a) => a.id === activeTab.artifactId) ?? null) : null;
+  const matchedFile = activeTab.kind === 'file' ? (cloudFiles.find((f) => f.id === activeTab.fileId) ?? null) : null;
   const matchedRecord = matchedArtifact ?? matchedFile;
   const snapshot = matchedArtifact?.path ? parseArtifactSnapshotPath(matchedArtifact.path) : null;
+  const activeLabel = matchedArtifact && runLabels.get(matchedArtifact.id);
 
   const activeTrace: TraceAccordionRecord | null = (() => {
     if (activeTab.kind !== 'trace') return null;
@@ -254,7 +249,7 @@ export function DockedFileViewer({
 
   const openHref =
     downloadHref ??
-    (artifactPreview.kind !== 'empty' ? artifactPreview.inlineUrl ?? artifactPreview.contentUrl : undefined);
+    (artifactPreview.kind !== 'empty' ? (artifactPreview.inlineUrl ?? artifactPreview.contentUrl) : undefined);
 
   const isTargetPreviewLoaded =
     artifactPreview.kind !== 'empty' &&
@@ -264,12 +259,10 @@ export function DockedFileViewer({
   const handleAskAboutCurrent = () => {
     if (activeTab.kind !== 'artifact' && activeTab.kind !== 'file') return;
     const name = matchedRecord?.filename ?? activeTab.title;
-    const path = snapshot?.sourcePath ?? matchedRecord?.path ?? activeTab.path ?? name;
+    const path = matchedRecord?.path ?? activeTab.path ?? name;
     const id = activeTab.kind === 'artifact' ? activeTab.artifactId : activeTab.fileId;
     const kind =
-      isTargetPreviewLoaded && artifactPreview.kind !== 'empty'
-        ? artifactPreview.kind
-        : matchedRecord?.previewKind;
+      isTargetPreviewLoaded && artifactPreview.kind !== 'empty' ? artifactPreview.kind : matchedRecord?.previewKind;
     addArtifactAnchor({ id, name, path, kind });
     pushToast(t('viewerAnchorAdded', { name }), 'success');
   };
@@ -289,31 +282,8 @@ export function DockedFileViewer({
   };
 
   const handleOpenProducedArtifact = async (filename: string) => {
-    const found = await previewArtifactByName(filename);
-    if (!found) {
-      pushToast(t('artifactReferenceUnresolved'), 'info');
-      return;
-    }
-    const normalized = filename.trim().replace(/^(\.\/)+/, '');
-    const matches = artifacts.filter((item) => {
-      const path = item.path || item.filename;
-      const sourcePath = parseArtifactSnapshotPath(path)?.sourcePath ?? path;
-      return (
-        path === normalized ||
-        sourcePath === normalized ||
-        (!normalized.includes('/') && sourcePath.split('/').pop() === normalized)
-      );
-    });
-    if (matches.length === 1) {
-      const art = matches[0];
-      openDockedTab({
-        id: `artifact:${art.id}`,
-        kind: 'artifact',
-        artifactId: art.id,
-        title: art.filename,
-        path: art.path || art.filename,
-      });
-    }
+    const found = await previewArtifactByName(filename, activeTrace?.runId);
+    if (!found) pushToast(t('artifactReferenceUnresolved'), 'info');
   };
 
   const handleCopyTraceCode = async (code: string) => {
@@ -366,24 +336,23 @@ export function DockedFileViewer({
   return (
     <section
       data-testid="docked-file-viewer"
-      className={cn(
-        'flex h-full min-w-[280px] flex-1 flex-col overflow-hidden bg-background oa-border-l',
-        className,
-      )}
+      className={cn('flex h-full min-w-[280px] flex-1 flex-col overflow-hidden bg-background oa-border-l', className)}
     >
       {/* Dynamic Multi-Tab Strip */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/25 bg-sidebar/80 px-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div role="tablist" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {dockedTabs.map((tab) => {
             const isActive = tab.id === activeTab.id;
+            const label =
+              tab.kind === 'artifact' && (!tab.sessionId || tab.sessionId === activeSessionId)
+                ? runLabels.get(tab.artifactId)
+                : undefined;
             return (
               <div
                 key={tab.id}
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveDockedTab(tab.id)}
                 className={cn(
-                  'group flex h-7 max-w-[190px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[12px] transition-colors',
+                  'group flex h-7 shrink-0 items-center gap-1.5 rounded-md border pr-2 text-[12px] transition-colors',
+                  label ? 'max-w-[250px]' : 'max-w-[190px]',
                   isActive
                     ? tab.kind === 'trace'
                       ? 'border-border/40 bg-accent font-medium text-foreground'
@@ -391,15 +360,27 @@ export function DockedFileViewer({
                     : 'border-transparent text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
                 )}
               >
-                <DockedTabIcon tab={tab} />
-                <span className="truncate">{tab.title}</span>
                 <button
                   type="button"
-                  aria-label={t('viewerCloseTab')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeDockedTab(tab.id);
-                  }}
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-label={label?.name ?? tab.title}
+                  title={label?.title ?? tab.title}
+                  onClick={() => setActiveDockedTab(tab.id)}
+                  className="flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded pl-2 focus-visible:outline-offset-[-2px]"
+                >
+                  <DockedTabIcon tab={tab} />
+                  <span className="truncate">{tab.title}</span>
+                  {label ? (
+                    <span title={label.runId} className="shrink-0 font-mono text-[10.5px]">
+                      {label.tag}
+                    </span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-label={label ? t('viewerCloseTabAria', { title: label.name }) : t('viewerCloseTab')}
+                  onClick={() => closeDockedTab(tab.id)}
                   className="shrink-0 rounded p-0.5 opacity-65 transition-opacity hover:bg-sidebar-accent group-hover:opacity-100 cursor-pointer"
                 >
                   <X className="h-3 w-3" />
@@ -431,10 +412,7 @@ export function DockedFileViewer({
               </div>
             }
           >
-            <ScientificReportPanel
-              runId={activeTab.runId}
-              onBack={() => closeDockedTab(activeTab.id)}
-            />
+            <ScientificReportPanel runId={activeTab.runId} onBack={() => closeDockedTab(activeTab.id)} />
           </Suspense>
         </div>
       ) : activeTab.kind === 'trace' ? (
@@ -449,7 +427,7 @@ export function DockedFileViewer({
               const StatusIcon = status.Icon;
               const langBadge = activeTrace.language
                 ? formatLanguageBadge(activeTrace.language)
-                : activeTrace.toolName ?? 'TOOL';
+                : (activeTrace.toolName ?? 'TOOL');
               const hasStdout = Boolean(activeTrace.stdout && activeTrace.stdout.length > 0);
               const hasStderr = Boolean(activeTrace.stderr && activeTrace.stderr.length > 0);
 
@@ -462,14 +440,15 @@ export function DockedFileViewer({
                     </h3>
                     <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                       <span className="inline-flex items-center gap-1 rounded-md border border-border/25 bg-accent/60 px-2 py-0.5 font-mono text-foreground">
-                        {activeTrace.code ? (
-                          <Code2 className="h-3 w-3" />
-                        ) : (
-                          <Wrench className="h-3 w-3" />
-                        )}
+                        {activeTrace.code ? <Code2 className="h-3 w-3" /> : <Wrench className="h-3 w-3" />}
                         <span>{langBadge}</span>
                       </span>
-                      <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium', status.cls)}>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium',
+                          status.cls,
+                        )}
+                      >
                         <StatusIcon className={cn('h-3 w-3', activeTrace.status === 'in_progress' && 'animate-spin')} />
                         <span>{status.label}</span>
                       </span>
@@ -617,8 +596,19 @@ export function DockedFileViewer({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/20 bg-sidebar/50 px-4 py-2.5">
             <div className="min-w-[160px] flex-1">
-              <div className="truncate text-[13.5px] font-semibold text-foreground" title={matchedRecord?.filename ?? activeTab.title}>
-                {matchedRecord?.filename ?? activeTab.title}
+              <div
+                className="flex items-center gap-1.5 text-[13.5px] font-semibold text-foreground"
+                title={activeLabel?.title ?? matchedRecord?.filename ?? activeTab.title}
+              >
+                <span className="truncate">{matchedRecord?.filename ?? activeTab.title}</span>
+                {activeLabel ? (
+                  <span
+                    title={activeLabel.runId}
+                    className="shrink-0 font-mono text-[11px] font-normal text-muted-foreground"
+                  >
+                    {activeLabel.tag}
+                  </span>
+                ) : null}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
                 <span className="truncate max-w-full" title={snapshot?.sourcePath ?? activeTab.path}>
@@ -645,6 +635,7 @@ export function DockedFileViewer({
               <button
                 type="button"
                 data-testid="viewer-ask-about-button"
+                aria-label={t('viewerAskAboutBtn')}
                 onClick={handleAskAboutCurrent}
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-border/25 bg-card px-2 text-[11.5px] font-medium text-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
               >
@@ -656,6 +647,7 @@ export function DockedFileViewer({
                 <button
                   type="button"
                   data-testid="viewer-locate-step-button"
+                  aria-label={t('viewerLocateStepBtn')}
                   onClick={handleLocateStep}
                   className="inline-flex h-7 items-center gap-1 rounded-md border border-border/25 bg-card px-2 text-[11.5px] font-medium text-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
                 >

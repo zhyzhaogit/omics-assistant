@@ -31,10 +31,7 @@ export type WorkbenchSlice = Pick<
   | 'clearErrorMessage'
 >;
 
-export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], WorkbenchSlice> = (
-  set,
-  get,
-) => ({
+export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], WorkbenchSlice> = (set, get) => ({
   setFocusedStepId: (focusedStepId) => set({ focusedStepId }),
 
   focusStepForArtifact: (artifact) => {
@@ -138,27 +135,19 @@ export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], Workben
         set({ templates: refreshed.map(mapTemplate) });
       } catch {
         set((state) => ({
-          templates: [
-            createdItem,
-            ...state.templates.filter((item) => item.id !== createdItem.id),
-          ],
+          templates: [createdItem, ...state.templates.filter((item) => item.id !== createdItem.id)],
         }));
       }
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Saved template "${createdItem.title}"`
-          : `已保存模板「${createdItem.title}」`,
-        'success',
-      );
-      return createdItem;
-    } catch (error) {
-      set({ errorMessage: error instanceof Error ? error.message : String(error) });
       useUiStore
         .getState()
         .pushToast(
-          get().locale === 'en' ? 'Failed to save template' : '保存模板失败',
-          'error',
+          get().locale === 'en' ? `Saved template "${createdItem.title}"` : `已保存模板「${createdItem.title}」`,
+          'success',
         );
+      return createdItem;
+    } catch (error) {
+      set({ errorMessage: error instanceof Error ? error.message : String(error) });
+      useUiStore.getState().pushToast(get().locale === 'en' ? 'Failed to save template' : '保存模板失败', 'error');
       return null;
     }
   },
@@ -171,24 +160,21 @@ export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], Workben
     }));
     try {
       await fusionClient.deleteTemplate(templateId);
-      useUiStore.getState().pushToast(
-        get().locale === 'en'
-          ? `Deleted template "${target?.title ?? templateId}"`
-          : `已删除模板「${target?.title ?? templateId}」`,
-        'info',
-      );
+      useUiStore
+        .getState()
+        .pushToast(
+          get().locale === 'en'
+            ? `Deleted template "${target?.title ?? templateId}"`
+            : `已删除模板「${target?.title ?? templateId}」`,
+          'info',
+        );
       return true;
     } catch (error) {
       set({
         templates: previous,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
-      useUiStore
-        .getState()
-        .pushToast(
-          get().locale === 'en' ? 'Failed to delete template' : '删除模板失败',
-          'error',
-        );
+      useUiStore.getState().pushToast(get().locale === 'en' ? 'Failed to delete template' : '删除模板失败', 'error');
       return false;
     }
   },
@@ -196,22 +182,14 @@ export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], Workben
   loadScientificReport: async (runId) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return null;
-    set({ isLoadingScientificReport: true });
-    try {
-      const report = await fusionClient.getScientificReport(sessionId, runId);
-      if (get().activeSessionId === sessionId) {
-        set({ scientificReport: report, isLoadingScientificReport: false });
-      }
-      return report;
-    } catch (error) {
-      if (get().activeSessionId === sessionId) {
-        set({
-          isLoadingScientificReport: false,
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
-      }
-      return null;
-    }
+    const generation = ++storeRuntime.activeReportGeneration;
+    set({ isLoadingScientificReport: true, scientificReport: null });
+    const report = await fusionClient.getScientificReport(sessionId, runId).catch(() => null);
+    if (generation !== storeRuntime.activeReportGeneration || get().activeSessionId !== sessionId) return null;
+    // Report availability belongs to the viewer, independent of the run's terminal status.
+    const matching = report?.session_id === sessionId && (!runId || report.run_id === runId) ? report : null;
+    set({ scientificReport: matching, isLoadingScientificReport: false });
+    return matching;
   },
 
   clearErrorMessage: () => set({ errorMessage: null }),

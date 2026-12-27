@@ -640,6 +640,55 @@ def test_engine_streams_deltas_tools_usage_and_compacts_old_outputs(tmp_path: Pa
     assert tracker.snapshot()["retrieval"]["status"] == "known"
 
 
+def test_adapter_retry_workspace_is_scoped_to_the_bound_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    retry = tmp_path / ".scratch" / "retry-new"
+    retry.mkdir(parents=True)
+    (retry / "input.csv").write_text("input")
+    draft = tmp_path / "draft.csv"
+    draft.write_text("old")
+    calls = []
+
+    def stream(*, ctx, system_prompt, **kwargs):
+        calls.append(ctx.workspace_path)
+        if ctx.run_id == "new":
+            assert "draft.csv" not in system_prompt
+            draft.write_text("concurrent change")
+            (retry / "result.csv").write_text("result")
+            (retry / "__pycache__").mkdir(exist_ok=True)
+            (retry / "__pycache__" / "summary.cpython-311.pyc").write_bytes(b"cache")
+        yield {"type": "final_answer", "content": "done"}
+
+    monkeypatch.setattr("services.agent_runtime.app.native_agent.adapter.stream_native_agent_events", stream)
+    adapter = NativeAgentAdapter(
+        session_id="session",
+        workspace_path=str(tmp_path),
+        llm_factory=lambda: _FakeChatModel([]),
+        mcp_tools_builder=lambda **kwargs: ([], []),
+    )
+    context = {"retry_run_id": "old"}
+    try:
+        adapter.bind_run("missing")
+        failed = list(adapter.stream_message("retry", task_context=context))
+        assert failed[-1].metadata["ok"] is False
+        assert not calls
+
+        adapter.bind_run("new")
+        events = list(adapter.stream_message("retry", task_context=context))
+        assert events[-1].metadata["ok"] is True
+        artifacts = [(e.run_id, e.metadata["path"]) for e in events if e.type == "artifact_created"]
+        assert artifacts == [("new", "result.csv")]
+        assert adapter.workspace_path == str(tmp_path)
+
+        resumed = list(adapter.stream_message("resume", task_context={**context, "resumed_from_checkpoint": True}))
+        assert resumed[-1].metadata["ok"] is True
+        adapter.bind_run("ordinary")
+        ordinary = list(adapter.stream_message("continue"))
+        assert ordinary[-1].metadata["ok"] is True
+        assert calls == [str(retry), str(retry), str(tmp_path)]
+    finally:
+        adapter.close()
+
+
 @pytest.mark.parametrize("resource", [False, True])
 def test_skill_receipts_cover_only_text_reaching_the_model(tmp_path: Path, resource: bool):
     body = "左" * 1600 + "UNSEEN-MIDDLE" + "右" * 1800
@@ -822,6 +871,7 @@ def test_self_healing_recovery_stuck_guidance_and_token_usage_fallback(tmp_path:
         "output_tokens": 45,
         "total_tokens": 445,
         "last_input_tokens": 160,
+        "token_usage_complete": True,
     }
     first_tool_msg = next(m for m in fake_llm.recorded_inputs[1] if isinstance(m, ToolMessage))
     assert "Self-Healing Guidance" in first_tool_msg.content
@@ -1031,7 +1081,7 @@ def test_recovered_run_uses_only_the_durable_approval_history(tmp_path: Path, re
                     {"name": "execute_code", "args": {"code": "print('unexpected')"}, "id": "p2"},
                 ],
             ),
-            AIMessage(content="Recovered"),
+            AIMessage(content="Recovered", usage_metadata={"input_tokens": 20, "output_tokens": 2, "total_tokens": 22}),
         ]
     )
     executor = _FakeStreamingExecutor([])
@@ -1066,6 +1116,8 @@ def test_recovered_run_uses_only_the_durable_approval_history(tmp_path: Path, re
             )
         )
         assert resumed[-1].metadata["ok"] is True
+        assert resumed[-1].metadata["usage"]["total_tokens"] == 22
+        assert resumed[-1].metadata["usage"]["token_usage_complete"] is False
         assert len(model.recorded_inputs) == 2
         messages = model.recorded_inputs[-1]
         assert [message.type for message in messages] == ["system", "human", "ai", "human"]
@@ -1131,7 +1183,42 @@ def test_usage_tracker_falls_back_when_usage_metadata_is_empty():
         "output_tokens": 11,
         "total_tokens": 66,
         "last_input_tokens": 55,
+        "token_usage_complete": True,
     }
+
+
+def test_usage_tracker_retains_known_cost_after_a_missing_call():
+    from services.agent_runtime.app.native_agent.engine import RunUsageTracker
+
+    tracker = RunUsageTracker()
+    assert tracker.to_dict()["token_usage_complete"] is False
+    msg = AIMessage(content="ok", response_metadata={"usage": {"prompt_tokens": 15, "completion_tokens": 5}})
+    tracker.record(msg)
+    assert tracker.to_dict()["token_usage_complete"] is True
+    tracker.record(AIMessage(content="unmetered"))
+    tracker.record(msg)
+    assert tracker.to_dict() == {
+        "generate_calls": 3,
+        "input_tokens": 30,
+        "output_tokens": 10,
+        "total_tokens": 40,
+        "last_input_tokens": 15,
+        "token_usage_complete": False,
+    }
+
+
+@pytest.mark.parametrize("bad_count", [None, True, -1, "11", 11.2, float("nan"), float("inf")])
+def test_invalid_usage_cannot_crash_the_run_or_claim_full_coverage(bad_count):
+    from services.agent_runtime.app.native_agent.engine import RunUsageTracker
+
+    tracker = RunUsageTracker()
+    tracker.record(
+        AIMessage(content="ok", response_metadata={"token_usage": {"input_tokens": 9, "output_tokens": bad_count}})
+    )
+    receipt = tracker.to_dict()
+    assert receipt["input_tokens"] == receipt["total_tokens"] == 9
+    assert receipt["output_tokens"] == 0
+    assert receipt["token_usage_complete"] is False
 
 
 def test_provenance_tampered_doc_keeps_not_reported_status():

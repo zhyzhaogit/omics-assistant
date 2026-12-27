@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.executor_client import retry_workspace_path
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, PlanApprovalRecord, RunRecord
 
@@ -131,15 +132,19 @@ def test_direct_cancel_replays_termination_and_reconciliation_failure_after_rest
 
     runtime = Runtime()
     runtime.terminated = True
+    scratch = retry_workspace_path(tmp_path / "chat", "work")
+    scratch.mkdir(parents=True)
+    (scratch / "partial.csv").write_bytes(b"result")
     with monkeypatch.context() as patch:
         patch.setattr("services.fusion_api.app.main._reconcile_workspace_artifacts", broken_reconciliation)
         with _client(tmp_path, runtime) as client:
-            _session(client).create_run(RunRecord(id="work", session_id="chat"))
+            _session(client).create_run(RunRecord(id="work", session_id="chat", metadata={"retry_run_id": "original"}))
             response = client.post(f"{RUN}/cancel")
 
     with _client(tmp_path, runtime) as restarted:
         detail = restarted.get(RUN).json()
         assert detail["run"]["status"] == "cancelled"
+        assert (scratch / "partial.csv").read_bytes() == b"result"
         replay = restarted.get(f"{RUN}/stream")
         assert replay.status_code == 200
         events = [json.loads(line[6:]) for line in replay.iter_lines() if line.startswith("data: ")]

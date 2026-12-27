@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from omics_assistant.agent.events import AgentEvent, error_event
 from omics_assistant.agent.failure_tracker import sanitize_failure_message
+from services.fusion_api.app.artifact_helpers import discard_retry_workspace, retry_input_paths
 from services.fusion_api.app.governance_pipeline import persist_session_evidence
 from services.fusion_api.app.main_models import EventRecord, StoredMessage
 from services.fusion_api.app.plan_sync import _apply_plan_event
@@ -71,6 +72,34 @@ def termination_event(request: EventRecord, acknowledgement: dict[str, bool]) ->
     )
 
 
+def cancel_with_partial_results(
+    storage: FusionStorage,
+    deps: FusionAppDeps,
+    workspace_root: Path,
+    session: ChatSession,
+    run: RunRecord,
+    reason: str | None,
+    terminal_events: tuple[EventRecord, ...],
+) -> RunRecord | None:
+    """Archive before releasing the reservation. The caller holds the run's cancel guard."""
+    sid, rid = session.id, run.id
+    retry = bool(run.metadata.get("retry_run_id"))
+    try:
+        before = deps.run_workspace_snapshot(run.metadata)
+        if not retry and "workspace_snapshot" in run.metadata and before != run.metadata["workspace_snapshot"]:
+            raise ValueError("Incomplete workspace snapshot.")
+        deps.reconcile_workspace_artifacts(storage, session, workspace_root, before, run_id=rid, retry=retry)
+    except Exception:
+        _logger.exception("Failed to archive partial results for cancelled run %s", rid)
+        failure = error_event("finalization_failed", "Failed to archive partial results.", session_id=sid, run_id=rid)
+        records = (EventRecord.from_event(sid, rid, failure), *terminal_events)
+        return storage.cancel_run(sid, rid, error_summary=reason, terminal_events=records)
+    cancelled = storage.cancel_run(sid, rid, error_summary=reason, terminal_events=terminal_events)
+    if retry and cancelled is not None:
+        discard_retry_workspace(workspace_root, session, rid)
+    return cancelled
+
+
 def confirm_runtime_termination(
     storage: FusionStorage,
     manager: RunManager,
@@ -89,19 +118,8 @@ def confirm_runtime_termination(
         if request is None or storage.get_run_status(sid, rid) not in {"running", "awaiting_approval", "queued"}:
             return None
         event = termination_event(request, acknowledgement)
-        records = []
-        try:
-            deps.reconcile_workspace_artifacts(
-                storage, session, workspace_root, deps.run_workspace_snapshot(run.metadata), run_id=rid
-            )
-        except Exception:
-            _logger.exception("Failed to archive partial results for cancelled run %s", rid)
-            failure = error_event(
-                "finalization_failed", "Failed to archive partial results.", session_id=sid, run_id=rid
-            )
-            records.append(EventRecord.from_event(sid, rid, failure))
-        records.append(EventRecord.from_event(sid, rid, event))
-        if storage.cancel_run(sid, rid, error_summary=event.content, terminal_events=tuple(records)):
+        records = (EventRecord.from_event(sid, rid, event),)
+        if cancel_with_partial_results(storage, deps, workspace_root, session, run, event.content, records):
             manager.request_cancel(rid)
             return event
         return None
@@ -193,6 +211,11 @@ class RunWorker:
         done = AgentEvent(type="done", session_id=sid, run_id=rid, metadata={"ok": False})
         records = tuple(EventRecord.from_event(sid, rid, event) for event in (error, done))
         self.storage.complete_run(sid, rid, status="failed", error_summary=message, terminal_events=records)
+        # No computation has started. A resumed worker can already have outputs.
+        if not self.resumed:
+            run = self.storage.get_run(sid, rid)
+            if run and run.status == "failed" and run.metadata.get("retry_run_id"):
+                discard_retry_workspace(self.workspace_root, self.session, rid)
         self.manager.notify(rid)
 
     def __call__(self, cancel_event: threading.Event) -> None:
@@ -347,7 +370,7 @@ class RunWorker:
                 continue
             _apply_plan_event(self.storage, sid, event)
             if event.type == "artifact_created":
-                event = self._archive(event)
+                event = self._archive(event, retry=bool(context.get("retry_run_id")))
                 if event is None:
                     continue
             state.track_retry(event, same_run=same_run)
@@ -379,10 +402,13 @@ class RunWorker:
                 self.storage.save_run_snapshot(sid, rid, key="provenance", snapshot=provenance)
         return replace(event, metadata=metadata)
 
-    def _archive(self, event: AgentEvent) -> AgentEvent | None:
+    def _archive(self, event: AgentEvent, *, retry: bool) -> AgentEvent | None:
         sid, rid = self.session.id, self.run_id
         current = self.storage.get_session(sid, include_traces=False) or self.session
-        if self.deps.is_registered_input_artifact(event, current):
+        if retry:
+            if str((event.metadata or {}).get("path") or "") in retry_input_paths(self.storage, sid, rid):
+                return None
+        elif self.deps.is_registered_input_artifact(event, current):
             return None
         artifact = self.deps.artifact_from_event(event)
         if artifact is None:
@@ -394,7 +420,7 @@ class RunWorker:
                 details={"retryable": False},
             )
         source_path = artifact.path
-        snapshot = self.deps.snapshot_run_artifact(self.workspace_root, self.session, artifact, rid)
+        snapshot = self.deps.snapshot_run_artifact(self.workspace_root, self.session, artifact, rid, retry)
         # Reconciliation can register an early announcement once the bytes exist.
         if snapshot is None or any(item.path == snapshot.path for item in current.artifacts):
             return None
@@ -464,14 +490,17 @@ class RunWorker:
             request = self.storage.cancellation_request(sid, rid)
             if current.status == "awaiting_approval" and current.checkpoint_json and state.ok and request is None:
                 return
+            retry = bool(current.metadata.get("retry_run_id"))
+            archived = False
             terminal: list[AgentEvent] = []
             try:
                 if current.status != "cancelled":
                     self.deps.reconcile_workspace_artifacts(
-                        self.storage, self.session, self.workspace_root, self.workspace_before, run_id=rid
+                        self.storage, self.session, self.workspace_root, self.workspace_before, run_id=rid, retry=retry
                     )
                     if state.ok and request is None:
                         self._freeze_evidence(current)
+                    archived = True
             except Exception as exc:
                 state.ok = False
                 state.error_summary = sanitize_failure_message(str(exc)) or "Result finalization failed."
@@ -496,6 +525,8 @@ class RunWorker:
                 self._sync_evidence(current, terminal)
 
             self._commit_terminal_state(state, terminal, current.status, request is not None)
+            if retry and archived and self.storage.get_run_status(sid, rid) in {"completed", "failed", "cancelled"}:
+                discard_retry_workspace(self.workspace_root, self.session, rid)
 
     def _freeze_evidence(self, current: RunRecord) -> None:
         sid, rid = self.session.id, self.run_id

@@ -16,10 +16,10 @@ from services.fusion_api.app.artifact_helpers import (
     _safe_workspace_write_file,
     _stored_file_preview,
 )
+from services.fusion_api.app.file_publication import copy_to_stage, publication_lock, publish_file, staged_file
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import AuthenticatedUser, StoredFile
 from services.fusion_api.app.routers.files import _content_file_response, _sanitize_mime_type
-from services.fusion_api.app.routers.session_tools import _copy_file_safely
 from services.fusion_api.app.schemas import (
     ImportProjectFileRequest,  # noqa: TC001
     SaveProjectFileFromSessionRequest,  # noqa: TC001
@@ -93,33 +93,23 @@ def build_project_files_router(
         shared_ws = _project_shared_workspace(user, project_id)
         relative_path = f"{category}/{clean_filename}"
         dest = _safe_workspace_write_file(artifact_workspace_root, shared_ws, relative_path)
-        if dest.exists() and not overwrite:
-            raise HTTPException(status_code=409, detail="File already exists in project drive")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and overwrite:
-            temp_path = dest.with_name(f".{dest.name}.tmp-{uuid4().hex}")
-            try:
-                size_bytes = await deps.stream_request_body_to_file(request, temp_path, upload_limit_bytes)
-                temp_path.replace(dest)
-            except BaseException:
-                temp_path.unlink(missing_ok=True)
-                raise
-        else:
-            size_bytes = await deps.stream_request_body_to_file(request, dest, upload_limit_bytes)
-        record = {
-            "id": f"pfile-{uuid4().hex}",
-            "project_id": project_id,
-            "category": category,
-            "name": clean_filename,
-            "path": relative_path,
-            "mime_type": _sanitize_mime_type(clean_filename, request.headers.get("content-type")),
-            "size_bytes": size_bytes,
-            "sha256": compute_file_sha256(dest),
-            "source_session_id": None,
-            "source_file_id": None,
-            "source_kind": "upload",
-        }
-        return storage.save_project_file_for_user(record, user)
+        with staged_file(dest, overwrite=overwrite) as staged:
+            size_bytes, digest = await deps.stream_request_body_to_file(request, staged, upload_limit_bytes)
+            record = {
+                "id": f"pfile-{uuid4().hex}",
+                "project_id": project_id,
+                "category": category,
+                "name": clean_filename,
+                "path": relative_path,
+                "mime_type": _sanitize_mime_type(clean_filename, request.headers.get("content-type")),
+                "size_bytes": size_bytes,
+                "sha256": digest,
+                "source_session_id": None,
+                "source_file_id": None,
+                "source_kind": "upload",
+            }
+            with publish_file(staged, dest, overwrite=overwrite):
+                return storage.save_project_file_for_user(record, user)
 
     @router.post("/api/v1/projects/{project_id}/files/save-from-session", status_code=201)
     def save_project_file_from_session(project_id: str, payload: SaveProjectFileFromSessionRequest) -> dict[str, Any]:
@@ -137,23 +127,26 @@ def build_project_files_router(
         shared_ws = _project_shared_workspace(user, project_id)
         relative_path = f"{category}/{clean_name}"
         dst_path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, relative_path)
-        if dst_path.exists() and not payload.overwrite:
-            raise HTTPException(status_code=409, detail="File already exists in project drive")
-        size_bytes = _copy_file_safely(src_path, dst_path)
-        record = {
-            "id": f"pfile-{uuid4().hex}",
-            "project_id": project_id,
-            "category": category,
-            "name": clean_name,
-            "path": relative_path,
-            "mime_type": _sanitize_mime_type(clean_name, item.mime_type),
-            "size_bytes": size_bytes,
-            "sha256": compute_file_sha256(dst_path),
-            "source_session_id": session.id,
-            "source_file_id": item.id,
-            "source_kind": payload.source_kind,
-        }
-        return storage.save_project_file_for_user(record, user)
+        with staged_file(dst_path, overwrite=payload.overwrite) as staged:
+            size_bytes = copy_to_stage(src_path, staged)
+            digest = compute_file_sha256(staged)
+            if not digest or (item.sha256 and digest != item.sha256):
+                raise HTTPException(status_code=409, detail="Source file changed during copy")
+            record = {
+                "id": f"pfile-{uuid4().hex}",
+                "project_id": project_id,
+                "category": category,
+                "name": clean_name,
+                "path": relative_path,
+                "mime_type": _sanitize_mime_type(clean_name, item.mime_type),
+                "size_bytes": size_bytes,
+                "sha256": digest,
+                "source_session_id": session.id,
+                "source_file_id": item.id,
+                "source_kind": payload.source_kind,
+            }
+            with publish_file(staged, dst_path, overwrite=payload.overwrite):
+                return storage.save_project_file_for_user(record, user)
 
     @router.post("/api/v1/sessions/{session_id}/files/import-from-project", status_code=201)
     def import_project_file_to_session(session_id: str, payload: ImportProjectFileRequest) -> dict[str, Any]:
@@ -167,18 +160,20 @@ def build_project_files_router(
         clean_name = _validate_clean_filename(project_file["name"])
         relative_path = f"uploads/{clean_name}"
         dst_path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
-        if dst_path.exists() and not payload.overwrite:
-            raise HTTPException(status_code=409, detail="File already exists in session uploads")
-        size_bytes = _copy_file_safely(src_path, dst_path)
-        stored = StoredFile(
-            id=f"file-{uuid4().hex}",
-            name=clean_name,
-            path=relative_path,
-            mime_type=_sanitize_mime_type(clean_name, project_file["mime_type"]),
-            size_bytes=size_bytes,
-            sha256=compute_file_sha256(dst_path),
-        )
-        storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
+        with staged_file(dst_path, overwrite=payload.overwrite) as staged:
+            size_bytes = copy_to_stage(src_path, staged)
+            stored = StoredFile(
+                id=f"file-{uuid4().hex}",
+                name=clean_name,
+                path=relative_path,
+                mime_type=_sanitize_mime_type(clean_name, project_file["mime_type"]),
+                size_bytes=size_bytes,
+                sha256=compute_file_sha256(staged),
+            )
+            if not stored.sha256 or (project_file["sha256"] and stored.sha256 != project_file["sha256"]):
+                raise HTTPException(status_code=409, detail="Project file changed during import")
+            with publish_file(staged, dst_path, overwrite=payload.overwrite):
+                storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
         refreshed = deps.get_session_or_404(storage, session_id)
         persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
         return persisted.to_dict()
@@ -225,21 +220,22 @@ def build_project_files_router(
     @router.delete("/api/v1/projects/{project_id}/files/{file_id}", status_code=204)
     def delete_project_file(project_id: str, file_id: str) -> Response:
         user = _require_owned_project(project_id)
-        removed = storage.delete_project_file_for_user(project_id, file_id, user)
-        if removed is None:
-            raise HTTPException(status_code=404, detail="Project file not found")
         shared_ws = _project_shared_workspace(user, project_id)
-        try:
-            path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, removed["path"])
-            if path.is_file():
-                path.unlink()
-        except (HTTPException, OSError):
-            _logger.warning(
-                "Failed to unlink deleted project file %s (%s)",
-                file_id,
-                removed["path"],
-                exc_info=True,
-            )
+        with publication_lock:
+            removed = storage.delete_project_file_for_user(project_id, file_id, user)
+            if removed is None:
+                raise HTTPException(status_code=404, detail="Project file not found")
+            try:
+                path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, removed["path"])
+                if path.is_file():
+                    path.unlink()
+            except (HTTPException, OSError):
+                _logger.warning(
+                    "Failed to unlink deleted project file %s (%s)",
+                    file_id,
+                    removed["path"],
+                    exc_info=True,
+                )
         return Response(status_code=204)
 
     return router

@@ -200,7 +200,7 @@ describe('ScientificReportPanel', () => {
     expect(screen.queryByTestId('scientist-signoff-seal')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'de_results.csv' })[0]);
-    expect(previewArtifactByName).toHaveBeenCalledWith('de_results.csv');
+    expect(previewArtifactByName).toHaveBeenCalledWith('de_results.csv', 'run-gov-1');
 
     fireEvent.click(screen.getByTestId('scientific-report-back-button'));
     expect(onBack).toHaveBeenCalledTimes(1);

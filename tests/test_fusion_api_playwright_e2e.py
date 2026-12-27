@@ -8,6 +8,7 @@ import textwrap
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -742,3 +743,237 @@ def test_fusion_react_app_file_upload_and_docked_table_preview(tmp_path):
             assert console_errors == []
             assert page_errors == []
             browser.close()
+
+
+@pytest.fixture
+def conversation_page(tmp_path):
+    source = """
+    import os
+    from pathlib import Path
+    from uuid import uuid4
+
+    from omics_assistant.agent.events import AgentEvent, artifact_created
+    from services.fusion_api.app.main import create_app
+
+    class BrowserRuntimeClient:
+        def create_session(self, *, workspace_path=None, session_id=None, **kwargs):
+            return {"session_id": session_id or "sess-" + uuid4().hex, "workspace_path": workspace_path}
+
+        def stream_message(self, session_id, message, *, files, run_id, **kwargs):
+            if message.startswith(("Calculate", "Inventory")):
+                meta = {"run_id": run_id, "action_id": "act-1", "language": "python", "profile_id": "python"}
+                yield AgentEvent(type="execution_started", session_id=session_id, content="print(1+2)", metadata=meta)
+                yield AgentEvent(
+                    type="execution_completed", session_id=session_id, content="3",
+                    metadata={**meta, "ok": True, "exit_code": 0, "stdout": "3", "stderr": "",
+                              "timed_out": False, "cancelled": False, "environment": "Python 3.11.18"},
+                )
+            reply = f"Reply {run_id} for {message} with {', '.join(files) or 'no files'}"
+            if message.startswith("Inventory"):
+                path = Path(os.environ["BIOMNI_WORKSPACE_ROOT"]) / session_id / "inventory.csv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"sample,value\\n{message.split()[-1]},3\\n", encoding="utf-8")
+                yield artifact_created(
+                    name=path.name, path=path.name, mime_type="text/csv", size_bytes=path.stat().st_size,
+                    session_id=session_id, run_id=run_id,
+                )
+                reply += "\\n\\n`inventory.csv`"
+            yield AgentEvent(type="final_answer", session_id=session_id, content=reply)
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
+
+    app = create_app(runtime_client_factory=BrowserRuntimeClient)
+    """
+    with _running_fusion_app(tmp_path, "fusion_conversation_e2e_app", source) as port, sync_playwright() as p:
+        browser = _launch_browser(p)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            _open_clean_react_app(page, port)
+            yield page
+        finally:
+            browser.close()
+
+
+def _attach_csv(page, name, value):
+    with page.expect_response(
+        lambda r: r.request.method == "POST" and urlsplit(r.url).path.endswith("/files/upload")
+    ) as upload:
+        page.locator("main form input[type=file]").first.set_input_files(
+            {"name": name, "mimeType": "text/csv", "buffer": f"k,value\nsample,{value}\n".encode()}
+        )
+    assert upload.value.status == 201
+    path = upload.value.json()["path"]
+    expect(page.locator("main form").get_by_text(path, exact=True)).to_be_visible()
+    return path
+
+
+def _message_post(response):
+    return response.request.method == "POST" and response.url.endswith("/messages")
+
+
+def _expect_reply(page, response, message, attachment=None):
+    assert response.ok
+    run_id = response.headers["x-run-id"]
+    reply = f"Reply {run_id} for {message} with {attachment or 'no files'}"
+    expect(page.locator("#center-pane").get_by_text(reply, exact=True)).to_be_visible(timeout=10000)
+    expect(page.locator("#send-button")).to_have_attribute("type", "submit")
+    return run_id
+
+
+def _send_turn(page, message, attachment=None):
+    page.locator("#message-input").fill(message)
+    with page.expect_response(_message_post) as sent:
+        page.locator("#send-button").click()
+    assert sent.value.request.post_data_json["files"] == ([attachment] if attachment else [])
+    run_id = _expect_reply(page, sent.value, message, attachment)
+    return sent.value.url.removesuffix("/messages"), run_id
+
+
+def test_fusion_react_app_home_uploads_isolate_same_filename_before_and_after_send(conversation_page):
+    page = conversation_page
+    home = page.url
+
+    def check_csv(session_url, value):
+        files = page.request.get(f"{session_url}/files").json()["files"]
+        assert [item["name"] for item in files] == ["demo.csv"]
+        content = page.request.get(f"{session_url}/files/{files[0]['id']}/content")
+        assert content.ok
+        assert content.body() == f"k,value\nsample,{value}\n".encode()
+
+    first = _attach_csv(page, "demo.csv", 101)
+    old_session, _ = _send_turn(page, "Inspect first", first)
+    check_csv(old_session, 101)
+
+    page.goto(home)
+    second = _attach_csv(page, "demo.csv", 202)
+    check_csv(old_session, 101)
+    new_session, _ = _send_turn(page, "Inspect second", second)
+    assert new_session != old_session
+    check_csv(old_session, 101)
+    check_csv(new_session, 202)
+
+
+def test_fusion_react_app_history_opens_the_report_for_each_run(conversation_page):
+    page = conversation_page
+    session, first = _send_turn(page, "Calculate first")
+    second_session, second = _send_turn(page, "Calculate second")
+    assert second_session == session
+    assert first != second
+
+    page.reload()
+    buttons = page.get_by_test_id("assistant-review-button")
+    expect(buttons).to_have_count(2)
+    for index, (run_id, question) in enumerate(((first, "Calculate first"), (second, "Calculate second"))):
+        with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/scientific-report")) as report:
+            buttons.nth(index).click()
+        url = urlsplit(report.value.url)
+        assert url.path == f"{urlsplit(session).path}/scientific-report"
+        assert parse_qs(url.query)["run_id"] == [run_id]
+        assert report.value.ok
+        stored = report.value.json()["report"]
+        assert stored["run_id"] == run_id
+        assert question in stored["title"]
+        assert question in stored["markdown_content"]
+        panel = page.get_by_test_id("scientific-report-panel")
+        expect(panel.get_by_text(question, exact=True).first).to_be_visible()
+        other = "Calculate second" if run_id == first else "Calculate first"
+        expect(panel.get_by_text(other, exact=True)).to_have_count(0)
+
+    page.locator("#message-input").fill("Next question")
+    expect(page.get_by_test_id("composer-model-profile-select")).to_be_visible()
+    _assert_send_button_reachable(page)
+    _send_turn(page, "Next question")
+
+
+def _assert_send_button_reachable(page):
+    button = page.locator("#send-button")
+    expect(button).to_be_enabled()
+    assert button.evaluate(
+        """button => {
+            const form = button.form.getBoundingClientRect();
+            const box = button.getBoundingClientRect();
+            const center = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return box.width >= 36 && box.height >= 36 && box.left >= form.left && box.right <= form.right
+              && box.top >= form.top && box.bottom <= form.bottom && button.contains(center);
+        }"""
+    )
+
+
+def test_fusion_react_app_history_resolves_same_filename_by_run(conversation_page):
+    page = conversation_page
+    session, first = _send_turn(page, "Inventory alpha")
+    second_session, second = _send_turn(page, "Inventory beta")
+    assert session == second_session and first != second
+    artifacts = page.request.get(f"{session}/artifacts").json()["artifacts"]
+    snapshots = {item["path"].split("/")[1]: item["id"] for item in artifacts if item["name"] == "inventory.csv"}
+    assert set(snapshots) == {first, second}
+    page.reload()
+    links = page.locator("#center-pane").get_by_test_id("artifact-file-pill")
+    expect(links).to_have_count(2)
+    viewer = page.get_by_test_id("docked-file-viewer")
+    for index, (run_id, value) in enumerate(((first, "alpha"), (second, "beta"))):
+        with page.expect_response(lambda r: urlsplit(r.url).path.endswith("/preview")) as preview:
+            links.nth(index).click()
+        assert preview.value.ok
+        assert preview.value.url == f"{session}/artifacts/{snapshots[run_id]}/preview"
+        expect(viewer.get_by_role("cell", name=value, exact=True)).to_be_visible()
+
+    first_step = page.get_by_test_id("trace-accordion").first
+    toggle = first_step.get_by_test_id("trace-accordion-toggle")
+    expect(toggle).to_contain_text("产出 1 文件")
+    if toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
+    first_step.locator("[data-step-id] > button").first.click()
+    viewer.get_by_role("button", name="inventory.csv", exact=True).click()
+    expect(viewer.get_by_role("cell", name="alpha", exact=True)).to_be_visible()
+    for run_id in (first, second):
+        expect(viewer.get_by_role("tab", name=f"inventory.csv #{run_id[-8:]}", exact=True)).to_be_visible()
+    original = next(item for item in artifacts if item["id"] == snapshots[first])
+    viewer.get_by_test_id("viewer-ask-about-button").click()
+    anchor = page.get_by_test_id("artifact-anchor-chip")
+    expect(anchor).to_have_attribute("title", original["path"])
+    expect(anchor).to_contain_text(f"#{first[-8:]}")
+    page.locator("#message-input").fill("Check the earlier table")
+    with page.expect_response(_message_post) as follow_up:
+        page.locator("#send-button").click()
+    assert follow_up.value.ok
+    assert follow_up.value.request.post_data_json["files"] == [original["path"]]
+    run_id = follow_up.value.headers["x-run-id"]
+    expect(page.locator("#center-pane")).to_contain_text(f"Reply {run_id}", timeout=10000)
+    run = page.request.get(f"{session}/runs/{run_id}").json()["run"]
+    (bound,) = run["metadata"]["input_context"]["inputs"]
+    assert (bound["id"], bound["sha256"]) == (original["id"], original["sha256"])
+
+
+def test_fusion_react_app_plain_chat_has_no_review_button(conversation_page):
+    page = conversation_page
+    _, run_id = _send_turn(page, "Hello")
+    review = page.get_by_test_id("assistant-review-button")
+    expect(review).to_have_count(0)
+    page.reload()
+    expect(page.locator("#center-pane").get_by_text(f"Reply {run_id}")).to_be_visible()
+    expect(review).to_have_count(0)
+
+
+def test_fusion_react_app_retry_uses_original_attachment_and_preserves_unsent_draft(conversation_page):
+    page = conversation_page
+    original = "Inspect original"
+    first_file = _attach_csv(page, "original.csv", 101)
+    session, first_run = _send_turn(page, original, first_file)
+    later_file = _attach_csv(page, "later.csv", 202)
+    later_session, _ = _send_turn(page, "Inspect later", later_file)
+    assert later_session == session
+
+    page.reload()
+    retries = page.locator('button[aria-label="重新运行"]')
+    expect(retries).to_have_count(2)
+    draft = page.locator("#message-input")
+    draft.fill("Unsent draft")
+    draft_file = _attach_csv(page, "draft.csv", 303)
+    with page.expect_response(_message_post) as retry:
+        retries.first.click()
+    assert retry.value.url == f"{session}/messages"
+    assert retry.value.request.post_data_json == {"message": original, "files": [], "retry_run_id": first_run}
+    assert _expect_reply(page, retry.value, original, first_file) != first_run
+    expect(draft).to_have_value("Unsent draft")
+    expect(page.get_by_test_id("remove-pending-attachment")).to_have_count(1)
+    expect(page.locator("main form").get_by_text(draft_file, exact=True)).to_be_visible()

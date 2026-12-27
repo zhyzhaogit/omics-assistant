@@ -72,7 +72,7 @@ def test_react_composer_enter_sends_and_modified_enter_keeps_newline():
     assert "onKeyDown={handleComposerKeyDown}" in composer
 
 
-def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_files():
+def test_react_composer_sends_only_explicit_attachments_and_selected_references():
     composer = (FRONTEND / "src/components/composer/PromptComposer.tsx").read_text(encoding="utf-8")
     store = read_store_sources()
     submit_body = store.split("submitMessage: async (", 1)[1].split("stopStreaming:", 1)[0]
@@ -80,7 +80,10 @@ def test_react_composer_sends_only_explicit_pending_attachments_not_all_cloud_fi
     assert "pendingMessageFiles" in store
     assert "pendingMessageFiles" in composer
     assert "pendingMessageFiles: [" in store and "...state.pendingMessageFiles" in store
-    assert "const messageFiles = get().pendingMessageFiles" in submit_body
+    assert "const messageFiles = retry ? [] : collectMessageFiles(get())" in submit_body
+    assert "new Set(state.pendingMessageFiles)" in store
+    assert "of state.artifactAnchors" in store
+    assert "file.id === id && file.path === path" in store
     assert "pendingMessageFiles: []" in submit_body
     assert "get().cloudFiles.map" not in submit_body
 

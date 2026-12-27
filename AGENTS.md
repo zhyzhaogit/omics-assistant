@@ -72,7 +72,7 @@ v3 的前端、控制面、智能体和执行器由独立模块组成。`docker-
 
 ```
 fusion_web (React/Vite SPA, zustand, 4-theme Paper/Clinical Slate × Light/Dark)
-  → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v6/认证/Protocols/卷宗
+  → fusion_api      :8002 → 宿主 18002   [app-net, non-root] 会话/运行/上传/SSE/产物归档/SQLite v7/认证/Protocols/卷宗
   → agent_runtime   :8001                [app-net + executor-net, non-root] 原生 Tool-Calling 智能体（`native_agent/`）+ 单向受控 executor-proxy 桥
   → executor        :8010 (+r-base :8011) [executor-net only] 隔离的 Python/Bash/R 代码执行与只读 /metrics
 ```

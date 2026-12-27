@@ -29,6 +29,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { isAwaitingStopConfirmation, type PromptTemplate, useOmicsStore } from '../../store/useOmicsStore';
+import { prepareHomeSession } from '../../store/slices/sessionSlice';
+import { getArtifactRunLabels } from '../../store/reducers/artifactReducer';
 import { fusionClient, type ApiSkillCatalog } from '../../api/fusionClient';
 import { MAX_SELECTED_SKILLS, searchSkills, skillChoices } from '../../lib/skills';
 import { SkillMetadata } from '../common/SkillMetadata';
@@ -80,6 +82,7 @@ export function PromptComposer({
   const clearArtifactAnchors = useOmicsStore((state) => state.clearArtifactAnchors);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const artifacts = useOmicsStore((state) => state.artifacts);
+  const runLabels = useMemo(() => getArtifactRunLabels(artifacts), [artifacts]);
   const templates = useOmicsStore((state) => state.templates);
   const isLoadingTemplates = useOmicsStore((state) => state.isLoadingTemplates);
   const loadTemplates = useOmicsStore((state) => state.loadTemplates);
@@ -93,7 +96,6 @@ export function PromptComposer({
   const setExecutionMode = useOmicsStore((state) => state.setExecutionMode);
   const setDraft = useOmicsStore((state) => state.setComposerDraft);
   const submitMessage = useOmicsStore((state) => state.submitMessage);
-  const startNewSession = useOmicsStore((state) => state.startNewSession);
   const stopStreaming = useOmicsStore((state) => state.stopStreaming);
   const uploadCloudFiles = useOmicsStore((state) => state.uploadCloudFiles);
   const recallPreviousComposerHistory = useOmicsStore((state) => state.recallPreviousComposerHistory);
@@ -204,12 +206,22 @@ export function PromptComposer({
         id: art.id,
         name: art.filename,
         path: normalizedPath,
+        runTag: runLabels.get(art.id)?.tag,
         kind: art.previewKind || art.type,
         group: 'artifact',
       });
     }
     return combined;
-  }, [cloudFiles, artifacts]);
+  }, [cloudFiles, artifacts, runLabels]);
+
+  const selectedAnchors = useMemo(
+    () =>
+      artifactAnchors.map((anchor) => ({
+        ...anchor,
+        runTag: allMentionCandidates.find((item) => item.id === anchor.id && item.path === anchor.path)?.runTag,
+      })),
+    [artifactAnchors, allMentionCandidates],
+  );
 
   const filteredMentions = useMemo(() => {
     if (!mentionTrigger) return [];
@@ -428,6 +440,10 @@ export function PromptComposer({
     textareaRef.current?.focus();
   }
 
+  function addMentionAnchor(item: MentionCandidate) {
+    addArtifactAnchor({ id: item.id, name: item.name, path: item.path, kind: item.kind });
+  }
+
   function handleSelectMention(item: MentionCandidate) {
     if (!mentionTrigger) return;
     const before = draft.slice(0, mentionTrigger.start);
@@ -439,12 +455,7 @@ export function PromptComposer({
     setDraft(nextDraft);
     setCursorPos(nextCursor);
     setDismissedPopoverDraft(null);
-    addArtifactAnchor({
-      id: item.id,
-      name: item.name,
-      path: item.path,
-      kind: item.kind,
-    });
+    addMentionAnchor(item);
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
@@ -501,34 +512,15 @@ export function PromptComposer({
     const trimmed = rawText.trim();
     if (!trimmed || isStreaming) return;
 
-    if (variant === 'home') {
-      const current = useOmicsStore.getState();
-      if (current.activeSessionId && current.messages.length > 0) {
-        startNewSession();
-      }
-    }
-
-    let notified = false;
-    const notifyOnce = () => {
-      if (notified) return;
+    const current = useOmicsStore.getState();
+    if (variant === 'home' && !prepareHomeSession(current)) return;
+    const onAccepted = () => {
       const latest = useOmicsStore.getState();
-      if (latest.activeSessionId) {
-        notified = true;
-        onSubmitted?.({
-          sessionId: latest.activeSessionId,
-          projectId: latest.activeProjectId,
-        });
+      if (latest.activeProjectId === current.activeProjectId && latest.activeSessionId && textareaRef.current) {
+        onSubmitted?.({ sessionId: latest.activeSessionId, projectId: latest.activeProjectId });
       }
     };
-
-    await submitMessage(trimmed, undefined, variant === 'home' ? notifyOnce : undefined);
-
-    if (variant === 'home' && !notified) {
-      const latest = useOmicsStore.getState();
-      if (latest.activeSessionId && !latest.errorMessage) {
-        notifyOnce();
-      }
-    }
+    await submitMessage(trimmed, undefined, variant === 'home' ? onAccepted : undefined);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -543,7 +535,12 @@ export function PromptComposer({
   function handleAttachmentChange(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
+    uploadAttachments(files);
+  }
+
+  function uploadAttachments(files: File[]) {
     if (files.length === 0) return;
+    if (variant === 'home' && !prepareHomeSession(useOmicsStore.getState())) return;
     void uploadCloudFiles(files).then((ok) => {
       if (ok) {
         pushToast(t('toastUploaded', { count: files.length }), 'success');
@@ -575,18 +572,25 @@ export function PromptComposer({
       event.preventDefault();
       try {
         const chip = JSON.parse(chipRaw) as DraggedOmicsChip;
-        addArtifactAnchor({
-          id: chip.kind === 'task' ? `task:${chip.id}` : chip.id,
-          name: chip.name,
-          path: chip.path,
-          kind: chip.previewKind || chip.kind,
-        });
-        pushToast(
-          chip.kind === 'task'
-            ? t('composerTaskRefAdded', { title: chip.name })
-            : t('viewerAnchorAdded', { name: chip.name }),
-          'success',
+        if (chip.kind === 'task') {
+          if (chip.path !== `task://${chip.id}`) return;
+          addArtifactAnchor({ id: `task:${chip.id}`, name: chip.name, path: chip.path, kind: 'task' });
+          pushToast(t('composerTaskRefAdded', { title: chip.name }), 'success');
+          return;
+        }
+        const { activeSessionId, loadedSessionId } = useOmicsStore.getState();
+        const candidate = allMentionCandidates.find(
+          (item) =>
+            item.id === chip.id &&
+            item.path === chip.path &&
+            (item.group === 'input' ? chip.kind === 'file' : chip.kind === 'artifact'),
         );
+        if (!activeSessionId || loadedSessionId !== activeSessionId || !candidate) {
+          pushToast(t('artifactReferenceUnresolved'), 'error');
+          return;
+        }
+        addMentionAnchor(candidate);
+        pushToast(t('viewerAnchorAdded', { name: candidate.name }), 'success');
       } catch {
         // Ignore malformed drag payloads.
       }
@@ -595,13 +599,7 @@ export function PromptComposer({
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length > 0) {
       event.preventDefault();
-      void uploadCloudFiles(files).then((ok) => {
-        if (ok) {
-          pushToast(t('toastUploaded', { count: files.length }), 'success');
-        } else {
-          pushToast(t('toastUploadFailed'), 'error');
-        }
-      });
+      uploadAttachments(files);
     }
   }
 
@@ -826,7 +824,7 @@ export function PromptComposer({
           catalogError={catalog?.catalog_error}
           loadFailed={loadFailed}
           onToggleSkill={toggleSelectedSkill}
-          artifactAnchors={artifactAnchors}
+          artifactAnchors={selectedAnchors}
           onRemoveArtifactAnchor={removeArtifactAnchor}
           onClearArtifactAnchors={clearArtifactAnchors}
           pendingAttachments={pendingAttachments}
@@ -870,8 +868,8 @@ export function PromptComposer({
         />
 
         {/* Bottom toolbar */}
-        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5 pt-1 [container-type:inline-size]">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* + Add Menu */}
             <div ref={addMenuRef} className="relative">
               <button
@@ -890,7 +888,7 @@ export function PromptComposer({
                 <div
                   role="menu"
                   className={cn(
-                    'oa-box absolute left-0 z-40 max-h-[65vh] w-96 max-w-[85vw] overflow-y-auto rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
+                    'oa-box absolute left-0 z-40 max-h-[65vh] w-96 max-w-[100cqw] overflow-y-auto rounded-xl bg-popover py-1.5 text-[13px] text-popover-foreground shadow-xl',
                     popoverVert,
                   )}
                 >
@@ -1067,7 +1065,7 @@ export function PromptComposer({
               {runMenuOpen ? (
                 <div
                   className={cn(
-                    'oa-box absolute left-0 z-40 w-72 space-y-1.5 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl',
+                    'oa-box absolute left-0 z-40 w-72 max-w-[calc(100cqw-2.375rem)] space-y-1.5 rounded-xl bg-popover p-2 text-[12.5px] text-popover-foreground shadow-xl',
                     popoverVert,
                   )}
                 >
@@ -1127,7 +1125,7 @@ export function PromptComposer({
               data-testid="execution-mode-toggle"
               data-streaming={isStreaming ? 'true' : 'false'}
               className={cn(
-                'hidden items-center rounded-full border border-border/20 bg-muted p-0.5 text-[11.5px] transition-opacity sm:inline-flex',
+                'hidden items-center whitespace-nowrap rounded-full border border-border/20 bg-muted p-0.5 text-[11.5px] transition-opacity [@container_(min-width:40rem)]:inline-flex',
                 isStreaming && 'opacity-50 hover:opacity-90',
               )}
             >
@@ -1166,7 +1164,7 @@ export function PromptComposer({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
             {/* Quick RDKit Molecule Studio button */}
             <button
               type="button"
@@ -1174,7 +1172,7 @@ export function PromptComposer({
               title={t('composerMoleculeStudioBtn')}
               aria-label={t('composerMoleculeStudioBtn')}
               onClick={() => setMoleculeStudioOpen(true)}
-              className="hidden h-7 w-7 items-center justify-center rounded-full border border-border/20 bg-muted text-muted-foreground transition hover:border-border/45 hover:text-foreground sm:inline-flex cursor-pointer"
+              className="hidden h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/20 bg-muted text-muted-foreground transition hover:border-border/45 hover:text-foreground [@container_(min-width:40rem)]:inline-flex"
             >
               <FlaskConical className="h-3.5 w-3.5" />
             </button>
@@ -1190,7 +1188,7 @@ export function PromptComposer({
                   const defId = modelProfiles.find((p) => p.default)?.id ?? modelProfiles[0].id;
                   setSelectedModelProfileId(chosen === defId ? null : chosen);
                 }}
-                className="hidden h-7 max-w-[165px] truncate rounded-full border border-border/25 bg-muted px-2.5 font-mono text-[11px] font-medium text-foreground outline-none transition hover:border-border/50 sm:inline-block cursor-pointer"
+                className="h-7 min-w-0 max-w-[min(165px,100cqw)] cursor-pointer truncate rounded-full border border-border/25 bg-muted px-2.5 font-mono text-[11px] font-medium text-foreground transition hover:border-border/50"
               >
                 {modelProfiles.map((profile) => (
                   <option key={profile.id} value={profile.id}>
@@ -1212,7 +1210,7 @@ export function PromptComposer({
                   limit: formatCompactCount(contextWindowTokens),
                 })}
                 className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-60',
+                  'inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-mono text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-60',
                   contextPercent > 75
                     ? 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20'
                     : 'border-border/20 bg-muted text-muted-foreground hover:border-border/40 hover:text-foreground',
@@ -1230,7 +1228,7 @@ export function PromptComposer({
             {isStopping ? (
               <span
                 data-testid="composer-stopping-notice"
-                className="hidden text-[11px] font-medium text-amber-700 dark:text-amber-300 sm:inline"
+                className="hidden text-[11px] font-medium text-amber-700 dark:text-amber-300 [@container_(min-width:40rem)]:inline"
               >
                 {t('stoppingStatusNotice')}
               </span>

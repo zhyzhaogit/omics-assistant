@@ -62,6 +62,39 @@ describe('DockedFileViewer', () => {
     });
   });
 
+  it('distinguishes matching tabs even after closing one and anchors the active archive path', async () => {
+    const user = userEvent.setup();
+    const artifacts = ['run-11111111', 'run-22222222'].map((runId) => ({
+      ...useOmicsStore.getState().artifacts[0],
+      id: `artifact-${runId}`,
+      filename: 'inventory.csv',
+      path: `.artifacts/${runId}/${'a'.repeat(64)}/results/inventory.csv`,
+    }));
+    useOmicsStore.setState({ artifacts, artifactPreview: { kind: 'empty' } });
+    for (const artifact of artifacts) {
+      useUiStore.getState().openDockedTab({
+        id: `artifact:${artifact.id}`,
+        kind: 'artifact',
+        artifactId: artifact.id,
+        sessionId: 'sess-1',
+        title: artifact.filename,
+        path: artifact.path,
+      });
+    }
+    render(<DockedFileViewer />);
+    const firstTab = screen.getByRole('tab', { name: 'inventory.csv #11111111' });
+    expect(firstTab).toHaveTextContent('#11111111');
+    expect(firstTab).toHaveAttribute('title', 'results/inventory.csv #11111111');
+    expect(screen.getByRole('tab', { name: 'inventory.csv #22222222', selected: true })).toHaveTextContent('#22222222');
+    await user.click(firstTab);
+    await user.click(screen.getByRole('button', { name: '关闭标签 inventory.csv #22222222' }));
+    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('#11111111');
+    await user.click(screen.getByTestId('viewer-ask-about-button'));
+    expect(useOmicsStore.getState().addArtifactAnchor).toHaveBeenCalledWith(
+      expect.objectContaining({ id: artifacts[0].id, name: 'inventory.csv', path: artifacts[0].path }),
+    );
+  });
+
   it('switches between artifact and code trace tabs, keeping STDERR and STDOUT separate', async () => {
     const user = userEvent.setup();
     const addAnchorMock = vi.fn();
@@ -117,9 +150,7 @@ describe('DockedFileViewer', () => {
     expect(await screen.findByText('Artifact summary body', {}, { timeout: 5000 })).toBeInTheDocument();
 
     await user.click(screen.getByTestId('viewer-ask-about-button'));
-    expect(addAnchorMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'art-1', name: 'summary.txt' }),
-    );
+    expect(addAnchorMock).toHaveBeenCalledWith(expect.objectContaining({ id: 'art-1', name: 'summary.txt' }));
 
     await user.click(screen.getByTestId('viewer-locate-step-button'));
     expect(focusStepMock).toHaveBeenCalledOnce();

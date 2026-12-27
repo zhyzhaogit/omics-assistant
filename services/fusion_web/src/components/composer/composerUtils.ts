@@ -8,6 +8,7 @@ export interface MentionCandidate {
   id: string;
   name: string;
   path: string;
+  runTag?: string;
   kind?: string;
   group: 'input' | 'artifact';
 }

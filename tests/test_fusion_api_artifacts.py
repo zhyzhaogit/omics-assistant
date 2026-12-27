@@ -209,7 +209,7 @@ def test_run_artifact_snapshot_rejects_internal_snapshot_sources(tmp_path):
     assert not (tmp_path / "workspace/sess-1/.artifacts/run-new").exists()
 
 
-@pytest.mark.parametrize("internal", [".scratch", ".cache"])
+@pytest.mark.parametrize("internal", [".scratch", ".cache", "uploads", "inputs", "results/__pycache__"])
 @pytest.mark.parametrize("relative", ["check.csv", "check-link.csv", "result-link.csv"])
 def test_fusion_api_rejects_explicit_internal_artifacts_and_aliases(tmp_path, relative, internal):
     relative = relative if relative == "check-link.csv" else f"{internal}/{relative}"
@@ -239,7 +239,7 @@ def test_fusion_api_rejects_explicit_internal_artifacts_and_aliases(tmp_path, re
     assert "event: artifact_created" not in response.text
 
 
-@pytest.mark.parametrize("internal", [".scratch", ".cache"])
+@pytest.mark.parametrize("internal", [".scratch", ".cache", "uploads", "inputs"])
 def test_fusion_workspace_reconciliation_excludes_internal_dirs_but_preserves_results_and_inputs(tmp_path, internal):
     from services.fusion_api.app.main import _workspace_file_snapshot
 
@@ -247,6 +247,8 @@ def test_fusion_workspace_reconciliation_excludes_internal_dirs_but_preserves_re
         def stream_message(self, session_id, message, *, files=None):
             for relative in [f"{internal}/check.csv", f"results/{internal}/legitimate.csv", "results/.notes.txt"]:
                 _write_output(tmp_path, relative, b"data")
+            _write_output(tmp_path, "__pycache__/summary.cpython-311.pyc", b"cache")
+            _write_output(tmp_path, "results/__pycache__/model.cpython-311.pyc", b"cache")
             workspace = tmp_path / "workspace/sess-1"
             (workspace / "check-link.csv").symlink_to(workspace / f"{internal}/check.csv")
             (workspace / f"{internal}/result-link.csv").symlink_to(workspace / "results/.notes.txt")
@@ -277,7 +279,6 @@ def test_fusion_workspace_reconciliation_excludes_internal_dirs_but_preserves_re
         [
             "results/.notes.txt",
             f"results/{internal}/legitimate.csv",
-            "uploads/input.csv",
         ]
     )
 

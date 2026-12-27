@@ -5,6 +5,7 @@ import inspect
 import json as json_module
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib import request as urllib_request
 from urllib.parse import quote, urlencode
@@ -18,6 +19,13 @@ TENANT_UID_MIN = 20000
 TENANT_UID_MAX = 59999
 _TENANT_UID_RANGE = TENANT_UID_MAX - TENANT_UID_MIN + 1
 _DEFAULT_DISABLED_USER_ID = "user-local-dev"
+
+
+def retry_workspace_path(workspace: str | Path, run_id: str) -> Path:
+    """Bind the executor's working directory to the new attempt, including on resume."""
+    if not run_id or Path(run_id).name != run_id or "\\" in run_id:
+        raise ValueError("Invalid retry run identifier")
+    return Path(workspace) / ".scratch" / f"retry-{run_id}"
 
 
 def tenant_uid_for_user(owner_user_id: str | None) -> int:

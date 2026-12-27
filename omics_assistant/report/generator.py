@@ -193,11 +193,14 @@ class ScientificReportGenerator:
         elif m_dict and chat_execution and not m_dict.get("sample_count") and status == "NOT_RUN":
             lines.extend(["本次运行未确认样本数和分组，登记输入见第 4 节。", ""])
         elif m_dict:
+            cell_cohort = modality == "single_cell" and c_dict.get("experimental_unit") == "donor"
+            count_label = "质控后细胞数" if cell_cohort else "样本数"
+            group_label = "各组细胞数" if cell_cohort else "分组"
             lines.extend(
                 [
-                    f"- **样本数**: {m_dict.get('sample_count', 0)}",
+                    f"- **{count_label}**: {m_dict.get('sample_count', 0)}",
                     f"- **特征数**: {m_dict.get('feature_count', 0)}",
-                    f"- **分组**: `{_markdown_cell(m_dict.get('groups') or {}, '{}')}`",
+                    f"- **{group_label}**: `{_markdown_cell(m_dict.get('groups') or {}, '{}')}`",
                     f"- **数据验证状态**: `{_markdown_cell(m_dict.get('validation_status'), 'NOT_RUN')}`",
                     "",
                 ]
@@ -237,13 +240,13 @@ class ScientificReportGenerator:
             lines.extend(["### 已记录的一致性指标", ""])
             metric_labels = {
                 "jaccard_index": "Jaccard index",
-                "log2fc_pearson_r": "Fold-change Pearson r",
+                "log2fc_pearson_r": "LogCPM effect Pearson r",
                 "direction_conflicts_count": "Direction conflicts",
                 "arbitration_status": "Arbitration status",
             }
             for key, label in metric_labels.items():
                 if key in metrics:
-                    lines.append(f"- **{label}**: `{_markdown_cell(metrics[key])}`")
+                    lines.append(f"- **{label}**: `{_markdown_cell(metrics[key], '不适用')}`")
             lines.append("")
 
         if has_result_table:

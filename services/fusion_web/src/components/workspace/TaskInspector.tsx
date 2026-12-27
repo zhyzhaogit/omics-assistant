@@ -23,22 +23,18 @@ import {
 } from 'lucide-react';
 import { useOmicsStore, type Artifact } from '../../store/useOmicsStore';
 import { clampInspectorWidth, useUiStore } from '../../store/uiStore';
-import {
-  ApiStatusError,
-  fusionClient,
-  type ArtifactTreeNode,
-} from '../../api/fusionClient';
+import { ApiStatusError, fusionClient, type ArtifactTreeNode } from '../../api/fusionClient';
 import { ProjectDrivePanel } from './ProjectDrivePanel';
 import { authenticatedFetch } from '../../auth/authClient';
-import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
-import { downloadContent } from '../../lib/download';
-import { fetchAndDownloadArtifactsZip, type ZipArtifactTarget } from '../../lib/zip';
-import { cn, formatBytes } from '../../lib/utils';
 import {
-  buildLogicalDisplayTree,
-  classifyArtifactTier,
-  type DisplayTreeNode,
-} from '../../utils/artifactTree';
+  getArtifactRunLabels,
+  getArtifactZipTargets,
+  parseArtifactSnapshotPath,
+} from '../../store/reducers/artifactReducer';
+import { downloadContent } from '../../lib/download';
+import { fetchAndDownloadArtifactsZip } from '../../lib/zip';
+import { cn, formatBytes } from '../../lib/utils';
+import { buildLogicalDisplayTree, classifyArtifactTier, type DisplayTreeNode } from '../../utils/artifactTree';
 import type { TraceAccordionRecord } from './TraceAccordion';
 import { useI18n } from '../../i18n';
 import { ArtifactKindIcon, buildExecutionTraceMarkdown } from './inspector/inspectorUtils';
@@ -69,6 +65,7 @@ export function TaskInspector({
   const projects = useOmicsStore((state) => state.projects);
   const hasLoadedActiveProject = projects.some((project) => project.id === activeProjectId);
   const artifacts = useOmicsStore((state) => state.artifacts);
+  const runLabels = useMemo(() => getArtifactRunLabels(artifacts), [artifacts]);
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const governance = useOmicsStore((state) => state.governance);
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
@@ -94,11 +91,7 @@ export function TaskInspector({
   const [driveExpanded, setDriveExpanded] = useState(false);
   const [driveRefreshKey, setDriveRefreshKey] = useState(0);
 
-  const handleSaveItemToProject = async (
-    itemId: string,
-    name: string,
-    sourceKind: 'file' | 'artifact',
-  ) => {
+  const handleSaveItemToProject = async (itemId: string, name: string, sourceKind: 'file' | 'artifact') => {
     if (!activeSessionId || !activeProjectId) return;
     try {
       await fusionClient.saveSessionItemToProject(activeProjectId, {
@@ -106,12 +99,19 @@ export function TaskInspector({
         item_id: itemId,
         source_kind: sourceKind,
         category: sourceKind === 'file' ? 'uploads' : 'results',
-        overwrite: true,
+        overwrite: false,
       });
+      if (useOmicsStore.getState().activeProjectId !== activeProjectId) return;
       setDriveRefreshKey((k) => k + 1);
       pushToast(t('inspectorSaveToProjectSuccess', { name }), 'success');
     } catch (err) {
-      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+      if (useOmicsStore.getState().activeProjectId !== activeProjectId) return;
+      pushToast(
+        err instanceof ApiStatusError && err.status === 409
+          ? t('driveFileConflict', { name })
+          : t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+        'error',
+      );
     }
   };
 
@@ -121,7 +121,7 @@ export function TaskInspector({
     openDialog({
       kind: 'confirm',
       title: t('inspectorDeleteArtifact'),
-      message: t('inspectorDeleteArtifactConfirm', { name: artifact.filename }),
+      message: t('inspectorDeleteArtifactConfirm', { name: runLabels.get(artifact.id)?.name ?? artifact.filename }),
       confirmLabel: t('commonDelete'),
       destructive: true,
       onConfirm: () => {
@@ -131,8 +131,7 @@ export function TaskInspector({
             closeDockedTab(`artifact:${artifact.id}`);
             useOmicsStore.setState((state) => {
               const nextPreview =
-                state.artifactPreview.kind !== 'empty' &&
-                state.artifactPreview.artifactId === artifact.id
+                state.artifactPreview.kind !== 'empty' && state.artifactPreview.artifactId === artifact.id
                   ? ({ kind: 'empty' } as const)
                   : state.artifactPreview;
               return {
@@ -144,16 +143,11 @@ export function TaskInspector({
           } catch (err) {
             if (err instanceof ApiStatusError && err.status === 409) {
               pushToast(
-                err.message.includes('ScientistSignoff')
-                  ? t('inspectorArtifactProtected')
-                  : err.message,
+                err.message.includes('ScientistSignoff') ? t('inspectorArtifactProtected') : err.message,
                 'error',
               );
             } else {
-              pushToast(
-                t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
-                'error',
-              );
+              pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
             }
           }
         })();
@@ -246,6 +240,7 @@ export function TaskInspector({
     openDockedTab({
       id: `artifact:${artifact.id}`,
       kind: 'artifact',
+      sessionId: activeSessionId ?? undefined,
       artifactId: artifact.id,
       title: artifact.filename,
       path: artifact.path || artifact.filename,
@@ -273,10 +268,7 @@ export function TaskInspector({
       setTreeNodes(nodes);
       pushToast(t('inspectorResultsRefreshed'), 'info');
     } catch (error) {
-      pushToast(
-        t('toastActionFailed', { message: error instanceof Error ? error.message : String(error) }),
-        'error',
-      );
+      pushToast(t('toastActionFailed', { message: error instanceof Error ? error.message : String(error) }), 'error');
     } finally {
       setIsRefreshing(false);
     }
@@ -284,15 +276,7 @@ export function TaskInspector({
 
   const handleZipDownload = async (targets: Artifact[], zipFilename: string) => {
     if (!activeSessionId || targets.length === 0 || zipBusyLabel) return;
-    const zipTargets: ZipArtifactTarget[] = targets.map((item) => {
-      const sourcePath = parseArtifactSnapshotPath(item.path || '')?.sourcePath ?? item.path ?? item.filename;
-      return {
-        id: item.id,
-        name: item.filename,
-        path: sourcePath,
-        sizeBytes: item.sizeBytes,
-      };
-    });
+    const zipTargets = getArtifactZipTargets(targets);
     setZipBusyLabel(t('inspectorZipPreparing', { done: 0, total: zipTargets.length }));
     try {
       const result = await fetchAndDownloadArtifactsZip(
@@ -311,10 +295,7 @@ export function TaskInspector({
           onProgress: (done, total) => setZipBusyLabel(t('inspectorZipPreparing', { done, total })),
         },
       );
-      pushToast(
-        t('inspectorZipSuccess', { count: result.fileCount, size: formatBytes(result.totalBytes) }),
-        'success',
-      );
+      pushToast(t('inspectorZipSuccess', { count: result.fileCount, size: formatBytes(result.totalBytes) }), 'success');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/50 MB|limit/i.test(message)) {
@@ -368,6 +349,20 @@ export function TaskInspector({
         ? t('inspectorSortTime')
         : t('inspectorSortName');
 
+  const renderArtifactName = (artifact: Artifact) => {
+    const label = runLabels.get(artifact.id);
+    return (
+      <span className="min-w-0 font-medium">
+        <span className="block truncate">{artifact.filename}</span>
+        {label ? (
+          <span title={label.runId} className="block font-mono text-[10.5px] font-normal text-muted-foreground">
+            {label.tag}
+          </span>
+        ) : null}
+      </span>
+    );
+  };
+
   const renderArtifactRow = (artifact: Artifact, indent = 0) => {
     const checked = selectedIds.includes(artifact.id);
     const isActive = activeDockedTabId === `artifact:${artifact.id}`;
@@ -375,6 +370,8 @@ export function TaskInspector({
       activeSessionId && artifact.id.startsWith('artifact-')
         ? fusionClient.artifactContentUrl(activeSessionId, artifact.id)
         : undefined;
+    const label = runLabels.get(artifact.id);
+    const displayName = label?.name ?? artifact.filename;
     const sourcePath = parseArtifactSnapshotPath(artifact.path || '')?.sourcePath ?? artifact.path;
 
     return (
@@ -386,6 +383,7 @@ export function TaskInspector({
         onClick={() => openArtifact(artifact)}
         className={cn(
           'group flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-[12px] cursor-pointer transition-colors min-w-0',
+          label && 'flex-wrap',
           isActive ? 'bg-accent/65 text-foreground' : 'hover:bg-sidebar text-foreground',
         )}
       >
@@ -393,7 +391,7 @@ export function TaskInspector({
           type="button"
           role="checkbox"
           aria-checked={checked}
-          aria-label={t('inspectorSelectFileAria', { name: artifact.filename })}
+          aria-label={t('inspectorSelectFileAria', { name: displayName })}
           onClick={(e) => {
             e.stopPropagation();
             toggleSelect(artifact.id);
@@ -411,16 +409,19 @@ export function TaskInspector({
         <button
           type="button"
           data-testid="artifact-preview-button"
-          aria-label={t('previewArtifactAria', { title: artifact.filename })}
+          aria-label={t('previewArtifactAria', { title: displayName })}
           onClick={(e) => {
             e.stopPropagation();
             openArtifact(artifact);
           }}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-          title={sourcePath || artifact.filename}
+          className={cn(
+            'flex flex-1 items-center gap-1.5 text-left cursor-pointer',
+            label ? 'min-w-[86px]' : 'min-w-0',
+          )}
+          title={label?.title ?? (sourcePath || artifact.filename)}
         >
           <ArtifactKindIcon artifact={artifact} active={isActive} />
-          <span className="truncate font-medium">{artifact.filename}</span>
+          {renderArtifactName(artifact)}
         </button>
 
         <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">
@@ -428,7 +429,7 @@ export function TaskInspector({
         </span>
 
         <div
-          className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex [@media(hover:none)]:flex"
+          className="ml-auto hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex [@media(hover:none)]:flex"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -446,7 +447,7 @@ export function TaskInspector({
               addArtifactAnchor({
                 id: artifact.id,
                 name: artifact.filename,
-                path: sourcePath || artifact.filename,
+                path: artifact.path || artifact.filename,
                 kind: artifact.previewKind,
               });
               pushToast(t('viewerAnchorAdded', { name: artifact.filename }), 'success');
@@ -562,10 +563,7 @@ export function TaskInspector({
           <>
             {/* 1. Todo Section */}
             {layoutConfig.todo ? (
-              <InspectorTodoSection
-                onLocateTrace={onLocateTrace}
-                onAfterSelect={onAfterSelect}
-              />
+              <InspectorTodoSection onLocateTrace={onLocateTrace} onAfterSelect={onAfterSelect} />
             ) : null}
 
             {/* 2. Results Section */}
@@ -693,7 +691,10 @@ export function TaskInspector({
                             onClick={() => {
                               setDownloadMenuOpen(false);
                               void exportDossier().then((ok) => {
-                                pushToast(ok ? t('toastDossierExported') : t('toastDossierExportFailed'), ok ? 'success' : 'error');
+                                pushToast(
+                                  ok ? t('toastDossierExported') : t('toastDossierExportFailed'),
+                                  ok ? 'success' : 'error',
+                                );
                               });
                             }}
                             className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-sidebar-accent disabled:opacity-45 cursor-pointer"
@@ -811,16 +812,16 @@ export function TaskInspector({
                           {deliverables.map((artifact) => {
                             const checked = selectedIds.includes(artifact.id);
                             const isActive = activeDockedTabId === `artifact:${artifact.id}`;
+                            const label = runLabels.get(artifact.id);
+                            const displayName = label?.name ?? artifact.filename;
                             return (
                               <div
                                 key={artifact.id}
                                 data-testid="artifact-row"
                                 onClick={() => openArtifact(artifact)}
                                 className={cn(
-                                  'flex cursor-pointer flex-col gap-1 rounded-lg border p-2 transition-colors',
-                                  isActive
-                                    ? 'border-border bg-accent/55'
-                                    : 'border-border/20 bg-card hover:bg-sidebar',
+                                  'flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg border p-2 transition-colors',
+                                  isActive ? 'border-border bg-accent/55' : 'border-border/20 bg-card hover:bg-sidebar',
                                 )}
                               >
                                 <div className="flex items-center justify-between gap-1">
@@ -829,7 +830,7 @@ export function TaskInspector({
                                     type="button"
                                     role="checkbox"
                                     aria-checked={checked}
-                                    aria-label={t('inspectorSelectFileAria', { name: artifact.filename })}
+                                    aria-label={t('inspectorSelectFileAria', { name: displayName })}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       toggleSelect(artifact.id);
@@ -851,10 +852,11 @@ export function TaskInspector({
                                     e.stopPropagation();
                                     openArtifact(artifact);
                                   }}
-                                  className="truncate text-left text-[11.5px] font-medium text-foreground cursor-pointer"
-                                  title={artifact.filename}
+                                  className="flex min-w-0 text-left text-[11.5px] text-foreground cursor-pointer"
+                                  aria-label={t('previewArtifactAria', { title: displayName })}
+                                  title={label?.title ?? artifact.filename}
                                 >
-                                  {artifact.filename}
+                                  {renderArtifactName(artifact)}
                                 </button>
                                 <div className="flex items-center justify-between gap-1">
                                   <span className="font-mono text-[10px] text-muted-foreground">{artifact.size}</span>
@@ -863,7 +865,9 @@ export function TaskInspector({
                                       <button
                                         type="button"
                                         title={t('inspectorSaveToProject')}
-                                        onClick={() => void handleSaveItemToProject(artifact.id, artifact.filename, 'artifact')}
+                                        onClick={() =>
+                                          void handleSaveItemToProject(artifact.id, artifact.filename, 'artifact')
+                                        }
                                         className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-foreground cursor-pointer"
                                       >
                                         <FolderUp className="h-3 w-3" />
@@ -934,7 +938,10 @@ export function TaskInspector({
                           {inputsExpanded ? (
                             <ul className="mt-1 space-y-0.5">
                               {cloudFiles.map((file) => (
-                                <li key={file.id} className="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-sidebar">
+                                <li
+                                  key={file.id}
+                                  className="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-sidebar"
+                                >
                                   <button
                                     type="button"
                                     onClick={() => openInputFile(file)}
@@ -942,7 +949,9 @@ export function TaskInspector({
                                   >
                                     <FileText className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                                     <span className="min-w-0 flex-1 truncate">{file.filename}</span>
-                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">{file.size}</span>
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground group-focus-within:hidden group-hover:hidden [@media(hover:none)]:hidden">
+                                      {file.size}
+                                    </span>
                                   </button>
                                   <button
                                     type="button"

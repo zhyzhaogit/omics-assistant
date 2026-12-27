@@ -34,12 +34,7 @@ import { createSessionSlice } from './slices/sessionSlice';
 import { __setReconnectDelayForTests, createStreamSlice } from './slices/streamSlice';
 import { createWorkbenchSlice } from './slices/workbenchSlice';
 
-export {
-  __setReconnectDelayForTests,
-  isAwaitingStopConfirmation,
-  STOP_CONFIRMATION_STATUS_TEXT,
-  type OmicsStoreState,
-};
+export { __setReconnectDelayForTests, isAwaitingStopConfirmation, STOP_CONFIRMATION_STATUS_TEXT, type OmicsStoreState };
 
 export type {
   Artifact,
@@ -60,20 +55,18 @@ export type {
 };
 
 export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
-  const artifactSlice = (
-    createArtifactSlice as unknown as StateCreator<OmicsStoreState, [], [], ArtifactSlice>
-  )(set, get, api);
+  const artifactSlice = (createArtifactSlice as unknown as StateCreator<OmicsStoreState, [], [], ArtifactSlice>)(
+    set,
+    get,
+    api,
+  );
   const planSlice = (
-    createPlanSlice as unknown as StateCreator<
-      OmicsStoreState,
-      [],
-      [],
-      ReturnType<typeof createPlanSlice>
-    >
+    createPlanSlice as unknown as StateCreator<OmicsStoreState, [], [], ReturnType<typeof createPlanSlice>>
   )(set, get, api);
 
   return {
     activeSessionId: readInitialActiveSessionId(),
+    loadedSessionId: null,
     activeProjectId: readStoredActiveProjectId() ?? defaultProject.id,
     hasSeenOnboarding: readStoredHasSeenOnboarding(),
     locale: readStoredLocale(),
@@ -122,7 +115,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     ...artifactSlice,
     submitScientistSignoff: async (payload) => {
       const res = await artifactSlice.submitScientistSignoff(payload);
-      if (res?.report) {
+      const current = get().scientificReport;
+      if (res?.report && get().activeSessionId === res.report.session_id && current?.run_id === res.report.run_id) {
         set({ scientificReport: res.report });
       }
       return res;
@@ -133,8 +127,7 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
 
 if (typeof window !== 'undefined') {
   const resumeActiveRunStream = () => {
-    const { isStreaming, activeSessionId, activeRunId, ensureRunStreamAttached } =
-      useOmicsStore.getState();
+    const { isStreaming, activeSessionId, activeRunId, ensureRunStreamAttached } = useOmicsStore.getState();
     if (isStreaming && activeSessionId && activeRunId && storeRuntime.activeStreamTarget === null) {
       ensureRunStreamAttached(activeSessionId, activeRunId);
     }

@@ -91,9 +91,13 @@ class StoredMessage:
     role: str
     content: str
     created_at: str = field(default_factory=_now)
+    run_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"role": self.role, "content": self.content, "created_at": self.created_at}
+        result = {"role": self.role, "content": self.content, "created_at": self.created_at}
+        if self.run_id:
+            result["run_id"] = self.run_id
+        return result
 
 
 @dataclass(slots=True)
@@ -200,6 +204,19 @@ class RunRecord:
     worker_instance_id: str | None = None
     heartbeat_at: str | None = None
     checkpoint_json: str | None = None
+
+    def can_retry(self) -> bool:
+        context = self.metadata.get("input_context")
+        return (
+            self.status in {"completed", "failed", "cancelled"}
+            and not self.metadata.get("protocol_id")
+            and isinstance(self.metadata.get("request_options"), dict)
+            and isinstance(context, dict)
+            and not context.get("validation_context_invalidated")
+            and isinstance(context.get("contract"), dict)
+            and isinstance(context.get("inputs"), list)
+            and all(isinstance(item, dict) and item.get("sha256") for item in context["inputs"])
+        )
 
     def frozen_report(self) -> dict[str, Any] | None:
         governance = self.metadata.get("governance")

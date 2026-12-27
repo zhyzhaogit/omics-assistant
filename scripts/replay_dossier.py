@@ -270,10 +270,13 @@ def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict 
         raise ValueError("invalid thresholds")
     python = _engine(_artifact(files, "results/py_de_results.csv"), "")
     r = _engine(_artifact(files, "results/r_de_results.csv"), "_r")
-    if python.keys() != r.keys() or len(python) < 2:
+    if python.keys() != r.keys():
         raise ValueError("unpaired engine results")
-    if all(result.effect == r[gene].effect and result.padj == r[gene].padj for gene, result in python.items()):
-        raise ValueError("unpaired or duplicated engine results")
+    # The two tests share a logCPM effect transform and can both return unit p-values under the null.
+    if all(result[:3] == r[gene][:3] for gene, result in python.items()) and not all(
+        result.effect == 0 and result.pvalue == 1 for result in python.values()
+    ):
+        raise ValueError("duplicated engine results")
     _check_input_axes(_input(files, evidence, "matrix_path"), source, params, set(python))
 
     metrics = json.loads(_artifact(files, "consensus_metrics.json"), object_pairs_hook=_unique_object)

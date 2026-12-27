@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from services.fusion_api.app.protocol_catalog.scripts.scrna_qc_stage1 import validate_scrna_columns
+
 PROTOCOL_CATALOG: list[dict[str, Any]] = [
     {
         "id": "dual_engine_consensus_deg",
@@ -83,8 +85,8 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
         "modality": "single_cell",
         "title_zh": "单细胞质控、PCA 与供体级伪批量比较",
         "title_en": "Single-Cell QC, PCA & Donor Pseudobulk Comparison",
-        "summary_zh": "按检出基因数、线粒体比例及已有双细胞标记过滤，比较两个独立供体组。",
-        "summary_en": "Filter by detected genes, mitochondrial fraction and supplied doublet flags. Compare two independent groups using donor pseudobulk logCPM.",
+        "summary_zh": "按检出基因数、线粒体比例及已有双细胞标记过滤，对两组独立供体的伪批量 log2(CPM+1) 做双侧 Welch t 检验和 BH 校正。",
+        "summary_en": "Filter by detected genes, mitochondrial fraction and supplied doublet flags. Compare two independent donor groups on pseudobulk log2(CPM+1) using a two-sided Welch t-test with BH correction.",
         "runtimes": ["python"],
         "qc_gates": [
             "scrna_mitochondrial_qc",
@@ -130,8 +132,8 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
             {
                 "id": "stage_scrna_markers",
                 "language": "python",
-                "title_zh": "PCA 与供体级 logCPM 正态近似检验",
-                "title_en": "PCA & Donor Pseudobulk logCPM Normal Approximation",
+                "title_zh": "PCA 与供体级 logCPM Welch t 检验",
+                "title_en": "PCA & Donor Pseudobulk logCPM Welch t-test",
             },
         ],
     },
@@ -284,8 +286,8 @@ def validate_parameters(spec: dict[str, Any], supplied: dict[str, Any]) -> dict[
 
     if "test_level" in params and params["test_level"] == params["ref_level"]:
         raise ValueError("Test and reference levels must differ")
-    if "donor_col" in params and params["donor_col"] == params["condition_col"]:
-        raise ValueError("Donor and condition columns must differ")
+    if "donor_col" in params:
+        validate_scrna_columns(params)
     if "covariates" in params:
         columns = [params["time_col"], params["event_col"], params["arm_col"]]
         if params["covariates"]:

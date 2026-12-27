@@ -126,8 +126,14 @@ class RunRepoMixin:
                 return
             if assistant_message is not None:
                 conn.execute(
-                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                    (session_id, assistant_message.role, assistant_message.content, assistant_message.created_at),
+                    "INSERT INTO messages(session_id, role, content, created_at, run_id) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        session_id,
+                        assistant_message.role,
+                        assistant_message.content,
+                        assistant_message.created_at,
+                        run_id,
+                    ),
                 )
             for event in terminal_events:
                 if event.run_id != run_id or event.session_id != session_id:

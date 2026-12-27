@@ -6,6 +6,7 @@ import importlib.metadata
 import json as json_module
 import os
 import queue
+import re
 import shutil
 import signal
 import stat
@@ -15,7 +16,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from urllib import error as urllib_error
@@ -394,10 +395,14 @@ def create_app(
     output_limit = _max_output_bytes(max_output_bytes)
     started_monotonic = time.monotonic()
 
-    def prepare_workspace(workspace_path: str, *, tenant_uid: int | None = None) -> Path:
-        workspace = _safe_workspace_path(root, workspace_path)
+    def prepare_workspace(request: ExecuteRequest) -> Path:
+        workspace = _safe_workspace_path(root, request.workspace_path)
         if identity:
-            uid = int(tenant_uid) if tenant_uid is not None else identity[0]
+            uid = request.tenant_uid if request.tenant_uid is not None else identity[0]
+            relative = workspace.relative_to(root)
+            if ".scratch" in relative.parts and (uid != _DEFAULT_SINGLE_USER_UID or relative.parts[0] == "users"):
+                _prepare_tenant_retry(root, relative, request, uid)
+                return workspace
             existing_uid = workspace.stat().st_uid
             if _TENANT_UID_MIN <= existing_uid <= _TENANT_UID_MAX and existing_uid != uid:
                 raise HTTPException(status_code=403, detail="Workspace is owned by a different tenant")
@@ -546,9 +551,7 @@ def create_app(
     def execute(request: ExecuteRequest) -> ExecuteResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
-        workspace = (
-            root if profile.runner_url else prepare_workspace(request.workspace_path, tenant_uid=request.tenant_uid)
-        )
+        workspace = root if profile.runner_url else prepare_workspace(request)
         lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
             try:
@@ -666,9 +669,7 @@ def create_app(
     def execute_stream(request: ExecuteRequest) -> StreamingResponse:
         check_admission(request.run_id)
         profile = _validate_profile(request.language, request.profile_id)
-        workspace = (
-            root if profile.runner_url else prepare_workspace(request.workspace_path, tenant_uid=request.tenant_uid)
-        )
+        workspace = root if profile.runner_url else prepare_workspace(request)
         lease = budget.acquire(workspace, request.run_id)
         if profile.runner_url:
             return StreamingResponse(
@@ -1855,6 +1856,67 @@ def _normalize_workspace_shared_group(
         os.close(root_fd)
 
 
+def _prepare_tenant_retry(root: Path, relative: Path, request: ExecuteRequest, uid: int) -> None:
+    """A retry can be the first execution in a Fusion-owned 0750 session."""
+    match relative.parts:
+        case ("users", user, "projects", project, "sessions", session, ".scratch", attempt):
+            identifiers = (user, project, session, request.run_id or "")
+            if (
+                session != request.session_key
+                or attempt != f"retry-{request.run_id}"
+                or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) for value in identifiers)
+            ):
+                raise HTTPException(status_code=400, detail="Invalid retry workspace")
+        case _:
+            raise HTTPException(status_code=400, detail="Invalid retry workspace")
+
+    # Standalone executor images omit omics_assistant.agent. Match tenant_uid_for_user
+    # even before any directory has been assigned to a tenant.
+    expected_uid = _DEFAULT_SINGLE_USER_UID
+    if user != "user-local-dev":
+        digest = hashlib.sha256(user.encode()).digest()
+        expected_uid = _TENANT_UID_MIN + int.from_bytes(digest[:4], "big") % (_TENANT_UID_MAX - _TENANT_UID_MIN + 1)
+    if uid != expected_uid:
+        raise HTTPException(status_code=403, detail="Workspace is owned by a different tenant")
+
+    # Pin the entire chain and validate all owners before changing any directory.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+
+        def open_dir(name: str | Path, parent: int | None = None) -> int:
+            fd = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        try:
+            fd = open_dir(root)
+            for name in relative.parts[:-3]:
+                fd = open_dir(name, fd)
+                owner = os.fstat(fd).st_uid
+                if _TENANT_UID_MIN <= owner <= _TENANT_UID_MAX and owner != uid:
+                    raise HTTPException(status_code=403, detail="Workspace is owned by a different tenant")
+            directories = []
+            for name in relative.parts[-3:]:
+                fd = open_dir(name, fd)
+                directories.append(fd)
+            for name in ("results", ".scratch"):
+                try:
+                    directories.append(open_dir(name, fd))
+                except FileNotFoundError:
+                    continue
+        except OSError:
+            raise HTTPException(status_code=400, detail="Unsafe retry workspace") from None
+        metadata = {directory: os.fstat(directory) for directory in directories}
+        if any(info.st_uid not in (_DEFAULT_SINGLE_USER_UID, uid) for info in metadata.values()):
+            raise HTTPException(status_code=403, detail="Workspace is owned by a different tenant")
+        for directory, info in metadata.items():
+            change_owner = (info.st_uid, info.st_gid) != (uid, _WORKSPACE_SHARED_GID)
+            if change_owner:
+                os.fchown(directory, uid, _WORKSPACE_SHARED_GID)
+            if change_owner or stat.S_IMODE(info.st_mode) != 0o2770:
+                os.fchmod(directory, 0o2770)
+
+
 def _safe_workspace_path(root: Path, workspace_path: str) -> Path:
     try:
         candidate = Path(workspace_path).expanduser()
@@ -1862,7 +1924,9 @@ def _safe_workspace_path(root: Path, workspace_path: str) -> Path:
             candidate = root / candidate
         workspace = candidate.resolve()
         workspace.relative_to(root)
-    except (OSError, ValueError):
+        if candidate != workspace and (".scratch" in candidate.parts or ".scratch" in workspace.parts):
+            raise ValueError("Retry workspace must be canonical")
+    except (OSError, RuntimeError, ValueError):
         raise HTTPException(status_code=400, detail="Unsafe workspace path") from None
     if workspace == root:
         raise HTTPException(status_code=400, detail="Unsafe workspace path")

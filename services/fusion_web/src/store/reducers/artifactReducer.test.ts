@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { handleArtifactCreated, dedupeArtifactsByPath } from './artifactReducer';
+import { handleArtifactCreated, dedupeArtifactsByPath, getArtifactRunLabels } from './artifactReducer';
 import type { ArtifactRecord } from '../../domain/agentEvents';
 import type { AgentEvent } from '../../domain/agentEvents';
 
@@ -16,12 +16,21 @@ function makeArtifactEvent(path: string, filename?: string): AgentEvent {
 describe('handleArtifactCreated', () => {
   it('replaces the visible same-run source version during streaming', () => {
     const first: ArtifactRecord = {
-      id: 'first', filename: 'analysis.py', path: `.artifacts/run-1/${'a'.repeat(64)}/analysis.py`,
-      type: 'data', size: '100 B', generatedAt: '', sha256: 'a'.repeat(64),
+      id: 'first',
+      filename: 'analysis.py',
+      path: `.artifacts/run-1/${'a'.repeat(64)}/analysis.py`,
+      type: 'data',
+      size: '100 B',
+      generatedAt: '',
+      sha256: 'a'.repeat(64),
     };
     const updated = handleArtifactCreated([first], {
-      type: 'artifact_created', run_id: 'run-1', metadata: {
-        id: 'latest', name: 'analysis.py', path: `.artifacts/run-1/${'b'.repeat(64)}/analysis.py`,
+      type: 'artifact_created',
+      run_id: 'run-1',
+      metadata: {
+        id: 'latest',
+        name: 'analysis.py',
+        path: `.artifacts/run-1/${'b'.repeat(64)}/analysis.py`,
         sha256: 'b'.repeat(64),
       },
     });
@@ -65,13 +74,55 @@ describe('handleArtifactCreated', () => {
   });
 });
 
+describe('getArtifactRunLabels', () => {
+  it('requires distinct snapshot runs and never assigns a run to an ordinary or malformed path', () => {
+    const base: ArtifactRecord = {
+      id: 'first',
+      filename: 'inventory.csv',
+      type: 'data',
+      size: '100 B',
+      generatedAt: '',
+    };
+    const digest = 'a'.repeat(64);
+    const artifacts = [
+      { ...base, path: `.artifacts/run-11111111/${digest}/a/inventory.csv` },
+      { ...base, id: 'second', path: `.artifacts/run-11111111/${digest}/b/inventory.csv` },
+      { ...base, id: 'plain', path: 'inventory.csv' },
+      { ...base, id: 'unknown', path: '.artifacts/run-22222222/invalid/inventory.csv' },
+      { ...base, id: 'other', filename: 'other.csv', path: `.artifacts/run-22222222/${digest}/other.csv` },
+    ];
+    expect(getArtifactRunLabels(artifacts).size).toBe(0);
+    const labels = getArtifactRunLabels([
+      ...artifacts,
+      { ...base, id: 'third', path: `.artifacts/run-22222222/${digest}/a/inventory.csv` },
+    ]);
+    expect([...labels.keys()]).toEqual(['first', 'second', 'third']);
+    expect(labels.get('second')?.title).toBe('b/inventory.csv #11111111');
+    expect(labels.get('third')?.tag).toBe('#22222222');
+  });
+});
+
 describe('dedupeArtifactsByPath', () => {
   it('shows only the latest snapshot for the same run and source path', () => {
     const firstDigest = 'a'.repeat(64);
     const latestDigest = 'b'.repeat(64);
     const artifacts: ArtifactRecord[] = [
-      { id: 'first', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${firstDigest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
-      { id: 'latest', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${latestDigest}/scripts/run_paired_deseq.py`, type: 'data', size: '120 B', generatedAt: '' },
+      {
+        id: 'first',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-1/${firstDigest}/scripts/run_paired_deseq.py`,
+        type: 'data',
+        size: '100 B',
+        generatedAt: '',
+      },
+      {
+        id: 'latest',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-1/${latestDigest}/scripts/run_paired_deseq.py`,
+        type: 'data',
+        size: '120 B',
+        generatedAt: '',
+      },
     ];
 
     const result = dedupeArtifactsByPath(artifacts);
@@ -82,8 +133,22 @@ describe('dedupeArtifactsByPath', () => {
   it('preserves snapshots from different runs for the same source path', () => {
     const digest = 'a'.repeat(64);
     const artifacts: ArtifactRecord[] = [
-      { id: 'run-1', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
-      { id: 'run-2', filename: 'run_paired_deseq.py', path: `.artifacts/run-2/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+      {
+        id: 'run-1',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`,
+        type: 'data',
+        size: '100 B',
+        generatedAt: '',
+      },
+      {
+        id: 'run-2',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-2/${digest}/scripts/run_paired_deseq.py`,
+        type: 'data',
+        size: '100 B',
+        generatedAt: '',
+      },
     ];
 
     expect(dedupeArtifactsByPath(artifacts)).toEqual(artifacts);
@@ -92,8 +157,22 @@ describe('dedupeArtifactsByPath', () => {
   it('preserves the same filename from different source paths', () => {
     const digest = 'a'.repeat(64);
     const artifacts: ArtifactRecord[] = [
-      { id: 'scripts', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
-      { id: 'archive', filename: 'run_paired_deseq.py', path: `.artifacts/run-1/${digest}/archive/run_paired_deseq.py`, type: 'data', size: '100 B', generatedAt: '' },
+      {
+        id: 'scripts',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-1/${digest}/scripts/run_paired_deseq.py`,
+        type: 'data',
+        size: '100 B',
+        generatedAt: '',
+      },
+      {
+        id: 'archive',
+        filename: 'run_paired_deseq.py',
+        path: `.artifacts/run-1/${digest}/archive/run_paired_deseq.py`,
+        type: 'data',
+        size: '100 B',
+        generatedAt: '',
+      },
     ];
 
     expect(dedupeArtifactsByPath(artifacts)).toEqual(artifacts);

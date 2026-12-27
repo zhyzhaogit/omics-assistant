@@ -1576,6 +1576,8 @@ export interface components {
              * @default false
              */
             orchestrator: boolean;
+            /** Retry Run Id */
+            retry_run_id?: string | null;
             /** Selected Custom Skill Ids */
             selected_custom_skill_ids?: {
                 [key: string]: string;

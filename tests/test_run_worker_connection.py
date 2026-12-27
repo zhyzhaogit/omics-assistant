@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -402,7 +403,7 @@ def test_completion_commits_message_and_receipt_once_and_rolls_back_invalid_pair
     assert not storage.list_events("session", "run")
     for _ in range(2):
         storage.complete_run("session", "run", status="completed", terminal_events=(done,), assistant_message=message)
-    assert storage.get_session("session").messages == [message]
+    assert storage.get_session("session").messages == [replace(message, run_id="run")]
     assert storage.list_events("session", "run") == [done]
 
 

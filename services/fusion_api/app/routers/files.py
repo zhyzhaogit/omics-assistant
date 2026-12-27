@@ -1,8 +1,10 @@
 """Session uploaded files and verified artifacts routes (/api/v1)."""
 
+import hashlib
 import logging
 import mimetypes
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -17,9 +19,8 @@ from services.fusion_api.app.artifact_helpers import (
     _query_tabular_slice,
 )
 from services.fusion_api.app.artifact_policy import is_core_dump
-from services.fusion_api.app.governance_pipeline import (
-    compute_file_sha256,
-)
+from services.fusion_api.app.file_publication import publication_lock, publish_file, staged_file
+from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import (
     RunRecord,
     StoredFile,
@@ -142,28 +143,18 @@ def build_files_router(
 
         relative_path = f"uploads/{clean_filename}"
         path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
-        if path.exists() and not overwrite:
-            raise HTTPException(status_code=409, detail="File already exists")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and overwrite:
-            temp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
-            try:
-                size_bytes = await _stream_request_body_to_file(request, temp_path, upload_limit_bytes)
-                temp_path.replace(path)
-            except BaseException:
-                temp_path.unlink(missing_ok=True)
-                raise
-        else:
-            size_bytes = await _stream_request_body_to_file(request, path, upload_limit_bytes)
-        mime_type = _sanitize_mime_type(clean_filename, request.headers.get("content-type"))
-        stored = StoredFile(
-            id=f"file-{uuid4().hex}",
-            name=clean_filename,
-            path=relative_path,
-            mime_type=mime_type,
-            size_bytes=size_bytes,
-        )
-        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        with staged_file(path, overwrite=overwrite) as staged:
+            size_bytes, digest = await _stream_request_body_to_file(request, staged, upload_limit_bytes)
+            stored = StoredFile(
+                id=f"file-{uuid4().hex}",
+                name=clean_filename,
+                path=relative_path,
+                mime_type=_sanitize_mime_type(clean_filename, request.headers.get("content-type")),
+                size_bytes=size_bytes,
+                sha256=digest,
+            )
+            with publish_file(staged, path, overwrite=overwrite):
+                storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
         refreshed = _get_session_or_404(storage, session_id)
         persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
         return persisted.to_dict()
@@ -180,36 +171,42 @@ def build_files_router(
             raise HTTPException(status_code=404, detail="Example dataset not found")
         spec, dataset_files = resolved
         current_user = _current_user()
-        existing_by_path = {f.path: f for f in session.files}
-        written_paths: list[str] = []
-        for item in dataset_files:
-            relative_path = f"uploads/{item.name}"
-            dest = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = dest.with_name(f".{dest.name}.tmp-{uuid4().hex}")
-            try:
-                temp_path.write_bytes(item.content)
-                temp_path.replace(dest)
-            except BaseException:
-                temp_path.unlink(missing_ok=True)
-                raise
-            existing = existing_by_path.get(relative_path)
-            stored = StoredFile(
-                id=existing.id if existing is not None else f"file-{uuid4().hex}",
-                name=item.name,
-                path=relative_path,
-                mime_type=item.mime_type,
-                size_bytes=len(item.content),
-                sha256=compute_file_sha256(dest),
-            )
-            storage.add_file_for_user(session_id, stored, kind="file", user_scope=current_user)
-            written_paths.append(relative_path)
+        targets = []
+        registrations = []
+        with publication_lock, ExitStack() as batch:
+            existing_by_path = {f.path: f for f in _get_session_or_404(storage, session_id).files}
+            for item in dataset_files:
+                relative_path = f"uploads/{item.name}"
+                targets.append(relative_path)
+                dest = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, relative_path)
+                digest = hashlib.sha256(item.content).hexdigest()
+                existing = existing_by_path.get(relative_path)
+                if dest.exists():
+                    if compute_file_sha256(dest) != digest:
+                        raise HTTPException(status_code=409, detail="Example filename conflicts with an existing file")
+                    if existing is not None and existing.sha256 == digest:
+                        continue
+                else:
+                    staged = batch.enter_context(staged_file(dest))
+                    staged.write_bytes(item.content)
+                    batch.enter_context(publish_file(staged, dest))
+                registrations.append(
+                    StoredFile(
+                        id=existing.id if existing is not None else f"file-{uuid4().hex}",
+                        name=item.name,
+                        path=relative_path,
+                        mime_type=item.mime_type,
+                        size_bytes=len(item.content),
+                        sha256=digest,
+                    )
+                )
+            storage.add_files_for_user(session_id, registrations, current_user)
 
         refreshed = _get_session_or_404(storage, session_id)
         by_path = {f.path: f.to_dict() for f in refreshed.files}
         return {
             "example_id": spec.example_id,
-            "files": [by_path[rel_path] for rel_path in written_paths if rel_path in by_path],
+            "files": [by_path[rel_path] for rel_path in targets if rel_path in by_path],
             "suggested_prompt": spec.suggested_prompt,
         }
 
@@ -280,15 +277,16 @@ def build_files_router(
     @router.delete("/api/v1/sessions/{session_id}/files/{file_id}", status_code=204)
     def delete_file(session_id: str, file_id: str) -> Response:
         session = _get_session_or_404(storage, session_id)
-        removed = storage.delete_file_for_user(session_id, file_id, _current_user())
-        if removed is None:
-            raise HTTPException(status_code=404, detail="File not found")
-        try:
-            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
-            if path.is_file():
-                path.unlink()
-        except HTTPException:
-            pass
+        with publication_lock:
+            removed = storage.delete_file_for_user(session_id, file_id, _current_user())
+            if removed is None:
+                raise HTTPException(status_code=404, detail="File not found")
+            try:
+                path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
+                if path.is_file():
+                    path.unlink()
+            except HTTPException:
+                pass
         return Response(status_code=204)
 
     @router.get("/api/v1/sessions/{session_id}/artifacts")

@@ -37,9 +37,19 @@ def build_session_projection(
     note = storage.get_session_note_for_user(session.id, session.owner_user_id)
     feedback_map = storage.list_message_feedback_for_user(session.id, session.owner_user_id)
     follow_ups = build_follow_up_suggestions(storage, session, runs=runs)
+    runs_by_id = {run.id: run for run in runs}
+    session_data = session.to_dict()
+    for message in session_data["messages"]:
+        run = runs_by_id.get(message.get("run_id"))
+        if not run:
+            continue
+        if message["role"] == "assistant" and run.status == "completed" and run.frozen_report() is not None:
+            message["has_report"] = True
+        elif message["role"] == "user" and run.can_retry():
+            message["can_retry"] = True
     return {
-        "session": session.to_dict(),
-        "messages": [message.to_dict() for message in session.messages],
+        "session": session_data,
+        "messages": session_data["messages"],
         "notes": note or {"session_id": session.id, "content": "", "updated_at": None},
         "feedback": {str(idx): val for idx, val in feedback_map.items()},
         "follow_ups": follow_ups,

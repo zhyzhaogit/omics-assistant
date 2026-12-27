@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useMatch, useNavigate } from 'react-router-dom';
 import {
   AtSign,
   Check,
@@ -22,7 +22,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { isTaskRouteReady } from '../../store/slices/runtimeContext';
 import { useOmicsStore, type Artifact } from '../../store/useOmicsStore';
+import { getArtifactRunLabels } from '../../store/reducers/artifactReducer';
 import { fusionClient } from '../../api/fusionClient';
 import { useUiStore } from '../../store/uiStore';
 import { type I18nKey, type Locale, useI18n } from '../../i18n';
@@ -125,15 +127,8 @@ function DriveFileIcon({ artifact }: { artifact: Artifact }) {
   if (artifact.type === 'image' || kind === 'image') {
     return <FileImage className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
   }
-  if (
-    kind === 'table' ||
-    lower.endsWith('.csv') ||
-    lower.endsWith('.tsv') ||
-    lower.endsWith('.xlsx')
-  ) {
-    return (
-      <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-    );
+  if (kind === 'table' || lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.xlsx')) {
+    return <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
   }
   return <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
@@ -141,6 +136,10 @@ function DriveFileIcon({ artifact }: { artifact: Artifact }) {
 export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const taskRoute = useMatch('/app/projects/:projectId/tasks/:taskId');
+  const driveReady = useOmicsStore((state) =>
+    isTaskRouteReady(state, taskRoute?.params.projectId, taskRoute?.params.taskId),
+  );
   const { locale, t } = useI18n();
 
   const projects = useOmicsStore((state) => state.projects);
@@ -226,8 +225,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
     };
   }, []);
 
-  const currentProject =
-    projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
+  const currentProject = projects.find((project) => project.id === activeProjectId) ?? projects[0] ?? null;
   const effectiveProjectId = currentProject?.id || activeProjectId;
   const activeTaskId = location.pathname.match(/\/tasks\/([^/]+)/)?.[1] ?? activeSessionId;
 
@@ -240,8 +238,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
         planApprovalStatus: planApproval.status,
       }),
     }));
-    const filtered =
-      filterBy === 'all' ? items : items.filter((item) => item.status === filterBy);
+    const filtered = filterBy === 'all' ? items : items.filter((item) => item.status === filterBy);
     filtered.sort((a, b) => {
       if (sortBy === 'oldest') {
         return (a.task.updated_at ?? '').localeCompare(b.task.updated_at ?? '');
@@ -256,6 +253,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
     return filtered;
   }, [sessions, activeSessionId, isStreaming, planApproval.status, filterBy, sortBy, t]);
 
+  const runLabels = useMemo(() => getArtifactRunLabels(artifacts), [artifacts]);
   const visibleDriveFiles = useMemo(() => {
     const source = driveTab === 'uploads' ? cloudFiles : artifacts;
     const query = driveQuery.trim().toLowerCase();
@@ -351,6 +349,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
       message: t('deleteFileConfirm', { title: file.filename }),
       destructive: true,
       onConfirm: () => {
+        if (useOmicsStore.getState().activeSessionId !== activeSessionId) return;
         void deleteCloudFile(file.id).then((ok) => {
           if (ok) {
             pushToast(t('toastFileDeleted', { title: file.filename }), 'success');
@@ -376,6 +375,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
       openDockedTab({
         id: `artifact:${item.id}`,
         kind: 'artifact',
+        sessionId: activeSessionId ?? undefined,
         artifactId: item.id,
         title: item.filename,
         path,
@@ -418,10 +418,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                 {currentProject?.title || t('projects')}
               </div>
             </div>
-            <ChevronDown
-              className="mt-3 h-3.5 w-3.5 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
+            <ChevronDown className="mt-3 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           </button>
 
           {projMenuOpen ? (
@@ -430,9 +427,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
               className="oa-box absolute left-0 top-full z-50 mt-1 w-60 rounded-lg bg-popover py-1.5 text-[13px] text-popover-foreground shadow-lg"
             >
               {projects.length === 0 ? (
-                <div className="px-3 py-2 text-[12px] text-muted-foreground">
-                  {t('sidebarEmptyProjects')}
-                </div>
+                <div className="px-3 py-2 text-[12px] text-muted-foreground">{t('sidebarEmptyProjects')}</div>
               ) : (
                 <div className="max-h-56 overflow-y-auto">
                   {projects.map((project) => {
@@ -458,14 +453,10 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                         <span className="truncate">
                           {project.title}
                           {isDefault ? (
-                            <span className="ml-1 font-normal text-muted-foreground">
-                              ({t('sidebarDefaultBadge')})
-                            </span>
+                            <span className="ml-1 font-normal text-muted-foreground">({t('sidebarDefaultBadge')})</span>
                           ) : null}
                         </span>
-                        {isCurrent ? (
-                          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        ) : null}
+                        {isCurrent ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : null}
                       </button>
                     );
                   })}
@@ -599,9 +590,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                       className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
                     >
                       <span>{t(labelKey)}</span>
-                      {sortBy === val ? (
-                        <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      ) : null}
+                      {sortBy === val ? <Check className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
                     </button>
                   ))}
 
@@ -626,9 +615,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                       className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
                     >
                       <span>{t(labelKey)}</span>
-                      {filterBy === val ? (
-                        <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      ) : null}
+                      {filterBy === val ? <Check className="h-3 w-3 shrink-0" aria-hidden="true" /> : null}
                     </button>
                   ))}
                 </div>
@@ -669,10 +656,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
         </div>
 
         {tasksOpen ? (
-          <ul
-            id="session-list"
-            className="flex-1 space-y-0.5 overflow-y-auto px-1.5 py-1.5"
-          >
+          <ul id="session-list" className="flex-1 space-y-0.5 overflow-y-auto px-1.5 py-1.5">
             {visibleSessions.map(({ task, status }) => {
               const displayTitle = formatSidebarTaskTitle(task, t('untitledTask'));
               const isActive = task.id === activeTaskId;
@@ -776,9 +760,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                       className="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-[12.5px] text-foreground outline-none focus:ring-1 focus:ring-ring"
                     />
                   ) : (
-                    <span className="min-w-0 flex-1 truncate">
-                      {truncateMiddle(displayTitle, 22)}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate">{truncateMiddle(displayTitle, 22)}</span>
                   )}
 
                   {renamingId !== task.id ? (
@@ -871,10 +853,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
 
       {/* Drive Section */}
       <div
-        className={cn(
-          'flex flex-col border-t border-border/20',
-          driveOpen ? 'max-h-[38%] min-h-[180px]' : 'shrink-0',
-        )}
+        className={cn('flex flex-col border-t border-border/20', driveOpen ? 'max-h-[38%] min-h-[180px]' : 'shrink-0')}
       >
         <div className="flex items-center justify-between px-3 py-2 oa-section-underline">
           <button
@@ -901,6 +880,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <input
+              disabled={!driveReady}
               id="file-upload-input"
               ref={fileInputRef}
               type="file"
@@ -911,6 +891,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
             <button
               type="button"
               aria-label={t('upload')}
+              disabled={!driveReady}
               onClick={() => fileInputRef.current?.click()}
               className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-sidebar-accent"
             >
@@ -920,7 +901,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
           </div>
         </div>
 
-        {driveOpen ? (
+        {driveOpen && driveReady ? (
           <div className="flex min-h-0 flex-1 flex-col">
             {driveSearchOpen ? (
               <div className="px-2.5 pt-2">
@@ -947,9 +928,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
               >
                 {t('sidebarDriveUploads')}
                 {cloudFiles.length > 0 ? (
-                  <span className="ml-1 font-mono text-[10px] opacity-75">
-                    {cloudFiles.length}
-                  </span>
+                  <span className="ml-1 font-mono text-[10px] opacity-75">{cloudFiles.length}</span>
                 ) : null}
               </button>
               <button
@@ -964,9 +943,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
               >
                 {t('sidebarDriveResults')}
                 {artifacts.length > 0 ? (
-                  <span className="ml-1 font-mono text-[10px] opacity-75">
-                    {artifacts.length}
-                  </span>
+                  <span className="ml-1 font-mono text-[10px] opacity-75">{artifacts.length}</span>
                 ) : null}
               </button>
             </div>
@@ -974,6 +951,7 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
             <div className="flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-2">
               {visibleDriveFiles.map((item) => {
                 const path = item.path || item.filename;
+                const label = driveTab === 'results' ? runLabels.get(item.id) : undefined;
                 return (
                   <div
                     key={item.id}
@@ -989,17 +967,28 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
                       event.dataTransfer.setData(OMICS_CHIP_MIME, JSON.stringify(chip));
                       event.dataTransfer.effectAllowed = 'copy';
                     }}
-                    onClick={() => handleOpenDriveItem(item)}
-                    title={path}
-                    className="group flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-sidebar-accent"
+                    className="group flex items-center gap-2 rounded-md pr-2 text-[12.5px] transition-colors hover:bg-sidebar-accent"
                   >
-                    <DriveFileIcon artifact={item} />
-                    <span className="min-w-0 flex-1 truncate text-foreground/85">
-                      {truncateMiddle(item.filename, 19)}
-                    </span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground group-hover:hidden">
-                      {item.size}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDriveItem(item)}
+                      title={label?.title ?? path}
+                      aria-label={t('previewArtifactAria', { title: label?.name ?? item.filename })}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1.5 pl-2 text-left"
+                    >
+                      <DriveFileIcon artifact={item} />
+                      <span className="min-w-0 flex-1 text-foreground/85">
+                        <span className="block truncate">{truncateMiddle(item.filename, 19)}</span>
+                        {label ? (
+                          <span title={label.runId} className="block font-mono text-[10.5px] text-muted-foreground">
+                            {label.tag}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground group-hover:hidden">
+                        {item.size}
+                      </span>
+                    </button>
                     {driveTab === 'uploads' ? (
                       <button
                         type="button"

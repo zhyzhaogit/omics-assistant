@@ -310,6 +310,9 @@ export interface SessionDetail extends SessionSummary {
 }
 
 export interface ApiMessage {
+  run_id?: string | null;
+  has_report?: boolean;
+  can_retry?: boolean;
   role: 'user' | 'assistant' | string;
   content: string;
   created_at?: string;

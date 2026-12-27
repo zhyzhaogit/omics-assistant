@@ -87,6 +87,19 @@
 						"title": "Orchestrator",
 						"type": "boolean"
 					},
+					"retry_run_id": {
+						"anyOf": [
+							{
+								"maxLength": 128,
+								"minLength": 1,
+								"type": "string"
+							},
+							{
+								"type": "null"
+							}
+						],
+						"title": "Retry Run Id"
+					},
 					"selected_custom_skill_ids": {
 						"additionalProperties": {
 							"type": "string"

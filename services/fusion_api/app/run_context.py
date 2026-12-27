@@ -42,6 +42,8 @@ def freeze_run_inputs(
         digest = prepared.get(item.id) or deps.compute_file_sha256(
             deps.safe_artifact_file(workspace_root, session.workspace_path or session.id, item.path)
         )
+        if item.path.startswith(".artifacts/") and (not digest or digest != item.sha256):
+            raise ValueError("The referenced result changed while starting this run.")
         available[item.id] = {**item.to_dict(), "sha256": digest}
 
     run_contract = dict(contract)

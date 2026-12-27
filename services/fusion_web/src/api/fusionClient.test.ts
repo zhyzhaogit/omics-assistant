@@ -20,6 +20,16 @@ describe('FusionClient.streamMessage', () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
+  it('posts only the original text, empty files and owning run on retry', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okEventStream());
+    vi.stubGlobal('fetch', fetchMock);
+    await new FusionClient().streamMessage('s', '  original  ', { retryRunId: 'first' }, () => {});
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toContain('/sessions/s/messages');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ message: '  original  ', files: [], retry_run_id: 'first' });
+  });
+
   it('serializes an explicit study design under design_context', async () => {
     const fetchMock = vi.fn().mockResolvedValue(okEventStream());
     vi.stubGlobal('fetch', fetchMock);

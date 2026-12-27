@@ -26,7 +26,8 @@ from services.executor.app import main as executor_main
 from services.executor.app import python_worker
 from services.executor.app.env_manager import ProjectEnvManager
 from services.executor.app.sessions import SessionRegistry, _pool_key
-from services.fusion_api.app.artifact_helpers import _ensure_workspace_dir
+from services.fusion_api.app.artifact_helpers import _ensure_workspace_dir, prepare_retry_workspace
+from services.fusion_api.app.main_models import ChatSession
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -237,6 +238,130 @@ def test_prepare_workspace_rejects_cross_tenant_ownership_takeover(tmp_path, mon
         assert resp.status_code == 403
         assert "different tenant" in resp.json()["detail"].lower()
         assert not any(p == alice_ws for p, _, _ in chown_calls)
+
+
+@pytest.fixture
+def tenant_retry(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    session = ChatSession(
+        id="sess-a",
+        project_id="proj-a",
+        owner_user_id="user-alice",
+        workspace_path="users/user-alice/projects/proj-a/sessions/sess-a",
+    )
+    workspace = _ensure_workspace_dir(root, session.workspace_path)
+    retry = prepare_retry_workspace(root, session, "run-new", [])
+    retry.parent.chmod(0o750)
+    payload = {
+        "workspace_path": str(retry),
+        "session_key": session.id,
+        "run_id": "run-new",
+        "tenant_uid": tenant_uid_for_user(session.owner_user_id),
+        "language": "python",
+        "code": "print(1)",
+    }
+    monkeypatch.setattr(executor_main, "_durable_execution_identity", lambda _s, _w: (1000, 1000))
+    app = executor_main.create_app(
+        workspace_root=str(root),
+        state_root=str(tmp_path / "private"),
+        envs_root=str(tmp_path / "envs"),
+        min_free_disk_bytes=0,
+    )
+    # Simulate Fusion's uid:gid on an unprivileged test host, retaining real directory modes.
+    owners = {path.stat().st_ino: (1000, 1000) for path in root.rglob("*")}
+    real_fstat = os.fstat
+
+    def fstat(fd):
+        info = real_fstat(fd)
+        if info.st_ino not in owners:
+            return info
+        fields = list(info)
+        fields[stat.ST_UID], fields[stat.ST_GID] = owners[info.st_ino]
+        return os.stat_result(fields)
+
+    def fchown(fd, uid, gid):
+        owners[real_fstat(fd).st_ino] = (uid, gid)
+
+    def chown(path, uid, gid, **kwargs):
+        owners[Path(path).stat().st_ino] = (uid, gid)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "fchown", fchown)
+    monkeypatch.setattr(os, "chown", chown)
+    with TestClient(app) as client:
+        yield client, payload, workspace, retry, owners
+
+
+@pytest.mark.parametrize("endpoint", ["/execute", "/execute/stream"])
+def test_first_tenant_retry_prepares_only_session_scratch_and_attempt(tenant_retry, monkeypatch, endpoint):
+    client, payload, workspace, retry, owners = tenant_retry
+    expected = owners.copy()
+    for directory in (workspace, retry.parent, retry):
+        expected[directory.stat().st_ino] = (payload["tenant_uid"], 1000)
+
+    def execute_steps(session_key, code, cwd, *_args, **kwargs):
+        assert cwd == retry
+        assert owners == expected
+        for directory in (workspace, retry.parent, retry):
+            assert stat.S_IMODE(directory.stat().st_mode) == 0o2770
+        yield ("stdout", "ok\n")
+        return executor_main.ExecuteResponse(
+            language="python", profile_id="python-general", stdout="ok\n", stderr="", exit_code=0
+        ).model_dump()
+
+    monkeypatch.setattr(client.app.state.executor_sessions, "execute_steps", execute_steps)
+    for _ in range(2):
+        response = client.post(endpoint, json=payload)
+        assert response.status_code == 200, response.text
+        assert "ok" in response.text
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_tenant_retry_rejects_foreign_owner_before_any_change(tenant_retry, level):
+    client, payload, workspace, retry, owners = tenant_retry
+    directories = (workspace, retry.parent, retry)
+    owners[directories[level].stat().st_ino] = (tenant_uid_for_user("user-bob"), 1000)
+    before = owners.copy()
+    response = client.post("/execute", json=payload)
+    assert response.status_code == 403
+    assert owners == before
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o750 for path in directories)
+
+
+@pytest.mark.parametrize("level", [0, 1, 2])
+def test_tenant_retry_rejects_in_root_symlinks(tenant_retry, level):
+    client, payload, workspace, retry, owners = tenant_retry
+    directory = (workspace, retry.parent, retry)[level]
+    target = directory.rename(directory.with_name("other"))
+    directory.symlink_to(target, target_is_directory=True)
+    before = owners.copy()
+    assert client.post("/execute", json=payload).status_code == 400
+    assert owners == before
+    assert stat.S_IMODE(target.stat().st_mode) == 0o750
+
+
+@pytest.mark.parametrize("case", ["tenant", "session", "run", "missing-run", "nested", "alias"])
+def test_tenant_retry_requires_bound_workspace(tenant_retry, case):
+    client, payload, workspace, retry, owners = tenant_retry
+    if case == "tenant":
+        payload["tenant_uid"] = tenant_uid_for_user("user-bob")
+    elif case == "session":
+        payload["session_key"] = "sess-other"
+    elif case == "run":
+        payload["run_id"] = "run-other"
+    elif case == "missing-run":
+        del payload["run_id"]
+    elif case == "nested":
+        nested = workspace / "unrelated" / workspace.name / ".scratch" / retry.name
+        nested.mkdir(parents=True)
+        payload["workspace_path"] = str(nested)
+    else:
+        payload["workspace_path"] = str(workspace / ".." / workspace.name / ".scratch" / retry.name)
+    before = owners.copy()
+    response = client.post("/execute/stream", json=payload)
+    assert response.status_code == (403 if case == "tenant" else 400)
+    assert owners == before
 
 
 def test_env_manager_ensure_dir_chowns_before_chmod(tmp_path, monkeypatch):

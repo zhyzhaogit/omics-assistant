@@ -145,38 +145,41 @@ class WorkspaceRepoMixin:
 
     def save_session(self, session: ChatSession) -> None:
         with self._connection_context() as conn:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (session.project_id,)
-                ).fetchone()
-                is None
-            ):
-                raise ValueError("project does not exist")
+            self._save_session(conn, session)
+
+    def _save_session(self, conn: sqlite3.Connection, session: ChatSession) -> None:
+        if (
             conn.execute(
-                """
-                INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, parent_session_id, forked_from_message_index, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    project_id=excluded.project_id,
-                    owner_user_id=excluded.owner_user_id,
-                    workspace_path=excluded.workspace_path,
-                    title=COALESCE(excluded.title, sessions.title),
-                    parent_session_id=COALESCE(excluded.parent_session_id, sessions.parent_session_id),
-                    forked_from_message_index=COALESCE(excluded.forked_from_message_index, sessions.forked_from_message_index),
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    session.id,
-                    session.project_id,
-                    session.owner_user_id,
-                    session.workspace_path,
-                    session.title,
-                    session.parent_session_id,
-                    session.forked_from_message_index,
-                    session.created_at,
-                    session.updated_at,
-                ),
-            )
+                "SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (session.project_id,)
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("project does not exist")
+        conn.execute(
+            """
+            INSERT INTO sessions(id, project_id, owner_user_id, workspace_path, title, parent_session_id, forked_from_message_index, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                project_id=excluded.project_id,
+                owner_user_id=excluded.owner_user_id,
+                workspace_path=excluded.workspace_path,
+                title=COALESCE(excluded.title, sessions.title),
+                parent_session_id=COALESCE(excluded.parent_session_id, sessions.parent_session_id),
+                forked_from_message_index=COALESCE(excluded.forked_from_message_index, sessions.forked_from_message_index),
+                updated_at=excluded.updated_at
+            """,
+            (
+                session.id,
+                session.project_id,
+                session.owner_user_id,
+                session.workspace_path,
+                session.title,
+                session.parent_session_id,
+                session.forked_from_message_index,
+                session.created_at,
+                session.updated_at,
+            ),
+        )
 
     def save_session_for_user(self, session: ChatSession, user_scope: UserScope | AuthenticatedUser | str) -> None:
         session.owner_user_id = _user_id_from_scope(user_scope)
@@ -207,9 +210,10 @@ class WorkspaceRepoMixin:
                 return None
             session = _stored_session_from_row(row)
             session.messages = [
-                StoredMessage(role=item["role"], content=item["content"], created_at=item["created_at"])
+                StoredMessage(**item)
                 for item in conn.execute(
-                    "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id", (session_id,)
+                    "SELECT role, content, created_at, run_id FROM messages WHERE session_id = ? ORDER BY id",
+                    (session_id,),
                 )
             ]
             if include_traces:
@@ -336,11 +340,14 @@ class WorkspaceRepoMixin:
 
     def add_message(self, session_id: str, message: StoredMessage) -> None:
         with self._connection_context() as conn:
-            conn.execute(
-                "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                (session_id, message.role, message.content, message.created_at),
-            )
-            self._touch(conn, session_id)
+            self._add_message(conn, session_id, message)
+
+    def _add_message(self, conn: sqlite3.Connection, session_id: str, message: StoredMessage) -> None:
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, created_at, run_id) VALUES (?, ?, ?, ?, ?)",
+            (session_id, message.role, message.content, message.created_at, message.run_id),
+        )
+        self._touch(conn, session_id)
 
     def replace_messages_for_user(
         self, session_id: str, messages: list[StoredMessage], user_scope: UserScope | AuthenticatedUser | str
@@ -367,8 +374,8 @@ class WorkspaceRepoMixin:
             conn.execute("DELETE FROM message_feedback WHERE session_id = ?", (session_id,))
             for message in messages:
                 conn.execute(
-                    "INSERT INTO messages(session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                    (session_id, message.role, message.content, message.created_at),
+                    "INSERT INTO messages(session_id, role, content, created_at, run_id) VALUES (?, ?, ?, ?, ?)",
+                    (session_id, message.role, message.content, message.created_at, message.run_id),
                 )
             self._touch(conn, session_id)
 
@@ -381,66 +388,69 @@ class WorkspaceRepoMixin:
 
     def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None:
         with self._connection_context() as conn:
-            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            if session is None:
-                raise KeyError(session_id)
-            owner_user_id = session["owner_user_id"]
-            existing_by_path = conn.execute(
-                "SELECT id FROM files WHERE session_id = ? AND kind = ? AND path = ?",
-                (session_id, kind, file.path),
-            ).fetchone()
-            existing_by_id = conn.execute(
-                "SELECT id FROM files WHERE id = ? AND session_id = ? AND kind = ?",
-                (file.id, session_id, kind),
-            ).fetchone()
-            if existing_by_id is not None and (existing_by_path is None or existing_by_path["id"] == file.id):
-                conn.execute(
-                    """
-                    UPDATE files
-                    SET owner_user_id = ?, name = ?, path = ?, mime_type = ?, size_bytes = ?, sha256 = ?, created_at = ?
-                    WHERE id = ? AND session_id = ? AND kind = ?
-                    """,
-                    (
-                        owner_user_id,
-                        file.name,
-                        file.path,
-                        file.mime_type,
-                        file.size_bytes,
-                        file.sha256,
-                        file.created_at,
-                        file.id,
-                        session_id,
-                        kind,
-                    ),
-                )
-            else:
-                file_id = existing_by_path["id"] if existing_by_path is not None else file.id
-                conn.execute(
-                    """
-                    INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(session_id, kind, path) DO UPDATE SET
-                        owner_user_id = excluded.owner_user_id,
-                        name = excluded.name,
-                        mime_type = excluded.mime_type,
-                        size_bytes = excluded.size_bytes,
-                        sha256 = excluded.sha256,
-                        created_at = excluded.created_at
-                    """,
-                    (
-                        file_id,
-                        session_id,
-                        owner_user_id,
-                        kind,
-                        file.name,
-                        file.path,
-                        file.mime_type,
-                        file.size_bytes,
-                        file.sha256,
-                        file.created_at,
-                    ),
-                )
-            self._touch(conn, session_id)
+            self._add_file(conn, session_id, file, kind=kind)
+
+    def _add_file(self, conn: sqlite3.Connection, session_id: str, file: StoredFile, *, kind: str) -> None:
+        session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if session is None:
+            raise KeyError(session_id)
+        owner_user_id = session["owner_user_id"]
+        existing_by_path = conn.execute(
+            "SELECT id FROM files WHERE session_id = ? AND kind = ? AND path = ?",
+            (session_id, kind, file.path),
+        ).fetchone()
+        existing_by_id = conn.execute(
+            "SELECT id FROM files WHERE id = ? AND session_id = ? AND kind = ?",
+            (file.id, session_id, kind),
+        ).fetchone()
+        if existing_by_id is not None and (existing_by_path is None or existing_by_path["id"] == file.id):
+            conn.execute(
+                """
+                UPDATE files
+                SET owner_user_id = ?, name = ?, path = ?, mime_type = ?, size_bytes = ?, sha256 = ?, created_at = ?
+                WHERE id = ? AND session_id = ? AND kind = ?
+                """,
+                (
+                    owner_user_id,
+                    file.name,
+                    file.path,
+                    file.mime_type,
+                    file.size_bytes,
+                    file.sha256,
+                    file.created_at,
+                    file.id,
+                    session_id,
+                    kind,
+                ),
+            )
+        else:
+            file_id = existing_by_path["id"] if existing_by_path is not None else file.id
+            conn.execute(
+                """
+                INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, kind, path) DO UPDATE SET
+                    owner_user_id = excluded.owner_user_id,
+                    name = excluded.name,
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    sha256 = excluded.sha256,
+                    created_at = excluded.created_at
+                """,
+                (
+                    file_id,
+                    session_id,
+                    owner_user_id,
+                    kind,
+                    file.name,
+                    file.path,
+                    file.mime_type,
+                    file.size_bytes,
+                    file.sha256,
+                    file.created_at,
+                ),
+            )
+        self._touch(conn, session_id)
 
     def add_file_for_user(
         self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
@@ -448,6 +458,37 @@ class WorkspaceRepoMixin:
         if self.get_session_meta_for_user(session_id, user_scope) is None:
             raise ValueError("session does not belong to user")
         self.add_file(session_id, file, kind=kind)
+
+    def add_files_for_user(
+        self, session_id: str, files: list[StoredFile], user_scope: UserScope | AuthenticatedUser | str
+    ) -> None:
+        with self._connection_context() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND owner_user_id = ?",
+                (session_id, _user_id_from_scope(user_scope)),
+            ).fetchone():
+                raise ValueError("session does not belong to user")
+            for file in files:
+                self._add_file(conn, session_id, file, kind="file")
+
+    def save_cloned_session(self, session: ChatSession, note: str | None) -> None:
+        with self._connection_context() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session.id,)).fetchone():
+                raise ValueError("session already exists")
+            self._save_session(conn, session)
+            for message in session.messages:
+                self._add_message(conn, session.id, message)
+            for file in session.files:
+                self._add_file(conn, session.id, file, kind="file")
+            for artifact in session.artifacts:
+                self._add_file(conn, session.id, artifact, kind="artifact")
+            if note:
+                conn.execute(
+                    "INSERT INTO session_notes(session_id, owner_user_id, content, updated_at) VALUES (?, ?, ?, ?)",
+                    (session.id, session.owner_user_id, note, _now()),
+                )
 
     def delete_file_for_user(
         self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str

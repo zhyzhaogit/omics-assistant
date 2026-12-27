@@ -56,6 +56,46 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     });
   });
 
+  it('waits for the routed project before allowing uploads and starts the example in its own task', async () => {
+    useOmicsStore.setState({
+      activeSessionId: 'prior',
+      projects: [...useOmicsStore.getState().projects, { id: 'next', title: 'Next', description: '' }],
+    });
+    vi.spyOn(fusionClient, 'getProjectOverview').mockRejectedValue(new Error('offline'));
+    vi.spyOn(fusionClient, 'listProjectFiles').mockResolvedValue([]);
+    vi.spyOn(fusionClient, 'listProjectTasks').mockResolvedValue([]);
+    vi.spyOn(fusionClient, 'createSession').mockResolvedValue({ id: 'demo', project_id: 'next' });
+    vi.spyOn(fusionClient, 'loadExampleDataset').mockResolvedValue({
+      example_id: 'rna_seq_mini',
+      files: [],
+      suggested_prompt: 'Run demo',
+    });
+    vi.spyOn(fusionClient, 'listFiles').mockResolvedValue([]);
+    const originalSubmit = useOmicsStore.getState().submitMessage;
+    const submit = vi.fn().mockResolvedValue(undefined);
+    useOmicsStore.setState({ submitMessage: submit });
+    try {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/app/projects/next']}>
+          <Routes>
+            <Route path="/app/projects/:projectId" element={<ProjectHomePage />} />
+            <Route path="/app/projects/:projectId/tasks/:taskId" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      expect(container.querySelector('input[type="file"]')).toBeNull();
+      await waitFor(() => expect(container.querySelector('#message-input')).toBeInTheDocument());
+      act(() => useOmicsStore.setState({ activeSessionId: 'restored' }));
+      await userEvent.click(screen.getByTestId('onboarding-rna-seq-mini-card'));
+      expect(await screen.findByTestId('location-probe')).toHaveTextContent('/app/projects/next/tasks/demo');
+      expect(fusionClient.createSession).toHaveBeenCalledExactlyOnceWith('next');
+      expect(fusionClient.loadExampleDataset).toHaveBeenCalledExactlyOnceWith('demo', 'rna_seq_mini');
+      expect(submit).toHaveBeenCalledWith('Run demo');
+    } finally {
+      useOmicsStore.setState({ submitMessage: originalSubmit });
+    }
+  });
+
   it('refreshes enabled skills on opening and drops stale names when a refresh fails', async () => {
     vi.spyOn(fusionClient, 'getProjectOverview').mockRejectedValue(new Error('offline'));
     vi.spyOn(fusionClient, 'listProjectFiles').mockResolvedValue([]);
@@ -198,6 +238,10 @@ describe('Phase 1 Study Hub, Guided Study Launchpad, and Step 2 UX polish', () =
     await user.click(launchBtn);
 
     await waitFor(() => {
+      expect(vi.mocked(fusionClient.importProjectFileToSession).mock.calls).toEqual([
+        ['sess-governed-1', 'pf-counts', false],
+        ['sess-governed-1', 'pf-meta', false],
+      ]);
       expect(saveContractSpy).toHaveBeenCalledWith(
         'sess-governed-1',
         expect.objectContaining({ modality: 'bulk_rna_seq', project_id: 'proj-omics' }),

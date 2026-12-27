@@ -10,10 +10,11 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from services.fusion_api.app.artifact_helpers import (
-    _ensure_workspace_dir,
+    _is_safe_relative_path,
     _safe_artifact_file,
     _safe_workspace_write_file,
 )
+from services.fusion_api.app.file_publication import copy_to_stage
 from services.fusion_api.app.follow_ups import build_follow_up_suggestions
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import (
@@ -39,20 +40,6 @@ if TYPE_CHECKING:
 _logger = logging.getLogger("biomni.fusion")
 
 
-def _copy_file_safely(src: Path, dst: Path) -> int:
-    if not src.is_file() or src.is_symlink():
-        raise HTTPException(status_code=404, detail="Source file not found")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = dst.with_name(f".{dst.name}.tmp-{uuid4().hex}")
-    try:
-        shutil.copy2(src, temp_path)
-        temp_path.replace(dst)
-    except BaseException:
-        temp_path.unlink(missing_ok=True)
-        raise
-    return dst.stat().st_size
-
-
 def _clone_session_record(
     *,
     storage: FusionStorage,
@@ -75,12 +62,6 @@ def _clone_session_record(
         session_id=new_session_id,
         requested_workspace_path=None,
     )
-    _ensure_workspace_dir(artifact_workspace_root, workspace_path)
-    try:
-        make_runtime_client().create_session(workspace_path=workspace_path, session_id=new_session_id)
-    except Exception:
-        _logger.warning("Runtime create_session skipped/failed during clone for %s", new_session_id, exc_info=True)
-
     cloned = ChatSession(
         id=new_session_id,
         project_id=source.project_id,
@@ -90,72 +71,55 @@ def _clone_session_record(
         forked_from_message_index=forked_from_message_index,
         owner_user_id=user.id,
     )
-    storage.save_session_for_user(cloned, user)
+    cloned.messages = [StoredMessage(role=m.role, content=m.content, created_at=m.created_at) for m in messages]
+    note = storage.get_session_note_for_user(source.id, user) if copy_notes else None
+    workspace = _safe_workspace_write_file(artifact_workspace_root, None, workspace_path)
+    try:
+        workspace.mkdir(parents=True, mode=0o750)
+    except FileExistsError:
+        raise HTTPException(status_code=409, detail="Session workspace already exists") from None
 
-    for msg in messages:
-        storage.add_message(
-            new_session_id,
-            StoredMessage(role=msg.role, content=msg.content, created_at=msg.created_at),
-        )
-
-    for file_item in source.files:
-        try:
-            src_path = _safe_artifact_file(artifact_workspace_root, source.workspace_path, file_item.path)
-            if not src_path.is_file() or src_path.is_symlink():
-                _logger.warning(
-                    "Skipping missing/unsafe source file %s during clone of session %s",
-                    file_item.path,
-                    source.id,
-                )
-                continue
-            dst_path = _safe_workspace_write_file(artifact_workspace_root, workspace_path, file_item.path)
-            size = _copy_file_safely(src_path, dst_path)
-            digest = compute_file_sha256(dst_path)
-            storage.add_file_for_user(
-                new_session_id,
-                StoredFile(
-                    id=f"file-{uuid4().hex}",
-                    name=file_item.name,
-                    path=file_item.path,
-                    mime_type=file_item.mime_type,
-                    size_bytes=size,
-                    sha256=digest,
-                ),
-                kind="file",
-                user_scope=user,
-            )
-        except HTTPException:
-            continue
-
-    if copy_artifacts:
-        for art in source.artifacts:
-            try:
-                src_path = _safe_artifact_file(artifact_workspace_root, source.workspace_path, art.path)
-                if not src_path.is_file() or src_path.is_symlink():
+    # Only this request owns the new directory. Publish the session after all copies succeed.
+    try:
+        groups = [("file", source.files, cloned.files)]
+        if copy_artifacts:
+            groups.append(("artifact", source.artifacts, cloned.artifacts))
+        for kind, items, copies in groups:
+            for item in items:
+                if not _is_safe_relative_path(item.path):
                     continue
-                dst_path = _safe_workspace_write_file(artifact_workspace_root, workspace_path, art.path)
-                size = _copy_file_safely(src_path, dst_path)
-                digest = compute_file_sha256(dst_path)
-                storage.add_file_for_user(
-                    new_session_id,
+                src = _safe_artifact_file(artifact_workspace_root, source.workspace_path, item.path)
+                if not src.is_file():
+                    _logger.warning("Skipping missing source file %s during clone of %s", item.path, source.id)
+                    continue
+                dst = workspace / item.path
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    size = copy_to_stage(src, dst)
+                except FileExistsError:
+                    raise HTTPException(status_code=409, detail="Conflicting paths in session") from None
+                digest = compute_file_sha256(dst)
+                if not digest or (item.sha256 and item.sha256 != digest):
+                    raise HTTPException(status_code=409, detail="Source file changed during clone")
+                copies.append(
                     StoredFile(
-                        id=f"artifact-{uuid4().hex}",
-                        name=art.name,
-                        path=art.path,
-                        mime_type=art.mime_type,
+                        id=f"{kind}-{uuid4().hex}",
+                        name=item.name,
+                        path=item.path,
+                        mime_type=item.mime_type,
                         size_bytes=size,
                         sha256=digest,
-                    ),
-                    kind="artifact",
-                    user_scope=user,
+                    )
                 )
-            except HTTPException:
-                continue
+        storage.save_cloned_session(cloned, note.get("content") if note else None)
+    except BaseException:
+        shutil.rmtree(workspace)
+        raise
 
-    if copy_notes:
-        note = storage.get_session_note_for_user(source.id, user)
-        if note and note.get("content"):
-            storage.save_session_note_for_user(new_session_id, str(note["content"]), user)
+    try:
+        make_runtime_client().create_session(workspace_path=workspace_path, session_id=new_session_id)
+    except Exception:
+        _logger.warning("Runtime create_session skipped/failed during clone for %s", new_session_id, exc_info=True)
 
     return storage.get_session_for_user(new_session_id, user, include_traces=False) or cloned
 

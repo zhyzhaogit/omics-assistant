@@ -161,7 +161,9 @@ def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
     assert "streamSseResponse<ApiAgentEvent>(response, onEvent, streamSignal)" in client
     assert "disconnectActiveFusionStream()" in provider
     assert "error instanceof AuthExpiredError" in store or "error.name === 'AuthExpiredError'" in store
-    assert "composerDraft: authExpired ? trimmed" in store
+    assert "composerDraft: get().composerDraft || trimmed" in store
+    assert "ui.uiPrefsUserId === uiPrefsUserId" in store
+    assert "canRestoreInput && previousInput" in store
 
 
 def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represented():

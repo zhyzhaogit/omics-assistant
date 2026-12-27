@@ -1,14 +1,6 @@
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowDownToLine,
-  Download,
-  FolderOpen,
-  HardDrive,
-  Loader2,
-  Trash2,
-  Upload,
-} from 'lucide-react';
-import { fusionClient, type ApiProjectFile } from '../../api/fusionClient';
+import { ArrowDownToLine, Download, FolderOpen, HardDrive, Loader2, Trash2, Upload } from 'lucide-react';
+import { ApiStatusError, fusionClient, type ApiProjectFile } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { mapFileToArtifact } from '../../store/storeHelpers';
 import { useUiStore } from '../../store/uiStore';
@@ -21,7 +13,11 @@ interface ProjectDrivePanelProps {
   compact?: boolean;
 }
 
-export function ProjectDrivePanel({ projectId, activeSessionId, compact = false }: ProjectDrivePanelProps) {
+export function ProjectDrivePanel(props: ProjectDrivePanelProps) {
+  return <ProjectDriveContents key={props.projectId} {...props} />;
+}
+
+function ProjectDriveContents({ projectId, activeSessionId, compact = false }: ProjectDrivePanelProps) {
   const { t } = useI18n();
   const pushToast = useUiStore((state) => state.pushToast);
   const openDialog = useUiStore((state) => state.openDialog);
@@ -32,6 +28,7 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [revision, setRevision] = useState(0);
   const loadSeqRef = useRef(0);
 
   const loadFiles = useCallback(async () => {
@@ -39,12 +36,9 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const list = await fusionClient.listProjectFiles(
-        projectId,
-        category === 'all' ? undefined : category,
-      );
+      const list = await fusionClient.listProjectFiles(projectId, category === 'all' ? undefined : category);
       if (loadSeqRef.current !== seq) return;
-      setFiles(list);
+      setFiles(list.filter((file) => file.project_id === projectId));
     } catch (err) {
       if (loadSeqRef.current !== seq) return;
       pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
@@ -57,7 +51,10 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
 
   useEffect(() => {
     void loadFiles();
-  }, [loadFiles]);
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [loadFiles, revision]);
 
   const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0];
@@ -66,33 +63,46 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
     setUploading(true);
     try {
       const targetCat = category === 'results' ? 'results' : 'uploads';
-      await fusionClient.uploadProjectFile(projectId, selected, targetCat, true);
+      await fusionClient.uploadProjectFile(projectId, selected, targetCat, false);
+      if (!fileInputRef.current) return;
       pushToast(t('driveUploaded', { name: selected.name }), 'success');
-      await loadFiles();
+      setRevision((current) => current + 1);
     } catch (err) {
-      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+      if (!fileInputRef.current) return;
+      pushToast(
+        err instanceof ApiStatusError && err.status === 409
+          ? t('driveFileConflict', { name: selected.name })
+          : t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+        'error',
+      );
     } finally {
       setUploading(false);
     }
   };
 
   const handleAttachToTask = async (file: ApiProjectFile) => {
-    if (!activeSessionId) return;
+    const isCurrentTask = () => {
+      const state = useOmicsStore.getState();
+      return fileInputRef.current && state.activeProjectId === projectId && state.activeSessionId === activeSessionId;
+    };
+    if (!activeSessionId || !isCurrentTask()) return;
     setBusyId(file.id);
     try {
-      const imported = await fusionClient.importProjectFileToSession(activeSessionId, file.id, true);
-      if (useOmicsStore.getState().activeSessionId === activeSessionId) {
-        const mapped = mapFileToArtifact(imported);
-        useOmicsStore.setState((state) => ({
-          cloudFiles: [
-            mapped,
-            ...state.cloudFiles.filter((item) => item.id !== mapped.id && item.path !== mapped.path),
-          ],
-        }));
-      }
+      const imported = await fusionClient.importProjectFileToSession(activeSessionId, file.id, false);
+      if (!isCurrentTask()) return;
+      const mapped = mapFileToArtifact(imported);
+      useOmicsStore.setState((state) => ({
+        cloudFiles: [mapped, ...state.cloudFiles.filter((item) => item.id !== mapped.id && item.path !== mapped.path)],
+      }));
       pushToast(t('driveAttachSuccess', { name: file.name }), 'success');
     } catch (err) {
-      pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
+      if (!isCurrentTask()) return;
+      pushToast(
+        err instanceof ApiStatusError && err.status === 409
+          ? t('taskFileConflict', { name: file.name })
+          : t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }),
+        'error',
+      );
     } finally {
       setBusyId(null);
     }
@@ -111,7 +121,7 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
           try {
             await fusionClient.deleteProjectFile(projectId, file.id);
             pushToast(t('driveDeleted', { name: file.name }), 'success');
-            await loadFiles();
+            setRevision((current) => current + 1);
           } catch (err) {
             pushToast(t('toastActionFailed', { message: err instanceof Error ? err.message : String(err) }), 'error');
           } finally {
@@ -125,11 +135,7 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
   return (
     <section
       data-testid="project-drive-panel"
-      className={cn(
-        compact
-          ? 'space-y-2.5 text-[12px]'
-          : 'rounded-2xl border border-border/20 bg-card p-5 space-y-4',
-      )}
+      className={cn(compact ? 'space-y-2.5 text-[12px]' : 'rounded-2xl border border-border/20 bg-card p-5 space-y-4')}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         {!compact ? (
@@ -160,12 +166,7 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
           </div>
         )}
         <div className="flex items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            className="hidden"
-            onChange={(e) => void handleUpload(e)}
-          />
+          <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => void handleUpload(e)} />
           <button
             type="button"
             disabled={uploading}
@@ -235,7 +236,9 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
                   <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
                     <span>{formatBytes(file.size_bytes)}</span>
                     {file.source_session_id ? (
-                      <span>· {t('driveFromTask')} {file.source_session_id.slice(-8)}</span>
+                      <span>
+                        · {t('driveFromTask')} {file.source_session_id.slice(-8)}
+                      </span>
                     ) : null}
                   </div>
                 ) : null}
@@ -248,34 +251,34 @@ export function ProjectDrivePanel({ projectId, activeSessionId, compact = false 
                   </span>
                 ) : null}
                 <div className="flex shrink-0 items-center gap-1">
-                {activeSessionId ? (
+                  {activeSessionId ? (
+                    <button
+                      type="button"
+                      disabled={busyId === file.id}
+                      onClick={() => void handleAttachToTask(file)}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-border/25 px-2.5 text-[11px] font-medium text-foreground transition hover:bg-sidebar-accent"
+                    >
+                      <ArrowDownToLine className="h-3 w-3" />
+                      <span>{t('driveAttachBtn')}</span>
+                    </button>
+                  ) : null}
+                  <a
+                    href={fusionClient.projectFileContentUrl(projectId, file.id)}
+                    download={file.name}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-sidebar-accent hover:text-foreground"
+                    aria-label={t('download')}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </a>
                   <button
                     type="button"
                     disabled={busyId === file.id}
-                    onClick={() => void handleAttachToTask(file)}
-                    className="inline-flex h-7 items-center gap-1 rounded-full border border-border/25 px-2.5 text-[11px] font-medium text-foreground transition hover:bg-sidebar-accent"
+                    onClick={() => handleDelete(file)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
+                    aria-label={t('commonDelete')}
                   >
-                    <ArrowDownToLine className="h-3 w-3" />
-                    <span>{t('driveAttachBtn')}</span>
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
-                ) : null}
-                <a
-                  href={fusionClient.projectFileContentUrl(projectId, file.id)}
-                  download={file.name}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-sidebar-accent hover:text-foreground"
-                  aria-label={t('download')}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </a>
-                <button
-                  type="button"
-                  disabled={busyId === file.id}
-                  onClick={() => handleDelete(file)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
-                  aria-label={t('commonDelete')}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
                 </div>
               </div>
             </li>

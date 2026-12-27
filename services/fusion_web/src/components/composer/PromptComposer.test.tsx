@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { fusionClient } from '../../api/fusionClient';
 import { PromptComposer } from './PromptComposer';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
@@ -23,6 +24,7 @@ describe('PromptComposer', () => {
       locale: 'zh',
       activeProjectId: 'proj-1',
       activeSessionId: 'sess-1',
+      loadedSessionId: 'sess-1',
       isStreaming: false,
       isStoppingRun: false,
       statusText: '',
@@ -73,6 +75,7 @@ describe('PromptComposer', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     useOmicsStore.setState({
       submitMessage: originalSubmit,
       stopStreaming: originalStop,
@@ -80,6 +83,39 @@ describe('PromptComposer', () => {
       recallPreviousComposerHistory: originalRecallPrev,
       recallNextComposerHistory: originalRecallNext,
     });
+  });
+
+  it('isolates picker and drop uploads from restored chats before sending the same new task', async () => {
+    vi.spyOn(fusionClient, 'createSession').mockResolvedValue({ id: 'fresh', project_id: 'proj-1' });
+    vi.spyOn(fusionClient, 'listProjectTasks').mockResolvedValue([{ id: 'fresh' }]);
+    const upload = vi.spyOn(fusionClient, 'uploadFile').mockImplementation(async (_, file) => ({
+      id: file.name,
+      name: file.name,
+      path: file.name,
+      mime_type: 'text/csv',
+      size_bytes: 1,
+    }));
+    useOmicsStore.setState({
+      messages: [{ id: 'old', role: 'user', content: 'Prior chat', createdAt: '' }],
+      composerDraft: 'Run QC',
+      pendingMessageFiles: ['old.csv'],
+      uploadCloudFiles: originalUpload,
+    });
+    const { container } = render(
+      <MemoryRouter>
+        <PromptComposer variant="home" />
+      </MemoryRouter>,
+    );
+    const picker = container.querySelector('input[type="file"]')!;
+    fireEvent.change(picker, { target: { files: [new File(['a'], 'a.csv')] } });
+    await waitFor(() => expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['a.csv']));
+    fireEvent.drop(picker, { dataTransfer: { getData: () => '', files: [new File(['b'], 'b.csv')] } });
+    await waitFor(() => expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['a.csv', 'b.csv']));
+    expect(upload.mock.calls.map(([session]) => session)).toEqual(['fresh', 'fresh']);
+    expect(useOmicsStore.getState().composerDraft).toBe('Run QC');
+    fireEvent.click(document.getElementById('send-button')!);
+    expect(useOmicsStore.getState().activeSessionId).toBe('fresh');
+    expect(useOmicsStore.getState().submitMessage).toHaveBeenCalledWith('Run QC', undefined, expect.any(Function));
   });
 
   it('submits on plain Enter and keeps newline on Shift/Ctrl+Enter', async () => {
@@ -128,6 +164,72 @@ describe('PromptComposer', () => {
     input.setSelectionRange(0, 0);
     fireEvent.keyDown(input, { key: 'ArrowUp' });
     expect(input.value).toBe('previous query');
+  });
+
+  it('distinguishes runs in @ and selected chips, deduplicates drops, and rejects stale file identities', async () => {
+    const user = userEvent.setup();
+    const snapshots = ['run-11111111', 'run-22222222'].map((runId) => ({
+      ...useOmicsStore.getState().artifacts[0],
+      id: `artifact-${runId}`,
+      filename: 'inventory.csv',
+      path: `.artifacts/${runId}/${'a'.repeat(64)}/results/inventory.csv`,
+    }));
+    useOmicsStore.setState({ artifacts: snapshots });
+    render(
+      <MemoryRouter>
+        <PromptComposer variant="thread" />
+      </MemoryRouter>,
+    );
+    const input = document.getElementById('message-input')!;
+    await user.type(input, '@inventory');
+    expect(screen.getByRole('option', { name: /#11111111/ })).toHaveAttribute('title', snapshots[0].path);
+    await user.click(screen.getByRole('option', { name: /#22222222/ }));
+    const drop = (id: string, path: string, kind = 'artifact') => {
+      const chip = JSON.stringify({ kind, id, name: 'inventory.csv', path });
+      fireEvent.drop(input, { dataTransfer: { getData: () => chip } });
+    };
+    drop(snapshots[1].id, snapshots[1].path);
+    drop(snapshots[0].id, snapshots[0].path);
+    drop(snapshots[0].id, snapshots[0].path);
+    drop('foreign', snapshots[0].path);
+    drop('old-upload', 'uploads/counts.csv', 'file');
+    expect(screen.getAllByTestId('artifact-anchor-chip')).toHaveLength(2);
+    expect(screen.getByText('#11111111')).toBeInTheDocument();
+    expect(screen.getByText('#22222222')).toBeInTheDocument();
+    expect(useOmicsStore.getState().artifactAnchors).toEqual(
+      [snapshots[1], snapshots[0]].map(({ id, path }) => ({ id, path, name: 'inventory.csv', kind: 'data' })),
+    );
+    await user.click(screen.getByRole('button', { name: '移除产物锚点 inventory.csv #22222222' }));
+    expect(screen.getByTestId('artifact-anchor-chip')).toHaveAttribute('title', snapshots[0].path);
+    expect(screen.getByText('#11111111')).toBeInTheDocument();
+  });
+
+  it('can choose a plan from run options and send the thread draft without the inline shortcuts', async () => {
+    const user = userEvent.setup();
+    useOmicsStore.setState({
+      composerDraft: '下一轮草稿',
+      pendingMessageFiles: ['uploads/draft.csv'],
+      capabilities: {
+        runtime: {
+          model_profiles: [{ id: 'standard', label: 'Standard', provider: 'test', model: 'long-model-name' }],
+        },
+      },
+    });
+    render(
+      <MemoryRouter>
+        <PromptComposer variant="thread" />
+      </MemoryRouter>,
+    );
+
+    const options = screen.getByRole('button', { name: '运行选项' });
+    await user.click(options);
+    await user.click(screen.getByRole('button', { name: /先生成计划/ }));
+    expect(options).toHaveAttribute('aria-expanded', 'false');
+    expect(useOmicsStore.getState().executionMode).toBe('plan');
+    expect(screen.getByRole('combobox', { name: '切换推理模型档位' })).toHaveValue('standard');
+    expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['uploads/draft.csv']);
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    expect(useOmicsStore.getState().submitMessage).toHaveBeenCalledWith('下一轮草稿', undefined, undefined);
   });
 
   it('consumes uiStore.composerPrefill and invokes stopStreaming while streaming', async () => {
