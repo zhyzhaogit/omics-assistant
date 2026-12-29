@@ -161,6 +161,45 @@ def test_embedded_catalog_matches_runtime_and_verified_evidence(monkeypatch):
         assert evidence["license"] == item["license"]
 
 
+def test_resource_attribution_requires_manifest_path_and_digest(tmp_path):
+    from services.fusion_api.app.run_evidence import _chat_skill_record
+    from services.fusion_api.app.runtime_provenance import _normalize_skill
+
+    sid = "survival-analysis-clinical"
+    bundle = tmp_path / "clinical" / sid
+    shutil.copytree(DEFAULT_SKILL_DIR / "clinical" / sid, bundle)
+    shutil.copyfile(DEFAULT_SKILL_DIR / "catalog.json", tmp_path / "catalog.json")
+    relative = "references/risk-table.md"
+    resource = bundle / relative
+    alias = "references/copy.md"
+    shutil.copyfile(resource, bundle / alias)
+    view, _ = SkillRegistry(know_how_dir=str(tmp_path)).build_run_view()
+    tracker = RunProvenanceTracker(environment={})
+    tracker.bind_run("resource-attribution")
+
+    def check(path, expected):
+        _, doc = view.read(sid, resource_path=path)
+        assert doc
+        tracker.record_loaded_skills([doc], view.documents, view.know_how_dir, replace=True)
+        skill = tracker.snapshot()["retrieval"]["skills"][0]
+        for record in (skill, _chat_skill_record(_normalize_skill(skill))):
+            assert record["source_status"] == expected
+            if path:
+                assert record["resource_path"] == path
+                assert record["resource_sha256"] == hashlib.sha256((bundle / path).read_bytes()).hexdigest()
+            if expected == "known":
+                assert record["source"]["origin"] == "original"
+                assert record["license"]["declaration"] == "Apache-2.0"
+            else:
+                assert "source" not in record and "license" not in record
+
+    check(relative, "known")
+    check(alias, "not_reported")
+    resource.write_bytes(resource.read_bytes() + b"changed")
+    check(relative, "not_reported")
+    check(None, "known")
+
+
 def test_changed_bundle_loses_manifest_attribution(tmp_path, monkeypatch):
     root = tmp_path / "library"
     shutil.copytree(DEFAULT_SKILL_DIR, root)

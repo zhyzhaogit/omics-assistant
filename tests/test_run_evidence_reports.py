@@ -222,6 +222,14 @@ def test_demo_review_preserves_signed_text_and_skips_scientific_memory(tmp_path,
     }
     storage.save_run_snapshot("study", run.id, key="governance", snapshot=governance)
     storage.complete_run("study", run.id, status="completed")
+    storage.save_dataset_manifest("study", {"dataset_id": "current-input"})
+    storage.save_validation_results("study", [{"check_name": "current-check", "passed": True}])
+    projection = client.get("/api/v1/sessions/study/projection").json()["governance"]
+    assert projection["analysis_run_id"] == run.id
+    assert projection["claims"] == governance["claims"]
+    assert projection["manifest"] is None
+    assert projection["validation_results"] == projection["evidences"] == []
+    assert projection["research_brief"] is projection["critic_review"] is None
     real_id = _analyze(client, storage, design)
     base = "/api/v1/sessions/study"
     original = client.get(f"{base}/scientific-report?run_id=demo").json()["report"]
