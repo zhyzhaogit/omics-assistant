@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useMemo, useState } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -43,6 +43,10 @@ const SCRIPT_ARTIFACT_EXT_REGEX = /^[\w\-.]+\.(py|r|sh)$/i;
 
 const MarkdownLinkContext = createContext(false);
 
+const SANDBOX_PREFIX = 'sandbox:/mnt/data/';
+const WORKSPACE_LINK =
+  /^sandbox:\/app\/workspace\/users\/user-[a-zA-Z0-9_-]+\/projects\/([a-zA-Z0-9_-]+)\/sessions\/([a-zA-Z0-9_-]+)\/([^/]+)$/;
+
 function isArtifactReference(text: string, knownFilenames?: Set<string>): boolean {
   const trimmed = text.trim();
   if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|[\/#])/i.test(trimmed)) return false;
@@ -68,11 +72,13 @@ export function ArtifactFilePill({
   reference,
   chat,
   runId,
+  sessionId,
 }: {
   filename: string;
   reference?: string;
   chat?: boolean;
   runId?: string | null;
+  sessionId?: string;
 }) {
   const { t } = useI18n();
   const withinLink = useContext(MarkdownLinkContext);
@@ -107,6 +113,10 @@ export function ArtifactFilePill({
     e.preventDefault();
     e.stopPropagation();
     if (runId === null) return;
+    if (sessionId) {
+      const state = useOmicsStore.getState();
+      if (state.activeSessionId !== sessionId || state.loadedSessionId !== sessionId) return;
+    }
     const found = await previewArtifactByName(target, runId);
     setUnresolved(!found);
   };
@@ -398,6 +408,10 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   runId,
 }: MarkdownRendererProps) {
   const artifacts = useOmicsStore((state) => state.artifacts);
+  const projectId = useOmicsStore((state) => state.activeProjectId);
+  const sessionId = useOmicsStore((state) =>
+    state.loadedSessionId === state.activeSessionId ? state.activeSessionId : null,
+  );
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const knownArtifactNames = useMemo(() => {
     const names = new Set<string>();
@@ -476,18 +490,25 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             <>{children}</>
           );
         }
+        if (!href || href.startsWith(SANDBOX_PREFIX)) {
+          const filename = href?.slice(SANDBOX_PREFIX.length) ?? '';
+          if (density === 'chat' && runId && sessionId && ARTIFACT_EXT_REGEX.test(filename)) {
+            return (
+              <ArtifactFilePill chat filename={filename} reference={filename} runId={runId} sessionId={sessionId} />
+            );
+          }
+          return <MarkdownLinkContext.Provider value={true}>{children}</MarkdownLinkContext.Provider>;
+        }
         const text = typeof children === 'string' ? children.trim() : '';
-        if (href) {
-          let reference = href;
-          try {
-            reference = decodeURIComponent(href);
-          } catch {
-            // Malformed URL escapes cannot identify a different local file.
-          }
-          if (isArtifactReference(reference, knownArtifactNames)) {
-            const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split('/').pop()!;
-            return <ArtifactFilePill chat={density === 'chat'} filename={label} reference={reference} runId={runId} />;
-          }
+        let reference = href;
+        try {
+          reference = decodeURIComponent(href);
+        } catch {
+          // Malformed URL escapes cannot identify a different local file.
+        }
+        if (isArtifactReference(reference, knownArtifactNames)) {
+          const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split('/').pop()!;
+          return <ArtifactFilePill chat={density === 'chat'} filename={label} reference={reference} runId={runId} />;
         }
         return (
           <MarkdownLinkContext.Provider value={true}>
@@ -503,12 +524,20 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         );
       },
     }),
-    [density, knownArtifactNames, runId, staticGuide],
+    [density, knownArtifactNames, runId, sessionId, staticGuide],
   );
 
   return (
     <div className={rootClassName}>
       <ReactMarkdown
+        urlTransform={(url, key, node) => {
+          if (node.tagName === 'a' && key === 'href') {
+            if (url.startsWith(SANDBOX_PREFIX)) return url;
+            const match = WORKSPACE_LINK.exec(url);
+            if (match && match[1] === projectId && match[2] === sessionId) return SANDBOX_PREFIX + match[3];
+          }
+          return defaultUrlTransform(url);
+        }}
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={markdownComponents}

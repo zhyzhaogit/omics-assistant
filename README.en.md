@@ -4,7 +4,7 @@
 
 **A self-hosted workbench for omics research.** Upload study files, ask a question in English or Chinese, and follow the Python, R and Bash execution logs. Each report links back to the run that produced it, so you can check the inputs, code and figures together.
 
-[Download v3.2.1](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1) · [36-second demo](#demo) · [Quick start](#quick-start) · [Upgrade](DETAILS.md#moving-to-v3) · [Benchmark](docs/benchmark-tables.md)
+[Download v3.3.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0) · [36-second demo](#demo) · [Quick start](#quick-start) · [Upgrade](DETAILS.md#moving-to-v3) · [Benchmark](docs/benchmark-tables.md)
 
 ![Workbench example with an analysis conversation, a survival curve preview, execution steps and output files](docs/assets/workbench-preview.png)
 
@@ -15,11 +15,11 @@
 - **Run a fixed workflow** — Open Protocols to follow each stage and inspect its execution record and outputs.
 - **Review or share results** — Open the report from its reply. Inspect code, figures and sign-off records, export a dossier or share a revocable read-only snapshot.
 
-**New in v3.2.1** · Routine table tasks can validate inputs, compute and check outputs in one call. Across 12 synthetic tasks, the workbench used 31.6% fewer tokens and both versions returned 11 correct tables. [Benchmark data](docs/benchmark-tables.md) · [Public dataset replay](docs/public-growth-deck.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
+**New in v3.3.0** · Upload files directly from the project home page or try the six-sample example. Choose **Edit first** to check the attachments and adjust the question before sending. [Benchmark data](docs/benchmark-tables.md) · [Public dataset replay](docs/public-growth-deck.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0)
 
 ## Quick start
 
-Install Docker with the Compose plugin. The first build needs network access. Download the [full workbench ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.1/omics-assistant-v3.2.1.zip), extract it and open the directory containing [docker-compose.yml](docker-compose.yml). The wheel and Python source distribution package the individual service modules.
+Install Docker with the Compose plugin. The first build needs network access. Download the [full workbench ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.0/omics-assistant-v3.3.0.zip), extract it and open the directory containing [docker-compose.yml](docker-compose.yml). The wheel and Python source distribution package the individual service modules.
 
 > **Existing installation?** Compose reuses the services and volumes of a project with the same name. Before upgrading, pause writes and back up the database and workspace volumes together, including the `.inputs` directory beside the database. To test a second instance, set both a unique project name and a free port in its `.env`, for example `COMPOSE_PROJECT_NAME=omics-trial` and `BIOMNI_DEV_PORT=18012`. The default project name is `omics-assistant`.
 
@@ -55,7 +55,7 @@ Follow two CSV files from upload to chart preview, report review and ZIP export.
 
 ### Try it yourself
 
-Attach [counts.csv](examples/rna_seq_mini/counts.csv) and [metadata.csv](examples/rna_seq_mini/metadata.csv) in a project and send this prompt.
+Select **Edit first** on the project home page. A new task opens with [counts.csv](examples/rna_seq_mini/counts.csv) and [metadata.csv](examples/rna_seq_mini/metadata.csv) attached. Replace the suggested question with the following and send it.
 
 > Use Python to read counts.csv and metadata.csv. Check that sample IDs match one-to-one. Report the number of genes and samples, any duplicate or missing IDs, and the sample count for each condition.
 

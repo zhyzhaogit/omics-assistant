@@ -274,9 +274,12 @@ export const zh = {
   compactionBarMessage: '上下文水位 {percent}% · 压缩早期对话（保留工作区文件与 SHA-256 产物链）',
   compactionAction: '压缩对话',
   compactionActionBusy: '正在压缩…',
-  exampleCardBadge: '内置示例数据 · counts.csv + metadata.csv',
-  exampleCardTitle: '试跑 rna_seq_mini 差异表达分析',
-  exampleCardDesc: '加载示例计数矩阵和样本表，提交差异分析与火山图请求。',
+  exampleCardBadge: '内置示例 · 20 个基因，6 个样本',
+  exampleCardTitle: '哪些基因在处理后发生了变化？',
+  exampleCardDesc: '用示例数据比较处理组和对照组，生成差异表达表和火山图。示例会在新任务中打开。',
+  exampleEdit: '先编辑问题',
+  exampleLeaveTitle: '打开示例任务？',
+  exampleLeaveMessage: '当前输入的内容和附件不会带入示例，未发送的文字可能丢失。',
   exampleCardCta: '一键试跑',
   exampleCardLoading: '正在载入示例…',
   projectDependencies: '依赖包',
@@ -467,7 +470,7 @@ export const zh = {
 
   // ProjectHomePage
   homeGreeting: '今天想推进哪项研究？',
-  homeSubtitle: '选择课题文件或示例数据，运行分析并查看结果与来源。',
+  homeSubtitle: '上传文件并提问，或用下方示例试跑一次。',
   homeProjectBadge: '当前项目',
   homeRecentTasksHeading: '最近任务',
   homeViewAllTasks: '查看全部',
@@ -516,6 +519,7 @@ export const zh = {
   taskDetailDependencies: '依赖包',
   taskDetailStreamingLabel: '正在执行分析…',
   taskDetailJumpToLatest: '回到最新',
+  taskReviewDraft: '文件已附上。检查下方的问题，点击发送即可开始分析。',
   taskDetailEmptyConversation: '此任务尚无消息，在下方输入指令开始分析。',
   taskDetailInspectorAria: '任务检查器',
   taskDetailResizeInspectorAria: '调整检查器宽度',
@@ -602,7 +606,7 @@ export const zh = {
   inspectorShareReplayBtn: '分享复现快照',
 
   // PromptComposer
-  composerPlaceholderHome: '描述生物信息分析目标，拖入文件，或输入 / 调用模板…',
+  composerPlaceholderHome: '例如：检查样本编号是否匹配，按组统计样本数并画图。',
   composerPlaceholderFollowUp: '继续追问或指示下一步，@ 引用文件，/ 调用模板…',
   composerAttachBtn: '上传文件',
   composerTemplateBtn: '提示词模板',
@@ -804,7 +808,6 @@ export const zh = {
   homeRuntimeUnavailable: '不可用',
   homeStartTemplate: '填入模板',
   homeExampleDatasetTag: '示例数据',
-  homeExampleOpenHint: '在新任务中查看运行进度和结果',
 
   // SkillsPage (additions)
   skillsSourceLabel: '来源',
@@ -1091,8 +1094,8 @@ export const zh = {
   searchFileScopeTaskPrefix: '任务工作区',
   authProvenanceBadge: 'SHA-256 溯源 · 隔离计算 · 科研签核',
   studyHubBadge: '课题研究台 · Study Hub',
-  studyHubTabExplore: '自由探索提问',
-  studyHubTabGuided: '结构化课题立项向导',
+  studyHubTabExplore: '直接提问',
+  studyHubTabGuided: '分步设置分析',
   studyHubAssetsSharedFiles: '共享资料库',
   studyHubAssetsLockedPackages: '锁定环境包',
   studyHubAssetsSignedReports: '已签核报告',

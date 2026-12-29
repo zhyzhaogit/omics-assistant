@@ -61,6 +61,7 @@ def test_execute_rejects_concurrent_local_and_session_work_then_releases(tmp_pat
         rejected = client.post("/execute", json=_request(workspace, language="bash", code="echo no"))
 
         assert rejected.status_code == 503
+        assert rejected.headers["X-Executor-Admission"] == "busy"
         assert rejected.json()["detail"] == "Executor concurrency limit reached; execution was not queued"
         thread.join(timeout=2)
         assert result["response"].status_code == 200

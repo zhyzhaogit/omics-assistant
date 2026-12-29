@@ -4,7 +4,7 @@
 
 **自托管的组学分析工作台。** 上传数据，用中文或英文描述研究问题，跟踪 Python、R 和 Bash 的实际执行过程。打开报告时，可以回到生成它的那次运行，核对输入文件、代码和图表。
 
-[下载 v3.2.1](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-tables.md)
+[下载 v3.3.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-tables.md)
 
 ![工作台示例：左侧为分析对话，中间预览生存曲线，右侧可查看分析步骤和结果文件](docs/assets/workbench-preview.png)
 
@@ -15,11 +15,11 @@
 - **按固定步骤分析**　在「方案」中选择分阶段工作流，查看每一步的执行记录和输出。
 - **复核或分享结论**　从回复打开对应报告，核对代码、图表和签核记录，导出卷宗或分享可撤销的只读快照。
 
-**v3.2.1 的变化**　简单表格分析可以一次完成输入检查、计算与结果核对。12 道合成题的工作台对照中，总 token 用量降低 31.6%，两版各答对 11 题。[评测数据](docs/benchmark-tables.md) · [公开实验数据复现](docs/public-growth-deck.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
+**v3.3.0 的变化**　新项目首页可直接上传文件，或用 6 个样本的内置示例试跑。选择「先编辑问题」可核对附件、修改问题，点击发送后开始分析。[评测数据](docs/benchmark-tables.md) · [公开实验数据复现](docs/public-growth-deck.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0)
 
 ## 快速启动
 
-首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.1/omics-assistant-v3.2.1.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
+首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.0/omics-assistant-v3.3.0.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
 
 > **已有部署？** 默认项目名 `omics-assistant` 会复用同名服务和数据卷。升级前请停止写入，一并备份数据库卷和工作区卷，包括数据库旁的 `.inputs` 目录。另开试用实例时，请在新副本的 `.env` 中同时设置独立项目名和空闲端口，例如 `COMPOSE_PROJECT_NAME=omics-trial`、`BIOMNI_DEV_PORT=18012`。
 
@@ -55,7 +55,7 @@ docker compose -f docker-compose.yml ps
 
 ### 自己试一遍
 
-在一个项目中上传 [counts.csv](examples/rna_seq_mini/counts.csv) 和 [metadata.csv](examples/rna_seq_mini/metadata.csv)，将下面的问题发给助手。
+在项目首页选择「先编辑问题」，系统会在新任务中附上 [counts.csv](examples/rna_seq_mini/counts.csv) 和 [metadata.csv](examples/rna_seq_mini/metadata.csv)。将预填问题替换为下面的内容并发送。
 
 > 请用 Python 读取 counts.csv 和 metadata.csv，核对样本 ID 是否一一对应。报告基因数、样本数、重复或缺失的 ID，并按 condition 统计样本数。
 

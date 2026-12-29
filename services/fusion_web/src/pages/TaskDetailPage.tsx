@@ -67,6 +67,10 @@ export function TaskDetailPage() {
   const latestStopProof = useOmicsStore((state) => state.latestStopProof);
   const focusedStepId = useOmicsStore((state) => state.focusedStepId);
   const isLoading = useOmicsStore((state) => state.isLoading);
+  const loadingExample = useOmicsStore((state) => state.isLoadingExample);
+  const hasDraftWithFiles = useOmicsStore((state) =>
+    Boolean(state.composerDraft.trim() && state.pendingMessageFiles.length),
+  );
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const activeRunId = useOmicsStore((state) => state.activeRunId);
   const errorMessage = useOmicsStore((state) => state.errorMessage);
@@ -557,6 +561,7 @@ export function TaskDetailPage() {
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
+    if (loadingExample) return;
     dragDepthRef.current += 1;
     setIsDraggingFiles(true);
   };
@@ -564,6 +569,7 @@ export function TaskDetailPage() {
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
+    if (loadingExample) e.dataTransfer.dropEffect = 'none';
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
@@ -575,9 +581,12 @@ export function TaskDetailPage() {
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
-    e.preventDefault();
     dragDepthRef.current = 0;
     setIsDraggingFiles(false);
+    // The composer handles its own drops, but the pane still owns the overlay.
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    if (loadingExample) return;
     const files = Array.from(e.dataTransfer.files);
     void uploadCloudFiles(files).then((ok) => {
       if (ok) {
@@ -740,14 +749,14 @@ export function TaskDetailPage() {
                   </div>
                 ) : null}
 
-                {isLoading && turns.length === 0 ? (
+                {(isLoading || loadingExample) && turns.length === 0 ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-[13px] text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('taskDetailLoadingSession')}</span>
+                    <span>{t(loadingExample ? 'exampleCardLoading' : 'taskDetailLoadingSession')}</span>
                   </div>
                 ) : turns.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border/30 bg-sidebar/30 px-6 py-12 text-center text-[13.5px] text-muted-foreground">
-                    {t('taskDetailEmptyConversation')}
+                    {t(hasDraftWithFiles ? 'taskReviewDraft' : 'taskDetailEmptyConversation')}
                   </div>
                 ) : (
                   turns.map((turn, turnIndex) => {

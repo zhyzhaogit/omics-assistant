@@ -312,13 +312,18 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
 
   const activeSessionId = useOmicsStore((state) => state.activeSessionId);
   const sessionGovernance = useOmicsStore((state) => state.governance);
-  const governance = runIdProp && sessionGovernance?.analysis_run_id !== runIdProp ? null : sessionGovernance;
-  const effectiveRunId = runIdProp ?? governance?.analysis_run_id ?? undefined;
+  const effectiveRunId = runIdProp ?? sessionGovernance?.analysis_run_id ?? undefined;
   const report = useOmicsStore((state) => {
     const current = state.scientificReport;
     if (current?.session_id !== activeSessionId || (effectiveRunId && current?.run_id !== effectiveRunId)) return null;
     return current;
   });
+  const governance =
+    report?.governance && report.governance.analysis_run_id === report.run_id
+      ? report.governance
+      : runIdProp && sessionGovernance?.analysis_run_id !== runIdProp
+        ? null
+        : sessionGovernance;
   const demoRun = useOmicsStore(
     (state) => state.runs.find((run) => run.id === (effectiveRunId ?? report?.run_id))?.useDemoCohort,
   );

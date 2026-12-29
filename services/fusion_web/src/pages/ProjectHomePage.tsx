@@ -55,7 +55,7 @@ export function ProjectHomePage() {
   const templates = useOmicsStore((state) => state.templates);
   const loadTemplates = useOmicsStore((state) => state.loadTemplates);
   const prefillComposer = useOmicsStore((state) => state.prefillComposer);
-  const loadExampleAndRun = useOmicsStore((state) => state.loadExampleAndRun);
+  const openDialog = useUiStore((state) => state.openDialog);
   const isLoadingExample = useOmicsStore((state) => state.isLoadingExample);
   const isStreaming = useOmicsStore((state) => state.isStreaming);
 
@@ -187,8 +187,11 @@ export function ProjectHomePage() {
   const formatCount = (count?: number) =>
     overview?.project_id === activeProjectId && count !== undefined ? t('studyHubAssetsUnitItems', { count }) : '—';
 
-  const handleLoadExample = () => {
-    if (isLoadingExample || isStreaming || isLoading || !projectReady) return;
+  const exampleDisabled = !projectReady || isLoadingExample || isStreaming || isLoading;
+  const startExample = (autoRun: boolean) => {
+    const current = useOmicsStore.getState();
+    if (current.activeProjectId !== projectId || current.isLoadingExample || current.isStreaming || current.isLoading)
+      return;
     const unsubscribe = useOmicsStore.subscribe((state, previous) => {
       if (state.activeProjectId !== projectId || (previous.isLoadingExample && !state.isLoadingExample)) {
         unsubscribe();
@@ -199,7 +202,27 @@ export function ProjectHomePage() {
         navigate(`/app/projects/${projectId}/tasks/${state.activeSessionId}`);
       }
     });
-    void loadExampleAndRun('rna_seq_mini').finally(unsubscribe);
+    if (autoRun) {
+      void current.loadExampleAndRun('rna_seq_mini').finally(unsubscribe);
+    } else {
+      current.startNewSession();
+      void current.loadExampleIntoSession('rna_seq_mini', { autoRun: false }).finally(unsubscribe);
+    }
+  };
+
+  const handleLoadExample = (autoRun: boolean) => {
+    const { composerDraft, pendingMessageFiles } = useOmicsStore.getState();
+    if (!composerDraft.trim() && !pendingMessageFiles.length) {
+      startExample(autoRun);
+      return;
+    }
+    openDialog({
+      kind: 'confirm',
+      title: t('exampleLeaveTitle'),
+      message: t('exampleLeaveMessage'),
+      confirmLabel: t(autoRun ? 'exampleCardCta' : 'exampleEdit'),
+      onConfirm: () => startExample(autoRun),
+    });
   };
 
   const handleSelectCapability = (item: ExploreCardItem) => {
@@ -208,12 +231,79 @@ export function ProjectHomePage() {
     prefillComposer(item.prompt);
   };
 
+  const firstTask =
+    projectReady &&
+    overview?.project_id === projectId &&
+    overview.tasks_count === 0 &&
+    overview.shared_files_count === 0 &&
+    overview.locked_packages_count === 0 &&
+    overview.approved_memories_count === 0;
+  const assetBar = hasLoadedActiveProject ? (
+    <div data-testid="study-hub-asset-bar" className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <button
+        type="button"
+        onClick={() => driveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
+        className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+      >
+        <HardDrive className="h-4 w-4 shrink-0 text-primary-text" />
+        <div className="min-w-0">
+          <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSharedFiles')}</div>
+          <div className="font-mono text-[13px] font-semibold text-foreground">
+            {formatCount(overview?.shared_files_count)}
+          </div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setPackagesModalOpen(true)}
+        className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+      >
+        <Package className="h-4 w-4 shrink-0 text-primary-text" />
+        <div className="min-w-0">
+          <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsLockedPackages')}</div>
+          <div className="font-mono text-[13px] font-semibold text-foreground">
+            {formatCount(overview?.locked_packages_count)}
+          </div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => navigate(`/app/projects/${encodeURIComponent(activeProjectId)}/tasks`)}
+        className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+      >
+        <FileCheck2 className="h-4 w-4 shrink-0 text-seal" />
+        <div className="min-w-0">
+          <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSignedReports')}</div>
+          <div className="font-mono text-[13px] font-semibold text-foreground">
+            {formatCount(overview?.signed_reports_count)}
+          </div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => navigate('/app/settings?tab=memories')}
+        className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
+      >
+        <Brain className="h-4 w-4 shrink-0 text-primary-text" />
+        <div className="min-w-0">
+          <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsApprovedMemories')}</div>
+          <div className="font-mono text-[13px] font-semibold text-foreground">
+            {formatCount(overview?.approved_memories_count)}
+          </div>
+        </div>
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div className="h-full overflow-y-auto bg-background">
-      <div className="mx-auto max-w-[780px] px-6 pb-16 pt-[5.5vh]">
+      <div className="mx-auto max-w-[780px] px-4 pb-16 pt-5 sm:px-6 sm:pt-[5.5vh]">
         {/* Study Hub Header */}
-        <div className="mb-5">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="mb-3 sm:mb-5">
+          <div className="mb-2 hidden flex-wrap items-center gap-2 sm:flex">
             <span className="oa-seal-badge inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10.5px] font-semibold">
               <span className="h-1.5 w-1.5 rounded-full bg-seal" />
               <span>{t('studyHubBadge')}</span>
@@ -227,79 +317,20 @@ export function ProjectHomePage() {
 
           <div className="flex items-center gap-3">
             <BrandLogo size={38} className="text-foreground" />
-            <h1 className="font-serif text-[34px] leading-tight tracking-tight text-foreground sm:text-[38px]">
-              {t('homeGreetingNamed', { name: displayName })}
+            <h1 className="min-w-0 break-words font-serif text-[26px] leading-tight tracking-tight text-foreground sm:text-[38px]">
+              {firstTask ? t('homeGreeting') : t('homeGreetingNamed', { name: displayName })}
             </h1>
           </div>
           <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">{t('homeSubtitle')}</p>
         </div>
 
-        {/* Project Asset Overview Bar */}
-        {hasLoadedActiveProject ? (
-          <div data-testid="study-hub-asset-bar" className="mb-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <button
-              type="button"
-              onClick={() => driveSectionRef.current?.scrollIntoView({ behavior: 'smooth' })}
-              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
-            >
-              <HardDrive className="h-4 w-4 shrink-0 text-primary-text" />
-              <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSharedFiles')}</div>
-                <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {formatCount(overview?.shared_files_count)}
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setPackagesModalOpen(true)}
-              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
-            >
-              <Package className="h-4 w-4 shrink-0 text-primary-text" />
-              <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsLockedPackages')}</div>
-                <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {formatCount(overview?.locked_packages_count)}
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate(`/app/projects/${encodeURIComponent(activeProjectId)}/tasks`)}
-              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
-            >
-              <FileCheck2 className="h-4 w-4 shrink-0 text-seal" />
-              <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsSignedReports')}</div>
-                <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {formatCount(overview?.signed_reports_count)}
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate('/app/settings?tab=memories')}
-              className="oa-box flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-accent/35"
-            >
-              <Brain className="h-4 w-4 shrink-0 text-primary-text" />
-              <div className="min-w-0">
-                <div className="truncate text-[11px] text-muted-foreground">{t('studyHubAssetsApprovedMemories')}</div>
-                <div className="font-mono text-[13px] font-semibold text-foreground">
-                  {formatCount(overview?.approved_memories_count)}
-                </div>
-              </div>
-            </button>
-          </div>
-        ) : null}
+        {!firstTask && assetBar}
 
         {/* Dual-Entry Launchpad Mode Switcher */}
         <div
           role="tablist"
           aria-label={t('studyHubBadge')}
-          className="mb-4 inline-flex rounded-xl border border-hairline bg-sidebar p-1"
+          className="mb-3 inline-flex max-w-full rounded-xl sm:mb-4 border border-hairline bg-sidebar p-1"
         >
           <button
             type="button"
@@ -343,7 +374,7 @@ export function ProjectHomePage() {
               <PromptComposer
                 key={projectId}
                 variant="home"
-                autoFocus
+                autoFocus={window.matchMedia?.('(pointer: fine)').matches}
                 placeholder={t('composerPlaceholderHome')}
                 onSubmitted={({ sessionId, projectId: pid }) => {
                   navigate(`/app/projects/${pid}/tasks/${sessionId}`);
@@ -441,33 +472,40 @@ export function ProjectHomePage() {
               ) : null}
             </div>
 
-            {/* Featured rna_seq_mini One-Click Example Dataset Card */}
-            <section className="mt-7">
-              <button
-                type="button"
-                data-testid="onboarding-rna-seq-mini-card"
-                disabled={!projectReady || isLoadingExample || isStreaming || isLoading}
-                onClick={handleLoadExample}
-                className="oa-box group flex w-full flex-col gap-4 rounded-xl bg-card p-5 text-left transition hover:bg-accent/25 disabled:cursor-wait disabled:opacity-75 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-border/25 bg-accent/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
-                    <Database className="h-3 w-3 text-primary-text" aria-hidden="true" />
-                    <span className="font-mono">{t('exampleCardBadge')}</span>
-                  </div>
-                  <h2 className="font-serif text-[20px] leading-snug text-foreground">{t('exampleCardTitle')}</h2>
-                  <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">{t('exampleCardDesc')}</p>
-                  <p className="mt-1.5 text-[11.5px] text-muted-foreground/85">{t('homeExampleOpenHint')}</p>
+            <section className="oa-box mt-4 flex flex-col gap-3 rounded-xl bg-card p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+              <div className="min-w-0">
+                <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-primary-text">
+                  <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('exampleCardBadge')}
                 </div>
-                <span className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary bg-primary px-4 py-2 text-[13px] font-medium text-primary-foreground transition group-hover:brightness-95">
+                <h2 className="font-serif text-[20px] leading-snug text-foreground">{t('exampleCardTitle')}</h2>
+                <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{t('exampleCardDesc')}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-stretch">
+                <button
+                  type="button"
+                  data-testid="onboarding-rna-seq-mini-card"
+                  disabled={exampleDisabled}
+                  onClick={() => handleLoadExample(true)}
+                  className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-60"
+                >
                   {isLoadingExample ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
                     <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   )}
-                  <span>{isLoadingExample ? t('exampleCardLoading') : t('exampleCardCta')}</span>
-                </span>
-              </button>
+                  {isLoadingExample ? t('exampleCardLoading') : t('exampleCardCta')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="example-edit"
+                  disabled={exampleDisabled}
+                  onClick={() => handleLoadExample(false)}
+                  className="min-h-10 flex-1 rounded-lg border border-hairline px-3 text-[13px] font-medium text-foreground hover:bg-accent disabled:opacity-60"
+                >
+                  {t('exampleEdit')}
+                </button>
+              </div>
             </section>
           </>
         ) : projectReady ? (
@@ -483,6 +521,8 @@ export function ProjectHomePage() {
             }}
           />
         ) : null}
+
+        {firstTask && <div className="mt-6">{assetBar}</div>}
 
         {/* Collapsible Explore Capabilities Grid */}
         <section className="mt-9">

@@ -632,6 +632,10 @@ def test_compose_hardening_internal_executor_net_egress_proxy_and_capabilities()
             assert svc["read_only"] is True
             assert any("/tmp:" in entry and "noexec" not in entry for entry in svc["tmpfs"])
             assert svc["environment"]["BIOMNI_EGRESS_PROXY_URL"] == "http://egress-proxy:3128"
+            assert (
+                svc["environment"]["BIOMNI_EXECUTOR_ALLOW_SCIENCE_EGRESS"]
+                == "${BIOMNI_EXECUTOR_ALLOW_SCIENCE_EGRESS:-false}"
+            )
 
         for svc_name in ("fusion-api", "biomni-runtime"):
             svc = services[svc_name]
