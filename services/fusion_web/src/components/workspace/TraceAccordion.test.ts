@@ -34,3 +34,47 @@ describe('trace deliverables', () => {
     }
   });
 });
+
+it('requires a later successful invocation from the same run, excluding cancelled steps and metadata alone', () => {
+  const [failure, success, other, cancelled] = reduceTraceEvents([
+    { event: { type: 'execution_completed', run_id: 'a', metadata: { ok: false, self_heal_recovered: true } } },
+    { event: { type: 'execution_completed', run_id: 'a', metadata: { ok: true } } },
+    { event: { type: 'execution_completed', run_id: 'b', metadata: { ok: true } } },
+    {
+      event: {
+        type: 'run_cancelled',
+        run_id: 'a',
+        metadata: { accepted: true, terminated: true, namespace_reset: false },
+      },
+    },
+  ]);
+  for (const traces of [[failure], [success, failure], [failure, other], [failure, cancelled]]) {
+    expect(summarizeTraceGroup(traces)).toMatchObject({ selfHealCount: 0, hasUnrecoveredFailed: true, failedSteps: 1 });
+  }
+  expect(summarizeTraceGroup([failure, success])).toMatchObject({ selfHealCount: 1, isRecovered: true });
+  expect(summarizeTraceGroup([cancelled])).toMatchObject({ cancelledSteps: 1, failedSteps: 0, selfHealCount: 0 });
+});
+
+it('keeps delayed results with their invocation across interleaved runs using the same action id', () => {
+  const traces = reduceTraceEvents(
+    ['a', 'b', 'a', 'b'].map((run_id, index) => ({
+      event: {
+        type: index < 2 ? 'execution_started' : 'execution_completed',
+        run_id,
+        metadata: { action_id: 'shared', ok: run_id === 'b' },
+      },
+    })),
+  );
+  const steps = compactTraceInvocations(traces, undefined, {
+    inputSection: 'input',
+    stdoutSection: 'stdout',
+    stderrSection: 'stderr',
+    outputSection: 'output',
+    executorSection: 'executor',
+  });
+  expect(steps.map(({ runId, status }) => [runId, status])).toEqual([
+    ['a', 'failed'],
+    ['b', 'completed'],
+  ]);
+  expect(summarizeTraceGroup(steps).selfHealCount).toBe(0);
+});

@@ -25,7 +25,7 @@ from urllib import request as urllib_request
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from omics_assistant import __version__
 from services.executor.app.budgets import (
@@ -146,6 +146,12 @@ class ExecuteResponse(BaseModel):
     cancelled: bool = False
     namespace_reset: bool = False
     reset_reason: str | None = None
+    ok: bool = True
+
+    @model_validator(mode="after")
+    def check_outcome(self):
+        self.ok = self.ok and self.exit_code == 0 and not self.timed_out and not self.cancelled
+        return self
 
 
 class LanguageEnvironment(BaseModel):
@@ -541,7 +547,7 @@ def create_app(
             result = _forward_execute(runner_url, probe_request, "r-base", check_admission)
         except Exception:
             return None
-        if result.exit_code != 0:
+        if not result.ok:
             return None
         packages = sorted({line.strip().lower() for line in result.stdout.splitlines() if line.strip()})
         _r_packages_cache["value"] = packages
@@ -909,18 +915,23 @@ def create_app(
                 except Exception as session_exc:
                     failures.append(session_exc)
             if fence and not targets and not failures:
-                fenced = proofs.fence_unadmitted(run_id)
-                for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
-                    _forward_cancel(str(runner_url), run_id, fence=True)
-                if fenced:
+                proofs.fence_unadmitted(run_id)
+                targets = proofs.targets(run_id)
+            # A local admission fence says nothing about the remote fence.
+            # Recheck it on retries, including after a gateway restart.
+            if set(targets) == {"fence"} and not failures:
+                runners = {profile.runner_url for profile in _execution_profiles() if profile.runner_url}
+                replies = [_forward_cancel(str(url), run_id, fence=True) for url in runners]
+                stopped = all(reply["terminated"] for reply in replies)
+                if stopped:
                     budget.confirm_terminated(run_id)
-                    return {
-                        "run_id": run_id,
-                        "accepted": True,
-                        "terminated": True,
-                        "namespace_reset": False,
-                        "cancelled": True,
-                    }
+                return {
+                    "run_id": run_id,
+                    "accepted": True,
+                    "terminated": stopped,
+                    "namespace_reset": any(reply["namespace_reset"] for reply in replies),
+                    "cancelled": stopped,
+                }
             for target, receipt in targets.items():
                 if receipt.get("terminated"):
                     continue
@@ -955,9 +966,15 @@ def create_app(
             if ack["terminated"]:
                 budget.confirm_terminated(run_id)
             return {"run_id": run_id, **ack, "cancelled": ack["terminated"]}
-        ack = _merge_cancel_ack(sessions.cancel_run(run_id), local.cancel(run_id))
+        replies = [sessions.cancel_run(run_id), local.cancel(run_id)]
         for runner_url in {profile.runner_url for profile in _execution_profiles() if profile.runner_url}:
-            ack = _merge_cancel_ack(ack, _forward_cancel(str(runner_url), run_id))
+            remote = (
+                _forward_cancel(str(runner_url), run_id, fence=True)
+                if fence
+                else _forward_cancel(str(runner_url), run_id)
+            )
+            replies.append(remote)
+        ack = _merge_cancel_ack(*replies)
         local.remember_cancel(run_id, ack)
         if ack["terminated"]:
             budget.confirm_terminated(run_id)
@@ -1107,6 +1124,70 @@ def _validate_profile(language: str, profile_id: str | None):
     return profile
 
 
+# Standalone runners ship without omics_assistant.agent. Keep these wire checks
+# aligned with execution_receipts via the shared proxy/client test cases.
+def _unverified_stop(source: dict) -> bool:
+    return (
+        source.get("unverified_run_id", False) is not False
+        or source.get("execution_uncertain", False) is not False
+        or source.get("terminated", True) is not True
+        or source.get("error_code")
+        in ("executor_stream_incomplete", "executor_run_unresolved", "executor_execution_failed")
+        or source.get("reason") == "missing_terminal"
+        or any(source.get(key) == "execution_uncertain" for key in ("status", "run_status", "terminal_status"))
+    )
+
+
+def _runner_evidence(body: dict, request: ExecuteRequest, profile_id: str, *, stream: bool) -> dict:
+    if not isinstance(body, dict) or not isinstance(body.get("metadata", {}), dict):
+        raise ValueError("Invalid runner response")
+    metadata = body.get("metadata", {})
+    expected = {
+        "run_id": request.run_id,
+        "session_id": request.session_key,
+        "session_key": request.session_key,
+        "language": request.language,
+        "profile_id": profile_id,
+    }
+    result = dict(metadata if stream else body)
+    for source in (body, metadata):
+        if not stream and source.get("type", "execution_completed") != "execution_completed":
+            raise ValueError("Invalid runner response type")
+        if _unverified_stop(source) or any(source.get(k, value) != value for k, value in expected.items()):
+            raise ValueError("Unverified runner receipt")
+        for key in ("ok", "timed_out", "cancelled", "namespace_reset", "stdout_truncated", "stderr_truncated"):
+            if key in source and type(source[key]) is not bool:
+                raise ValueError(f"Invalid runner {key}")
+        if "exit_code" in source and type(source["exit_code"]) is not int:
+            raise ValueError("Invalid runner exit_code")
+        if (
+            source.get("ok") is False
+            or any(source.get(k) for k in ("error_code", "error", "error_summary"))
+            or any(source.get(k, False) is not False for k in ("failed", "rejected", "interrupted"))
+            or any(
+                source.get(k) in ("failed", "rejected", "interrupted", "cancelled", "timed_out", "error")
+                for k in ("status", "run_status", "terminal_status")
+            )
+        ):
+            result["ok"] = False
+    other = body if stream else metadata
+    for key in ("exit_code", "timed_out", "cancelled", "namespace_reset", "status_code", "http_status", "error_code"):
+        if key in other:
+            if key in result and other[key] != result[key]:
+                raise ValueError(f"Conflicting runner {key}")
+            result[key] = other[key]
+    return result
+
+
+def _runner_detail(error: urllib_error.HTTPError):
+    raw = error.read().decode("utf-8", errors="replace")
+    try:
+        body = json_module.loads(raw)
+    except ValueError:
+        return raw or error.reason
+    return body.get("detail", raw) if isinstance(body, dict) else raw
+
+
 def _forward_execute(
     runner_url: str,
     request: ExecuteRequest,
@@ -1129,30 +1210,19 @@ def _forward_execute(
     try:
         with _direct_urlopen(http_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
             body = json_module.loads(response.read().decode("utf-8"))
+        result = _runner_evidence(body, request, profile_id, stream=False)
+        if "exit_code" not in body:
+            raise ValueError("Missing runner exit_code")
+        return ExecuteResponse.model_validate(
+            {"language": request.language, "profile_id": profile_id, "stdout": "", "stderr": "", **result},
+            strict=True,
+        )
     except urllib_error.HTTPError as exc:
         if exc.code in {400, 403, 409, 422}:
-            raw = exc.read().decode("utf-8", errors="replace")
-            try:
-                detail = json_module.loads(raw).get("detail", raw)
-            except (TypeError, ValueError):
-                detail = raw or exc.reason
-            raise HTTPException(status_code=exc.code, detail=detail) from exc
+            raise HTTPException(status_code=exc.code, detail=_runner_detail(exc)) from exc
         raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Executor profile runner unavailable") from exc
-    return ExecuteResponse(
-        language=str(body.get("language") or request.language),
-        profile_id=str(body.get("profile_id") or profile_id),
-        stdout=str(body.get("stdout") or ""),
-        stderr=str(body.get("stderr") or ""),
-        exit_code=int(body.get("exit_code") or 0),
-        timed_out=bool(body.get("timed_out")),
-        stdout_truncated=bool(body.get("stdout_truncated")),
-        stderr_truncated=bool(body.get("stderr_truncated")),
-        cancelled=bool(body.get("cancelled")),
-        namespace_reset=bool(body.get("namespace_reset")),
-        reset_reason=str(body["reset_reason"]) if body.get("reset_reason") else None,
-    )
 
 
 def _stream_forward_env_install(
@@ -1201,35 +1271,57 @@ def _forward_cancel(runner_url: str, run_id: str, *, fence: bool = False) -> dic
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    # An invalid reply cannot act as an explicit registry miss when merged
+    # with a confirmed local stop.
+    invalid = {**_cancel_ack(), "execution_uncertain": True}
     try:
         with _direct_urlopen(request, timeout=5) as response:  # nosec: internal runner URL
             body = json_module.loads(response.read().decode("utf-8"))
-        if not isinstance(body, dict) or body.get("run_id") != run_id:
-            return _cancel_ack()
-        if any(type(body.get(field)) is not bool for field in ("accepted", "terminated")):
-            return _cancel_ack()
-        return _cancel_ack(body)
     except Exception:
-        return _cancel_ack()
+        return invalid
+    if not isinstance(body, dict) or body.get("run_id") != run_id:
+        return invalid
+    if any(type(body.get(field)) is not bool for field in ("accepted", "terminated")):
+        return invalid
+    ack = _cancel_ack(body)
+    if body["accepted"] != ack["accepted"] or body["terminated"] != ack["terminated"]:
+        return invalid
+    return ack
 
 
 def _cancel_ack(data: dict[str, object] | None = None) -> dict[str, bool]:
     empty = {"accepted": False, "terminated": False, "namespace_reset": False}
     if not isinstance(data, dict):
         return empty
-    if any(type(data.get(field, False)) is not bool for field in (*empty, "cancelled")):
-        return empty
     ack = {field: data.get(field, False) for field in empty}
-    if ack["terminated"] and not ack["accepted"]:
+    if any(type(value) is not bool for value in ack.values()) or (ack["terminated"] and not ack["accepted"]):
         return empty
-    if "cancelled" in data and data["cancelled"] != ack["terminated"]:
-        return empty
+    for source in (data, data.get("metadata", {})):
+        if not isinstance(source, dict):
+            return empty
+        for key in ("run_id", "session_id"):
+            if key in source and (not isinstance(source[key], str) or source[key] != data.get(key)):
+                return empty
+        for key, value in {**ack, "cancelled": ack["terminated"]}.items():
+            if source.get(key, value) is not value:
+                return empty
+        if source.get("unverified_run_id", False) is not False or (
+            ack["terminated"] and (_unverified_stop(source) or source.get("ok", True) is not True)
+        ):
+            return empty
     return ack
 
 
 def _merge_cancel_ack(*acks: dict[str, bool]) -> dict[str, bool]:
     normalized = [_cancel_ack(ack) for ack in acks]
-    return {field: any(ack[field] for ack in normalized) for field in ("accepted", "terminated", "namespace_reset")}
+    accepted = [ack for ack in normalized if ack["accepted"]]
+    return {
+        "accepted": bool(accepted),
+        "terminated": bool(accepted)
+        and all(ack["terminated"] for ack in accepted)
+        and all(ack.get("execution_uncertain", False) is False for ack in acks),
+        "namespace_reset": any(ack["namespace_reset"] for ack in accepted),
+    }
 
 
 def _forward_execute_stream(
@@ -1264,60 +1356,58 @@ def _forward_execute_stream(
             lease.release()
         yield _stream_rejection(request, profile_id, exc)
         return
+    received = False
     try:
         with _direct_urlopen(stream_request, timeout=request.timeout_seconds + 5) as response:  # nosec: internal runner URL configured by deployer
-            terminal_event_seen = False
-            event_buffer = ""
+            pending = b""
+            terminal = None
             for chunk in response:
-                content = chunk.decode("utf-8")
-                event_buffer += content.replace("\r\n", "\n")
-                while "\n\n" in event_buffer:
-                    event, event_buffer = event_buffer.split("\n\n", 1)
-                    terminal_event_seen = terminal_event_seen or _is_confirmed_completion_event(event, request)
-                if terminal_event_seen and lease:
-                    # Release before handing the terminal chunk to the client;
-                    # GeneratorExit after this yield must not strand the slot.
-                    lease.release()
-                yield content
-            return
+                pending = (pending + chunk).replace(b"\r\n", b"\n")
+                while b"\n\n" in pending:
+                    block, pending = pending.split(b"\n\n", 1)
+                    event = block.decode("utf-8")
+                    if all(not line or line.startswith(":") for line in event.splitlines()):
+                        continue
+                    if terminal is not None:
+                        raise ValueError("Runner event after terminal receipt")
+                    frame, confirmed = _runner_frame(event, request, profile_id, received)
+                    received = True
+                    if confirmed:
+                        terminal = frame
+                    else:
+                        yield frame
+            if pending.strip() or terminal is None:
+                raise ValueError("Incomplete runner stream")
+        # Validate EOF before committing a terminal frame. A close immediately
+        # after its delivery must not strand the execution slot.
+        if lease:
+            lease.release()
+        yield terminal
+        return
     except urllib_error.HTTPError as exc:
-        if exc.code in {400, 403, 409, 422}:
-            raw = exc.read().decode("utf-8", errors="replace")
-            try:
-                detail = json_module.loads(raw).get("detail", raw)
-            except (TypeError, ValueError):
-                detail = raw or exc.reason
+        if not received and exc.code in {400, 403, 409, 422}:
             if lease:
                 lease.release()
-            yield _stream_rejection(request, profile_id, HTTPException(status_code=exc.code, detail=detail))
+            yield _stream_rejection(
+                request, profile_id, HTTPException(status_code=exc.code, detail=_runner_detail(exc))
+            )
             return
-        yield _format_sse(
-            "error",
-            {
-                "type": "error",
-                "content": "Executor profile runner unavailable.",
-                "metadata": {
-                    **_base_execution_metadata(request, profile_id),
-                    "error_code": "executor_profile_runner_unavailable",
-                    "retryable": False,
-                },
-            },
-        )
     except Exception:
-        # A remote stream failure cannot prove whether code started or stopped.
-        # Never retry it or manufacture execution_started/completed evidence.
-        yield _format_sse(
-            "error",
-            {
-                "type": "error",
-                "content": "Executor profile runner unavailable.",
-                "metadata": {
-                    **_base_execution_metadata(request, profile_id),
-                    "error_code": "executor_profile_runner_unavailable",
-                    "retryable": False,
-                },
+        # A transport or protocol failure cannot prove that remote execution stopped.
+        pass
+    yield _format_sse(
+        "error",
+        {
+            "type": "error",
+            "content": "Executor profile runner unavailable.",
+            "metadata": {
+                **_base_execution_metadata(request, profile_id),
+                "error_code": "executor_profile_runner_unavailable",
+                "execution_uncertain": True,
+                "retryable": False,
             },
-        )
+        },
+    )
 
 
 def _stream_local_execute(
@@ -1444,7 +1534,7 @@ def _stream_local_execute(
                     **metadata,
                     "exit_code": exit_code,
                     "timed_out": timed_out,
-                    "ok": exit_code == 0 and not timed_out,
+                    "ok": exit_code == 0 and not timed_out and not cancelled,
                     "duration_ms": duration_ms,
                     "stdout_truncated": stdout_truncated,
                     "stderr_truncated": stderr_truncated,
@@ -1602,7 +1692,7 @@ def _stream_session_execute(
                 **metadata,
                 "exit_code": result["exit_code"],
                 "timed_out": result["timed_out"],
-                "ok": result["exit_code"] == 0 and not result["timed_out"],
+                "ok": result["exit_code"] == 0 and not result["timed_out"] and not result.get("cancelled", False),
                 "duration_ms": duration_ms,
                 "stdout_truncated": result["stdout_truncated"],
                 "stderr_truncated": result["stderr_truncated"],
@@ -1638,30 +1728,34 @@ def _stream_rejection(
     )
 
 
-def _is_confirmed_completion_event(event: str, request: ExecuteRequest) -> bool:
-    event_name = None
-    data_lines = []
-    for line in event.splitlines():
-        if line.startswith("event:"):
-            event_name = line.removeprefix("event:").strip()
-        elif line.startswith("data:"):
-            data_lines.append(line.removeprefix("data:").lstrip())
-    if event_name != "execution_completed" or not data_lines:
-        return False
-    try:
-        payload = json_module.loads("\n".join(data_lines))
-    except (TypeError, ValueError):
-        return False
-    if not isinstance(payload, dict) or payload.get("type") != "execution_completed":
-        return False
-    metadata = payload.get("metadata")
-    return bool(
-        isinstance(metadata, dict)
-        and metadata.get("run_id") == request.run_id
-        and type(metadata.get("exit_code")) is int
-        and type(metadata.get("timed_out")) is bool
-        and type(metadata.get("cancelled")) is bool
-    )
+def _runner_frame(event: str, request: ExecuteRequest, profile_id: str, received: bool) -> tuple[str, bool]:
+    lines = event.split("\n")
+    names = [line[6:].strip() for line in lines if line.startswith("event:")]
+    data = [line[5:].lstrip() for line in lines if line.startswith("data:")]
+    payload = json_module.loads("\n".join(data))
+    if len(names) != 1 or not isinstance(payload, dict) or payload.get("type", names[0]) != names[0]:
+        raise ValueError("Invalid runner event")
+    kind = names[0]
+    metadata = _runner_evidence(payload, request, profile_id, stream=True)
+    if kind in ("execution_started", "execution_stdout", "execution_stderr"):
+        return event + "\n\n", False
+    original = payload.get("metadata", {})
+    if payload.get("type") != kind or original.get("run_id") != request.run_id:
+        raise ValueError("Unbound runner terminal")
+    if kind == "execution_completed":
+        if not all(key in original for key in ("exit_code", "timed_out", "cancelled")):
+            raise ValueError("Incomplete runner completion")
+        if metadata["exit_code"] != 0 or metadata["timed_out"] or metadata["cancelled"]:
+            metadata["ok"] = False
+        if metadata != original:
+            return _format_sse(kind, {**payload, "metadata": metadata}), True
+    elif kind == "error" and not received and original.get("error_code") == "executor_execution_rejected":
+        for key in ("status_code", "http_status"):
+            if key in metadata and (type(metadata[key]) is not int or metadata[key] not in (400, 403, 409, 422)):
+                raise ValueError("Invalid runner rejection")
+    else:
+        raise ValueError("Unconfirmed runner event")
+    return event + "\n\n", True
 
 
 def _base_execution_metadata(request: ExecuteRequest, profile_id: str) -> dict[str, object]:

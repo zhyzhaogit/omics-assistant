@@ -25,6 +25,12 @@ def test_fusion_agent_orchestrator_minimum_loop_writes_csv_and_events(tmp_path):
         "done",
     ]
     assert events[1].metadata["steps"][0]["id"] == "orchestrator-step-1"
+    action = events[3].metadata["action_id"]
+    assert action and all(event.metadata["action_id"] == action for event in events[3:7])
+    assert (
+        events[5].metadata.items()
+        >= {"run_id": "run-orch", "ok": True, "exit_code": 0, "cancelled": False, "timed_out": False}.items()
+    )
     assert events[6].metadata["path"] == "results/orchestrator_summary.csv"
     assert events[-1].metadata["ok"] is True
 
@@ -45,10 +51,11 @@ def test_fusion_agent_orchestrator_rejects_unsafe_artifact_targets(tmp_path, uns
         list(orchestrator.stream_task("hello"))
 
 
-def test_fusion_agent_orchestrator_failure_path_sanitizes_errors_and_marks_done_false(tmp_path):
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
+def test_fusion_agent_orchestrator_failure_path_sanitizes_errors_and_marks_done_false(tmp_path, error):
     class FailingOrchestrator(FusionAgentOrchestrator):
         def _write_summary_artifact(self, message: str):  # type: ignore[override]
-            raise RuntimeError("executor failed api_key=sk-secret token=abc123 password=hunter2")
+            raise error("executor failed api_key=sk-secret token=abc123 password=hunter2")
 
     events = list(FailingOrchestrator(workspace=tmp_path).stream_task("hello", session_id="sess-fail"))
 
@@ -69,5 +76,7 @@ def test_fusion_agent_orchestrator_failure_path_sanitizes_errors_and_marks_done_
     assert "abc123" not in serialized
     assert "hunter2" not in serialized
     assert events[6].metadata["ok"] is False
+    assert events[6].metadata["run_id"] == events[3].run_id
+    assert all(event.metadata["action_id"] == events[3].metadata["action_id"] for event in events[3:7])
     assert events[-1].metadata["ok"] is False
     assert not (tmp_path / "results/orchestrator_summary.csv").exists()

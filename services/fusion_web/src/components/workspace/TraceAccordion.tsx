@@ -35,6 +35,8 @@ export interface TraceAccordionRecord {
   actionId?: string;
   createdAt?: string;
   runId?: string;
+  runStatus?: string;
+  invocationCompleted?: boolean;
   eventType?: string;
   toolName?: string;
   rawContent?: string | null;
@@ -346,7 +348,7 @@ export function compactTraceInvocations(
       if (matched && (!matched.closed || allowClosedByExactId)) return matched;
       for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
         const candidate = openInvocations[i];
-        if (runId && candidate.trace.runId && candidate.trace.runId !== runId) continue;
+        if (candidate.trace.runId !== runId) continue;
         if (!getActionId(candidate.trace)) return candidate;
       }
       return undefined;
@@ -357,7 +359,7 @@ export function compactTraceInvocations(
     }
     for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
       const candidate = openInvocations[i];
-      if (!runId || !candidate.trace.runId || candidate.trace.runId === runId) {
+      if (candidate.trace.runId === runId) {
         return candidate;
       }
     }
@@ -366,7 +368,7 @@ export function compactTraceInvocations(
 
   for (const trace of sortTracesByTime(traces)) {
     if (trace.eventType === 'todo_write') continue;
-    if (trace.eventType === 'run_cancelled' || trace.stopProof || trace.terminalOutcome === 'cancelled') {
+    if (isCancelledTrace(trace)) {
       orderedSlots.push({ kind: 'standalone', trace });
       continue;
     }
@@ -410,7 +412,7 @@ export function compactTraceInvocations(
         for (let i = openInvocations.length - 1; i >= 0; i -= 1) {
           const candidate = openInvocations[i];
           if (candidate.hasExecutionStarted) continue;
-          if (trace.runId && candidate.trace.runId && candidate.trace.runId !== trace.runId) continue;
+          if (candidate.trace.runId !== trace.runId) continue;
           const candidateCallId = getToolCallId(candidate.trace);
           if (callId && candidateCallId && candidateCallId !== callId) continue;
           if (stepId && candidate.trace.stepId && candidate.trace.stepId !== stepId) continue;
@@ -522,6 +524,7 @@ export function compactTraceInvocations(
           target.trace = {
             ...target.trace,
             status: nextStatus,
+            invocationCompleted: true,
             startedAt: target.startedAt,
             completedAt: target.completedAt,
             durationMs,
@@ -593,16 +596,30 @@ export function detectTraceLanguage(trace: TraceAccordionRecord): string | null 
   return null;
 }
 
+export function isCancelledTrace(trace: TraceAccordionRecord): boolean {
+  return trace.eventType === 'run_cancelled' || trace.terminalOutcome === 'cancelled' || Boolean(trace.stopProof);
+}
+
 export function isTraceFailureRecovered(
   trace: TraceAccordionRecord,
   siblings: TraceAccordionRecord[],
   index: number,
-  options: { turnCompleted: boolean; hasRunning: boolean },
+  hasRunning: boolean,
 ): boolean {
-  if (trace.status !== 'failed') return false;
-  if (options.hasRunning) return false;
-  if (options.turnCompleted) return true;
-  return siblings.slice(index + 1).some((later) => !later.stopProof && later.status === 'completed');
+  if (trace.status !== 'failed' || isCancelledTrace(trace) || hasRunning) return false;
+  if (trace.runStatus && trace.runStatus !== 'completed') return false;
+  return siblings
+    .slice(index + 1)
+    .some(
+      (later) =>
+        later.runId === trace.runId &&
+        later.status === 'completed' &&
+        !isCancelledTrace(later) &&
+        (later.invocationCompleted ||
+          later.eventType === 'execution_completed' ||
+          later.eventType === 'tool_result' ||
+          later.eventType === 'tool_call_completed'),
+    );
 }
 
 export function matchesTraceFocus(trace: TraceAccordionRecord, focusedStepId: string | null | undefined): boolean {
@@ -614,11 +631,8 @@ export function matchesTraceFocus(trace: TraceAccordionRecord, focusedStepId: st
   );
 }
 
-export function summarizeTraceGroup(
-  traces: TraceAccordionRecord[],
-  options: { turnCompleted?: boolean } = {},
-): TraceGroupSummary {
-  const turnCompleted = options.turnCompleted ?? false;
+export function summarizeTraceGroup(traces: TraceAccordionRecord[]): TraceGroupSummary {
+  const hasRunning = traces.some((trace) => trace.status === 'in_progress');
   let completedSteps = 0;
   let cancelledSteps = 0;
   let runningSteps = 0;
@@ -633,17 +647,12 @@ export function summarizeTraceGroup(
 
   for (let i = 0; i < traces.length; i += 1) {
     const trace = traces[i];
-    if (trace.terminalOutcome === 'cancelled') cancelledSteps += 1;
+    if (isCancelledTrace(trace)) cancelledSteps += 1;
     else if (trace.status === 'completed') completedSteps += 1;
     else if (trace.status === 'in_progress') runningSteps += 1;
     else if (trace.status === 'failed') {
       failedSteps += 1;
-      if (turnCompleted || traces.slice(i + 1).some((later) => later.status === 'completed')) {
-        selfHealCount += 1;
-      }
-    }
-    if (trace.metadata?.self_heal_recovered === true && selfHealCount === 0) {
-      selfHealCount += 1;
+      if (isTraceFailureRecovered(trace, traces, i, hasRunning)) selfHealCount += 1;
     }
     const lang = detectTraceLanguage(trace);
     if (lang) langMap.set(lang, (langMap.get(lang) ?? 0) + 1);
@@ -673,10 +682,8 @@ export function summarizeTraceGroup(
     })
     .map(([label, count]) => ({ label, count }));
 
-  const hasRunning = runningSteps > 0;
   const hasFailed = failedSteps > 0;
-  const lastTrace = traces.length > 0 ? traces[traces.length - 1] : undefined;
-  const isRecovered = hasFailed && !hasRunning && (lastTrace?.status === 'completed' || turnCompleted);
+  const isRecovered = hasFailed && selfHealCount === failedSteps;
 
   return {
     totalSteps: traces.length,
@@ -710,7 +717,6 @@ export function formatTraceDisplayTitle(title: string, brandName: string): strin
 
 export interface TraceAccordionProps {
   traces: TraceAccordionRecord[];
-  turnCompleted?: boolean;
   isSupersededTurn?: boolean;
   activeTraceId?: string | null;
   focusedStepId?: string | null;
@@ -720,7 +726,6 @@ export interface TraceAccordionProps {
 
 export function TraceAccordion({
   traces,
-  turnCompleted = false,
   isSupersededTurn = false,
   activeTraceId,
   focusedStepId,
@@ -728,7 +733,7 @@ export function TraceAccordion({
   onSelectTrace,
 }: TraceAccordionProps) {
   const { t } = useI18n();
-  const summary = useMemo(() => summarizeTraceGroup(traces, { turnCompleted }), [traces, turnCompleted]);
+  const summary = useMemo(() => summarizeTraceGroup(traces), [traces]);
   const hasFocusedMatch = useMemo(
     () => traces.some((tr) => matchesTraceFocus(tr, focusedStepId)),
     [traces, focusedStepId],
@@ -842,11 +847,8 @@ export function TraceAccordion({
           {traces.map((tr, idx) => {
             const isActive = activeTraceId === tr.id;
             const isFocused = matchesTraceFocus(tr, focusedStepId);
-            const isCancelled = tr.terminalOutcome === 'cancelled' || Boolean(tr.stopProof);
-            const isRecovered = isTraceFailureRecovered(tr, traces, idx, {
-              turnCompleted,
-              hasRunning: summary.hasRunning,
-            });
+            const isCancelled = isCancelledTrace(tr);
+            const isRecovered = isTraceFailureRecovered(tr, traces, idx, summary.hasRunning);
             const isSuperseded = tr.status === 'failed' && isSupersededTurn && !isRecovered;
             const lang = detectTraceLanguage(tr);
             const hasStdout = Boolean(tr.stdout && tr.stdout.trim().length > 0);

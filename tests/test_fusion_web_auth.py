@@ -163,7 +163,12 @@ def test_phase_six_stream_auth_expiry_preserves_draft_and_aborts_on_logout():
     assert "error instanceof AuthExpiredError" in store or "error.name === 'AuthExpiredError'" in store
     assert "composerDraft: get().composerDraft || trimmed" in store
     assert "ui.uiPrefsUserId === uiPrefsUserId" in store
-    assert "canRestoreInput && previousInput" in store
+    assert "!input.composerDraft" in store
+    assert "!input.pendingMessageFiles.length" in store
+    assert "!input.artifactAnchors.length" in store
+    restore = store.split("canRestoreInput && {", 1)[1].split("}", 1)[0]
+    assert "...previousInput" in restore
+    assert "previousInput.pendingMessageFiles" in restore
 
 
 def test_phase_six_auth_restored_event_and_durable_resume_contract_are_represented():

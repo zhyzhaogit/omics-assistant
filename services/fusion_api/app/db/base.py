@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from services.fusion_api.app.main_models import (
     DEFAULT_DISABLED_USER_ID,
@@ -22,6 +22,9 @@ from services.fusion_api.app.main_models import (
     UserSessionRecord,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 FUSION_SCHEMA_VERSION = 7
 OWNED_SESSION_EVENTS_SQL = """
     FROM events AS e
@@ -29,7 +32,9 @@ OWNED_SESSION_EVENTS_SQL = """
     JOIN runs AS r ON r.id = e.run_id AND r.session_id = e.session_id AND r.owner_user_id = e.owner_user_id
     WHERE e.session_id = ?
 """
-RUN_SNAPSHOT_KEYS = frozenset({"input_context", "governance", "provenance", "protocol_execution", "signoff"})
+RUN_SNAPSHOT_KEYS = frozenset(
+    {"input_context", "input_recovery", "governance", "provenance", "protocol_execution", "signoff"}
+)
 
 
 def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
@@ -38,6 +43,26 @@ def _user_id_from_scope(user_scope: UserScope | AuthenticatedUser | str) -> str:
     if isinstance(user_scope, UserScope):
         return user_scope.user_id
     return user_scope.id
+
+
+def _session_messages(conn: sqlite3.Connection, session_id: str) -> list[StoredMessage]:
+    return [
+        StoredMessage(**row)
+        for row in conn.execute(
+            "SELECT role, content, created_at, run_id FROM messages WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        )
+    ]
+
+
+def _check_session_snapshot(conn: sqlite3.Connection, session_id: str, snapshot: ChatSession) -> None:
+    """Compare inside the write transaction, including a session recreated under the same ID."""
+    current = conn.execute(
+        "SELECT 1 FROM sessions WHERE id = ? AND owner_user_id = ? AND created_at = ?",
+        (session_id, snapshot.owner_user_id, snapshot.created_at),
+    ).fetchone()
+    if current is None or snapshot.id != session_id or _session_messages(conn, session_id) != snapshot.messages:
+        raise ValueError("Session history changed. Refresh and try again.")
 
 
 def _canonical_run_snapshot(
@@ -73,6 +98,8 @@ def _validate_run_snapshot_write(status: str, metadata: dict[str, Any], key: str
 
 
 class FusionStorage:
+    input_backup_root: Path
+
     def list_projects(self) -> list[ProjectRecord]: ...
     def list_projects_for_user(self, user_scope: UserScope | AuthenticatedUser | str) -> list[ProjectRecord]: ...
     def get_project(self, project_id: str) -> ProjectRecord | None: ...
@@ -106,9 +133,15 @@ class FusionStorage:
         self, session_id: str, message: StoredMessage, user_scope: UserScope | AuthenticatedUser | str
     ) -> None: ...
     def replace_messages_for_user(
-        self, session_id: str, messages: list[StoredMessage], user_scope: UserScope | AuthenticatedUser | str
+        self,
+        session_id: str,
+        messages: list[StoredMessage],
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        expected_session: ChatSession,
     ) -> None: ...
     def add_trace(self, session_id: str, trace: StoredTrace) -> None: ...
+    def is_current_registration(self, session: ChatSession, item: StoredFile) -> bool: ...
     def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None: ...
     def add_file_for_user(
         self, session_id: str, file: StoredFile, *, kind: str, user_scope: UserScope | AuthenticatedUser | str
@@ -217,7 +250,14 @@ class FusionStorage:
         scope: str = "all",
         limit: int = 30,
     ) -> list[dict[str, Any]]: ...
-    def create_run(self, run: RunRecord) -> None: ...
+    def create_run(
+        self,
+        run: RunRecord,
+        *,
+        expected_session: ChatSession | None = None,
+        expected_inputs: tuple[StoredFile, ...] = (),
+        workspace_root: Path | None = None,
+    ) -> None: ...
     def update_run_status(self, session_id: str, run_id: str, *, status: str) -> RunRecord | None: ...
     def complete_run(
         self,
@@ -293,6 +333,7 @@ class FusionStorage:
     ) -> None: ...
     def save_plan_approval(self, approval: PlanApprovalRecord) -> None: ...
     def get_plan_approval(self, session_id: str) -> PlanApprovalRecord | None: ...
+    def approved_requests(self, session_id: str, run_id: str) -> list[PlanApprovalRecord]: ...
     def decide_plan_approval(
         self, session_id: str, approval_id: str, *, status: str, reason: str | None = None
     ) -> PlanApprovalRecord | None: ...

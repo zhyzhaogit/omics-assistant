@@ -16,6 +16,7 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
+import { parseArtifactSnapshotPath, resolveArtifactReference } from '../../store/reducers/artifactReducer';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useI18n } from '../../i18n';
 
@@ -26,7 +27,8 @@ interface MarkdownRendererProps {
   density?: MarkdownDensity;
   className?: string;
   staticGuide?: boolean;
-  runId?: string;
+  /** null marks an unbound live reply. Only historical messages may omit the run ID. */
+  runId?: string | null;
 }
 
 function densityClass(density: MarkdownDensity): string {
@@ -64,28 +66,63 @@ function getArtifactFileType(filename: string): 'image' | 'table' | 'data' {
 export function ArtifactFilePill({
   filename,
   reference,
+  chat,
   runId,
 }: {
   filename: string;
   reference?: string;
-  runId?: string;
+  chat?: boolean;
+  runId?: string | null;
 }) {
   const { t } = useI18n();
   const withinLink = useContext(MarkdownLinkContext);
   const [unresolved, setUnresolved] = useState(false);
   const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
+  const target = reference ?? filename;
+  const artifacts = useOmicsStore((state) => state.artifacts);
+  const runs = useOmicsStore((state) => state.runs);
+  const isStreaming = useOmicsStore((state) => state.isStreaming);
+  const resolution = useMemo(() => {
+    if (runId === null) return 'text';
+    if (!chat) return 'preview';
+    const artifact = resolveArtifactReference(artifacts, target, runId);
+    if (!artifact) {
+      const ambiguous = artifacts.some((item) => resolveArtifactReference([item], target, runId));
+      return ambiguous || reference ? 'unresolved' : 'text';
+    }
+    if (!runId) {
+      const snapshot = parseArtifactSnapshotPath(artifact.path ?? '');
+      const exactPath = target.replace(/^(\.\/)+/, '') === artifact.path;
+      if (snapshot && !exactPath && (isStreaming || runs.length !== 1 || runs[0].id !== snapshot.runId)) {
+        return 'text';
+      }
+      if (!snapshot && (isStreaming || (runs.length > 1 && !(reference && exactPath)))) return 'text';
+    }
+    return 'preview';
+  }, [artifacts, chat, isStreaming, reference, runId, runs, target]);
   const type = getArtifactFileType(filename);
   const Icon = type === 'image' ? Image : type === 'table' ? FileSpreadsheet : FileText;
 
   const handleClick = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const found = await previewArtifactByName(reference ?? filename, runId);
+    if (runId === null) return;
+    const found = await previewArtifactByName(target, runId);
     setUnresolved(!found);
   };
 
   // Inline code inside a normal link must not turn into a nested interactive button.
-  if (withinLink) return <code>{filename}</code>;
+  if (withinLink || resolution === 'text') return <code>{filename}</code>;
+  if (resolution === 'unresolved') {
+    return (
+      <span>
+        <code>{filename}</code>
+        <span role="status" className="ml-1 text-xs text-muted-foreground">
+          {t('artifactReferenceUnresolved')}
+        </span>
+      </span>
+    );
+  }
 
   return (
     <>
@@ -414,7 +451,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         if (isInline) {
           const trimmed = codeText.trim();
           if (!staticGuide && isArtifactReference(trimmed, knownArtifactNames)) {
-            return <ArtifactFilePill filename={trimmed} runId={runId} />;
+            return <ArtifactFilePill chat={density === 'chat'} filename={trimmed} runId={runId} />;
           }
           return (
             <code
@@ -449,7 +486,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           }
           if (isArtifactReference(reference, knownArtifactNames)) {
             const label = isArtifactReference(text, knownArtifactNames) ? text : reference.split('/').pop()!;
-            return <ArtifactFilePill filename={label} reference={reference} runId={runId} />;
+            return <ArtifactFilePill chat={density === 'chat'} filename={label} reference={reference} runId={runId} />;
           }
         }
         return (
@@ -466,7 +503,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         );
       },
     }),
-    [knownArtifactNames, runId, staticGuide],
+    [density, knownArtifactNames, runId, staticGuide],
   );
 
   return (

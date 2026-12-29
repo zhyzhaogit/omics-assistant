@@ -87,7 +87,7 @@ def _clone_session_record(
         for kind, items, copies in groups:
             for item in items:
                 if not _is_safe_relative_path(item.path):
-                    continue
+                    raise HTTPException(status_code=400, detail="Unsafe artifact path")
                 src = _safe_artifact_file(artifact_workspace_root, source.workspace_path, item.path)
                 if not src.is_file():
                     _logger.warning("Skipping missing source file %s during clone of %s", item.path, source.id)
@@ -98,6 +98,10 @@ def _clone_session_record(
                     size = copy_to_stage(src, dst)
                 except FileExistsError:
                     raise HTTPException(status_code=409, detail="Conflicting paths in session") from None
+                except (FileNotFoundError, HTTPException) as exc:
+                    if isinstance(exc, HTTPException) and exc.status_code != 404:
+                        raise
+                    raise HTTPException(status_code=409, detail="Source file missing during clone") from None
                 digest = compute_file_sha256(dst)
                 if not digest or (item.sha256 and item.sha256 != digest):
                     raise HTTPException(status_code=409, detail="Source file changed during clone")
@@ -113,7 +117,10 @@ def _clone_session_record(
                 )
         storage.save_cloned_session(cloned, note.get("content") if note else None)
     except BaseException:
-        shutil.rmtree(workspace)
+        try:
+            shutil.rmtree(workspace)
+        except OSError:
+            _logger.exception("Failed to remove workspace for failed clone %s", new_session_id)
         raise
 
     try:

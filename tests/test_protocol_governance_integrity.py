@@ -84,7 +84,18 @@ def test_workspace_thresholds_ignored_and_explicit_zero_kept(tmp_path):
         "changed_output",
         "missing_r",
         "failed_r",
-        "copied_r",
+        "identical",
+        "unit_p",
+        "rounded_r",
+        "bad_python_bh",
+        "bad_r_bh",
+        "underflow_r",
+        "rounded_to_one",
+        "r_fdr_crossing",
+        "consensus_fdr_crossing",
+        "uncertain_completion",
+        "uncertain_stage",
+        "contradictory_completion",
         "no_metrics",
         "forged",
         "bad_table",
@@ -133,6 +144,8 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
     run.metadata["parameters"] = run.metadata["protocol_execution"]["parameters"].copy()
     if failure == "bad_receipt":
         stages[1]["ok"] = False
+    if failure == "uncertain_stage":
+        stages[1]["terminated"] = False
     if failure == "wrong_run":
         run.metadata["protocol_execution"]["run_id"] = "another-run"
     if failure == "missing_threshold":
@@ -164,7 +177,12 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         if lang == "r" and failure == "missing_completion":
             continue
         ok = not (lang == "r" and failure == "failed_r")
-        emit("execution_completed", dict(stage, ok=ok, exit_code=0, cancelled=False, timed_out=False))
+        completion = dict(stage, ok=ok, exit_code=0, cancelled=False, timed_out=False)
+        if lang == "r" and failure == "uncertain_completion":
+            completion["execution_uncertain"] = True
+        if lang == "r" and failure == "contradictory_completion":
+            completion["status"] = "failed"
+        emit("execution_completed", completion)
     metrics = {
         "jaccard_index": 0.9 if failure == "forged" else 1.0,
         "log2fc_pearson_r": 1.0,
@@ -175,18 +193,27 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         "fdr_threshold": 0.05 if failure == "bad_threshold" else 0.03,
         "log2fc_threshold": 0,
     }
-    py_rows = "A,3.5,2,0.01,0.01\nB,7.5,-2,0.02,0.02\n"
-    r_rows = "A,3,0.01,0.01\nB,-3,0.02,0.02\n"
-    merged = "A,3.5,2.5,0.01,0.01,True\nB,7.5,-2.5,0.02,0.02,True\n"
-    if failure == "copied_r":
-        r_rows = "A,2,0.01,0.01\nB,-2,0.02,0.02\n"
-    if failure in {"bad_table", "copied_r"}:
+    py_rows = "A,3.5,2,0.005,0.01\nB,7.5,-2,0.02,0.02\n"
+    r_rows = "A,3,0.005,0.01\nB,-3,0.02,0.02\n"
+    merged = "A,3.5,2.5,0.005,0.01,True\nB,7.5,-2.5,0.02,0.02,True\n"
+    if failure == "identical":
+        r_rows = "A,2,0.005,0.01\nB,-2,0.02,0.02\n"
+    if failure in {"bad_table", "identical"}:
         merged = merged.replace("2.5", "2")
+    if failure == "rounded_r":
+        r_rows = r_rows.replace("0.005,0.01", "0.00617283945061728,0.0123456789012346")
+        merged = merged.replace("0.005,0.01", "0.00617283945061728,0.0123456789012346")
+    if failure == "bad_python_bh":
+        py_rows = py_rows.replace("0.005,0.01", "0.005,0.009999999999999998")
+    if failure == "bad_r_bh":
+        r_rows = r_rows.replace("0.005,0.01", "0.004,0.01")
+    if failure == "underflow_r":
+        r_rows = r_rows.replace("0.005,0.01", "1e-500,0")
     if failure == "bad_flag":
         merged = merged.replace("True", "False")
     if failure == "discordant":
-        r_rows = "A,-3,0.01,0.01\nB,3,0.02,0.02\n"
-        merged = "A,3.5,-0.5,0.01,0.01,False\nB,7.5,0.5,0.02,0.02,False\n"
+        r_rows = "A,-3,0.005,0.01\nB,3,0.02,0.02\n"
+        merged = "A,3.5,-0.5,0.005,0.01,False\nB,7.5,0.5,0.02,0.02,False\n"
         metrics.update(direction_conflicts_count=2, consensus_sig_count=0)
         metrics["log2fc_pearson_r"] = -1.0
     if failure == "one_sided":
@@ -195,6 +222,10 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         metrics.update(jaccard_index=0, r_sig_count=0, consensus_sig_count=0)
     if failure in {
         "no_hits",
+        "unit_p",
+        "rounded_to_one",
+        "r_fdr_crossing",
+        "consensus_fdr_crossing",
         "constant",
         "fake_overlap",
         "fake_correlation",
@@ -207,6 +238,19 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         r_rows = "A,2,0.4,0.5\nB,-2,0.5,0.5\n"
         merged = "A,3.5,2,0.4,0.5,False\nB,7.5,-2,0.5,0.5,False\n"
         metrics.update(jaccard_index=None, py_sig_count=0, r_sig_count=0, consensus_sig_count=0)
+        if failure in {"unit_p", "rounded_to_one"}:
+            py_rows = "A,3.5,2,1,1\nB,7.5,-2,1,1\n"
+            r_rows = "A,2,1,1\nB,-2,1,1\n"
+            merged = "A,3.5,2,1,1,False\nB,7.5,-2,1,1,False\n"
+            if failure == "rounded_to_one":
+                merged = merged.replace(",1,1,False", ",1,1.00000000000000001,False")
+        if failure == "r_fdr_crossing":
+            r_rows = r_rows.replace("0.4,0.5", "0.01499999999999999,0.03")
+            merged = merged.replace("0.4,0.5", "0.3,0.5")
+        if failure == "consensus_fdr_crossing":
+            py_rows = py_rows.replace("0.3,0.5", "0.015,0.03")
+            r_rows = r_rows.replace("0.4,0.5", "0.015,0.03")
+            merged = merged.replace("0.4,0.5", "0.015,0.029999999999999995")
         if failure in {"constant", "fake_correlation"}:
             py_rows = "A,3.5,0,1,1\nB,7.5,0,1,1\n"
             r_rows = "A,0,1,1\nB,0,1,1\n"
@@ -240,7 +284,7 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
     gate = next(v for v in evidence["validation_results"] if v["check_name"] == "dual_engine_consensus_concordance")
     report = evidence["report"]
     assert report["run_id"] == run.id
-    if failure in {"no_hits", "constant"}:
+    if failure in {"no_hits", "constant", "unit_p"}:
         assert gate["passed"], gate["message"]
         assert gate["details"]["arbitration_status"] == "NO_DISCOVERIES"
         assert "Validation status**: `FAILED`" not in report["markdown_content"]
@@ -252,7 +296,7 @@ def test_dual_engine_requires_independent_current_run_evidence(tmp_path, failure
         expected = "not applicable" if failure == "constant" else "1.00"
         assert f"Pearson r: {expected}" in claim["statement"]
         assert "ENGINE_DISCORDANCE" not in str(evidence["critic_review"])
-    elif failure:
+    elif failure not in {None, "identical", "rounded_r"}:
         assert gate["severity"] == "HARD_FAIL" and not gate["passed"]
         assert not evidence["claims"]
         assert "Validation status**: `FAILED`" in report["markdown_content"]

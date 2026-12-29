@@ -20,10 +20,12 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from omics_assistant.agent.events import AgentEvent
+from omics_assistant.agent.execution_receipts import verified_execution_success
 from omics_assistant.agent.executor_client import retry_workspace_path
 from services.fusion_api.app.artifact_policy import code_language, is_core_dump, is_text_preview, preview_kind
-from services.fusion_api.app.file_publication import STAGING_PREFIX, copy_to_stage
+from services.fusion_api.app.file_publication import STAGING_PREFIX, copy_to_stage, overlaps_project_drive
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
+from services.fusion_api.app.input_protection import restore_changed_inputs
 from services.fusion_api.app.main_models import ChatSession, EventRecord, StoredFile
 
 if TYPE_CHECKING:
@@ -163,8 +165,12 @@ def _reconcile_workspace_artifacts(
             # A pending cancellation may precede input staging.
             return
         source_session = replace(session, workspace_path=str(directory))
-    current = _workspace_file_snapshot(workspace_root, source_session, strict=retry)
     stored_session = storage.get_session(session.id, include_traces=False) or session
+    restored = False
+    if run_id and not retry:
+        workspace = _ensure_workspace_dir(workspace_root, stored_session.workspace_path or session.id)
+        restored = restore_changed_inputs(storage, stored_session, workspace, run_id)
+    current = _workspace_file_snapshot(workspace_root, source_session, strict=retry)
     registered_inputs = (
         retry_input_paths(storage, session.id, run_id)
         if retry and run_id
@@ -219,6 +225,9 @@ def _reconcile_workspace_artifacts(
                 )
             )
 
+    if restored:
+        raise ValueError("Input integrity check failed. A changed input was restored. Write results to a new path.")
+
 
 def _has_analysis_evidence(
     storage: FusionStorage, session_id: str, run_id: str, *, run_events: list[EventRecord] | None = None
@@ -237,10 +246,10 @@ def _has_analysis_evidence(
         return True  # Exact archive bytes are verified in the final publication gate.
     return any(
         event.type == "execution_completed"
-        and event.metadata.get("ok") is True
-        and not event.metadata.get("timed_out")
-        and not event.metadata.get("cancelled")
-        and event.metadata.get("exit_code", 0) == 0
+        and event.session_id == session_id
+        and event.run_id == run_id
+        and event.metadata.get("session_id") in (None, session_id)
+        and verified_execution_success(event.metadata, run_id)
         for event in run_events
     )
 
@@ -782,7 +791,7 @@ def _resolved_session_workspace(root: Path, workspace_path: str | None) -> Path 
         workspace.relative_to(root)
         if workspace == root:
             return None
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
     return workspace
 
@@ -790,15 +799,25 @@ def _resolved_session_workspace(root: Path, workspace_path: str | None) -> Path 
 def _cleanup_session_workspace(storage: FusionStorage, root: Path, session: ChatSession) -> None:
     """Remove a deleted session's files without touching shared or unsafe paths."""
     workspace = _resolved_session_workspace(root, session.workspace_path)
-    if workspace is None:
+    # A redirected path does not establish ownership of its target.
+    if not session.workspace_path or workspace is None or workspace != root / session.workspace_path:
         _logger.warning("session workspace cleanup skipped for unsafe path: %s", session.id)
         return
 
-    # A caller may intentionally reuse a workspace path. Never remove it while
-    # another session still references it, even across users.
+    # Reserve the shared drive and its ancestors even for archived projects.
+    if overlaps_project_drive(workspace.relative_to(root)):
+        _logger.warning("session workspace cleanup skipped for overlapping project drive: %s", workspace)
+        return
+
+    # Protect both the directory entry used to reach a workspace and its target,
+    # across all projects and owners. Either workspace can contain the other.
     for remaining in storage.list_sessions():
-        other_workspace = _resolved_session_workspace(root, remaining.workspace_path)
-        if other_workspace == workspace:
+        other_path = remaining.workspace_path or remaining.id
+        other_workspace = _resolved_session_workspace(root, other_path)
+        if (root / other_path).is_relative_to(workspace) or (
+            other_workspace is not None
+            and (other_workspace.is_relative_to(workspace) or workspace.is_relative_to(other_workspace))
+        ):
             _logger.warning("session workspace cleanup skipped because it is still referenced: %s", workspace)
             return
 

@@ -12,7 +12,7 @@ import pytest
 
 from scripts import verify_distribution as release
 
-METADATA = b"Name: omics-assistant\nVersion: 3.1.1\n\nOmics Assistant\n"
+METADATA = b"Name: omics-assistant\nVersion: 3.2.0\n\nOmics Assistant\n"
 WEB_NOTICES = b"## react - 19\n## KaTeX fonts\nSIL OPEN FONT LICENSE\n"
 REQUIREMENTS = (
     b"Requires-Dist: fastapi<1,>=0.115\n",
@@ -160,9 +160,9 @@ def test_sdist_rejects_link_without_extracting(tmp_path):
 
 @pytest.mark.parametrize("header", [b"Version: 2.0.0", b"Requires-Dist: biomni>=1.0"])
 def test_rejects_wrong_release_metadata(header):
-    metadata = METADATA.replace(b"Version: 3.1.1", header)
+    metadata = METADATA.replace(b"Version: 3.2.0", header)
     if header.startswith(b"Requires"):
-        metadata = b"Version: 3.1.1\n" + metadata
+        metadata = b"Version: 3.2.0\n" + metadata
     with pytest.raises(ValueError, match="version|Upstream dependency"):
         release.check_contents(set(), metadata, wheel=True, require_web=False)
 

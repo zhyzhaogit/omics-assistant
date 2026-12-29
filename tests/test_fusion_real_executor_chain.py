@@ -160,8 +160,8 @@ def test_fusion_api_runtime_executor_chain_streams_artifact_and_replay(monkeypat
         "tool_result",
         "assistant_delta",
         "trace",
-        "final_answer",
         "artifact_created",
+        "final_answer",
         "done",
     ]
     assert "3.141592653589793" in stream_response.text

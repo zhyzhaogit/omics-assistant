@@ -25,7 +25,7 @@ def _execute(*, code, **kwargs):
     stdout = StringIO()
     with redirect_stdout(stdout):
         exec(code, {"__name__": "__biomni_session__"})
-    return SimpleNamespace(stdout=stdout.getvalue(), stderr="", exit_code=0, timed_out=False, cancelled=False)
+    return SimpleNamespace(ok=True, stdout=stdout.getvalue(), stderr="", exit_code=0, timed_out=False, cancelled=False)
 
 
 @pytest.mark.parametrize("role", ["donor_col", "condition_col"])
@@ -45,6 +45,53 @@ def test_embedded_qc_rejects_renamed_design_column(tmp_path, monkeypatch, role, 
         _execute(code=stage_scripts(PROTOCOL)[0][1])
     assert not Path("results/scrna_filtered_obs.csv").exists()
     assert not Path("results/scrna_filtered_counts.csv").exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("ambiguous", "Both matrix axes"),
+        ("cell", "Duplicate cell"),
+        ("gene", "Duplicate cell or gene"),
+        ("predicted_doublet ", "exact QC column name"),
+        ("PCT_COUNTS_MT", "exact QC column name"),
+    ],
+)
+def test_ambiguous_single_cell_inputs_stop_before_qc(tmp_path, monkeypatch, case, message):
+    monkeypatch.chdir(tmp_path)
+    spec = next(item for item in PROTOCOL_CATALOG if item["id"] == PROTOCOL)
+    params = validate_parameters(spec, {"min_genes": 1})
+    params.update(matrix_path="counts.csv", metadata_path="obs.csv")
+    Path(".protocol_params.json").write_text(json.dumps(params))
+    cells = ["a", "a " if case == "cell" else "b", "c", "d"]
+    genes = cells if case == "ambiguous" else ["MT-X", "MT-X " if case == "gene" else "Y"]
+    counts = pd.DataFrame([[1, 2, 3, 4], [10, 20, 30, 40]] * (len(genes) // 2), index=genes, columns=cells)
+    obs = pd.DataFrame({"condition": ["A", "A", "B", "B"], "donor_id": list("1234")}, index=cells)
+    if case == "PCT_COUNTS_MT":
+        obs[case] = 95
+    else:
+        obs["pct_counts_mt"] = 0
+    if case == "predicted_doublet ":
+        obs[case] = True
+    counts.to_csv("counts.csv")
+    obs.to_csv("obs.csv")
+    with pytest.raises(ValueError, match=message):
+        _execute(code=stage_scripts(PROTOCOL)[0][1])
+    assert not Path("results/scrna_filtered_obs.csv").exists()
+
+
+def test_transposed_counts_align_shuffled_cells_by_literal_id(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = next(item for item in PROTOCOL_CATALOG if item["id"] == PROTOCOL)
+    params = validate_parameters(spec, {"min_genes": 1})
+    params.update(matrix_path="counts.tsv", metadata_path="obs.csv")
+    Path(".protocol_params.json").write_text(json.dumps(params))
+    Path("counts.tsv").write_text("cell\tMT-X\tY\n01\t1\t9\n1\t1\t10\n03\t1\t11\n04\t1\t12\n")
+    Path("obs.csv").write_text("cell,condition,donor_id\n04,B,D4\n1,A,D2\n01,A,D1\n03,B,D3\n")
+    _execute(code=stage_scripts(PROTOCOL)[0][1])
+    obs = pd.read_csv("results/scrna_filtered_obs.csv", dtype=str)
+    assert obs["donor_id"].tolist() == ["D1", "D2", "D3", "D4"]
+    assert obs["total_counts"].tolist() == ["10", "11", "12", "13"]
 
 
 def _run(tmp_path, monkeypatch, case):

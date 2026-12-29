@@ -3,7 +3,9 @@ from __future__ import annotations
 import sqlite3
 import threading
 from contextlib import ExitStack, contextmanager
+from functools import cached_property
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from services.fusion_api.app.db.auth_repo import AuthRepoMixin
@@ -79,6 +81,13 @@ class SQLiteFusionStorage(
             if self._memory_conn is not None:
                 self._memory_conn.close()
             raise
+
+    @cached_property
+    def input_backup_root(self) -> Path:
+        if self._memory_conn is not None:
+            self._temporary_inputs = TemporaryDirectory(prefix="fusion-inputs-")
+            return Path(self._temporary_inputs.name)
+        return self.path.with_name(self.path.name + ".inputs").absolute()
 
     @contextmanager
     def worker_connection(self) -> Iterator[None]:

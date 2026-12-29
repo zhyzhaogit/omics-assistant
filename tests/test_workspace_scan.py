@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from services.fusion_api.app.artifact_helpers import _reconcile_workspace_artifacts, _workspace_file_snapshot
-from services.fusion_api.app.main_models import ChatSession
+from services.fusion_api.app.main_models import ChatSession, RunRecord
 
 
 def test_snapshot_prunes_only_root_internal_trees(tmp_path, monkeypatch):
@@ -47,6 +47,7 @@ def test_reconciliation_ignores_new_archive_entries_between_scans(tmp_path):
     session = ChatSession(id="session", workspace_path="session")
     storage = Mock()
     storage.get_session.return_value = session
+    storage.get_run.return_value = RunRecord(id="current-run", session_id=session.id)
     before = _workspace_file_snapshot(tmp_path, session)
     archived = tmp_path / session.id / ".artifacts/previous-run/digest/result.csv"
     archived.parent.mkdir(parents=True)

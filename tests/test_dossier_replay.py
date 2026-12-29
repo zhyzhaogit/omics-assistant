@@ -98,6 +98,138 @@ def test_internally_checksummed_wrong_result_fails(run, tmp_path):
     assert replay_dossier.replay_dossier(_export(run, tmp_path)) == {"status": "failed"}
 
 
+@pytest.mark.parametrize("field", ["time_col", "event_col", "arm_col", "covariates"])
+def test_receipt_cannot_change_selected_analysis_columns(run, tmp_path, field):
+    run.metadata["parameters"] = {**run.metadata["protocol_execution"]["parameters"], field: "other"}
+    with pytest.raises(ValueError, match="selected run parameter"):
+        _export(run, tmp_path)
+
+
+@pytest.mark.parametrize("name", ["clinical.csv", "cohort_baseline_summary.csv"])
+def test_protocol_manifest_must_agree_with_verified_files(run, tmp_path, name):
+    governance = run.metadata["governance"]
+    governance["manifest"] = {"file_hashes": {name: "0" * 64}}
+    assert replay_dossier.replay_dossier(_export(run, tmp_path)) == {"status": "failed"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"groups": {"A": 3}},
+        {"groups": {"A": 2, "B": True}},
+        {"groups": {"A": 1, "B": 2}},
+        {"sample_count": 4},
+    ],
+)
+def test_baseline_checks_the_reported_cohort_size_and_arm_counts(run, tmp_path, change):
+    manifest = {"groups": {"A": 2, "B": 1}, "sample_count": 3}
+    run.metadata["governance"]["manifest"] = manifest
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == "verified"
+    manifest.update(change)
+    assert replay_dossier.replay_dossier(_export(run, tmp_path)) == {"status": "failed"}
+
+
+def test_manifest_uses_selected_input_for_shared_basename(run, tmp_path):
+    receipt = run.metadata["protocol_execution"]
+    name = "cohort_baseline_summary.csv"
+    source = _file(tmp_path, f"uploads/{name}", (tmp_path / "uploads/clinical.csv").read_bytes())
+    receipt["inputs"] = [source]
+    receipt["parameters"].update(matrix_path=source["path"], metadata_path=source["path"])
+    run.metadata["parameters"] = receipt["parameters"].copy()
+    run.metadata["governance"]["manifest"] = {"file_hashes": {name: source["sha256"]}}
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == "verified"
+
+
+def test_unrelated_output_cannot_replace_baseline(run, tmp_path):
+    run.metadata["governance"]["artifacts"] = [_file(tmp_path, ".artifacts/run/results/other.csv", b"a,b\n1,2\n")]
+    assert replay_dossier.replay_dossier(_export(run, tmp_path)) == {"status": "failed"}
+
+
+@pytest.mark.parametrize(
+    "old,new,status",
+    [
+        (b"4.0", b"4.0_0", "failed"),
+        (b"4.0", "４.０".encode(), "failed"),
+        (b"4.0", b"4e+0", "verified"),
+        (b"A,2,", b"A,0_2,", "failed"),
+        (b"0.5", b"0.5_0", "failed"),
+        (b"B,1,1,", b"B,1,1.0,", "verified"),
+        (b"B,1,1,", b"B,1,1.0000000000000001,", "failed"),
+        (b"B,1,1,", b"B,1,1e999999999999999999999,", "failed"),
+        (b"B,1,1,", b"B,1,sNaN,", "failed"),
+        (b"1.0,0.0", b"1.0,-1e-16", "failed"),
+        (b"1.0,0.0", b"1.0,-1e-999", "failed"),
+        (b"1.0,0.0", b"1.0,1e-999999999999999999999", "failed"),
+    ],
+)
+def test_baseline_numeric_fields(run, tmp_path, old, new, status):
+    artifact = run.metadata["governance"]["artifacts"][0]
+    data = (tmp_path / artifact["path"]).read_bytes().replace(old, new)
+    artifact.update(
+        _file(tmp_path, f".artifacts/run/{sha256(data).hexdigest()}/results/cohort_baseline_summary.csv", data)
+    )
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == status
+
+
+@pytest.mark.parametrize(
+    "legacy,labels,reported,status",
+    [
+        (True, ("01", "02"), ("1", "2"), "verified"),
+        (True, ("01", "02"), ("01", "02"), "failed"),
+        (True, ("01", "B"), ("01", "B"), "verified"),
+        (True, ("1.00", "2.00"), ("1.0", "2.0"), "unsupported"),
+        (False, ("01", "02"), ("01", "02"), "verified"),
+        (False, ("01", "02"), ("1", "2"), "failed"),
+    ],
+)
+def test_clinical_arm_inference_depends_on_reviewed_scripts(
+    run, tmp_path, monkeypatch, legacy, labels, reported, status
+):
+    if legacy:
+        # Exercise the legacy interpretation of a verified pair without requiring a Git checkout.
+        assert replay_dossier._CLINICAL_V311 in replay_dossier._CLINICAL_SCRIPTS
+        stages = run.metadata["protocol_execution"]["stages"]
+        reviewed = tuple(stage["code_sha256"] for stage in stages)
+        assert reviewed != replay_dossier._CLINICAL_V311
+        monkeypatch.setattr(replay_dossier, "_CLINICAL_V311", reviewed)
+    a, b = labels
+    data = f"id,t,e,arm\na,2,1,{a}\nb,6,0,{a}\nc,1,1,{b}\n".encode()
+    source = run.metadata["protocol_execution"]["inputs"][0]
+    source.update(_file(tmp_path, source["path"], data))
+    a, b = reported
+    result = (f"arm,n_patients,events,median_followup,censoring_rate\n{a},2,1,4.0,0.5\n{b},1,1,1.0,0.0\n").encode()
+    governance = run.metadata["governance"]
+    governance["manifest"] = {"sample_count": 3, "groups": {a: 2, b: 1}}
+    name = f".artifacts/run/{sha256(result).hexdigest()}/results/cohort_baseline_summary.csv"
+    governance["artifacts"][0].update(_file(tmp_path, name, result))
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == status
+
+
+@pytest.mark.parametrize("label,status", [(b"01", "verified"), (b"NA", "failed"), (b"<NA>", "failed")])
+def test_baseline_arm_tokens(run, tmp_path, label, status):
+    source = run.metadata["protocol_execution"]["inputs"][0]
+    data = (tmp_path / source["path"]).read_bytes().replace(b",B\n", b"," + label + b"\n")
+    source.update(_file(tmp_path, source["path"], data))
+    artifact = run.metadata["governance"]["artifacts"][0]
+    data = (tmp_path / artifact["path"]).read_bytes().replace(b"B,", label + b",")
+    artifact.update(
+        _file(tmp_path, f".artifacts/run/{sha256(data).hexdigest()}/results/cohort_baseline_summary.csv", data)
+    )
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == status
+
+
+@pytest.mark.parametrize(
+    "identifier,covariate,status",
+    [("01", "14", "verified"), ("NA", "14", "failed"), ("01", "<NA>", "failed")],
+)
+def test_replay_rejects_missing_patient_or_covariate(run, tmp_path, identifier, covariate, status):
+    receipt = run.metadata["protocol_execution"]
+    receipt["parameters"]["covariates"] = "age"
+    data = f"id,t,e,arm,age\n{identifier},2,1,A,12\nb,6,0,A,{covariate}\nc,1,1,B,15\n".encode()
+    receipt["inputs"][0].update(_file(tmp_path, "uploads/clinical.csv", data))
+    assert replay_dossier.replay_dossier(_export(run, tmp_path))["status"] == status
+
+
 def test_unknown_script_is_never_executed(run, tmp_path):
     marker = tmp_path / "executed"
     code = f"open({str(marker)!r}, 'w').close()"
@@ -268,6 +400,10 @@ def test_export_endpoint_reads_only_selected_run_receipt(run, tmp_path):
         storage.create_run(run)
         storage.save_run_snapshot(run.session_id, run.id, key="governance", snapshot=governance)
         storage.complete_run(run.session_id, run.id, status="completed")
+        report = client.get(f"/api/v1/sessions/{run.session_id}/scientific-report", params={"run_id": run.id}).json()[
+            "report"
+        ]
+        assert report["offline_verification_scope"] == "clinical_survival_cox_km/cohort_baseline_summary.csv"
         response = client.get(f"/api/v1/sessions/{run.session_id}/export-dossier", params={"run_id": run.id})
         assert response.status_code == 200
         path = tmp_path / "export.zip"

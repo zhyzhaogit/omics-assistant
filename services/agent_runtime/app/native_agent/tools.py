@@ -8,6 +8,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.error import HTTPError
 from uuid import uuid4
@@ -23,17 +24,16 @@ from omics_assistant.agent.context_budget import (
 from omics_assistant.agent.events import enter_plan_mode as make_enter_plan_mode_event
 from omics_assistant.agent.events import exit_plan_mode as make_exit_plan_mode_event
 from omics_assistant.agent.events import todo_write as make_todo_write_event
+from omics_assistant.agent.execution_receipts import completion_succeeded, execution_stop_uncertain, valid_completion
 from omics_assistant.agent.plan_approval import (
     PlanApprovalGate,
     is_readonly_inspection_code,
     resolve_plan_approval_timeout_seconds,
 )
 from services.agent_runtime.app.execution_bridge import (
-    _completion_succeeded,
     _error_payload,
     _normalize_event,
     _raw_event_identity,
-    _valid_completion,
 )
 
 if TYPE_CHECKING:
@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from services.agent_runtime.app.native_agent.skills import RunSkillView
     from services.agent_runtime.app.provenance import RunProvenanceTracker
 
+# Admission failures recognized by the executor profile forwarder.
+_PRE_EXECUTION_HTTP_ERRORS = (400, 403, 409, 422)
 _EXECUTOR_PROFILES: dict[str, str] = {
     "python": "python-general",
     "r": "r-base",
@@ -259,6 +261,7 @@ class RunToolContext:
     provenance_tracker: RunProvenanceTracker | None
     emit_event: Callable[[dict[str, Any]], None]
     on_project_env_changed: Callable[[str | None], None] | None = None
+    on_execution_dispatch: Callable[[], None] | None = None
     on_execution_cancel_meta: Callable[[dict[str, Any]], None] | None = None
     stuck_tracker: ExecutionStuckTracker = field(default_factory=ExecutionStuckTracker)
     execution_rounds: int = 0
@@ -305,12 +308,32 @@ def _emit_uncertain_failure(
             run_id=ctx.run_id,
             language=language,
             profile_id=profile_id,
+            ok=False,
             execution_uncertain=True,
             reason=reason,
         )
     )
     ctx.terminate_run = True
     return f"ERROR: {message} The action was not retried."
+
+
+def _executor_http_failure(ctx: RunToolContext, exc: HTTPError, action_id: str, language: str, profile_id: str) -> str:
+    if exc.code not in _PRE_EXECUTION_HTTP_ERRORS:
+        return _emit_uncertain_failure(ctx, action_id=action_id, language=language, profile_id=profile_id)
+    message = f"Executor rejected the request with HTTP {exc.code}."
+    ctx.last_execution_ok = False
+    ctx.emit_event(
+        _error_payload(
+            "executor_execution_rejected",
+            message,
+            action_id=action_id,
+            run_id=ctx.run_id,
+            language=language,
+            profile_id=profile_id,
+            http_status=exc.code,
+        )
+    )
+    return f"ERROR: {message}"
 
 
 def _run_executor_code(ctx: RunToolContext, *, code: str, language: str) -> str:
@@ -355,6 +378,8 @@ def _run_executor_code(ctx: RunToolContext, *, code: str, language: str) -> str:
         ctx.terminate_run = True
         return f"ERROR: {message}"
 
+    if ctx.on_execution_dispatch is not None:
+        ctx.on_execution_dispatch()
     stream_execute = getattr(ctx.executor_client, "stream_execute", None)
     if not callable(stream_execute):
         return _run_sync_executor_code(ctx, code=code, language=language, profile_id=profile_id, action_id=action_id)
@@ -380,16 +405,40 @@ def _run_executor_code(ctx: RunToolContext, *, code: str, language: str) -> str:
     stdout_parts: list[str] = []
     stderr_parts: list[str] = []
     completion: dict[str, Any] | None = None
-    execution_started = False
-    explicit_rejection = False
-    invalid_terminal = False
+    received_event = False
+    rejection: dict[str, Any] | None = None
 
     try:
         for raw in stream_execute(**stream_kwargs):
             raw_type, raw_metadata = _raw_event_identity(raw)
-            if raw_type == "execution_completed" and not _valid_completion(raw_metadata, ctx.run_id):
-                invalid_terminal = True
-                continue
+            if completion is not None or rejection is not None:
+                return _emit_uncertain_failure(
+                    ctx, action_id=action_id, language=language, profile_id=profile_id, reason="event_after_terminal"
+                )
+            rejected = raw_type == "error" and raw_metadata.get("error_code") == "executor_execution_rejected"
+            if rejected and (
+                received_event
+                or raw_metadata.get("run_id") != ctx.run_id
+                or raw_metadata.get("session_id") not in (None, ctx.session_id)
+                or raw_metadata.get("unverified_run_id", False) is not False
+                or execution_stop_uncertain(raw_metadata)
+                or any(
+                    raw_metadata[key] not in _PRE_EXECUTION_HTTP_ERRORS
+                    for key in ("status_code", "http_status")
+                    if key in raw_metadata
+                )
+            ):
+                return _emit_uncertain_failure(
+                    ctx, action_id=action_id, language=language, profile_id=profile_id, reason="invalid_rejection"
+                )
+            received_event = True
+            if raw_type == "execution_completed" and (
+                not valid_completion(raw_metadata, ctx.run_id)
+                or raw_metadata.get("session_id") not in (None, ctx.session_id)
+            ):
+                return _emit_uncertain_failure(
+                    ctx, action_id=action_id, language=language, profile_id=profile_id, reason="invalid_terminal"
+                )
             payload = _normalize_event(
                 raw,
                 action_id=action_id,
@@ -397,9 +446,12 @@ def _run_executor_code(ctx: RunToolContext, *, code: str, language: str) -> str:
                 language=language,
                 profile_id=profile_id,
             )
+            if rejected:
+                rejection = payload
+                continue
             event_type = payload["type"]
             if event_type == "execution_completed":
-                payload["metadata"]["ok"] = _completion_succeeded(payload["metadata"])
+                payload["metadata"]["ok"] = completion_succeeded(payload["metadata"])
             if event_type not in {
                 "execution_started",
                 "execution_stdout",
@@ -411,61 +463,45 @@ def _run_executor_code(ctx: RunToolContext, *, code: str, language: str) -> str:
             ctx.emit_event(payload)
             content = str(payload.get("content") or "")
             metadata = payload["metadata"]
-            if event_type == "execution_started":
-                execution_started = True
-            elif event_type == "execution_stdout":
+            if event_type == "execution_stdout":
                 stdout_parts.append(content)
             elif event_type == "execution_stderr":
                 stderr_parts.append(content)
             elif event_type == "execution_completed":
                 completion = metadata
-                if ctx.on_execution_cancel_meta is not None:
-                    ctx.on_execution_cancel_meta(metadata)
-            elif metadata.get("error_code") == "executor_execution_rejected":
-                explicit_rejection = True
     except HTTPError as exc:
-        if execution_started:
+        if received_event:
             return _emit_uncertain_failure(ctx, action_id=action_id, language=language, profile_id=profile_id)
-        message = f"Executor rejected the request with HTTP {exc.code}."
-        ctx.last_execution_ok = False
-        ctx.emit_event(
-            _error_payload(
-                "executor_execution_rejected",
-                message,
-                action_id=action_id,
-                run_id=ctx.run_id,
-                language=language,
-                profile_id=profile_id,
-                http_status=exc.code,
-            )
-        )
-        return f"ERROR: {message}"
-    except (OSError, RuntimeError, ValueError):
+        return _executor_http_failure(ctx, exc, action_id, language, profile_id)
+    except (HTTPException, EOFError, OSError, RuntimeError, ValueError):
         return _emit_uncertain_failure(ctx, action_id=action_id, language=language, profile_id=profile_id)
 
+    if rejection is not None:
+        ctx.last_execution_ok = False
+        ctx.emit_event(rejection)
+        return "ERROR: Executor rejected the request before execution started."
     if completion is None:
-        if explicit_rejection and not execution_started:
-            ctx.last_execution_ok = False
-            return "ERROR: Executor rejected the request before execution started."
         return _emit_uncertain_failure(
             ctx,
             action_id=action_id,
             language=language,
             profile_id=profile_id,
-            reason="invalid_terminal" if invalid_terminal else "missing_terminal",
+            reason="missing_terminal",
         )
 
-    ok = _completion_succeeded(completion)
-    raw_exit_code = completion.get("exit_code")
-    exit_code = (
-        int(raw_exit_code)
-        if isinstance(raw_exit_code, int) and not isinstance(raw_exit_code, bool)
-        else (0 if ok else 1)
-    )
+    if ctx.on_execution_cancel_meta is not None:
+        ctx.on_execution_cancel_meta(completion)
+    return _record_execution_result(ctx, code, completion, "".join(stdout_parts), "".join(stderr_parts))
+
+
+def _record_execution_result(
+    ctx: RunToolContext, code: str, completion: dict[str, Any], raw_stdout: str, raw_stderr: str
+) -> str:
+    ok = completion["ok"]
+    # Keep the executor's exit code in evidence, but signal failure to the model and stuck tracker.
+    exit_code = completion["exit_code"]
     if not ok and exit_code == 0:
         exit_code = 1
-    raw_stdout = "".join(stdout_parts)
-    raw_stderr = "".join(stderr_parts)
     ctx.last_execution_ok = ok
     ctx.last_execution_outcome = ExecutionOutcome(stdout=raw_stdout, stderr=raw_stderr, exit_code=exit_code)
     formatted = format_execution_output_for_context(
@@ -547,34 +583,29 @@ def _run_sync_executor_code(
     try:
         result = ctx.executor_client.execute(**kwargs)
     except HTTPError as exc:
-        message = f"Executor rejected the request with HTTP {exc.code}."
-        ctx.last_execution_ok = False
-        ctx.emit_event(
-            _error_payload(
-                "executor_execution_rejected",
-                message,
-                action_id=action_id,
-                run_id=ctx.run_id,
-                language=language,
-                profile_id=profile_id,
-                http_status=exc.code,
-            )
-        )
-        return f"ERROR: {message}"
-    except (OSError, RuntimeError, ValueError):
+        return _executor_http_failure(ctx, exc, action_id, language, profile_id)
+    except (HTTPException, EOFError, OSError, RuntimeError, ValueError):
         return _emit_uncertain_failure(ctx, action_id=action_id, language=language, profile_id=profile_id)
-    ok = bool(result.exit_code == 0 and not result.timed_out and not getattr(result, "cancelled", False))
     completed_metadata = {
         "action_id": action_id,
-        "run_id": ctx.run_id,
+        "run_id": getattr(result, "run_id", ctx.run_id),
         "language": getattr(result, "language", language),
         "profile_id": getattr(result, "profile_id", None) or profile_id,
-        "exit_code": int(result.exit_code),
-        "timed_out": bool(result.timed_out),
-        "cancelled": bool(getattr(result, "cancelled", False)),
+        "exit_code": result.exit_code,
+        "timed_out": result.timed_out,
+        "cancelled": getattr(result, "cancelled", False),
         "namespace_reset": bool(getattr(result, "namespace_reset", False)),
-        "ok": ok,
+        "ok": getattr(result, "ok", True),
     }
+    if (
+        not valid_completion(completed_metadata, ctx.run_id)
+        or getattr(result, "session_id", None) not in (None, ctx.session_id)
+        or getattr(result, "unverified_run_id", False)
+    ):
+        return _emit_uncertain_failure(
+            ctx, action_id=action_id, language=language, profile_id=profile_id, reason="invalid_terminal"
+        )
+    completed_metadata["ok"] = completion_succeeded(completed_metadata)
     raw_stdout = str(getattr(result, "stdout", "") or "")
     raw_stderr = str(getattr(result, "stderr", "") or "")
     if raw_stdout:
@@ -606,38 +637,7 @@ def _run_sync_executor_code(
     if ctx.on_execution_cancel_meta is not None:
         ctx.on_execution_cancel_meta(completed_metadata)
     ctx.emit_event({"type": "execution_completed", "metadata": completed_metadata})
-    ctx.last_execution_ok = ok
-    ctx.last_execution_outcome = ExecutionOutcome(stdout=raw_stdout, stderr=raw_stderr, exit_code=int(result.exit_code))
-    tool_result_meta = {**completed_metadata, "tool_name": "execute_code", "stderr": raw_stderr}
-    if ctx.active_tool_call_id:
-        tool_result_meta["tool_call_id"] = ctx.active_tool_call_id
-    ctx.execute_tool_result_emitted = True
-    ctx.emit_event(
-        {
-            "type": "tool_result",
-            "content": raw_stdout if ok or raw_stdout else raw_stderr,
-            "metadata": tool_result_meta,
-        }
-    )
-    formatted = format_execution_output_for_context(
-        stdout=raw_stdout,
-        stderr=raw_stderr,
-        exit_code=int(result.exit_code),
-        workspace_path=ctx.workspace_path,
-        step_index=ctx.execution_rounds,
-        run_id=ctx.run_id,
-    )
-    decision = ctx.stuck_tracker.record(
-        code=code,
-        stdout=raw_stdout,
-        stderr=raw_stderr,
-        exit_code=int(result.exit_code),
-        is_scientific_failure=_is_scientific_failure(raw_stdout, raw_stderr),
-    )
-    directive = _build_native_stuck_directive(decision)
-    if directive:
-        formatted = f"{formatted}\n\n{directive}" if formatted else directive
-    return formatted or "(no output)"
+    return _record_execution_result(ctx, code, completed_metadata, raw_stdout, raw_stderr)
 
 
 def _run_install_packages(ctx: RunToolContext, *, approval_id: str, package_request: dict[str, Any]) -> str:

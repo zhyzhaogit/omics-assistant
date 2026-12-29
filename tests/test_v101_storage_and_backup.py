@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
-import subprocess
+import stat
 import sys
+import tarfile
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
@@ -108,26 +111,86 @@ def test_sqlite_enables_wal_pragmas_and_throttles_last_seen_at_writes(tmp_path: 
     assert fetched_stale.last_seen_at != stale_seen
 
 
-def test_backup_dev_dry_run_performs_zero_writes_and_closes_connections_on_error(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("with_inputs", [False, True])
+def test_backup_dev_restores_private_inputs_beside_database(tmp_path: Path, with_inputs: bool) -> None:
+    database = tmp_path / "custom.db"
+    workspace = tmp_path / ".runtime" / "workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "result").write_bytes(b"public result")
+    inputs = tmp_path / "custom.db.inputs"
+    if with_inputs:
+        (inputs / "session").mkdir(parents=True)
+        (inputs / "session" / "payload").write_bytes(b"private\x00data")
+        (inputs / "empty").write_bytes(b"")
+
+    with closing(sqlite3.connect(database)) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("CREATE TABLE sample AS SELECT 42 AS value")
+        source.commit()
+        target = backup_dev.create_backup(tmp_path, tmp_path / "backups", database)
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in target.iterdir())
+    manifest = dict(line.split(": ", 1) for line in (target / "MANIFEST.txt").read_text().splitlines() if line)
+    files = {"database": database.name, "workspace": "workspace.tar.gz"}
+    if with_inputs:
+        files["inputs"] = "custom.db.inputs.tar.gz"
+        assert manifest["inputs_archive"] == files["inputs"]
+    else:
+        assert "inputs_sha256" not in manifest
+        assert "inputs_archive" not in manifest
+    assert {p.name for p in target.iterdir()} == {*files.values(), "MANIFEST.txt"}
+    for key, name in files.items():
+        assert manifest[f"{key}_sha256"] == hashlib.sha256((target / name).read_bytes()).hexdigest()
+
+    with closing(sqlite3.connect(target / database.name)) as restored_db:
+        assert restored_db.execute("SELECT value FROM sample").fetchone() == (42,)
+    with tarfile.open(target / files["workspace"]) as archive:
+        assert archive.getnames() == ["workspace", "workspace/result"]
+        assert archive.extractfile("workspace/result").read() == b"public result"
+    if with_inputs:
+        restored = tmp_path / "restored"
+        with tarfile.open(target / files["inputs"]) as archive:
+            assert all(member.mode == (0o700 if member.isdir() else 0o600) for member in archive)
+            archive.extractall(restored, filter="data")
+        assert {p.relative_to(restored): p.read_bytes() for p in restored.rglob("*") if p.is_file()} == {
+            p.relative_to(tmp_path): p.read_bytes() for p in inputs.rglob("*") if p.is_file()
+        }
+
+
+def test_backup_dev_rejects_public_destination_and_linked_inputs(tmp_path: Path) -> None:
+    database = tmp_path / "test.db"
+    database.touch()
+    workspace = tmp_path / ".runtime" / "workspace"
+    workspace.mkdir(parents=True)
+    with pytest.raises(ValueError, match="outside the workspace"):
+        backup_dev.create_backup(tmp_path, workspace / "backups", database)
+    (tmp_path / "test.db.inputs").symlink_to(workspace, target_is_directory=True)
+    with pytest.raises(ValueError, match="private inputs directory"):
+        backup_dev.create_backup(tmp_path, tmp_path / "backups", database)
+    assert not (workspace / "backups").exists()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_backup_dev_dry_run_performs_zero_writes_and_closes_connections_on_error(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
     db_path = tmp_path / "fusion-dev.sqlite3"
     SQLiteFusionStorage(str(db_path))
     backup_dir = tmp_path / "backups"
+    inputs = tmp_path / "fusion-dev.sqlite3.inputs"
+    inputs.mkdir()
+    (inputs / "payload").write_bytes(b"synthetic")
+    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")}
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "scripts/backup_dev.py",
-            "--db",
-            str(db_path),
-            "--backup-dir",
-            str(backup_dir),
-            "--dry-run",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "would create backup:" in result.stdout
+    monkeypatch.setattr(backup_dev, "repo_root", lambda: tmp_path)
+    args = ["backup_dev.py", "--db", str(db_path), "--backup-dir", str(backup_dir), "--dry-run"]
+    monkeypatch.setattr(sys, "argv", args)
+    assert backup_dev.main() == 0
+    output = capsys.readouterr().out
+    assert "would create backup:" in output
+    assert str(inputs) in output
+    assert {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")} == before
     assert not backup_dir.exists()
 
     # Verify connections are closed even when src.backup raises OperationalError

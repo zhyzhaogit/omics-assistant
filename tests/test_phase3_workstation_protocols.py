@@ -14,6 +14,7 @@ import hashlib
 import json
 import shutil
 from typing import TYPE_CHECKING, Any
+from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 
@@ -221,13 +222,16 @@ def test_20000_row_tabular_explorer_pagination_sorting_and_filtering(tmp_path: P
 
 
 def test_executor_metrics_and_executable_protocol_end_to_end(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("BIOMNI_EXECUTOR_PROFILE_R_BASE_URL", raising=False)
     exec_app = create_executor_app(workspace_root=str(tmp_path))
     exec_http = TestClient(exec_app)
 
     def _inproc_transport(method: str, url: str, *, json: dict[str, Any] | None = None, timeout: int | None = None):
         path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
         resp = exec_http.request(method, path, json=json)
-        resp.raise_for_status()
+        # Match ExecutorClient's urllib transport for synchronous HTTP rejections.
+        if resp.is_error:
+            raise HTTPError(url, resp.status_code, resp.reason_phrase, resp.headers, None)
         return resp.json()
 
     exec_client = ExecutorClient("http://executor.internal:8010", transport=_inproc_transport)
@@ -292,7 +296,12 @@ def test_executor_metrics_and_executable_protocol_end_to_end(tmp_path: Path, mon
     assert "validation_primers.json" not in art_names
     assert plan["steps"][0]["status"] == "completed"
     if shutil.which("Rscript") is None:
-        assert l_body["status"] == "failed"
+        run = app.state.storage.get_run(sess_id, run_id)
+        assert l_body["status"] == run.status == "failed"
+        _, rejected = run.metadata["protocol_execution"]["stages"]
+        assert rejected["error_code"] == "executor_execution_rejected"
+        assert rejected["http_status"] == 400
+        assert not app.state.storage.has_cancellation_request(sess_id, run_id)
         assert plan["steps"][1]["status"] == "failed"
         assert "consensus_de_results.csv" not in art_names
         return

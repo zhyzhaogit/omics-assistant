@@ -130,6 +130,10 @@ def _compact_used_searches(messages: list[BaseMessage], max_chars: int) -> None:
             messages[index] = message.model_copy(update={"content": summary})
 
 
+def _is_user_edit(tool_name: str | None, text: str) -> bool:
+    return tool_name in {"enter_plan_mode", "request_package_install"} and text.startswith("USER_EDIT_AND_RESUME:")
+
+
 def compact_tool_messages(
     messages: list[BaseMessage],
     *,
@@ -145,7 +149,7 @@ def compact_tool_messages(
     for idx in tool_indices[:-keep_recent] if keep_recent > 0 else tool_indices:
         msg = compacted[idx]
         text = extract_text_content(msg.content)
-        if len(text) <= max_chars:
+        if len(text) <= max_chars or _is_user_edit(msg.name, text):
             continue
         head = text[:HISTORICAL_OBSERVATION_HEAD_CHARS]
         tail = text[-HISTORICAL_OBSERVATION_TAIL_CHARS:]
@@ -216,11 +220,9 @@ def _build_conversation_messages(
     return messages
 
 
-def _merge_stream_chunk(acc: AIMessageChunk | None, chunk: Any) -> AIMessageChunk | None:
-    if isinstance(chunk, AIMessageChunk):
-        return chunk if acc is None else acc + chunk
-    if isinstance(chunk, AIMessage):
-        converted = AIMessageChunk(
+def _merge_stream_chunk(acc: AIMessageChunk | None, chunk: AIMessage) -> AIMessageChunk:
+    if not isinstance(chunk, AIMessageChunk):
+        chunk = AIMessageChunk(
             content=chunk.content,
             additional_kwargs=dict(chunk.additional_kwargs or {}),
             response_metadata=dict(chunk.response_metadata or {}),
@@ -229,8 +231,7 @@ def _merge_stream_chunk(acc: AIMessageChunk | None, chunk: Any) -> AIMessageChun
             usage_metadata=getattr(chunk, "usage_metadata", None),
             id=chunk.id,
         )
-        return converted if acc is None else acc + converted
-    return acc
+    return chunk if acc is None else acc + chunk
 
 
 def _finalize_ai_message(acc: AIMessageChunk | None) -> AIMessage:
@@ -247,33 +248,115 @@ def _finalize_ai_message(acc: AIMessageChunk | None) -> AIMessage:
     )
 
 
+_FINISH_FIELDS = (
+    "finish_reason",
+    "normalized_finish_reason",
+    "stop_reason",
+    "stopReason",
+    "done_reason",
+    "status",
+    "finish_state",
+)
+_COMPLETE_REASONS = {
+    "tool_calls",
+    "tool_call",
+    "tool_use",
+    "function_call",
+    "stop",
+    "end_turn",
+    "stop_sequence",
+    "completed",
+}
+_INCOMPLETE_REASONS = {
+    "length",
+    "max_tokens",
+    "max_output_tokens",
+    "incomplete",
+    "failed",
+    "cancelled",
+    "error",
+    "content_filter",
+    "content_filtered",
+    "guardrail_intervened",
+    "refusal",
+    "context_exceeded",
+    "model_context_window_exceeded",
+    "pause_turn",
+    "suspended",
+    "malformed_model_output",
+    "malformed_tool_use",
+}
+
+
+def _finish_reasons(message: AIMessage) -> list[str]:
+    # Chunk addition concatenates repeated metadata strings. Inspect each signal before merging.
+    return [
+        value.strip().lower()
+        for metadata in (message.response_metadata, message.additional_kwargs)
+        for key in _FINISH_FIELDS
+        if isinstance(value := metadata.get(key), str)
+    ]
+
+
+def _stream_tool_error(chunk: AIMessageChunk) -> str | None:
+    for call in chunk.tool_call_chunks:
+        # acc.tool_calls may already contain a dict repaired by parse_partial_json.
+        try:
+            args = json.loads(call["args"] or "")
+        except (ValueError, TypeError, RecursionError):
+            return "invalid_tool_arguments"
+        if not isinstance(args, dict) or not call["name"]:
+            return "invalid_tool_arguments"
+    return None
+
+
 def _stream_model_response(
     bound_llm: Any,
     messages: list[BaseMessage],
     *,
     ctx: RunToolContext,
     emit: Callable[[dict[str, Any]], None],
-) -> AIMessage:
+) -> tuple[AIMessage, str | None]:
     acc: AIMessageChunk | None = None
     stream_fn = getattr(bound_llm, "stream", None)
-    if callable(stream_fn):
-        for chunk in stream_fn(messages):
-            if ctx.cancel_event.is_set():
-                raise RunCancelledSignal()
-            delta_text = extract_text_content(getattr(chunk, "content", ""))
-            if delta_text:
-                emit({"type": "assistant_delta", "content": delta_text, "metadata": {}})
-            acc = _merge_stream_chunk(acc, chunk)
-        return _finalize_ai_message(acc)
-    response = bound_llm.invoke(messages)
-    if ctx.cancel_event.is_set():
-        raise RunCancelledSignal()
-    text = extract_text_content(getattr(response, "content", ""))
-    if text:
-        emit({"type": "assistant_delta", "content": text, "metadata": {}})
-    if isinstance(response, AIMessage):
-        return response
-    return AIMessage(content=text)
+    streaming = callable(stream_fn)
+    chunks = stream_fn(messages) if streaming else (bound_llm.invoke(messages),)
+    failure = None
+    pending_tool_deltas = False
+    streamed_tools = False
+    for chunk in chunks:
+        if ctx.cancel_event.is_set():
+            raise RunCancelledSignal()
+        delta_text = extract_text_content(getattr(chunk, "content", ""))
+        if delta_text:
+            emit({"type": "assistant_delta", "content": delta_text, "metadata": {}})
+        if not isinstance(chunk, AIMessage):
+            if not streaming:
+                return AIMessage(content=delta_text), None
+            continue
+        if isinstance(chunk, AIMessageChunk) and chunk.tool_call_chunks:
+            streamed_tools = True
+            # LangChain also synthesizes unindexed chunks from structured tool_calls.
+            # Its raw delta parser sets invalid_tool_calls even when the list is empty.
+            # Check before addition, which reparses both forms and loses this distinction.
+            if "invalid_tool_calls" in chunk.model_fields_set or any(
+                call["index"] is not None for call in chunk.tool_call_chunks
+            ):
+                pending_tool_deltas = True
+        for reason in _finish_reasons(chunk):
+            if reason in _INCOMPLETE_REASONS:
+                failure = failure or reason
+            if reason in _COMPLETE_REASONS:
+                pending_tool_deltas = False
+        if not streaming and not isinstance(chunk, AIMessageChunk):
+            return chunk, failure
+        acc = _merge_stream_chunk(acc, chunk)
+    # LangChain can append chunk_position="last" on EOF without a provider finish event.
+    if pending_tool_deltas:
+        failure = failure or "missing_finish_reason"
+    if streamed_tools and acc is not None:
+        failure = failure or _stream_tool_error(acc)
+    return _finalize_ai_message(acc), failure
 
 
 def stream_native_agent_events(
@@ -370,9 +453,20 @@ def stream_native_agent_events(
             _record_skill_inputs(ctx, state["messages"], prepared)
             candidate = None
             try:
-                candidate = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
+                candidate, reason = _stream_model_response(bound_llm, prepared, ctx=ctx, emit=emit)
             finally:
                 usage.record(candidate)
+            # A truncated batch can still contain parseable calls or partial answer text.
+            if reason:
+                ctx.terminate_run = True
+                err = {
+                    "type": "error",
+                    "content": f"模型响应未完整生成（{reason}），本轮已停止。",
+                    "metadata": {"error_code": "agent_response_protocol_error", "retryable": False},
+                }
+                ctx.terminal_error = err
+                emit(err)
+                return {"messages": []}
             invalid_calls = list(getattr(candidate, "invalid_tool_calls", None) or [])
             if candidate.tool_calls:
                 if invalid_calls:
@@ -429,8 +523,10 @@ def stream_native_agent_events(
                         *prepared,
                         SystemMessage(
                             content=(
-                                "[Protocol Correction]: Your previous response was empty. Either invoke a tool "
-                                "or provide your concise plain-text final answer."
+                                "[Protocol Correction]: Your previous response was empty. Provide a concise "
+                                "plain-text final answer, even for file delivery. Confirm only verified filenames "
+                                "from tool results. Do not repeat successful operations with side effects. "
+                                "Invoke a tool only if further work or verification is needed."
                             )
                         ),
                     ]
@@ -462,12 +558,31 @@ def stream_native_agent_events(
             return {"messages": []}
         ctx.pending_skill_reads = {}
         outputs: list[BaseMessage] = []
+        user_edited = False
+        execution_failed = False
         for call in last.tool_calls:
             if ctx.cancel_event.is_set():
                 raise RunCancelledSignal()
             tool_name = str(call.get("name") or "")
             tool_args = call.get("args") if isinstance(call.get("args"), dict) else {}
             call_id = str(call.get("id") or f"call-{dispatched_tool_calls + 1}")
+            skip_reason = None
+            if user_edited:
+                skip_reason = "Skipped because the user modified the plan after this call was generated."
+            elif execution_failed and tool_name not in ("search_skills", "read_skill"):
+                skip_reason = (
+                    "Skipped because an earlier execution failed. Review the failure and decide what to do next."
+                )
+            if skip_reason:
+                outputs.append(
+                    ToolMessage(
+                        content=skip_reason,
+                        tool_call_id=call_id,
+                        name=tool_name,
+                        status="error",
+                    )
+                )
+                continue
             dispatched_tool_calls += 1
             if dispatched_tool_calls == _MAX_TOOL_CALLS_BEFORE_WARNING:
                 emit(
@@ -520,11 +635,13 @@ def stream_native_agent_events(
             try:
                 result = tool.invoke(tool_args)
                 result_text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-                status = (
-                    "error"
-                    if result_text.startswith(("ERROR:", "APPROVAL_TIMEOUT:", "PACKAGE_INSTALL_FAILED"))
-                    else "success"
-                )
+                user_edited = _is_user_edit(tool_name, result_text)
+                if tool_name == "execute_code" and ctx.execute_tool_result_emitted:
+                    status = "success" if ctx.last_execution_ok else "error"
+                elif result_text.startswith(("ERROR:", "APPROVAL_TIMEOUT:", "PACKAGE_INSTALL_FAILED")):
+                    status = "error"
+                else:
+                    status = "success"
             except RunCancelledSignal:
                 raise
             except Exception as exc:
@@ -534,6 +651,8 @@ def stream_native_agent_events(
                 already_emitted = ctx.execute_tool_result_emitted
                 ctx.active_tool_call_id = None
                 ctx.execute_tool_result_emitted = False
+            if tool_name == "execute_code" and status == "error":
+                execution_failed = True
             if not is_mcp_tool and not (tool_name == "execute_code" and already_emitted):
                 emit(
                     {

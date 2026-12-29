@@ -5,6 +5,33 @@ function okEventStream(): Response {
   return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+describe('FusionClient.cancelRun', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const run = { id: 'current', session_id: 'session', status: 'cancelled' };
+  const confirmed = { run, accepted: true, terminated: true, namespace_reset: false };
+
+  it.each([
+    { run: { ...run, id: 'previous' } },
+    { run: { ...run, session_id: 'other' } },
+    { run: { ...run, status: 'running' } },
+    { accepted: false },
+    { terminated: 'false' },
+    { namespace_reset: 'true' },
+  ])('checks cancellation identity and the terminal receipt for %j', async (change) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...confirmed, ...change }, { status: 202 })));
+    await expect(new FusionClient().cancelRun('session', 'current')).rejects.toThrow(/cancellation/i);
+  });
+
+  it.each([
+    confirmed,
+    { ...confirmed, terminated: false, run: { ...run, status: 'running' } },
+  ])('accepts a matching cancellation receipt with terminated=$terminated', async (receipt) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt, { status: 202 })));
+    await expect(new FusionClient().cancelRun('session', 'current')).resolves.toEqual(receipt);
+  });
+});
+
 describe('FusionClient.streamMessage', () => {
   afterEach(() => vi.unstubAllGlobals());
 

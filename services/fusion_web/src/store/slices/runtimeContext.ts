@@ -1,4 +1,5 @@
 import { fusionClient, type SessionDetail } from '../../api/fusionClient';
+import { useUiStore } from '../uiStore';
 import type { ChatMessage } from '../storeHelpers';
 import type { ArtifactAnchor } from './artifactSlice';
 import type { OmicsStoreState as BaseOmicsStoreState } from './planSlice';
@@ -8,6 +9,8 @@ export const STOP_CONFIRMATION_STATUS_TEXT = '正在停止，等待执行结束�
 export interface OmicsStoreState extends BaseOmicsStoreState {
   isStoppingRun: boolean;
   loadedSessionId: string | null;
+  draftBeforeHistory: string;
+  invalidatedDraft: { text: string; paths: string[] } | null;
 }
 
 export type StoreGet = () => OmicsStoreState;
@@ -89,6 +92,50 @@ export function isCurrentTaskReady(state: OmicsStoreState): boolean {
   return isTaskRouteReady(state, route.projectId, route.sessionId);
 }
 
+export function warnMissingDraftFiles(locale: OmicsStoreState['locale'], paths: string[]) {
+  const names = paths.join(', ');
+  useUiStore
+    .getState()
+    .pushToast(
+      locale === 'en'
+        ? `Attachment deleted or replaced: ${names}. Reattach it or edit the draft before sending.`
+        : `附件已删除或替换：${names}。请重新添加附件或修改草稿后发送。`,
+      'error',
+    );
+}
+
+export function reconcilePendingFiles(
+  paths: string[],
+  draft: Pick<OmicsStoreState, 'cloudFiles' | 'composerDraft' | 'invalidatedDraft'>,
+  current: OmicsStoreState['cloudFiles'],
+  locale: OmicsStoreState['locale'],
+) {
+  const { cloudFiles: previous, invalidatedDraft } = draft;
+  if (previous === current) return { pendingMessageFiles: paths, invalidatedDraft };
+  const pendingMessageFiles = paths.filter((path) => {
+    const original = previous.find((file) => (file.path ?? file.filename) === path);
+    // Overwriting an upload can retain both its path and its database id.
+    return (
+      original &&
+      current.some(
+        (file) =>
+          (file.path ?? file.filename) === path &&
+          file.id === original.id &&
+          (!original.sha256 || original.sha256 === file.sha256),
+      )
+    );
+  });
+  const missing = paths.filter((path) => !pendingMessageFiles.includes(path));
+  if (!missing.length) return { pendingMessageFiles, invalidatedDraft };
+  warnMissingDraftFiles(locale, missing);
+  const text = draft.composerDraft.trim();
+  const prior = invalidatedDraft?.text === text ? invalidatedDraft.paths : [];
+  return {
+    pendingMessageFiles,
+    invalidatedDraft: text ? { text, paths: [...prior, ...missing] } : null,
+  };
+}
+
 export function buildMessageWithArtifactAnchors(message: string, anchors: ArtifactAnchor[]): string {
   if (anchors.length === 0) return message;
   const anchorLines = anchors.map((anchor) => {
@@ -133,19 +180,21 @@ export function isAbortError(error: unknown): boolean {
   );
 }
 
-export function finalizeStreamingAssistant(messages: ChatMessage[]): ChatMessage[] {
-  const next = [...messages];
-  const last = next[next.length - 1];
-  if (last?.id === 'streaming-assistant') {
-    if (last.content.trim()) {
-      next[next.length - 1] = {
-        ...last,
+export function finalizeStreamingAssistant(
+  messages: ChatMessage[],
+  runId: string | null,
+  discard = false,
+): ChatMessage[] {
+  return messages.flatMap((message) => {
+    if (message.id !== 'streaming-assistant' || (message.runId && message.runId !== runId)) return [message];
+    if (discard || !message.content.trim()) return [];
+    return [
+      {
+        ...message,
+        id: `assistant-${runId ?? message.createdAt}`,
         isPending: false,
         pendingLabel: undefined,
-      };
-    } else {
-      next.pop();
-    }
-  }
-  return next;
+      },
+    ];
+  });
 }

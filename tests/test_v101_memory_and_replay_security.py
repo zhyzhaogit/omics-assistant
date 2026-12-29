@@ -4,13 +4,15 @@ from fastapi.testclient import TestClient
 
 from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
+from tests.execution_events import execution_completed
 
 
 class SecurityReplayRuntimeClient:
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id or "sess-sec", "workspace_path": workspace_path}
 
-    def stream_message(self, session_id, message, *, files=None):
+    def stream_message(self, session_id, message, *, run_id, files=None):
+        action = {"run_id": run_id, "action_id": "action-1"}
         yield AgentEvent(
             type="trace",
             session_id=session_id,
@@ -20,25 +22,26 @@ class SecurityReplayRuntimeClient:
         yield AgentEvent(
             type="execution_started",
             session_id=session_id,
+            run_id=run_id,
             content="print('RAW_EXEC_CODE_SECRET')",
-            metadata={"profile_id": "python-general", "workspace_path": "/internal/users/alice/ws"},
+            metadata={**action, "profile_id": "python-general", "workspace_path": "/internal/users/alice/ws"},
         )
         yield AgentEvent(
             type="execution_stdout",
             session_id=session_id,
+            run_id=run_id,
             content="RAW_STDOUT_SECRET",
-            metadata={"workspace_path": "/internal/users/alice/ws"},
+            metadata={**action, "workspace_path": "/internal/users/alice/ws"},
         )
         yield AgentEvent(
             type="execution_stderr",
             session_id=session_id,
+            run_id=run_id,
             content="RAW_STDERR_SECRET",
-            metadata={},
+            metadata=action,
         )
-        yield AgentEvent(
-            type="execution_completed",
-            session_id=session_id,
-            metadata={"ok": True, "exit_code": 0, "workspace_snapshot": {"secret.txt": {"size_bytes": 1}}},
+        yield execution_completed(
+            session_id, run_id, action["action_id"], workspace_snapshot={"secret.txt": {"size_bytes": 1}}
         )
         yield AgentEvent(type="final_answer", session_id=session_id, content="safe answer")
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})

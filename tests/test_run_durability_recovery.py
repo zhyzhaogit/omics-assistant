@@ -618,7 +618,8 @@ def test_post_restart_reject_emits_terminal_done_and_orphaned_checkpoint_is_fenc
         assert original.read_text() == "session file"
 
 
-def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details() -> None:
+@pytest.mark.parametrize("context_mode", ["plan", "run"])
+def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details(context_mode) -> None:
     captured: list[dict] = []
 
     class FakeAdapter:
@@ -641,17 +642,210 @@ def test_runtime_resume_endpoint_preserves_package_install_checkpoint_details() 
                     "approval_kind": "package_install",
                     "package_request": {"ecosystem": "python", "packages": ["scanpy", "anndata"]},
                     "message": "Run single-cell clustering",
-                    "task_context": {"project_id": "proj-sc"},
+                    "execution_mode": "run",
+                    "task_context": {"project_id": "proj-sc", "execution_mode": context_mode},
                 },
             },
         )
         assert resp.status_code == 200
         assert len(captured) == 1
         assert "scanpy, anndata" in captured[0]["message"]
+        assert captured[0]["task_context"]["execution_mode"] == context_mode
         assert captured[0]["task_context"]["approved_package_request"] == {
             "ecosystem": "python",
             "packages": ["scanpy", "anndata"],
         }
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        {"approval_kind": "other"},
+        {"approval_id": "another"},
+        {"approval_kind": "plan", "package_request": {"packages": ["example"]}},
+        {"approval_kind": "package_install", "previous_approvals": ["broken"]},
+        {"approval_kind": "package_install", "previous_approvals": [{"approval_kind": "plan"}]},
+    ],
+)
+def test_runtime_rejects_inconsistent_recovery_before_dispatch(checkpoint):
+    calls = []
+    app = create_runtime_app(adapter_factory=lambda **kwargs: calls.append(kwargs))
+    with TestClient(app) as client:
+        response = client.post(
+            "/sessions/session/runs/run/resume",
+            json={
+                "approval_id": "current",
+                "action": "approve",
+                "checkpoint": {"execution_mode": "plan", **checkpoint},
+            },
+        )
+    assert response.status_code == 409
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    ("saved", "checkpoint", "earlier"),
+    [
+        ({}, {"approval_kind": "package_install", "package_request": {"packages": ["example"]}}, None),
+        ({"approval_kind": "package_install"}, {"approval_kind": "plan"}, None),
+        (
+            {"approval_kind": "package_install", "package_request": {"packages": ["one"]}},
+            {"approval_kind": "package_install", "package_request": {"packages": ["two"]}},
+            None,
+        ),
+        ({}, {"steps": [{"title": "Different action"}]}, None),
+        ({}, {}, {"approval_kind": "unknown"}),
+        (
+            {"approval_kind": "package_install"},
+            {"approval_kind": "package_install", "execution_mode": "plan"},
+            {"approval_kind": "plan", "package_request": {"packages": ["example"]}},
+        ),
+    ],
+)
+def test_cold_resume_requires_the_saved_request_before_release_or_claim(tmp_path, saved, checkpoint, earlier):
+    calls = []
+
+    class Runtime:
+        def decide_plan_approval(self, *args, **kwargs):
+            calls.append("release")
+            return {"accepted": False, "resumed": False}
+
+        def resume_run(self, *args, **kwargs):
+            calls.append("resume")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+    app = create_fusion_app(
+        storage_path=str(tmp_path / "requests.db"),
+        workspace_root=str(tmp_path),
+        runtime_client_factory=Runtime,
+        run_watchdog_interval_seconds=0,
+    )
+    with TestClient(app) as client:
+        storage = app.state.storage
+        storage.save_session(ChatSession(id="session"))
+        storage.create_run(RunRecord(id="run", session_id="session", status="awaiting_approval"))
+        if earlier:
+            storage.save_plan_approval(
+                PlanApprovalRecord(
+                    approval_id="previous",
+                    session_id="session",
+                    run_id="run",
+                    status="approved",
+                    summary="Review earlier request",
+                    metadata=earlier,
+                )
+            )
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id="current",
+                session_id="session",
+                run_id="run",
+                status="pending",
+                summary="Review totals",
+                metadata=saved,
+            )
+        )
+        storage.save_run_checkpoint("session", "run", {"version": 1, "approval_id": "current", **checkpoint})
+        response = client.post(
+            "/api/v1/sessions/session/runs/run/plan-approval", json={"approval_id": "current", "action": "approve"}
+        )
+        assert response.status_code == 409
+        assert storage.get_plan_approval("session").status == "pending"
+        assert not calls
+
+
+@pytest.mark.parametrize("mode_in_checkpoint", [True, False])
+@pytest.mark.parametrize("prior_kind", ["package_install", "plan", None])
+@pytest.mark.parametrize("action", ["approve", "edit_and_resume"])
+def test_package_recovery_preserves_plan_mode_and_earlier_user_edits(tmp_path, prior_kind, action, mode_in_checkpoint):
+    db = tmp_path / "package-approval.db"
+    storage = SQLiteFusionStorage(db)
+    sid, rid = "session", "run"
+    storage.save_session(ChatSession(id=sid, workspace_path=sid))
+    storage.create_run(RunRecord(id="other", session_id=sid, status="completed"))
+    storage.create_run(
+        RunRecord(id=rid, session_id=sid, status="awaiting_approval", metadata={"execution_mode": "plan"})
+    )
+    for previous, kind, feedback in [
+        ("other", "plan", "Unrelated approval"),
+        (rid, prior_kind, "Return totals only. Skip plotting."),
+        (rid, "package_install", "Preserve leading zeros."),
+    ]:
+        storage.save_plan_approval(
+            PlanApprovalRecord(
+                approval_id=f"earlier-{previous}-{feedback[:3]}",
+                session_id=sid,
+                run_id=previous,
+                status="approved",
+                summary="Earlier request",
+                reason=feedback,
+                metadata={"approval_kind": kind} if kind else {},
+            )
+        )
+    package = {"ecosystem": "python", "packages": ["example"]}
+    storage.save_plan_approval(
+        PlanApprovalRecord(
+            approval_id="current",
+            session_id=sid,
+            run_id=rid,
+            status="pending",
+            summary="Install package",
+            metadata={"approval_kind": "package_install", "package_request": package},
+        )
+    )
+    storage.save_run_checkpoint(
+        sid,
+        rid,
+        {
+            "version": 1,
+            "message": "Calculate totals and plot",
+            "approval_id": "current",
+            "approval_kind": "package_install",
+            "package_request": package,
+            **({"execution_mode": "plan"} if mode_in_checkpoint else {}),
+        },
+    )
+    captured = []
+
+    class Adapter:
+        def bind_run(self, run_id):
+            assert run_id == rid
+
+        def stream_message(self, message, *, task_context, execution_mode, **kwargs):
+            captured.append((message, task_context, execution_mode))
+            yield AgentEvent(type="final_answer", content="Resumed")
+            yield AgentEvent(type="done", metadata={"ok": True})
+
+    with TestClient(create_runtime_app(adapter_factory=lambda **kwargs: Adapter())) as runtime:
+
+        def transport(method, url, *, json, stream):
+            response = runtime.request(method, url, json=json)
+            response.raise_for_status()
+            return response.text.splitlines(keepends=True) if stream else response.json()
+
+        app = create_fusion_app(
+            storage_path=str(db),
+            workspace_root=str(tmp_path),
+            runtime_client_factory=lambda: AgentRuntimeClient("http://testserver", transport=transport),
+            run_watchdog_interval_seconds=0,
+        )
+        with TestClient(app) as client:
+            path = f"/api/v1/sessions/{sid}/runs/{rid}"
+            decision = {"approval_id": "current", "action": action}
+            if action == "edit_and_resume":
+                decision["feedback"] = "Use existing packages."
+            response = client.post(f"{path}/plan-approval", json=decision)
+            assert response.status_code == 200, response.text
+            assert "Resumed" in client.get(f"{path}/stream").text
+    ((message, context, mode),) = captured
+    assert mode == context["execution_mode"] == ("run" if prior_kind == "plan" else "plan")
+    assert "Unrelated approval" not in message
+    assert message.index("Return totals only. Skip plotting.") < message.index("Preserve leading zeros.")
+    if action == "approve":
+        assert context["approved_package_request"] == package
+    else:
+        assert "approved_package_request" not in context
+        assert message.index("Preserve leading zeros.") < message.index("Use existing packages.")
 
 
 def test_api_restart_retires_old_gate_before_sending_approval_on_a_new_stream(tmp_path):
@@ -674,6 +868,7 @@ def test_api_restart_retires_old_gate_before_sending_approval_on_a_new_stream(tm
                 assert resolved.wait(8)
                 yield AgentEvent(type="done", metadata={"ok": False})
                 return
+            assert kwargs["task_context"]["approved_plan"]["args"]["summary"] == "Mean"
             yield AgentEvent(type="final_answer", content="Recovered result")
             yield AgentEvent(type="done", metadata={"ok": True})
 
@@ -698,7 +893,7 @@ def test_api_restart_retires_old_gate_before_sending_approval_on_a_new_stream(tm
         storage.save_plan_approval(
             PlanApprovalRecord(approval_id=aid, session_id=sid, run_id=rid, status="pending", summary="Mean")
         )
-        storage.save_run_checkpoint(sid, rid, {"version": 1, "message": "Mean", "approval_id": aid})
+        storage.save_run_checkpoint(sid, rid, {"version": 1, "message": "Summarize", "approval_id": aid})
         with ThreadPoolExecutor(max_workers=1) as pool:
             old_stream = pool.submit(
                 runtime.post, f"/sessions/{sid}/messages/stream", json={"message": "Mean", "run_id": rid}

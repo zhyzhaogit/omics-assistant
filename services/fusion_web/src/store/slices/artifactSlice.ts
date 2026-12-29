@@ -2,6 +2,7 @@ import type { StateCreator } from 'zustand';
 import { fusionClient } from '../../api/fusionClient';
 import { resolveArtifactReference } from '../reducers/artifactReducer';
 import { useUiStore } from '../uiStore';
+import { storeRuntime } from './runtimeContext';
 import { type ArtifactPreviewState, type OmicsState, previewErrorMessage, previewToState } from '../storeHelpers';
 
 export interface ArtifactAnchor {
@@ -9,6 +10,7 @@ export interface ArtifactAnchor {
   name: string;
   path: string;
   kind?: string;
+  sha256?: string;
 }
 
 export type ArtifactSlice = Pick<
@@ -39,6 +41,9 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       name: anchor.name.trim() || normalizedPath.split('/').pop() || normalizedPath,
     };
     set((state) => {
+      const records = normalizedPath.startsWith('uploads/') ? state.cloudFiles : state.artifacts;
+      const file = records.find((item) => item.id === anchor.id && item.path === normalizedPath);
+      if (file) normalized.sha256 = file.sha256;
       const exists = state.artifactAnchors.some((item) => item.path === normalized.path);
       return {
         artifactAnchors: exists
@@ -174,6 +179,11 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
   submitScientistSignoff: async (payload) => {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
+    const reportGeneration = storeRuntime.activeReportGeneration;
+    const ownsReview = (state: OmicsState) =>
+      state.activeSessionId === sessionId &&
+      reportGeneration === storeRuntime.activeReportGeneration &&
+      (!state.scientificReport || state.scientificReport.run_id === payload.run_id);
     try {
       const res = await fusionClient.submitScientistSignoff(sessionId, payload);
       const responseMatchesRequest =
@@ -188,7 +198,7 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       set((state) => {
         if (state.activeSessionId !== sessionId) return {};
         const update: Partial<OmicsState> = {};
-        if (warnings?.length) update.errorMessage = warnings.join('\n');
+        if (warnings?.length && ownsReview(state)) update.errorMessage = warnings.join('\n');
         if (state.governance?.analysis_run_id === res.signoff.run_id) {
           update.governance = { ...state.governance, signoff: res.signoff };
         }
@@ -197,9 +207,7 @@ export const createArtifactSlice: StateCreator<OmicsState, [], [], ArtifactSlice
       return res;
     } catch (error) {
       set((state) =>
-        state.activeSessionId === sessionId
-          ? { errorMessage: error instanceof Error ? error.message : String(error) }
-          : {},
+        ownsReview(state) ? { errorMessage: error instanceof Error ? error.message : String(error) } : {},
       );
       throw error;
     }

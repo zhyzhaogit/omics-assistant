@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from omics_assistant import __version__
+from omics_assistant.agent import execution_receipts, executor_client
 
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
@@ -56,6 +57,8 @@ def _runtime_code_identity() -> dict[str, str]:
         Path(__file__),
         Path(__file__).with_name("main.py"),
         Path(__file__).with_name("execution_bridge.py"),
+        Path(execution_receipts.__file__),
+        Path(executor_client.__file__),
     )
     native_dir = Path(__file__).with_name("native_agent")
     if native_dir.is_dir():

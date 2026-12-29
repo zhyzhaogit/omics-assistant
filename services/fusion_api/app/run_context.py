@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
-from omics_assistant.agent.executor_client import tenant_uid_for_user
+from omics_assistant.agent.executor_client import retry_workspace_path, tenant_uid_for_user
 from omics_assistant.governance.contract import StudyDesign
 from omics_assistant.memory import GovernedMemoryService, MemoryRecallQuery
 from services.skill_catalog import enabled_builtin_skill_ids
@@ -15,11 +17,41 @@ if TYPE_CHECKING:
 
     from omics_assistant.model_profiles import ModelProfile
     from services.fusion_api.app.deps import FusionAppDeps
-    from services.fusion_api.app.main_models import ChatSession, StoredFile
+    from services.fusion_api.app.main_models import ChatSession, RunRecord, StoredFile, StoredMessage
     from services.fusion_api.app.schemas import ChatMessageRequest
     from services.fusion_api.app.storage import FusionStorage
 
 _logger = logging.getLogger(__name__)
+
+
+def history_digests(messages: list[StoredMessage]) -> list[str]:
+    """Digest at index i covers messages[:i] in the stored JSON array format."""
+    prefix = sha256(b"[")
+    digests = []
+    for index, message in enumerate(messages):
+        closed = prefix.copy()
+        closed.update(b"]")
+        digests.append(closed.hexdigest())
+        if index:
+            prefix.update(b", ")
+        prefix.update(json.dumps([message.role, message.content], ensure_ascii=False).encode())
+    prefix.update(b"]")
+    digests.append(prefix.hexdigest())
+    return digests
+
+
+def verify_execution_inputs(deps: FusionAppDeps, workspace_root: Path, session: ChatSession, run: RunRecord) -> None:
+    """Check the bytes the executor will actually read, including isolated retries."""
+    context = run.metadata.get("input_context")
+    if context is None:
+        return
+    workspace = session.workspace_path or session.id
+    if run.metadata.get("retry_run_id"):
+        workspace = str(retry_workspace_path(workspace, run.id))
+    for item in context["inputs"]:
+        path = deps.safe_artifact_file(workspace_root, workspace, item["path"])
+        if not item.get("sha256") or deps.compute_file_sha256(path) != item["sha256"]:
+            raise ValueError("Run input is missing or has changed.")
 
 
 def freeze_run_inputs(
@@ -30,6 +62,7 @@ def freeze_run_inputs(
     workspace: Path,
     session: ChatSession,
     run_id: str,
+    bound_inputs: tuple[StoredFile, ...],
     request_inputs: list[StoredFile],
     contract: dict[str, Any],
     confirmed_design: dict[str, Any] | None,
@@ -37,14 +70,22 @@ def freeze_run_inputs(
 ) -> dict[str, Any]:
     """Hash each registration once at admission. Completion independently verifies the bytes."""
     prepared = (confirmed_design or {}).get("design_input_hashes", {})
+    bound = {(item.id, item.path) for item in bound_inputs}
     available = {}
     for item in session.files:
-        digest = prepared.get(item.id) or deps.compute_file_sha256(
-            deps.safe_artifact_file(workspace_root, session.workspace_path or session.id, item.path)
-        )
+        if (item.id, item.path) not in bound:
+            # The registration is a snapshot. Unbound drafts may change during admission.
+            available[item.id] = item.to_dict()
+            continue
+        path = deps.safe_artifact_file(workspace_root, session.workspace_path or session.id, item.path)
+        digest = prepared.get(item.id) or deps.compute_file_sha256(path)
         if item.path.startswith(".artifacts/") and (not digest or digest != item.sha256):
             raise ValueError("The referenced result changed while starting this run.")
-        available[item.id] = {**item.to_dict(), "sha256": digest}
+        if item.sha256 and item.sha256 != digest and (request_inputs or prior_context is None):
+            raise ValueError("An uploaded input changed. Upload it again before analysis.")
+        # Metadata-only registrations can predate the workspace bytes.
+        size = path.stat().st_size if digest else item.size_bytes
+        available[item.id] = {**item.to_dict(), "sha256": digest, "size_bytes": size}
 
     run_contract = dict(contract)
     design = None

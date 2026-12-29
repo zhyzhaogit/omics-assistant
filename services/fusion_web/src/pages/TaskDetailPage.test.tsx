@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fusionClient } from '../api/fusionClient';
-import { mapMessage } from '../store/storeHelpers';
+import { mapFileToArtifact, mapMessage } from '../store/storeHelpers';
 import { useOmicsStore } from '../store/useOmicsStore';
 import { useUiStore } from '../store/uiStore';
 import { TaskDetailPage } from './TaskDetailPage';
@@ -14,7 +14,7 @@ const scrollTo = HTMLElement.prototype.scrollTo;
 afterEach(() => {
   HTMLElement.prototype.scrollTo = scrollTo;
   vi.restoreAllMocks();
-  useUiStore.getState().clearDockedTabs();
+  act(() => useUiStore.getState().clearDockedTabs());
 });
 
 it('hides the previous task and all task controls while the next projection is pending', async () => {
@@ -55,6 +55,68 @@ it('hides the previous task and all task controls while the next projection is p
   expect(await screen.findByText('B message', { selector: 'section div' })).toBeVisible();
   expect(screen.getByLabelText('composer')).toBeVisible();
   unmount();
+});
+
+it('previews an exact legacy link and the retry output when the projection refresh fails', async () => {
+  HTMLElement.prototype.scrollTo = vi.fn();
+  const runs = ['first', 'second'].map((id) => ({ id, session_id: 's', status: 'completed' as const }));
+  const csv = { mime_type: 'text/csv', size_bytes: 1 };
+  const legacy = { ...csv, id: 'legacy', name: 'unique.csv', path: 'results/unique.csv' };
+  const old = { ...csv, id: 'old', name: 'old.csv', path: `.artifacts/first/${'a'.repeat(64)}/results/old.csv` };
+  const current = { ...csv, id: 'new', name: 'new.csv', path: `.artifacts/third/${'b'.repeat(64)}/results/new.csv` };
+  const messages = [
+    { role: 'user', content: 'legacy' },
+    { role: 'assistant', content: '[result](results/unique.csv)' },
+    { role: 'user', content: 'retry me', run_id: 'first', can_retry: true },
+    { role: 'assistant', content: 'done', run_id: 'first' },
+  ].map((message, index) => mapMessage(message, index)!);
+  useOmicsStore.setState({
+    activeSessionId: 's',
+    loadedSessionId: 's',
+    messages,
+    runs,
+    artifacts: [mapFileToArtifact(legacy)],
+    locale: 'en',
+  });
+  vi.spyOn(fusionClient, 'getProjection').mockRejectedValue(new Error('offline'));
+  vi.spyOn(fusionClient, 'listProjectTasks').mockResolvedValue([]);
+  vi.spyOn(fusionClient, 'listRuns').mockResolvedValue([
+    { id: 'third', session_id: 's', status: 'completed' },
+    ...runs,
+  ]);
+  vi.spyOn(fusionClient, 'listArtifacts').mockResolvedValue([legacy, old, current]);
+  vi.spyOn(fusionClient, 'listPlan').mockResolvedValue([]);
+  vi.spyOn(fusionClient, 'getFollowUps').mockResolvedValue([]);
+  vi.spyOn(fusionClient, 'getValidationPrimers').mockResolvedValue({
+    query: '',
+    status: 'NOT_RUN',
+    total: 0,
+    targets: [],
+  });
+  const preview = vi.spyOn(fusionClient, 'previewArtifact').mockResolvedValue({ kind: 'text', content: 'ok' });
+  vi.spyOn(fusionClient, 'streamMessage').mockImplementation(async (_, __, ___, onEvent) => {
+    const content = '[new](results/new.csv) [old](results/old.csv) [legacy](results/unique.csv)';
+    onEvent({ type: 'final_answer', run_id: 'third', content });
+    onEvent({ type: 'done', run_id: 'third' });
+  });
+  render(
+    <MemoryRouter>
+      <TaskDetailPage />
+    </MemoryRouter>,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+  });
+  expect(preview).toHaveBeenCalledExactlyOnceWith('s', 'legacy');
+  await act(async () => useOmicsStore.getState().retryMessage('first'));
+  const replies = useOmicsStore.getState().messages;
+  expect(replies[replies.length - 1].content).toContain('results/new.csv');
+  const links = screen.queryAllByTestId('artifact-file-pill');
+  expect(links.map((link) => link.textContent)).toEqual(['unique.csv', 'new.csv']);
+  await act(async () => {
+    fireEvent.click(links[1]);
+  });
+  expect(preview).toHaveBeenLastCalledWith('s', 'new');
 });
 
 it('reviews only bound frozen reports and retries only eligible user turns, including failures', async () => {

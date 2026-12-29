@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from services.agent_runtime.app import provenance as provenance_module
 from services.agent_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
 
@@ -78,13 +80,14 @@ def test_environment_inventory_accepts_only_attested_service_identities(monkeypa
     assert "must-not-leak" not in json.dumps(environment)
 
 
-def test_runtime_identity_includes_service_execution_bridge(monkeypatch):
+@pytest.mark.parametrize("source", ["execution_bridge.py", "execution_receipts.py", "executor_client.py"])
+def test_runtime_identity_includes_execution_policy(monkeypatch, source):
     before = provenance_module._runtime_code_identity()
     read_bytes = Path.read_bytes
 
     def changed_bridge(path):
         raw = read_bytes(path)
-        return raw + b"\n# changed execution policy\n" if path.name == "execution_bridge.py" else raw
+        return raw + b"\n# changed execution policy\n" if path.name == source else raw
 
     monkeypatch.setattr(Path, "read_bytes", changed_bridge)
 

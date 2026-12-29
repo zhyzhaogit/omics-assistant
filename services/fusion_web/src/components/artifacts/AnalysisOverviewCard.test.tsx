@@ -17,6 +17,127 @@ describe('AnalysisOverviewCard', () => {
     });
   });
 
+  it('counts zero outputs when the assistant asks for a missing input', () => {
+    useOmicsStore.setState({
+      runs: [{ id: 'current', status: 'completed' }],
+      messages: [
+        {
+          id: 'request',
+          role: 'user',
+          runId: 'current',
+          content:
+            '请计算 absent.csv 的 value 列均值。若找不到文件，只回复‘文件缺失，请上传 absent.csv’，不要生成文件或提供估算。',
+        },
+        { id: 'reply', role: 'assistant', runId: 'current', content: '文件缺失，请上传 absent.csv' },
+      ],
+    });
+    render(<AnalysisOverviewCard deliverables={[]} />);
+    expect(screen.getByText('0')).toBeVisible();
+    expect(screen.queryByText(/0\/1|目标交付清单/)).toBeNull();
+    expect(screen.getByText('提及的文件')).toBeVisible();
+    expect(screen.getByText('本次结果中未找到')).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('uses the run inputs even after the user adds a draft or removes an upload', () => {
+    useOmicsStore.setState({
+      runs: [
+        mapRun({
+          id: 'current',
+          session_id: 'session',
+          status: 'completed',
+          metadata: { input_context: { inputs: [{ path: 'uploads/counts.csv' }] } },
+        }),
+      ],
+      messages: [
+        { id: 'm', role: 'user', runId: 'current', content: '从 counts.csv 导出 results/counts.csv 和 draft.csv' },
+      ],
+      cloudFiles: [
+        { id: 'draft', filename: 'draft.csv', path: 'uploads/draft.csv', type: 'data', size: '5 B', generatedAt: '' },
+      ],
+    });
+    render(<AnalysisOverviewCard deliverables={[]} />);
+    expect(screen.getByText('本次输入 · 1 个文件')).toBeVisible();
+    expect(screen.queryByText('counts.csv')).toBeNull();
+    expect(screen.getByText('results/counts.csv')).toBeVisible();
+    expect(screen.getByText('draft.csv')).toBeVisible();
+  });
+
+  it('does not assign subsequently uploaded files to a run with no inputs', () => {
+    useOmicsStore.setState({
+      locale: 'en',
+      runs: [
+        mapRun({
+          id: 'no-inputs',
+          session_id: 'session',
+          status: 'completed',
+          metadata: { input_context: { inputs: [] } },
+        }),
+      ],
+      messages: [{ id: 'm', role: 'user', runId: 'no-inputs', content: 'Read absent.csv' }],
+      cloudFiles: [
+        { id: 'f', filename: 'absent.csv', path: 'uploads/absent.csv', type: 'data', size: '8 B', generatedAt: '' },
+      ],
+    });
+    render(<AnalysisOverviewCard deliverables={[]} />);
+    expect(screen.getByText('Unconfirmed')).toBeVisible();
+    expect(screen.getByText('absent.csv')).toBeVisible();
+    expect(screen.queryByText(/Session files/)).toBeNull();
+  });
+
+  it('scopes sources, mentions and outputs to the active run', () => {
+    useOmicsStore.setState({
+      runs: [
+        { id: 'old', status: 'completed' },
+        { id: 'current', status: 'in_progress' },
+      ],
+      activeRunId: 'current',
+      isStreaming: true,
+      messages: [
+        { id: 'previous', role: 'user', runId: 'old', content: 'TCGA history.csv' },
+        { id: 'new', role: 'user', runId: 'current', content: 'table.csv' },
+      ],
+    });
+    render(
+      <AnalysisOverviewCard
+        deliverables={['old', 'current'].map((id) => ({
+          id,
+          filename: id === 'old' ? 'table.csv' : 'extra.csv',
+          path: `.artifacts/${id}/${'a'.repeat(64)}/${id === 'old' ? 'table.csv' : 'extra.csv'}`,
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '',
+        }))}
+      />,
+    );
+    expect(screen.queryByText(/history.csv|TCGA/)).toBeNull();
+    expect(screen.getByText('1')).toBeVisible();
+    expect(screen.getByText('table.csv')).toBeVisible();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps ambiguous mentions inert while matching an exact relative path', () => {
+    useOmicsStore.setState({
+      runs: [{ id: 'current', status: 'completed' }],
+      messages: [{ id: 'm', role: 'user', runId: 'current', content: 'table.csv ./two/table.csv' }],
+    });
+    render(
+      <AnalysisOverviewCard
+        deliverables={['one', 'two'].map((id) => ({
+          id,
+          filename: 'table.csv',
+          path: `.artifacts/current/${'a'.repeat(64)}/${id}/table.csv`,
+          size: '1 KB',
+          type: 'data',
+          generatedAt: '',
+        }))}
+      />,
+    );
+    expect(screen.getByText('2')).toBeVisible();
+    expect(screen.getByText('同名文件')).toBeVisible();
+    expect(screen.getByRole('button')).toHaveTextContent('./two/table.csv');
+  });
+
   it('labels a failed synthetic run and excludes previous and empty outputs', () => {
     useOmicsStore.setState({
       locale: 'en',
@@ -40,8 +161,9 @@ describe('AnalysisOverviewCard', () => {
     );
     expect(screen.getByText('Synthetic demo')).toBeVisible();
     expect(screen.getByText('Failed')).toBeVisible();
-    expect(screen.getByText('0/2')).toBeVisible();
-    expect(screen.getAllByText('Missing')).toHaveLength(2);
+    expect(screen.getByText('0')).toBeVisible();
+    expect(screen.getByText('Mentioned files')).toBeVisible();
+    expect(screen.getAllByText('Not found in this run')).toHaveLength(2);
   });
 
   it('excludes uploaded input filenames from the expected deliverables checklist', () => {

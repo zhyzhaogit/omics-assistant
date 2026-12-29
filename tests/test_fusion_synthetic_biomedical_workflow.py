@@ -97,10 +97,11 @@ class InProcessRuntimeClient:
         response.raise_for_status()
         return response.json()
 
-    def stream_message(self, session_id, message, *, files=None):
+    def stream_message(self, session_id, message, *, files=None, run_id=None):
+        assert run_id
         response = self.runtime_client.post(
             f"/sessions/{session_id}/messages/stream",
-            json={"message": message, "files": files or []},
+            json={"message": message, "files": files or [], "run_id": run_id},
         )
         response.raise_for_status()
         from omics_assistant.agent.events import AgentEvent
@@ -163,10 +164,11 @@ def test_fusion_executes_synthetic_biomedical_workflow_from_uploaded_counts(monk
     )
 
     assert stream.status_code == 200
+    assert stream.headers["X-Run-Id"] == fusion_client.app.state.storage.list_runs("sess-bio-workflow")[0].id
     assert "top marker EPCAM 26.00" in stream.text
     assert "Synthetic differential expression workflow completed." in stream.text
     artifacts = fusion_client.get("/api/v1/sessions/sess-bio-workflow/artifacts").json()["artifacts"]
-    run_id = fusion_client.app.state.storage.list_runs("sess-bio-workflow")[0].id
+    run_id = stream.headers["X-Run-Id"]
     output_paths = [artifact["path"] for artifact in artifacts]
     assert [path.rsplit("/", 1)[-1] for path in output_paths] == ["markers.csv", "summary.txt"]
     assert all(path.startswith(f".artifacts/{run_id}/") for path in output_paths)

@@ -2,9 +2,10 @@ import hashlib
 import json
 from urllib.error import URLError
 
+import pytest
 from fastapi.testclient import TestClient
 
-from services.executor.app.main import create_app
+from services.executor.app.main import SessionRegistry, _LocalExecutions, create_app
 
 
 def _sse_events(text: str) -> list[dict]:
@@ -67,6 +68,46 @@ def test_executor_service_streams_ordered_stdout_stderr_before_completion(tmp_pa
         ).hexdigest()
     )
     assert events[0]["metadata"]["environment"].startswith("Python ")
+
+
+@pytest.mark.parametrize("session_key", [None, "sess-1"])
+def test_stream_cancelled_zero_exit_is_unsuccessful(tmp_path, monkeypatch, session_key):
+    def cancelled_steps(*args, **kwargs):
+        yield None
+        return {
+            "exit_code": 0,
+            "timed_out": False,
+            "cancelled": True,
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+        }
+
+    if session_key:
+        monkeypatch.setattr(SessionRegistry, "execute_steps", cancelled_steps)
+    else:
+        monkeypatch.setattr(_LocalExecutions, "was_cancelled", lambda self, run_id: True)
+    workspace = tmp_path / "sess-1"
+    workspace.mkdir()
+    client = TestClient(create_app(workspace_root=str(tmp_path)))
+    response = client.post(
+        "/execute/stream",
+        json={
+            "language": "python",
+            "code": "pass",
+            "workspace_path": str(workspace),
+            "timeout_seconds": 5,
+            "run_id": "run-1",
+            "session_key": session_key,
+        },
+    )
+    assert response.status_code == 200
+    completion = _sse_events(response.text)[-1]
+    assert completion["type"] == "execution_completed"
+    metadata = completion["metadata"]
+    assert metadata["exit_code"] == 0
+    assert metadata["timed_out"] is False
+    assert metadata["cancelled"] is True
+    assert metadata["ok"] is False
 
 
 def test_executor_service_stream_timeout_emits_failed_completion(tmp_path):

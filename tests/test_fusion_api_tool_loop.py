@@ -65,7 +65,15 @@ class FakeModelOwnedToolLoop:
             type="execution_completed",
             session_id=session_id,
             run_id=run_id,
-            metadata={"action_id": "action-pi", "exit_code": 0, "ok": True, "source": "tool_loop"},
+            metadata={
+                "action_id": "action-pi",
+                "run_id": run_id,
+                "exit_code": 0,
+                "ok": True,
+                "cancelled": False,
+                "timed_out": False,
+                "source": "tool_loop",
+            },
         )
         output = self.workspace / "results" / "pi.txt"
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -236,9 +244,55 @@ def test_fusion_api_tool_loop_uses_executor_tool_factory_for_opt_in_mode(tmp_pat
     assert executor.calls[0]["workspace_path"] == str(tmp_path / "sess-exec-tool-loop")
     assert "results/synthetic_task.csv" in executor.calls[0]["code"]
     assert "wrote results/synthetic_task.csv" in response.text
+    completed = next(payload for payload in payloads if payload["type"] == "execution_completed")
+    action = next(payload for payload in payloads if payload["type"] == "tool_call_started")["metadata"]["action_id"]
+    assert (
+        completed["metadata"].items()
+        >= {
+            "run_id": completed["run_id"],
+            "action_id": action,
+            "ok": True,
+            "exit_code": 0,
+            "cancelled": False,
+            "timed_out": False,
+        }.items()
+    )
     assert [payload["type"] for payload in payloads][-3:] == ["plan_step_completed", "final_answer", "done"]
 
     artifacts = client.get("/api/v1/sessions/sess-exec-tool-loop/artifacts").json()["artifacts"]
     assert len(artifacts) == 1
     assert artifacts[0]["path"].startswith(".artifacts/")
     assert artifacts[0]["path"].endswith("results/synthetic_task.csv")
+
+
+def test_tool_loop_failed_executor_cannot_publish_success(tmp_path):
+    from pathlib import Path
+
+    from omics_assistant.agent.executor_client import ExecutorClient
+
+    def transport(method, url, *, json):
+        yield {"type": "execution_started", "content": json["code"]}
+        output = Path(json["workspace_path"]) / "results/synthetic_task.csv"
+        output.parent.mkdir(exist_ok=True)
+        output.write_text("feature,value\nsynthetic_count,3\n")
+        yield {
+            "type": "execution_completed",
+            "metadata": {"run_id": json["run_id"], "exit_code": 1, "ok": True, "cancelled": False, "timed_out": False},
+        }
+
+    executor = ExecutorClient("http://synthetic.invalid", stream_transport=transport)
+    client = TestClient(
+        create_app(
+            runtime_client_factory=RuntimeClientThatMustNotStream,
+            workspace_root=str(tmp_path),
+            orchestrator_tools_factory=lambda: {"execute_python": executor},
+        )
+    )
+    client.post("/api/v1/sessions", json={"session_id": "sess-failed-tool"})
+    response = client.post("/api/v1/sessions/sess-failed-tool/messages", json={"message": "csv", "tool_loop": True})
+    payloads = _sse_payloads(response)
+    assert not any(item["type"] in {"plan_step_completed", "final_answer"} for item in payloads)
+    completed = next(item for item in payloads if item["type"] == "execution_completed")
+    assert completed["metadata"]["ok"] is False
+    assert payloads[-1]["metadata"]["ok"] is False
+    assert client.get("/api/v1/sessions/sess-failed-tool/runs").json()["runs"][0]["status"] == "failed"

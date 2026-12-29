@@ -24,9 +24,11 @@ import { useUiStore } from '../uiStore';
 import { normalizePlanApprovalFromApi } from './planSlice';
 import {
   isCurrentTaskReady,
+  isTaskRouteReady,
   createSessionForUpload,
   isSwitchingSession,
   readUrlRouteScope,
+  reconcilePendingFiles,
   storeRuntime,
   uploadsForContext,
   type OmicsStoreState,
@@ -36,6 +38,67 @@ import { attachToActiveRun } from './streamSlice';
 // Only a session created for an unsent upload can be reused by the home composer.
 // A restored session can have no messages while its projection is still loading.
 let uploadDraftSessionId: string | null = null;
+
+type TaskDraft = Pick<
+  OmicsStoreState,
+  'composerDraft' | 'artifactAnchors' | 'pendingMessageFiles' | 'cloudFiles' | 'invalidatedDraft'
+>;
+const taskDrafts = new Map<string, TaskDraft>();
+
+function draftKey(projectId: string, sessionId: string) {
+  return JSON.stringify([useUiStore.getState().uiPrefsUserId, projectId, sessionId]);
+}
+
+export function clearSessionDrafts() {
+  taskDrafts.clear();
+  uploadDraftSessionId = null;
+}
+
+export function saveSessionDraft(state: OmicsStoreState) {
+  const { activeProjectId, activeSessionId, composerDraft, pendingMessageFiles, artifactAnchors, cloudFiles } = state;
+  if (!activeSessionId) return;
+  const key = draftKey(activeProjectId, activeSessionId);
+  if (!composerDraft && !pendingMessageFiles.length && !artifactAnchors.length) {
+    taskDrafts.delete(key);
+    return;
+  }
+  taskDrafts.set(key, {
+    composerDraft,
+    artifactAnchors,
+    pendingMessageFiles,
+    invalidatedDraft: state.invalidatedDraft,
+    cloudFiles: cloudFiles.filter((file) => pendingMessageFiles.includes(file.path ?? file.filename)),
+  });
+}
+
+function loadSessionDraft(
+  state: OmicsStoreState,
+  projectId: string,
+  sessionId: string,
+  cloudFiles: OmicsStoreState['cloudFiles'],
+) {
+  const sameTask = state.activeSessionId === sessionId && state.activeProjectId === projectId;
+  if (!sameTask) saveSessionDraft(state);
+  const key = draftKey(projectId, sessionId);
+  const saved = sameTask ? state : taskDrafts.get(key);
+  taskDrafts.delete(key);
+  return {
+    ...(saved
+      ? reconcilePendingFiles(saved.pendingMessageFiles, saved, cloudFiles, state.locale)
+      : { pendingMessageFiles: [], invalidatedDraft: null }),
+    ...(!sameTask && {
+      composerDraft: saved?.composerDraft ?? '',
+      composerPrefill: null,
+      composerHistoryCursor: null,
+      artifactAnchors: saved?.artifactAnchors ?? [],
+    }),
+  };
+}
+
+function hasHomeDraft(state: OmicsStoreState) {
+  const route = readUrlRouteScope();
+  return Boolean(route.projectId && !route.sessionId && state.composerDraft);
+}
 
 function isUploadDraft(state: OmicsStoreState) {
   return state.activeSessionId === uploadDraftSessionId && !state.messages.length && !state.runs.length;
@@ -48,6 +111,8 @@ export function prepareHomeSession(state: OmicsStoreState) {
     return false;
   }
   if (state.activeSessionId && !isUploadDraft(state)) {
+    // Home transfers its text to the new session. Keep only the old task’s attachments there.
+    state.setComposerDraft('');
     state.startNewSession();
     state.setComposerDraft(state.composerDraft);
   }
@@ -121,6 +186,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       set({
         cloudFiles: mappedFiles,
         pendingMessageFiles: loadedPaths,
+        invalidatedDraft: null,
         sessions,
         hasSeenOnboarding: true,
         isLoadingExample: false,
@@ -170,10 +236,13 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
   compactCurrentSession: async (keepRecentMessages) => {
     const sessionId = get().activeSessionId;
     if (!sessionId || get().isStreaming || get().isCompactingContext) return false;
+    const generation = storeRuntime.activeStreamGeneration;
+    const stillActive = () => get().activeSessionId === sessionId && generation === storeRuntime.activeStreamGeneration;
+    const filesBeforeRefresh = get().cloudFiles;
     set({ isCompactingContext: true, errorMessage: null, statusText: 'Compacting context' });
     try {
       const result = await fusionClient.compactSession(sessionId, keepRecentMessages);
-      if (get().activeSessionId !== sessionId) {
+      if (!stillActive()) {
         set({ isCompactingContext: false });
         return false;
       }
@@ -190,7 +259,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         return false;
       }
       const refreshed = await refreshSessionProjection(sessionId).catch(() => null);
-      if (get().activeSessionId !== sessionId) {
+      if (!stillActive()) {
         set({ isCompactingContext: false });
         return false;
       }
@@ -209,12 +278,18 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         inputTokens: nextTokenEstimate,
         totalTokens: nextTokenEstimate,
       };
+      let cloudFiles = refreshed ? refreshed.files.map(mapFileToArtifact) : currentState.cloudFiles;
+      if (refreshed && filesBeforeRefresh !== currentState.cloudFiles) {
+        // Projection events may finish after an upload or delete. Local changes win for those paths only.
+        const added = currentState.cloudFiles.filter((file) => !filesBeforeRefresh.includes(file));
+        const removed = filesBeforeRefresh.filter((file) => !currentState.cloudFiles.includes(file));
+        const changed = new Set([...added, ...removed].map((file) => file.path ?? file.filename));
+        cloudFiles = [...cloudFiles.filter((file) => !changed.has(file.path ?? file.filename)), ...added];
+      }
       set({
         messages: nextMessages,
-        cloudFiles:
-          refreshed && (refreshed.files.length > 0 || currentState.cloudFiles.length === 0)
-            ? refreshed.files.map(mapFileToArtifact)
-            : currentState.cloudFiles,
+        cloudFiles,
+        ...reconcilePendingFiles(currentState.pendingMessageFiles, currentState, cloudFiles, currentState.locale),
         artifacts:
           refreshed && refreshed.artifacts.length > 0
             ? dedupeArtifactsByPath(refreshed.artifacts.map(mapFileToArtifact))
@@ -235,6 +310,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         );
       return true;
     } catch (error) {
+      if (!stillActive()) {
+        set({ isCompactingContext: false });
+        return false;
+      }
       const message = error instanceof Error ? error.message : String(error);
       set({
         isCompactingContext: false,
@@ -255,7 +334,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     if (storeRuntime.inFlightHydration) return storeRuntime.inFlightHydration;
     const hydrationGeneration = ++storeRuntime.activeHydrationGeneration;
     const workspaceGeneration = ++storeRuntime.activeWorkspaceHydrationGeneration;
-    storeRuntime.inFlightHydration = (async () => {
+    const hydration = (async () => {
       set({ isLoading: true, statusText: 'Loading sessions', errorMessage: null });
       try {
         const storedActiveId = readStoredActiveSessionId();
@@ -342,6 +421,11 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
               mergeWorkspaceMetadata();
               return;
             }
+            if (!get().loadedSessionId && hasHomeDraft(get())) {
+              mergeWorkspaceMetadata({ clearLoading: true });
+              set({ statusText: 'Ready' });
+              return;
+            }
             if (prefetched) {
               const {
                 session,
@@ -363,6 +447,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
               fusionClient.disconnectActiveStream();
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
+              const cloudFiles = files.map(mapFileToArtifact);
               set({
                 projects,
                 activeProjectId: targetProjectId,
@@ -375,8 +460,8 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
                   .map(mapMessage)
                   .filter((message): message is ChatMessage => message !== null),
                 traces,
-                cloudFiles: files.map(mapFileToArtifact),
-                pendingMessageFiles: [],
+                cloudFiles,
+                ...loadSessionDraft(get(), targetProjectId, session.id, cloudFiles),
                 artifacts: dedupeArtifactsByPath(artifacts.map(mapFileToArtifact)),
                 planSteps: planSteps.map(mapPlanStep),
                 runs: runs.map(mapRun),
@@ -388,7 +473,6 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
                 lastSequenceByRun: latestSequenceByRun,
                 replayUrl: null,
                 artifactPreview: { kind: 'empty' },
-                artifactAnchors: [],
                 focusedStepId: null,
                 planApproval: normalizePlanApprovalFromApi(planApproval),
                 governance: governance ?? null,
@@ -426,6 +510,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
             traces: [],
             cloudFiles: [],
             pendingMessageFiles: [],
+            invalidatedDraft: null,
             artifacts: [],
             planSteps: [],
             runs: [],
@@ -456,12 +541,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         });
       }
     })().finally(() => {
-      storeRuntime.inFlightHydration = null;
+      if (storeRuntime.inFlightHydration === hydration) storeRuntime.inFlightHydration = null;
     });
-    return storeRuntime.inFlightHydration;
+    storeRuntime.inFlightHydration = hydration;
+    return hydration;
   },
 
   startNewSession: () => {
+    saveSessionDraft(get());
     storeRuntime.activeHydrationGeneration += 1;
     storeRuntime.activeSessionLoadGeneration += 1;
     get().disconnectActiveStream();
@@ -476,8 +563,10 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       artifacts: [],
       cloudFiles: [],
       pendingMessageFiles: [],
+      invalidatedDraft: null,
       runs: [],
       composerDraft: '',
+      composerPrefill: null,
       composerHistoryCursor: null,
       isLoading: false,
       isStreaming: false,
@@ -492,6 +581,8 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       focusedStepId: null,
       planApproval: { status: 'idle' },
       governance: null,
+      scientificReport: null,
+      isLoadingScientificReport: false,
       telemetry: EMPTY_SESSION_TELEMETRY,
       telemetryByRun: {},
       latestStopProof: null,
@@ -503,7 +594,6 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     const sessionLoadGeneration = ++storeRuntime.activeSessionLoadGeneration;
     storeRuntime.inFlightSwitchSession = { sessionId, generation: sessionLoadGeneration };
     const current = get();
-    const preservedPendingFiles = current.activeSessionId === sessionId ? current.pendingMessageFiles : [];
     get().disconnectActiveStream();
     const streamGeneration = storeRuntime.activeStreamGeneration;
     set({ loadedSessionId: null, isLoading: true, statusText: 'Loading session', errorMessage: null });
@@ -524,9 +614,15 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         latestStopProof,
       } = await refreshSessionProjection(sessionId);
       if (sessionLoadGeneration !== storeRuntime.activeSessionLoadGeneration) return;
+      // A home composer can already be editable while hydration is opening its default task.
+      if (storeRuntime.inFlightHydration && !current.loadedSessionId && hasHomeDraft(get())) {
+        set({ isLoading: false, statusText: 'Ready' });
+        return;
+      }
       const activeProjectId = session.project_id ?? get().activeProjectId;
       persistActiveProjectId(activeProjectId);
       uploadDraftSessionId = null;
+      const cloudFiles = files.map(mapFileToArtifact);
       set({
         activeSessionId: session.id,
         loadedSessionId: session.id,
@@ -535,8 +631,8 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
           .map(mapMessage)
           .filter((message): message is ChatMessage => message !== null),
         traces,
-        cloudFiles: files.map(mapFileToArtifact),
-        pendingMessageFiles: preservedPendingFiles,
+        cloudFiles,
+        ...loadSessionDraft(get(), activeProjectId, session.id, cloudFiles),
         artifacts: dedupeArtifactsByPath(artifacts.map(mapFileToArtifact)),
         planSteps: planSteps.map(mapPlanStep),
         runs: runs.map(mapRun),
@@ -548,7 +644,6 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         lastSequenceByRun: latestSequenceByRun,
         replayUrl: null,
         artifactPreview: { kind: 'empty' },
-        artifactAnchors: current.activeSessionId === sessionId ? current.artifactAnchors : [],
         focusedStepId: null,
         planApproval: normalizePlanApprovalFromApi(planApproval),
         governance: governance ?? null,
@@ -612,19 +707,34 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
 
   deleteSession: async (sessionId) => {
     const previous = get();
+    const key = draftKey(previous.activeProjectId, sessionId);
     set({
       sessions: previous.sessions.filter((session) => session.id !== sessionId),
       statusText: 'Deleting session',
     });
     try {
       await fusionClient.deleteSession(sessionId);
-      if (previous.activeSessionId === sessionId) get().startNewSession();
-      set({ statusText: 'Ready' });
+      taskDrafts.delete(key);
+      if (get().activeProjectId !== previous.activeProjectId) return;
+      const switching = storeRuntime.inFlightSwitchSession;
+      if (switching && switching.sessionId !== sessionId && isSwitchingSession(switching.sessionId)) return;
+      if (get().activeSessionId === sessionId) {
+        get().startNewSession();
+        taskDrafts.delete(key);
+      } else if (get().statusText === 'Deleting session') set({ statusText: 'Ready' });
     } catch (error) {
+      if (get().activeProjectId !== previous.activeProjectId) return;
+      const sessions = [...get().sessions];
+      const index = previous.sessions.findIndex((session) => session.id === sessionId);
+      if (index >= 0 && !sessions.some((session) => session.id === sessionId)) {
+        sessions.splice(index, 0, previous.sessions[index]);
+      }
       set({
-        sessions: previous.sessions,
-        statusText: 'Delete needs attention',
-        errorMessage: error instanceof Error ? error.message : String(error),
+        sessions,
+        ...(get().activeSessionId === previous.activeSessionId && {
+          statusText: 'Delete needs attention',
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }),
       });
     }
   },
@@ -637,6 +747,8 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     }
     const projectId = get().activeProjectId;
     let sessionId = get().activeSessionId;
+    const owner = useUiStore.getState().uiPrefsUserId;
+    const route = readUrlRouteScope();
     const streamGeneration = storeRuntime.activeStreamGeneration;
     storeRuntime.activeHydrationGeneration += 1;
     storeRuntime.activeSessionLoadGeneration += 1;
@@ -644,15 +756,26 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
     if (!pending()) set({ isLoading: true, statusText: 'Uploading files', errorMessage: null });
     const ownsSession = () =>
       storeRuntime.activeStreamGeneration === streamGeneration &&
+      useUiStore.getState().uiPrefsUserId === owner &&
       get().activeProjectId === projectId &&
       get().activeSessionId === sessionId;
+    const isCurrentUpload = () => {
+      const current = readUrlRouteScope();
+      return (
+        ownsSession() &&
+        current.projectId === route.projectId &&
+        current.sessionId === route.sessionId &&
+        isTaskRouteReady(get(), current.projectId, current.sessionId)
+      );
+    };
     const uploadTask = (async () => {
       let filename = '';
       try {
         if (!sessionId) {
           const session = await createSessionForUpload(projectId, streamGeneration);
           if (session.project_id && session.project_id !== projectId) throw new Error('Upload project mismatch');
-          if (ownsSession()) {
+          if (!get().activeSessionId) {
+            if (!isCurrentUpload()) return false;
             uploadDraftSessionId = session.id;
             persistActiveSessionId(session.id);
             set((state) => ({
@@ -663,12 +786,14 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
               pendingMessageFiles: [],
             }));
           }
+          // A concurrent batch may already have installed this shared session.
           sessionId = session.id;
         }
         for (const file of files) {
+          if (!isCurrentUpload()) return false;
           filename = file.name;
           const uploaded = mapFileToArtifact(await fusionClient.uploadFile(sessionId, file));
-          if (!ownsSession()) continue;
+          if (!isCurrentUpload()) return false;
           const path = uploaded.path ?? uploaded.filename;
           set((state) => ({
             cloudFiles: [
@@ -678,12 +803,13 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
             pendingMessageFiles: [...new Set([...state.pendingMessageFiles, path])],
           }));
         }
+        if (!isCurrentUpload()) return false;
         const sessions = await fusionClient.listProjectTasks(projectId).catch(() => get().sessions);
-        if (!ownsSession()) return false;
+        if (!isCurrentUpload()) return false;
         if (sessions.some((item) => item.id === sessionId)) set({ sessions });
         return !get().errorMessage;
       } catch (error) {
-        if (ownsSession()) {
+        if (isCurrentUpload()) {
           const conflict = error instanceof ApiStatusError && error.status === 409;
           const errorMessage = conflict
             ? get().locale === 'en'

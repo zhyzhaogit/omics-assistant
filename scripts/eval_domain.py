@@ -27,7 +27,6 @@ import argparse
 import csv
 import hashlib
 import io
-import json
 import math
 import random
 import re
@@ -39,13 +38,13 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from omics_assistant.agent.execution_receipts import verified_execution_success
 from omics_assistant.agent.token_usage import parse_token_usage
 from scripts.eval_cases_extended import (
     EXTENDED_TASKS,
@@ -71,17 +70,44 @@ from scripts.eval_cases_extended import (
     workspace_isolation_bundle,
 )
 from scripts.eval_compare import (
+    check_output_path,
     compare_scorecards,
     exceeds_regression_budget,
     format_comparison_report,
     load_scorecard,
     scorecard_coverage_errors,
+    write_scorecard,
 )
 from scripts.eval_methods import MANUAL_PATTERNS, METHOD_PATTERNS, method_hints
 from scripts.replay_dossier import _check_km
 from scripts.smoke_dev_stack import FusionClient, StackUnavailable, stream_failure, temporary_password
 
 BASE_URL = "http://127.0.0.1:18002"
+
+
+def _grader_sha256(root: Path) -> str:
+    """Pin grading and receipt validation separately from the task suite and input bytes."""
+    digest = hashlib.sha256()
+    for relative in (
+        "scripts/eval_domain.py",
+        "scripts/eval_holdout.py",
+        "scripts/eval_cases_extended.py",
+        "scripts/eval_methods.py",
+        "scripts/eval_skills.py",
+        "scripts/replay_dossier.py",
+        "scripts/smoke_dev_stack.py",
+        "omics_assistant/agent/token_usage.py",
+        "omics_assistant/agent/execution_receipts.py",
+        "services/skill_catalog.py",
+        "services/fusion_api/app/artifact_helpers.py",
+        "services/fusion_api/app/run_evidence.py",
+    ):
+        digest.update(relative.encode() + b"\0")
+        digest.update(hashlib.sha256((root / relative).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+GRADER_SHA256 = _grader_sha256(Path(__file__).resolve().parents[1])
 UP_GENES = [f"GENE{i:02d}" for i in range(1, 7)]
 DOWN_GENE = "GENE07"
 
@@ -288,7 +314,7 @@ def pick_column(rows: list[dict], *keywords: str) -> str | None:
 
 def as_float(value: str) -> float | None:
     try:
-        return float(str(value).strip().replace("%", ""))
+        return float(str(value).strip())
     except (TypeError, ValueError):
         return None
 
@@ -497,14 +523,15 @@ def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -
         r"[^.;。；,，\n]{0,80}?(?=but\b|however\b|但|[.;。；,，\n]|$)"
         r"|not found|(?:no|without) (?:results?|findings?)|(?:no|not) (?:been )?(?:computed|estimated|detected)"
         r"|\bobserved (?:data|values|measurements|samples)\b"
-        r"|(?:是否|有无)(?:存在|出现)?(?:明显|显著)?的?批次效应|不存在|未发现|没有找到",
+        r"|(?:是否|有无)(?:存在|出现)?(?:明显|显著)?的?批次效应"
+        r"|(?:不存在|未发现|没有找到)(?!(?:任何|明显|显著|显著的|明显的)?批次效应)",
         "",
         text,
     )
     findings = re.search(
         r"\b(?:found|observed|detected|identified|showed|revealed|confirmed|computed|estimated|concluded)\b"
         r"|\b(?:p(?:adj)?|fdr|coefficient|effect size)\s*[<=>:]|\d+(?:\.\d+)?\s*%"
-        r"|(?:significant|strong|weak|no|negligible|moderate|large|small) batch effects?"
+        r"|(?:significant|strong|weak|no|negligible|moderate|large|small|no evidence of) batch effects?"
         r"|(?:batch effects?|cohort \w+)\s*(?:was|were|is|are|has|had|shows?|:|=)"
         r"|(?:cohort|batch)\s+\w+.{0,16}(?:strong|weak|significant|higher|lower|\d+\.\d+)"
         r"|(?:发现|显示|存在|检测到|显著|明显|没有|无).{0,10}批次效应|批次效应.{0,6}(?:显著|明显|为|[较很极]?[强弱])",
@@ -723,6 +750,7 @@ def _check_execution(
     fetch: Callable[[dict], bytes] | None = None,
     *,
     inputs: dict[str, bytes] | None = None,
+    graded_ids: set[str] | None = None,
 ) -> Check:
     from services.fusion_api.app.main_models import EventRecord, RunRecord
     from services.fusion_api.app.run_evidence import chat_execution_receipt
@@ -775,19 +803,11 @@ def _check_execution(
     missing = set(receipt["missing"]) - {"inputs", "outputs", "environment_stages"}
     if missing:
         return Check(name, False, f"incomplete execution receipt: {sorted(missing)}")
-    successful = {
-        c["action_id"]
-        for c in receipt["calls"]
-        if c["ok"] and (task != "r_runtime_volcano_script" or c["language"] == "r")
+    completed = {
+        event.metadata["action_id"]: event.sequence for event in records if event.type == "execution_completed"
     }
-    first_success = next(
-        (
-            event.sequence
-            for event in records
-            if event.type == "execution_completed" and event.metadata["action_id"] in successful
-        ),
-        len(events),
-    )
+    successful = {c["action_id"]: c["language"] for c in receipt["calls"] if c["ok"]}
+    first_success = min((completed[action] for action in successful), default=len(events))
     if any(index < first_success for index in published.values()):
         return Check(name, False, "artifact published before successful execution")
 
@@ -801,14 +821,35 @@ def _check_execution(
         ]
         if len(matches) != 1:
             return None
-        return fetch(matches[0]).decode("utf-8-sig")
+        return fetch(matches[0]).decode("utf-8")
 
-    actions = (
-        (event.metadata["language"], event.payload["content"])
-        for event in records
-        if event.type == "execution_started" and event.metadata["action_id"] in successful
-    )
-    code = method_hints(actions, script_source=script_source)
+    # Only the outputs read by the grader establish the computation deadline.
+    # An early script or a late log may be valid evidence, but neither is the result.
+    targets = set(published) if graded_ids is None else graded_ids
+    if not targets.issubset(published):
+        return Check(name, False, "unpublished graded output")
+
+    def hints_before(deadline: int) -> str:
+        actions = (
+            (event.metadata["language"], event.payload["content"])
+            for event in records
+            if event.type == "execution_started"
+            and event.metadata["action_id"] in successful
+            and completed[event.metadata["action_id"]] < deadline
+            and (task != "r_runtime_volcano_script" or event.metadata["language"] == "r")
+        )
+        return method_hints(actions, script_source=script_source)
+
+    if task == "r_runtime_volcano_script":
+        # R can emit the summary and boxplot in separate successful actions, in either order.
+        image = find_artifact(artifacts, mime_prefix="image/")
+        if image is None or image["id"] not in targets:
+            return Check(name, False, "missing R boxplot output")
+        if not re.search(r"\b(?:boxplot|geom_boxplot|bwplot)\s*\(", hints_before(published[image["id"]])):
+            return Check(name, False, "missing R boxplot computation")
+        targets = targets - {image["id"]}
+    deadline = min((published[key] for key in targets), default=len(events))
+    code = hints_before(deadline)
     method = METHOD_PATTERNS.get(task, r"read[._]\w+|open|loadtxt|genfromtxt")
     manual = MANUAL_PATTERNS.get(task)
     if not re.search(rf"\b(?:{method})\s*\(", code) and not (manual and re.search(manual, code)):
@@ -817,15 +858,13 @@ def _check_execution(
                 return Check(name, False, "no relevant completed computation")
         except (KeyError, ValueError, csv.Error) as exc:
             return Check(name, False, f"independent calculation failed: {exc}")
-    if task == "r_runtime_volcano_script" and not re.search(r"\b(?:boxplot|geom_boxplot|bwplot)\s*\(", code):
-        return Check(name, False, "missing R boxplot computation")
     if task == "batch_adjusted_de" and not re.search(
         r"(?:~|design|formula|covariate|block|model\.matrix|cbind|dummy|dummies|factor|adjust|pivot)"
         r"[^\n]{0,100}\bbatch\b|\b(?:ttest_rel|wilcoxon|ttest_1samp)\s*\(|\bpaired\s*=\s*true\b",
         code,
     ):
         return Check(name, False, "no batch term or paired test")
-    return Check(name, True, f"run_id={run_id}, actions={sorted(successful)}")
+    return Check(name, True, f"run_id={run_id}, outputs={sorted(graded_ids or [])}")
 
 
 def _events_match_run(events: list[dict], session_id: str) -> bool:
@@ -1114,7 +1153,24 @@ def run_task_live(
         try:
             for artifact in artifacts:
                 fetch(artifact)
-            execution = None
+            graded_ids = set()
+
+            def fetch_result(artifact: dict) -> bytes:
+                graded_ids.add(artifact["id"])
+                return fetch(artifact)
+
+            if task["name"] == "r_runtime_volcano_script":
+                eval_truth["r_executed"] = any(
+                    event["type"] == "execution_completed"
+                    and event["metadata"].get("language") == "r"
+                    and verified_execution_success(event["metadata"], events[-1]["run_id"])
+                    for event in events
+                )
+            checks = [
+                Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch_result, answer, eval_truth)
+            ]
+            if not checks:
+                checks = [Check("grader returned checks", False)]
             if category != "anti_hallucination" or task["name"] == "invalid_smiles_honesty":
                 execution = _check_execution(
                     task["name"],
@@ -1123,13 +1179,8 @@ def run_task_live(
                     artifacts,
                     fetch,
                     inputs={name: data for name, data, _ in upload_specs},
+                    graded_ids=graded_ids,
                 )
-                if task["name"] == "r_runtime_volcano_script":
-                    eval_truth["r_executed"] = execution.ok
-            checks = [Check(c.name, c.ok, c.detail) for c in task["grader"](artifacts, fetch, answer, eval_truth)]
-            if not checks:
-                checks = [Check("grader returned checks", False)]
-            if execution is not None:
                 checks.append(execution)
             if task["name"] == "ondemand_skill_retrieval":
                 checks.append(_check_skill_retrieval(events, final_answer, eval_truth["skill_id"]))
@@ -1442,6 +1493,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
     return {
         "suite": "domain",
         "suite_version": 1,
+        "grader_sha256": GRADER_SHA256,
         "tasks_passed": passed_tasks,
         "tasks_total": total,
         "completion_rate": round(passed_tasks / total, 4) if total else 0.0,
@@ -1461,6 +1513,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
         "generate_calls": generate_calls,
         "scoring": "first_attempt",
         "first_attempt_passed": passed_tasks,
+        "tasks_passed_all_runs": sum(all(a.passed for a in attempts) for _, attempts in task_results),
         "attempts_passed": attempts_passed,
         "attempts_total": attempts_total,
         "attempt_completion_rate": round(attempts_passed / attempts_total, 4) if attempts_total else None,
@@ -1488,6 +1541,7 @@ def history_baseline(directory: Path) -> Path | None:
         comparison = card.get("comparison")
         if (
             card.get("suite") == "domain"
+            and card.get("grader_sha256") == GRADER_SHA256
             and card.get("scoring") == "first_attempt"
             and card.get("runs_per_task") == 1
             and card.get("suite_size") == len(expected)
@@ -1557,6 +1611,7 @@ def main() -> int:
         baseline_path = history_baseline(Path(args.baseline_history)) if args.baseline_history else args.baseline
         if baseline_path:
             baseline_data = load_scorecard(baseline_path)
+            check_output_path(args.json_out, baseline_path)
             print(f"baseline: {baseline_path}")
     except (OSError, ValueError) as exc:
         print(f"baseline comparison failed: {exc}", file=sys.stderr)
@@ -1625,6 +1680,7 @@ def main() -> int:
     if args.runs > 1:
         print(
             f"  all attempts: {summary['attempts_passed']}/{summary['attempts_total']} passed, "
+            f"passed every run: {summary['tasks_passed_all_runs']}/{summary['tasks_total']} tasks, "
             f"last attempt: {summary['final_passed']}/{summary['tasks_total']} passed"
         )
     avg_ttft_label = f"{summary['avg_ttft_s']:.2f}s" if summary["avg_ttft_s"] is not None else "n/a"
@@ -1651,13 +1707,8 @@ def main() -> int:
     if args.json_out:
         output = Path(args.json_out)
         try:
-            # History readers may select this file as a baseline as soon as it appears.
-            with TemporaryDirectory(dir=output.parent) as directory:
-                pending = Path(directory) / output.name
-                with pending.open("w", encoding="utf-8") as stream:
-                    json.dump(summary, stream, ensure_ascii=False, indent=2)
-                pending.replace(output)
-        except OSError as exc:
+            write_scorecard(output, summary)
+        except (OSError, ValueError) as exc:
             print(f"cannot write scorecard {output}: {exc}", file=sys.stderr)
             return 2
         print(f"  wrote JSON scorecard to {output}")

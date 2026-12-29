@@ -14,7 +14,7 @@ from scripts import replay_dossier
 from services.executor.app.main import create_app as create_executor
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import EventRecord, RunRecord
-from services.fusion_api.app.run_evidence import build_run_dossier, chat_execution_receipt
+from services.fusion_api.app.run_evidence import build_run_dossier, chat_execution_receipt, report_for_run
 
 COHORT = b"patient,group,time_months,event\na,A,1,1\nb,A,1,1\nc,A,1,0\nd,A,2,1\ne,B,1,0\nf,B,3,0\n"
 RISK = b"group,time_months,at_risk,events,censored,survival\nA,1,4,2,1,0.5\nA,2,1,1,0,0\nB,1,2,0,1,1\nB,3,1,0,1,1\n"
@@ -167,6 +167,8 @@ def chat(tmp_path, request):
 
 def test_chat_receipt_and_isolated_replay(chat, tmp_path):
     run, _, path = chat
+    assert report_for_run(run)["offline_verification_scope"] == "kaplan_meier/v1"
+    assert "offline_verification_scope" not in run.frozen_report()
     receipt = run.metadata["governance"]["chat_execution"]
     assert receipt["session_id"] == "study" and receipt["run_id"] == run.id
     assert receipt["calls"][0]["ok"] is True
@@ -230,9 +232,11 @@ def test_chat_receipt_and_isolated_replay(chat, tmp_path):
         ("km_risk.csv", RISK.replace(b"4,2,1", b"3,2,1")),
         ("km_risk.csv", RISK.replace(b"4,2,1", b"0_4,2,1")),
         ("km_risk.csv", RISK.replace(b"0.5", b"0.4")),
+        ("km_risk.csv", RISK.replace(b"0.5", b"0.5_0")),
         ("km_risk.csv", RISK.replace(b"B,3,1,0,1,1\n", b"")),
         ("km_median_survival.csv", MEDIANS.replace(b"B,", b"B,3")),
         ("km_median_survival.csv", MEDIANS.replace(b"A,1", b"A,2")),
+        ("km_median_survival.csv", MEDIANS.replace(b"A,1", b"A,0_1")),
     ],
 )
 def test_rehashed_wrong_tables_fail(chat, name, wrong):
@@ -381,7 +385,8 @@ def test_foreign_and_unverified_traces_cannot_supply_an_environment():
 
 @pytest.mark.parametrize("chat", [{"code": "open('summary.csv', 'w').write('n\\n6\\n')"}], indirect=True)
 def test_generic_chat_discloses_unsupported_replay(chat):
-    _, _, path = chat
+    run, _, path = chat
+    assert report_for_run(run)["offline_verification_scope"] is None
     files, metadata = replay_dossier._read_archive(path)
     evidence = metadata["reproducibility"]
     assert evidence["status"] == "complete" and evidence["replay_status"] == "unsupported"
@@ -418,13 +423,35 @@ def test_rehashed_conflicting_snapshots_fail(chat, conflict):
     assert replay_dossier.replay_dossier(path) == {"status": "failed"}
 
 
-@pytest.mark.parametrize(
-    "chat", [{"action_id": "foreign"}, {"code_sha256": "0" * 64}, {"environment": ""}], indirect=True
-)
+@pytest.mark.parametrize("chat", [{"code_sha256": "0" * 64}, {"environment": ""}], indirect=True)
 def test_mismatched_completion_is_incomplete(chat):
     run, _, path = chat
     assert "execution_completed" in run.metadata["governance"]["chat_execution"]["missing"]
     assert replay_dossier.replay_dossier(path) == {"status": "incomplete"}
+
+
+@pytest.mark.parametrize("change", [{"action_id": "foreign"}, {"failed": True}, {"error_code": "code_error"}])
+def test_corrupted_historical_completion_cannot_establish_success(change):
+    run = RunRecord(id="run", session_id="study")
+    metadata = {
+        "run_id": run.id,
+        "action_id": "action",
+        "language": "python",
+        "environment": "Python 3.11.13",
+        "code_sha256": sha256(CODE.encode()).hexdigest(),
+    }
+    completed = {**metadata, "ok": True, "exit_code": 0, "cancelled": False, "timed_out": False, **change}
+    records = [
+        EventRecord.from_event(run.session_id, run.id, event)
+        for event in (
+            AgentEvent(type="execution_started", content=CODE, metadata=metadata),
+            AgentEvent(type="execution_completed", metadata=completed),
+        )
+    ]
+    receipt = chat_execution_receipt(run, records, [], [])
+    assert "successful_execution" in receipt["missing"]
+    if "action_id" in change:
+        assert "execution_completed" in receipt["missing"]
 
 
 def test_zero_time_and_six_decimal_survival():

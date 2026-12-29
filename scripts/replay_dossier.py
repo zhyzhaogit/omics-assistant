@@ -2,7 +2,9 @@
 
 Usage: python scripts/replay_dossier.py DOSSIER.zip
 Checksums establish internal consistency. The caller supplies a trusted source for
-the archive. No archived script is imported, extracted or executed.
+the archive. Dual-engine replay checks BH and consensus consistency against the
+supplied p-values and effects. It does not refit either statistical test.
+No archived script is imported, extracted or executed.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import re
 import stat
 import statistics
 from collections import defaultdict
+from decimal import Decimal
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -30,12 +33,25 @@ _EXECUTOR_LABELS = {
     "bash": r"/(?:[\w.-]+/)*bash",
 }
 # Review the calculation before changing these pins. Stage 1 includes count_inputs.py for bulk runs.
-BASELINE_SCRIPT = "a66621d42460cef17ea2f57aff2f88bb4de8015cefe72fcac98148824d9bb249"
-DUAL_SCRIPTS = (
-    ("python", "44cd0172672e904876f8b443d7d4468bda2fdc44fc9876fcfbb14e31a746cc60"),
-    ("r", "829210bcbbd6ffc8a2bce15b013161e42edd2eac38e0550dd9aba19bc0d8c21e"),
-    ("python", "daac6b887767a9bafac9c873951720d9581bfb83a7f417eeb1ca3f188dab20f2"),
+BASELINE_SCRIPT = "e509bb6e556ea2e0e1bbdd92142c5e2a1c1cb9085b4b6887ea691dd3d6a75746"
+_COX = "a13227445aab4bafd04605c62e110a03104a29c63c66525bf7e2cbc1c6e9b413"
+_R_TEST = "822dde9f5ef4cdf5a76bfe6b1ce4555acc946e9b9f3b65d85fe49db3baa3d451"
+_CONSENSUS = "daac6b887767a9bafac9c873951720d9581bfb83a7f417eeb1ca3f188dab20f2"
+# Each tuple is one reviewed release, including the original v3.1.1 scripts.
+_CLINICAL_V311 = (
+    "a66621d42460cef17ea2f57aff2f88bb4de8015cefe72fcac98148824d9bb249",
+    "9553c47946743fe30c4f0e193d556ed579140bf7e6575b252fc2fe94f72f49e8",
 )
+_CLINICAL_SCRIPTS = {(BASELINE_SCRIPT, _COX), _CLINICAL_V311}
+_DUAL_V311 = (
+    "44cd0172672e904876f8b443d7d4468bda2fdc44fc9876fcfbb14e31a746cc60",
+    "829210bcbbd6ffc8a2bce15b013161e42edd2eac38e0550dd9aba19bc0d8c21e",
+    "daac6b887767a9bafac9c873951720d9581bfb83a7f417eeb1ca3f188dab20f2",
+)
+_DUAL_SCRIPTS = {
+    ("53064b6b352e165d4e650b48a94a8b07edc47186f6e61c8d81a22c5f29b32ae1", _R_TEST, _CONSENSUS),
+    _DUAL_V311,
+}
 
 
 def _unique_object(pairs: list) -> dict:
@@ -139,34 +155,115 @@ def _rows(data: bytes, delimiter: str = ",") -> csv.DictReader:
     return reader
 
 
-def _check_baseline(source: bytes, result: bytes, params: dict) -> None:
+def _csv_float(value: str) -> float:
+    # Python accepts digit separators and Unicode digits that the table readers do not.
+    if not value.isascii() or "_" in value:
+        raise ValueError("invalid numeric field")
+    return float(value)
+
+
+def _clinical_decimal(token: str) -> Decimal:
+    if not token.isascii() or "_" in token:
+        raise ValueError("invalid numeric field")
+    value = Decimal(token)
+    if not value.is_finite():
+        raise ValueError("nonfinite clinical value")
+    return value
+
+
+# Match pandas read_csv default missing tokens without requiring pandas for offline replay.
+_MISSING_CLINICAL_VALUES = frozenset(
+    "#N/A|#N/A N/A|#NA|-1.#IND|-1.#QNAN|-NaN|-nan|1.#IND|1.#QNAN|<NA>|N/A|NA|NULL|NaN|None|n/a|nan|null".split("|")
+)
+_MISSING_COUNT_LABELS = {"", "na", "nan", "null", "n/a"}
+
+
+class _UnsupportedInference(Exception):
+    """The original pandas column inference cannot be reproduced reliably."""
+
+
+def _legacy_integer_columns(source: bytes, delimiter: str, columns: list[str]) -> set[str]:
+    # v3.1.1 inferred whole columns, so e.g. "01" stays literal alongside "A".
+    kinds = {name: set() for name in columns}
+    reader = _rows(source, delimiter)
+    # The pandas C parser can infer different types in separate low-memory chunks.
+    chunk_size = 1
+    while chunk_size * 2 < (1 << 20) // len(reader.fieldnames):
+        chunk_size *= 2
+    row_count = 0
+    for row in reader:
+        row_count += 1
+        for name, seen in kinds.items():
+            token = row[name]
+            if not token or token in _MISSING_CLINICAL_VALUES:
+                raise ValueError("missing clinical value")
+            if re.fullmatch(r"[+-]?[0-9]{1,19}", token) and -(2**63) <= int(token) < 2**63:
+                seen.add("integer")
+            elif token.lower() in ("true", "false"):
+                seen.add("boolean")
+            else:
+                try:
+                    float(token)
+                except ValueError:
+                    seen.add("text")
+                else:
+                    seen.add("numeric")
+    integers = set()
+    for name, seen in kinds.items():
+        if seen == {"integer"}:
+            integers.add(name)
+        elif not seen:
+            raise ValueError("empty cohort")
+        elif "text" not in seen or (len(seen) > 1 and row_count > chunk_size):
+            raise _UnsupportedInference
+    return integers
+
+
+def _check_baseline(source: bytes, result: bytes, params: dict, manifest: dict, *, legacy: bool) -> None:
     time = params["time_col"] or "os_months"
     event = params["event_col"] or "os_event"
     arm = params["arm_col"] or "treatment_arm"
-    if len({time, event, arm}) != 3:
-        raise ValueError("invalid column mapping")
     groups = defaultdict(list)
     delimiter = "\t" if params["metadata_path"].lower().endswith(".tsv") else ","
     reader = _rows(source, delimiter)
     identifier = reader.fieldnames[0]
     patients = set()
-    covariates = {name.strip(): set() for name in params["covariates"].split(",") if name.strip()}
+    names = [name.strip() for name in params["covariates"].split(",")] if params["covariates"] else []
+    columns = [identifier, time, event, arm, *names]
+    if len(set(columns)) != len(columns) or "" in names:
+        raise ValueError("invalid column mapping")
+    covariates = {name: set() for name in names}
+    integers = _legacy_integer_columns(source, delimiter, [identifier, arm, *names]) if legacy else set()
     for row in reader:
-        if None in row or None in row.values() or not row[identifier] or row[identifier] in patients:
+        if None in row or None in row.values() or any(row[col] in _MISSING_CLINICAL_VALUES for col in columns):
             raise ValueError("invalid row")
+        for name in integers:
+            row[name] = str(int(row[name]))
+        if not row[identifier].strip() or row[identifier] in patients:
+            raise ValueError("invalid patient identifier")
         patients.add(row[identifier])
-        duration = float(row[time])
-        observed = float(row[event])
-        if not math.isfinite(duration) or duration <= 0 or observed not in (0, 1) or not row[arm].strip():
+        duration = _csv_float(row[time])
+        observed = _clinical_decimal(row[event])
+        if not row[arm].strip():
+            raise ValueError("missing arm")
+        if not math.isfinite(duration) or duration <= 0 or observed not in (0, 1):
             raise ValueError("unsupported clinical values")
         for name, distinct in covariates.items():
             if not row[name]:
                 raise ValueError("missing covariate")
             if len(distinct) < 2:
                 distinct.add(row[name])
-        groups[row[arm]].append((duration, observed))
+        groups[row[arm]].append((duration, int(observed)))
     if len(groups) < 2 or not any(event for group in groups.values() for _, event in group):
         raise ValueError("invalid cohort")
+    if "groups" in manifest:
+        counts = {arm: len(rows) for arm, rows in groups.items()}
+        if manifest["groups"] != counts or any(type(value) is not int for value in manifest["groups"].values()):
+            raise ValueError("cohort groups mismatch")
+    if "sample_count" in manifest and (
+        type(manifest["sample_count"]) is not int or manifest["sample_count"] != len(patients)
+    ):
+        raise ValueError("cohort size mismatch")
     if any(len(values) < 2 for values in covariates.values()):
         raise ValueError("constant covariate")
     table = _rows(result)
@@ -177,12 +274,16 @@ def _check_baseline(source: bytes, result: bytes, params: dict) -> None:
         n = len(values)
         events = sum(value for _, value in values)
         median = statistics.median(duration for duration, _ in values)
+        rate = _clinical_decimal(row["censoring_rate"])
         if (
             None in row
+            or not row["n_patients"].isascii()
+            or not row["n_patients"].isdecimal()
             or int(row["n_patients"]) != n
-            or float(row["events"]) != events
-            or not math.isclose(float(row["median_followup"]), median, rel_tol=1e-12)
-            or not math.isclose(float(row["censoring_rate"]), 1 - events / n, rel_tol=1e-12, abs_tol=1e-15)
+            or _clinical_decimal(row["events"]) != events
+            or not math.isclose(_csv_float(row["median_followup"]), median, rel_tol=1e-12)
+            or not 0 <= rate <= 1
+            or not math.isclose(float(rate), 1 - events / n, rel_tol=1e-12, abs_tol=1e-15)
         ):
             raise ValueError("baseline mismatch")
     if groups:
@@ -211,15 +312,42 @@ class _Result(NamedTuple):
     mean: float | None
 
 
+def _probability(token: str) -> float:
+    value = _csv_float(token)
+    if not 0 <= value <= 1 or (value in (0, 1) and Decimal(token) != value):
+        raise ValueError("invalid probability")
+    return value
+
+
+def _check_bh(results: dict[str, _Result], fdr: float, *, r: bool, legacy: bool) -> None:
+    n = len(results)
+    adjusted = 1.0
+    ordered = sorted(results.values(), key=lambda item: item.pvalue)
+    for rank in range(n, 0, -1):
+        result = ordered[rank - 1]
+        p = result.pvalue
+        # Preserve the operation order of v3.1.1 Python versus SciPy and R.
+        adjusted = min(adjusted, p * n / rank if legacy else p * (n / rank))
+        # Python writes round-trip floats. R write.csv rounds p and q separately
+        # to 15 significant digits, each with up to 5e-15 relative error.
+        if r and result.padj < p:
+            raise ValueError("adjusted R probability below raw probability")
+        if (result.padj < fdr) != (adjusted < fdr) or not math.isclose(
+            result.padj, adjusted, rel_tol=1.1e-14 if r else 0.0
+        ):
+            raise ValueError("inconsistent BH adjustment")
+
+
 def _engine(data: bytes, suffix: str) -> dict[str, _Result]:
     columns = ["log2FoldChange" + suffix, "pvalue" + suffix, "padj" + suffix]
     results = {}
     for gene, row in _gene_rows(data, columns if suffix else ["baseMean", *columns]):
-        effect, pvalue, padj = (float(row[key]) for key in columns)
-        mean = None if suffix else float(row["baseMean"])
+        effect = _csv_float(row[columns[0]])
+        pvalue, padj = (_probability(row[key]) for key in columns[1:])
+        mean = None if suffix else _csv_float(row["baseMean"])
         if mean is not None and (not math.isfinite(mean) or mean < 0):
             raise ValueError("invalid mean")
-        if not math.isfinite(effect) or not 0 <= pvalue <= padj <= 1:
+        if not math.isfinite(effect):
             raise ValueError("invalid engine values")
         results[gene] = _Result(effect, pvalue, padj, mean)
     return results
@@ -231,31 +359,53 @@ def _check_input_axes(matrix: bytes, metadata: bytes, params: dict, genes: set[s
     if not all(isinstance(key, str) and key.strip() for key in (condition, test, ref)) or test == ref:
         raise ValueError("invalid contrast")
     samples = {}
+    donors = set()
     reader = _rows(metadata, "\t" if params["metadata_path"].lower().endswith(".tsv") else ",")
     if condition not in reader.fieldnames[1:]:
         raise ValueError("missing condition")
     for row in reader:
         sample = row[reader.fieldnames[0]]
-        if None in row or None in row.values() or not sample.strip() or sample in samples or not row[condition].strip():
+        if None in row or None in row.values() or not sample.strip() or sample in samples:
             raise ValueError("invalid sample")
         samples[sample] = row[condition].strip()
+        if samples[sample].lower() in _MISSING_COUNT_LABELS:
+            raise ValueError("missing condition")
+        if "donor_id" in reader.fieldnames[1:] and samples[sample] in (test, ref):
+            donor = row["donor_id"].strip()
+            if donor.lower() in _MISSING_COUNT_LABELS or donor in donors:
+                raise ValueError("missing or repeated donor in contrast")
+            donors.add(donor)
     if any(sum(value == level for value in samples.values()) < 2 for level in (test, ref)):
         raise ValueError("missing comparison samples")
     counts = _rows(matrix, "\t" if params["matrix_path"].lower().endswith(".tsv") else ",")
     columns = set(counts.fieldnames[1:])
     identifiers = set()
+    samples_in_columns = columns == samples.keys()
+    library_sizes = defaultdict(int)
     for row in counts:
         key = row[counts.fieldnames[0]]
-        if None in row or None in row.values() or key in identifiers:
+        if None in row or None in row.values() or not key.strip() or key in identifiers:
             raise ValueError("invalid matrix row")
         identifiers.add(key)
-    if columns != samples.keys():
+        for column in counts.fieldnames[1:]:
+            token = row[column]
+            value = _csv_float(token)
+            if value < 0 or not value.is_integer() or Decimal(token) != int(value):
+                raise ValueError("invalid count")
+            library_sizes[column if samples_in_columns else key] += int(value)
+    if samples_in_columns and identifiers == samples.keys():
+        raise ValueError("ambiguous sample axis")
+    if not samples_in_columns:
         columns, identifiers = identifiers, columns
     if columns != samples.keys() or identifiers != genes:
         raise ValueError("matrix identifiers disagree with samples or results")
+    if any(size >= 2**53 for size in library_sizes.values()):
+        raise ValueError("library size outside exact normalization range")
+    if any(library_sizes[sample] == 0 for sample, level in samples.items() if level in (test, ref)):
+        raise ValueError("empty count library")
 
 
-def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict | None) -> None:
+def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict | None, *, legacy: bool) -> None:
     """Recompute stage 3 from paired results. This does not refit either engine."""
     params = evidence["parameters"]
     fdr = params["fdr_threshold"]
@@ -272,11 +422,8 @@ def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict 
     r = _engine(_artifact(files, "results/r_de_results.csv"), "_r")
     if python.keys() != r.keys():
         raise ValueError("unpaired engine results")
-    # The two tests share a logCPM effect transform and can both return unit p-values under the null.
-    if all(result[:3] == r[gene][:3] for gene, result in python.items()) and not all(
-        result.effect == 0 and result.pvalue == 1 for result in python.values()
-    ):
-        raise ValueError("duplicated engine results")
+    _check_bh(python, fdr, r=False, legacy=legacy)
+    _check_bh(r, fdr, r=True, legacy=False)
     _check_input_axes(_input(files, evidence, "matrix_path"), source, params, set(python))
 
     metrics = json.loads(_artifact(files, "consensus_metrics.json"), object_pairs_hook=_unique_object)
@@ -302,7 +449,10 @@ def _check_agreement(files: dict, evidence: dict, source: bytes, recorded: dict 
         expected = (mean, (x + y) / 2, max(px, py), max(qx, qy))
         for key, value in zip(columns[:-1], expected, strict=True):
             tolerance = 1e-15 if key == "log2FoldChange" else 0.0
-            if not math.isfinite(value) or not math.isclose(float(row[key]), value, rel_tol=1e-12, abs_tol=tolerance):
+            actual = _probability(row[key]) if key in ("pvalue", "padj") else _csv_float(row[key])
+            if key == "padj" and (actual < fdr) != (value < fdr):
+                raise ValueError("consensus FDR mismatch")
+            if not math.isfinite(value) or not math.isclose(actual, value, rel_tol=1e-12, abs_tol=tolerance):
                 raise ValueError("consensus result mismatch")
         if row["consensus_significant"] != str(concordant):
             raise ValueError("consensus significance mismatch")
@@ -354,7 +504,7 @@ def _check_km(source: bytes, risk: bytes, medians: bytes) -> None:
     counts = defaultdict(lambda: defaultdict(lambda: [0, 0]))
     for row in _km_rows(source, ["patient", "group", "time_months", "event"]):
         patient = row["patient"].strip()
-        time = float(row["time_months"])
+        time = _csv_float(row["time_months"])
         if not patient or patient in patients or not math.isfinite(time) or time < 0 or row["event"] not in ("0", "1"):
             raise ValueError("invalid survival observation")
         patients.add(patient)
@@ -377,8 +527,8 @@ def _check_km(source: bytes, risk: bytes, medians: bytes) -> None:
             at_risk -= censored + events
 
     for row in _km_rows(risk, ["group", "time_months", "at_risk", "events", "censored", "survival"]):
-        n, events, censored, survival = expected.pop((row["group"], float(row["time_months"])))
-        probability = float(row["survival"])
+        n, events, censored, survival = expected.pop((row["group"], _csv_float(row["time_months"])))
+        probability = _csv_float(row["survival"])
         counts_in_row = (row["at_risk"], row["events"], row["censored"])
         if (
             not all(value.isascii() and value.isdecimal() for value in counts_in_row)
@@ -394,7 +544,7 @@ def _check_km(source: bytes, risk: bytes, medians: bytes) -> None:
         if target is None:
             if value != "":
                 raise ValueError("median was not reached")
-        elif float(value) != target:
+        elif _csv_float(value) != target:
             raise ValueError("median mismatch")
     if expected or median:
         raise ValueError("missing survival results")
@@ -521,6 +671,19 @@ def _replay_chat(files: dict, metadata: dict) -> dict:
     }
 
 
+def _check_protocol_manifest(metadata: dict) -> None:
+    hashes = (metadata["governance"].get("manifest") or {}).get("file_hashes", {})
+    if not hashes:
+        return
+    # Governance indexes by basename and writes selected inputs after outputs.
+    outputs = metadata["governance"]["artifacts"]
+    inputs = metadata["reproducibility"]["inputs"].values()
+    recorded = {Path(item["path"]).name: item["sha256"] for item in [*outputs, *inputs]}
+    for name, digest in recorded.items():
+        if name in hashes and hashes[name] != digest:
+            raise ValueError("protocol manifest mismatch")
+
+
 def replay_dossier(path: Path) -> dict:
     """Report only the audited calculation, withholding all private row values."""
     try:
@@ -534,11 +697,11 @@ def replay_dossier(path: Path) -> dict:
         if evidence["status"] != "complete" or evidence["missing"]:
             return {"status": "incomplete"}
         dual = protocol == "dual_engine_consensus_deg"
-        pins = DUAL_SCRIPTS if dual else (("python", BASELINE_SCRIPT),)
+        languages = ("python", "r", "python") if dual else ("python", "python")
         scripts = evidence["scripts"]
-        if dual and len(scripts) != len(pins):
+        if len(scripts) != len(languages):
             raise ValueError("invalid stage count")
-        for index, (language, digest) in enumerate(pins, 1):
+        for index, language in enumerate(languages, 1):
             script = scripts[index - 1]
             suffix = "py" if language == "python" else "R"
             if (
@@ -548,18 +711,35 @@ def replay_dossier(path: Path) -> dict:
                 or script["sha256"] != sha256(files[script["path"]]).hexdigest()
             ):
                 raise ValueError("script mismatch")
-            if script["sha256"] != digest:
-                return {"status": "unsupported"}
+        digests = tuple(script["sha256"] for script in scripts)
+        if digests not in (_DUAL_SCRIPTS if dual else _CLINICAL_SCRIPTS):
+            return {"status": "unsupported"}
 
+        _check_protocol_manifest(metadata)
         params = evidence["parameters"]
         source = _input(files, evidence, "metadata_path")
         if dual:
             if params["matrix_path"] == params["metadata_path"]:
                 raise ValueError("invalid contrast")
-            _check_agreement(files, evidence, source, metadata["governance"].get("consensus_metrics"))
-            return {"status": "verified", "scope": "dual_engine_consensus_deg/consensus_metrics.json"}
-        _check_baseline(source, _artifact(files, "results/cohort_baseline_summary.csv"), params)
+            _check_agreement(
+                files, evidence, source, metadata["governance"].get("consensus_metrics"), legacy=digests == _DUAL_V311
+            )
+            return {
+                "status": "verified",
+                "scope": "dual_engine_consensus_deg/consensus_metrics.json",
+                "verified": ["bh_consistency", "consensus_de_results.csv", "consensus_metrics.json"],
+                "not_checked": ["engine_pvalues_from_counts", "engine_effects_from_counts"],
+            }
+        _check_baseline(
+            source,
+            _artifact(files, "results/cohort_baseline_summary.csv"),
+            params,
+            metadata["governance"].get("manifest", {}),
+            legacy=digests == _CLINICAL_V311,
+        )
         return {"status": "verified", "scope": "clinical_survival_cox_km/cohort_baseline_summary.csv"}
+    except _UnsupportedInference:
+        return {"status": "unsupported"}
     except (
         BadZipFile,
         EOFError,

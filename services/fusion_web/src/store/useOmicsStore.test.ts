@@ -46,7 +46,7 @@ import {
   useOmicsStore,
 } from './useOmicsStore';
 import { useUiStore } from './uiStore';
-import { clearActiveSessionId, persistActiveSessionId } from './storeHelpers';
+import { clearActiveSessionId, extractLatestStopProof, persistActiveSessionId } from './storeHelpers';
 import { ApiStatusError, FusionClient } from '../api/fusionClient';
 import { AuthExpiredError } from '../auth/authClient';
 
@@ -211,6 +211,18 @@ describe('project context transitions', () => {
     expect(state.planSteps).toEqual([]);
     expect(state.runs).toEqual([]);
     expect(state.artifactPreview).toEqual({ kind: 'empty' });
+  });
+
+  it('ignores a delayed cancellation response once a new run is active', async () => {
+    const ack = deferred<unknown>();
+    client.cancelRun.mockReturnValueOnce(ack.promise);
+    useOmicsStore.setState({ isStreaming: true, activeRunId: 'old', latestStopProof: null });
+    const request = useOmicsStore.getState().stopStreaming();
+    useOmicsStore.setState({ activeRunId: 'new', isStoppingRun: false });
+    ack.resolve({ accepted: true, terminated: true, namespace_reset: true });
+    await request;
+    expect(client.disconnectActiveStream).not.toHaveBeenCalled();
+    expect(useOmicsStore.getState()).toMatchObject({ isStreaming: true, activeRunId: 'new', latestStopProof: null });
   });
 
   it('keeps the stream and run active while cancellation is only accepted', async () => {
@@ -442,8 +454,9 @@ describe('project context transitions', () => {
       pendingMessageFiles: [],
     });
 
-    const uploading = useOmicsStore.getState().uploadCloudFiles([new File(['old'], 'old.csv', { type: 'text/csv' })]);
-    await Promise.resolve();
+    const first = new File(['old'], 'old.csv', { type: 'text/csv' });
+    const uploading = useOmicsStore.getState().uploadCloudFiles([first, new File(['queued'], 'queued.csv')]);
+    await vi.waitFor(() => expect(client.uploadFile).toHaveBeenCalledWith('session-old', first));
     await useOmicsStore.getState().switchSession('session-new');
     upload.resolve({
       id: 'file-old',
@@ -452,10 +465,9 @@ describe('project context transitions', () => {
       mime_type: 'text/csv',
       size_bytes: 3,
     });
-    await uploading;
-
-    expect(client.uploadFile).toHaveBeenCalledWith('session-old', expect.any(File));
-    expect(client.listProjectTasks).toHaveBeenCalledWith('project-old');
+    expect(await uploading).toBe(false);
+    expect(client.uploadFile).toHaveBeenCalledOnce();
+    expect(client.listProjectTasks).not.toHaveBeenCalledWith('project-old');
     expect(useOmicsStore.getState()).toMatchObject({
       activeProjectId: 'project-new',
       activeSessionId: 'session-new',
@@ -467,13 +479,6 @@ describe('project context transitions', () => {
   it('does not let a delayed upload-created session reclaim a new blank task', async () => {
     const createdSession = deferred<{ id: string; project_id: string }>();
     client.createSession.mockReturnValue(createdSession.promise);
-    client.uploadFile.mockResolvedValue({
-      id: 'file-old',
-      name: 'old.csv',
-      path: 'uploads/old.csv',
-      mime_type: 'text/csv',
-      size_bytes: 3,
-    });
     useOmicsStore.setState({
       activeProjectId: 'project-old',
       activeSessionId: '',
@@ -482,12 +487,13 @@ describe('project context transitions', () => {
     });
 
     const uploading = useOmicsStore.getState().uploadCloudFiles([new File(['old'], 'old.csv', { type: 'text/csv' })]);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(client.createSession).toHaveBeenCalledWith('project-old'));
     useOmicsStore.getState().startNewSession();
     createdSession.resolve({ id: 'session-from-old-upload', project_id: 'project-old' });
-    await uploading;
-
-    expect(client.uploadFile).toHaveBeenCalledWith('session-from-old-upload', expect.any(File));
+    expect(await uploading).toBe(false);
+    expect(client.createSession).toHaveBeenCalledOnce();
+    expect(client.uploadFile).not.toHaveBeenCalled();
+    expect(client.listProjectTasks).not.toHaveBeenCalled();
     expect(useOmicsStore.getState()).toMatchObject({
       activeProjectId: 'project-old',
       activeSessionId: '',
@@ -701,6 +707,22 @@ describe('project context transitions', () => {
     expect(useOmicsStore.getState().sessions.map((session) => session.id)).toEqual(['session-new']);
   });
 
+  it('keeps the newly opened task and its draft when deletion of the previous task finishes', async () => {
+    const deletion = deferred<void>();
+    client.deleteSession.mockReturnValueOnce(deletion.promise);
+    const pending = useOmicsStore.getState().deleteSession('session-old');
+    client.getProjection.mockResolvedValueOnce({ session: { id: 'session-new', project_id: 'project-old' } });
+    await useOmicsStore.getState().switchSession('session-new');
+    useOmicsStore.getState().setComposerDraft('New task draft');
+    deletion.resolve();
+    await pending;
+    expect(useOmicsStore.getState()).toMatchObject({
+      activeSessionId: 'session-new',
+      loadedSessionId: 'session-new',
+      composerDraft: 'New task draft',
+    });
+  });
+
   it('restores the task list and keeps the active draft when deleting a running task is rejected', async () => {
     client.deleteSession.mockRejectedValue(
       new ApiStatusError('Delete session', new Response('', { status: 409 }), '{"detail":"Session has an active run"}'),
@@ -911,6 +933,242 @@ describe('project context transitions', () => {
     expect(useOmicsStore.getState().runs).toEqual([
       expect.objectContaining({ id: 'run-finishing', rawStatus: 'completed' }),
     ]);
+  });
+
+  it.each(['draft', 'explanation', 'revoked'])('handles %s on failure without a projection', async (kind) => {
+    useOmicsStore.setState({
+      messages: [{ id: 'streaming-assistant', role: 'assistant', runId: 'previous', content: 'previous reply' }],
+    });
+    client.streamMessage.mockImplementationOnce(async (_sid, _message, _files, emit) => {
+      emit({ type: 'assistant_delta', run_id: 'a', content: 'draft' });
+      if (kind === 'revoked') emit({ type: 'final_answer', run_id: 'a', content: 'premature' });
+      emit({ type: 'error', run_id: 'a', content: 'archive failed', metadata: { error_code: 'finalization_failed' } });
+      if (kind === 'explanation') emit({ type: 'final_answer', run_id: 'a', content: 'failure explanation' });
+      emit({ type: 'done', run_id: 'a', metadata: { ok: false } });
+    });
+    client.listRuns.mockResolvedValueOnce([{ id: 'a', status: 'failed' }]);
+    client.getProjection.mockRejectedValueOnce(new Error('offline'));
+    await useOmicsStore.getState().submitMessage('question');
+    expect(useOmicsStore.getState().messages.map((message) => message.content)).toEqual([
+      'previous reply',
+      'question',
+      ...(kind === 'explanation' ? ['failure explanation'] : []),
+    ]);
+    expect(useOmicsStore.getState().errorMessage).toBe('archive failed');
+  });
+
+  it.each([true, false])('recovers one archive error when HTTP beats the SSE receipt (error seen=%s)', async (seen) => {
+    const stream = deferred<void>();
+    const archive = {
+      session_id: 'session-old',
+      run_id: 'a',
+      sequence: 2,
+      type: 'error',
+      payload: { type: 'error', content: 'partial archive failed', metadata: { error_code: 'finalization_failed' } },
+    };
+    client.streamMessage.mockImplementationOnce(async (_sid, _msg, _files, emit) => {
+      emit({ type: 'assistant_delta', run_id: 'a', sequence: 1, content: 'partial' });
+      if (seen) emit({ ...archive.payload, run_id: 'a', sequence: 2 });
+      await stream.promise;
+    });
+    client.listEvents.mockResolvedValueOnce({
+      events: [{ ...archive, sequence: 1, payload: { ...archive.payload, run_id: 'b', content: 'foreign' } }, archive],
+    });
+    client.cancelRun.mockResolvedValueOnce({ accepted: true, terminated: true, namespace_reset: false });
+    client.getProjection.mockRejectedValueOnce(new Error('offline'));
+    const send = useOmicsStore.getState().submitMessage('stop me');
+    await useOmicsStore.getState().stopStreaming();
+    stream.resolve();
+    await send;
+    const state = useOmicsStore.getState();
+    expect(state.errorMessage).toBe('partial archive failed');
+    expect(state.latestStopProof).toMatchObject({ runId: 'a', terminated: true });
+    expect(state.traces.filter((trace) => trace.metadata?.error_code === 'finalization_failed')).toHaveLength(1);
+    expect(state.traces.filter((trace) => trace.eventType === 'run_cancelled')).toHaveLength(1);
+    expect(state.messages.map((message) => message.content)).toEqual(['old', 'stop me']);
+  });
+
+  describe.each(['approvePlan', 'editAndResumePlan', 'rejectPlan'] as const)('%s ownership', (action) => {
+    it.each(['success', 'error'])('ignores a late %s while another run streams', async (outcome) => {
+      const decision = deferred<unknown>();
+      client.decidePlanApproval.mockReturnValueOnce(decision.promise);
+      useOmicsStore.setState({
+        activeRunId: 'RA',
+        isStreaming: true,
+        planApproval: { status: 'pending', approvalId: 'approval-A', runId: 'RA', summary: 'A', steps: [] },
+      });
+      const submitted = useOmicsStore.getState()[action]('feedback');
+      expect(client.decidePlanApproval).toHaveBeenCalledTimes(1);
+
+      useOmicsStore.getState().disconnectActiveStream();
+      useOmicsStore.setState({
+        activeSessionId: 'B',
+        loadedSessionId: 'B',
+        activeRunId: 'RB',
+        planApproval: { status: 'idle' },
+        statusText: 'Streaming',
+        messages: [],
+      });
+      useOmicsStore.getState().ensureRunStreamAttached('B', 'RB');
+      try {
+        const attached = useOmicsStore.getState();
+        if (outcome === 'error') {
+          decision.reject(new Error('A failed'));
+        } else {
+          decision.resolve({
+            run: { id: 'RA', session_id: 'session-old', status: action === 'rejectPlan' ? 'cancelled' : 'running' },
+          });
+        }
+        await submitted;
+        expect(useOmicsStore.getState()).toBe(attached);
+        expect(client.streamRunEvents).toHaveBeenCalledTimes(1);
+        const { onEvent } = client.streamRunEvents.mock.calls[0][3];
+        onEvent({ type: 'assistant_delta', run_id: 'RB', sequence: 1, content: 'B continues' });
+        onEvent.flush();
+        expect(useOmicsStore.getState().messages.map((message) => message.content)).toEqual(['B continues']);
+      } finally {
+        useOmicsStore.getState().disconnectActiveStream();
+      }
+    });
+  });
+
+  it('checks a long pending stop slowly and stops reading on disconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = { id: 'long-stop', session_id: 'session-old', status: 'running' };
+      useOmicsStore.setState({ isStreaming: true, isStoppingRun: true, activeRunId: run.id, latestStopProof: null });
+      client.getProjection.mockResolvedValue({ runs: [run] });
+      client.streamRunEvents.mockResolvedValue(undefined);
+      useOmicsStore.getState().ensureRunStreamAttached(run.session_id, run.id);
+      await vi.advanceTimersByTimeAsync(59999);
+      expect(client.streamRunEvents).toHaveBeenCalledTimes(6);
+      expect(useOmicsStore.getState()).toMatchObject({
+        isStreaming: true,
+        isStoppingRun: true,
+        statusText: STOP_CONFIRMATION_STATUS_TEXT,
+        latestStopProof: null,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.streamRunEvents).toHaveBeenCalledTimes(7);
+      useOmicsStore.getState().disconnectActiveStream();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(client.streamRunEvents).toHaveBeenCalledTimes(7);
+      expect(client.streamMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      client.getProjection.mockReset();
+      client.streamRunEvents.mockReset();
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])('settles when the pending reader misses its entire terminal tail (valid receipt=%s)', async (valid) => {
+    const run = { id: 'missed-stop', session_id: 'session-old', status: 'running' };
+    client.streamMessage.mockImplementationOnce(async (_sid, _msg, _files, emit) => {
+      emit({ type: 'trace', run_id: run.id, sequence: 1, metadata: { phase: 'cancellation_requested' } });
+    });
+    client.streamRunEvents.mockResolvedValueOnce(undefined);
+    client.getProjection.mockResolvedValueOnce({ runs: [run] }).mockResolvedValueOnce({
+      runs: [{ ...run, status: 'cancelled' }],
+      events: { latest_sequence_by_run: { [run.id]: 3 } },
+    });
+    const record = { run_id: run.id, session_id: run.session_id };
+    client.listEvents.mockResolvedValueOnce({
+      events: [
+        {
+          ...record,
+          type: 'error',
+          sequence: 2,
+          payload: { type: 'error', content: 'archive failed', metadata: { error_code: 'finalization_failed' } },
+        },
+        {
+          ...record,
+          type: 'run_cancelled',
+          sequence: 3,
+          metadata: { accepted: true, terminated: valid, namespace_reset: false },
+        },
+      ],
+    });
+    try {
+      await useOmicsStore.getState().submitMessage('stop');
+      await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
+      expect(useOmicsStore.getState()).toMatchObject({
+        isStoppingRun: false,
+        latestStopProof: valid ? { runId: run.id, terminated: true } : null,
+        lastSequenceByRun: { [run.id]: valid ? 3 : 2 },
+        errorMessage: 'archive failed',
+      });
+      expect(client.streamRunEvents).toHaveBeenCalledOnce();
+    } finally {
+      useOmicsStore.getState().disconnectActiveStream();
+      client.listEvents.mockReset();
+    }
+  });
+
+  it('tails a pending stop across empty EOFs with backoff until the receipt arrives', async () => {
+    const run = { id: 'pending-stop', session_id: 'session-old', status: 'running' };
+    const delay = vi.fn().mockResolvedValue(undefined);
+    __setReconnectDelayForTests(delay);
+    try {
+      client.streamMessage.mockImplementationOnce(async (_sid, _msg, _files, emit) => {
+        emit({ type: 'trace', run_id: run.id, sequence: 1, metadata: { phase: 'cancellation_requested' } });
+      });
+      client.getProjection.mockResolvedValue({ runs: [run], events: { latest_sequence_by_run: { [run.id]: 1 } } });
+      client.streamRunEvents
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(async (_sid, id, _, { onEvent }) => {
+          client.getProjection.mockResolvedValueOnce({ runs: [{ ...run, status: 'cancelled' }] });
+          onEvent({
+            type: 'run_cancelled',
+            session_id: run.session_id,
+            run_id: id,
+            sequence: 2,
+            metadata: { accepted: true, terminated: true, namespace_reset: false },
+          });
+        });
+      await useOmicsStore.getState().submitMessage('stop');
+      await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
+      expect(useOmicsStore.getState().latestStopProof?.runId).toBe(run.id);
+      expect(useOmicsStore.getState().isStoppingRun).toBe(false);
+      expect(client.streamRunEvents.mock.calls.map((call) => call[2])).toEqual([1, 1]);
+      expect(delay).toHaveBeenCalledWith(1000);
+      expect(client.streamMessage).toHaveBeenCalledOnce();
+      expect(client.cancelRun).not.toHaveBeenCalled();
+    } finally {
+      __setReconnectDelayForTests(null);
+      useOmicsStore.getState().disconnectActiveStream();
+      client.streamRunEvents.mockReset();
+      client.getProjection.mockReset();
+    }
+  });
+
+  it.each(['failed', 'cancelled'])('installs the new projected turn after a %s run', async (status) => {
+    const next = { id: 'b', session_id: 'session-old', status: 'running' };
+    client.getProjection.mockResolvedValueOnce({
+      session: { id: 'session-old' },
+      runs: [next, { id: 'a', status, error_summary: 'A failed' }],
+      active_run: next,
+      messages: [
+        { role: 'user', content: 'question A', run_id: 'a' },
+        { role: 'user', content: 'question B', run_id: 'b' },
+      ],
+    });
+    if (status === 'cancelled') {
+      useOmicsStore.setState({ isStreaming: true, activeRunId: 'a' });
+      client.cancelRun.mockResolvedValueOnce({ accepted: true, terminated: true, namespace_reset: false });
+      await useOmicsStore.getState().stopStreaming();
+    } else {
+      client.streamMessage.mockImplementationOnce(async (_sid, _message, _files, emit) => {
+        emit({ type: 'assistant_delta', run_id: 'a', content: 'draft A' });
+      });
+      await useOmicsStore.getState().submitMessage('question A');
+    }
+    expect(useOmicsStore.getState().messages.map((message) => message.content)).toEqual(['question A', 'question B']);
+    expect(useOmicsStore.getState()).toMatchObject({ activeRunId: 'b', isStreaming: true, errorMessage: null });
+    expect(client.streamRunEvents).toHaveBeenCalledWith('session-old', 'b', 0, expect.any(Object));
+    expect(client.streamMessage).toHaveBeenCalledTimes(status === 'cancelled' ? 0 : 1);
   });
 
   it('keeps a newer projected active run locked while resolving an older run terminal state', async () => {
@@ -2057,6 +2315,67 @@ describe('Phase 1 telemetry parsing, hydration & artifact-to-trace jump (P1-3 & 
     expect(telemetry.selfHealCount).toBe(1);
   });
 
+  it('requires explicit termination evidence scoped to the latest cancelled run', () => {
+    const run = { id: 'target', session_id: 'sess-tel', status: 'cancelled' };
+    const record = {
+      event_id: 'one',
+      run_id: run.id,
+      session_id: run.session_id,
+      sequence: 1,
+      type: 'run_cancelled',
+      metadata: { accepted: true, terminated: true, namespace_reset: false },
+    };
+    expect(extractLatestStopProof([record], [run])?.runId).toBe('target');
+    expect(extractLatestStopProof([], [run])).toBeNull();
+    for (const change of [
+      { metadata: {} },
+      { metadata: { accepted: true, terminated: false } },
+      { metadata: { accepted: false, terminated: true } },
+      { metadata: { ...record.metadata, run_id: 'old' } },
+      { session_id: 'other' },
+      { run_id: 'old', payload: { type: 'run_cancelled', run_id: run.id } },
+      { type: 'error', metadata: { error_code: 'run_cancelled' } },
+    ]) {
+      expect(extractLatestStopProof([{ ...record, ...change }], [run])).toBeNull();
+    }
+  });
+
+  it.each([
+    ['run_cancelled', 'cancelled', null],
+    ['executor_execution_rejected', 'completed', null],
+    ['executor_execution_rejected', 'failed', 'Failed to complete task'],
+    ['finalization_failed', 'cancelled', 'Archive failure'],
+  ] as const)('reconciles the %s banner with a %s run while retaining its trace', async (code, status, banner) => {
+    client.streamMessage.mockImplementationOnce(async (_sessionId, _message, _files, onEvent) => {
+      onEvent.onRunId('current');
+      onEvent({ type: 'error', run_id: 'current', content: 'Archive failure', metadata: { error_code: code } });
+      expect(useOmicsStore.getState().latestStopProof).toBeNull();
+      onEvent({ type: 'done', run_id: 'current', metadata: { ok: status === 'completed' } });
+    });
+    client.listRuns.mockResolvedValueOnce([
+      { id: 'current', status, error_summary: status === 'failed' ? 'Failed to complete task' : null },
+    ]);
+    await useOmicsStore.getState().submitMessage('test outcome');
+    expect(useOmicsStore.getState().traces.some((trace) => trace.metadata?.error_code === code)).toBe(true);
+    expect(useOmicsStore.getState().errorMessage).toBe(banner);
+  });
+
+  it('ignores events from a different session or run after accepting the run header', async () => {
+    client.streamMessage.mockImplementationOnce(async (_sid, _message, _files, onEvent) => {
+      onEvent.onRunId('current');
+      const metadata = { accepted: true, terminated: true, namespace_reset: true };
+      onEvent({ type: 'run_cancelled', run_id: 'other', metadata });
+      onEvent({ type: 'run_cancelled', run_id: 'current', session_id: 'other', metadata });
+      onEvent({ type: 'final_answer', run_id: 'other', content: 'Not ours' });
+      onEvent({ type: 'final_answer', run_id: 'current', content: 'Ours' });
+    });
+    client.listRuns.mockResolvedValueOnce([{ id: 'current', status: 'completed' }]);
+    await useOmicsStore.getState().submitMessage('check stream identity');
+    const state = useOmicsStore.getState();
+    expect(state.latestStopProof).toBeNull();
+    expect(state.messages.map((message) => message.content)).toEqual(['check stream identity', 'Ours']);
+  });
+
   it('hydrates persisted telemetry and Durable Stop Proof on switchSession', async () => {
     client.getProjection.mockResolvedValueOnce({
       session: { id: 'sess-hydrated', project_id: 'proj-1', messages: [] },
@@ -2296,6 +2615,7 @@ describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anch
 
   it.each([
     new AuthExpiredError(),
+    new DOMException('Request interrupted', 'AbortError'),
     new ApiStatusError('SSE', new Response('', { status: 429 }), 'busy'),
   ])('restores the draft, pending files and references separately after %s', async (error) => {
     const draft = {
@@ -2307,7 +2627,7 @@ describe('Phase 2 HITL Plan/Run mode, 3-state approval lifecycle & artifact anch
     client.streamMessage.mockRejectedValueOnce(error);
     await useOmicsStore.getState().submitMessage('Inspect');
     expect(client.streamMessage.mock.calls[0][2]).toEqual([upload.path, archives[0].path]);
-    expect(useOmicsStore.getState()).toMatchObject(draft);
+    expect(useOmicsStore.getState()).toMatchObject({ ...draft, messages: [], isStreaming: false });
   });
 
   it('forwards executionMode="plan" and attaches structured artifact anchor context without polluting files[]', async () => {
@@ -3071,7 +3391,9 @@ describe('Phase 3 store actions (prefill, retry, templates, rna_seq_mini example
       useOmicsStore.getState().ensureRunStreamAttached(run.session_id, run.id);
       await vi.waitFor(() => expect(useOmicsStore.getState().isStreaming).toBe(false));
       const state = useOmicsStore.getState();
-      expect(state.messages.map((message) => message.content)).toEqual(['Earlier reply', 'ABCD']);
+      expect(state.messages.map((message) => message.content)).toEqual(
+        finalStatus === 'completed' ? ['Earlier reply', 'ABCD'] : ['Earlier reply'],
+      );
       expect(client.streamRunEvents.mock.calls.map((call) => call.slice(0, 3))).toEqual([
         [run.session_id, run.id, 3],
         [run.session_id, run.id, 4],
@@ -3204,6 +3526,9 @@ describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () 
   });
 
   it('commits sequence watermark and assistant delta in a single batched set()', async () => {
+    const previous = { id: 'streaming-assistant', role: 'assistant' as const, runId: 'previous', content: 'Earlier' };
+    useOmicsStore.setState({ messages: [previous] });
+    const assistants = () => useOmicsStore.getState().messages.filter((message) => message.role === 'assistant');
     let releaseStream!: () => void;
     let emitEvent!: (event: Record<string, unknown>) => void;
     client.streamMessage.mockImplementation(async (_sid, _msg, _files, onEvent) => {
@@ -3234,7 +3559,7 @@ describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () 
       expect(listener).toHaveBeenCalledTimes(1);
       expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(1);
       expect(useOmicsStore.getState().activeRunId).toBe('run-batch');
-      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe('Hello ');
+      expect(assistants()).toMatchObject([previous, { runId: 'run-batch', content: 'Hello ', isPending: false }]);
 
       // Rapid subsequent deltas in the same frame coalesce with 0 extra store notifications.
       emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 2, content: 'world' });
@@ -3251,9 +3576,7 @@ describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () 
       frameCb!(16);
       expect(listener).toHaveBeenCalledTimes(2);
       expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(3);
-      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe(
-        'Hello world!',
-      );
+      expect(assistants()).toMatchObject([previous, { runId: 'run-batch', content: 'Hello world!', isPending: false }]);
 
       // Subsequent burst coalesces while rAF gate is armed, then flushes synchronously on final_answer in a single set().
       emitEvent({ type: 'assistant_delta', run_id: 'run-batch', sequence: 4, content: ' Next' });
@@ -3264,9 +3587,8 @@ describe('U-17 streaming batching, rAF coalescing & stop confirmation flag', () 
       emitEvent({ type: 'final_answer', run_id: 'run-batch', sequence: 6, content: 'Final answer.' });
       expect(listener).toHaveBeenCalledTimes(countBeforeSecondBurst + 1);
       expect(useOmicsStore.getState().lastSequenceByRun['run-batch']).toBe(6);
-      expect(useOmicsStore.getState().messages[useOmicsStore.getState().messages.length - 1]?.content).toBe(
-        'Final answer.',
-      );
+      expect(assistants()).toMatchObject([previous, { runId: 'run-batch', content: 'Final answer.' }]);
+      expect(assistants()[1]?.isPending).toBeFalsy();
 
       unsub();
     } finally {

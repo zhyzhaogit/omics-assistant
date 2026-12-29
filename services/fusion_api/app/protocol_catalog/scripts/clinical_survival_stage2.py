@@ -2,6 +2,7 @@ import json
 import warnings
 from lifelines import CoxPHFitter, KaplanMeierFitter
 from lifelines.exceptions import ConvergenceWarning
+from scipy.stats import false_discovery_control
 from pathlib import Path
 import matplotlib
 
@@ -14,7 +15,9 @@ params = json.loads(Path(".protocol_params.json").read_text(encoding="utf-8"))
 time_col = str(params.get("time_col") or "os_months")
 event_col = str(params.get("event_col") or "os_event")
 arm_col = str(params.get("arm_col") or "treatment_arm")
-df = pd.read_csv(".scratch/clinical_model.csv")
+df = pd.read_csv(".scratch/clinical_model.csv", dtype={arm_col: str})
+if df[arm_col].isna().any() or df[arm_col].str.strip().eq("").any() or df[arm_col].nunique() < 2:
+    raise ValueError("At least two nonempty arms are required")
 work = pd.get_dummies(
     df,
     columns=[arm_col, *[c for c in df.select_dtypes(include="object") if c != arm_col]],
@@ -30,11 +33,7 @@ cox_df.columns = ["hazard_ratio", "ci_lower", "ci_upper", "p_value"]
 if cox_df.empty or not np.isfinite(cox_df.to_numpy()).all():
     raise ValueError("Cox fit returned invalid estimates")
 cox_df = cox_df.rename_axis("covariate").reset_index().sort_values("p_value")
-n = max(1, len(cox_df))
-padj = np.minimum(1.0, cox_df["p_value"].values * n / np.arange(1, n + 1))
-for i in range(n - 2, -1, -1):
-    padj[i] = min(padj[i], padj[i + 1])
-cox_df["padj"] = padj
+cox_df["padj"] = false_discovery_control(cox_df["p_value"].to_numpy(), method="bh")
 cox_df.to_csv("results/cox_hazard_ratios.csv", index=False)
 
 # Kaplan-Meier step curves + HR forest subplot

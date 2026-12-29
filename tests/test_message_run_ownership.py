@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
@@ -111,6 +112,156 @@ def test_retry_refuses_changed_input_before_admitting_run(conversation, tmp_path
     assert len(client.get(f"{BASE}/projection").json()["runs"]) == 1
 
 
+@pytest.mark.parametrize("change", ["overwrite", "replace", "remove", "implicit", "unrelated"])
+def test_admission_rechecks_only_bound_uploads_in_the_write_transaction(conversation, monkeypatch, change):
+    from services.fusion_api.app.routers import runs
+
+    client, received = conversation
+    upload = f"{BASE}/files/upload?filename="
+    original = client.post(upload + "input.csv", content=b"before").json()
+    assert client.post(upload + "draft.csv", content=b"draft").is_success
+    digest = runs.history_digests
+
+    def concurrent_change(messages):
+        monkeypatch.setattr(runs, "history_digests", digest)
+        if change in {"remove", "replace"}:
+            assert client.delete(f"{BASE}/files/{original['id']}").is_success
+            if change == "replace":
+                assert client.post(upload + "input.csv", content=b"before").is_success
+        else:
+            name = "draft.csv" if change == "unrelated" else "input.csv"
+            assert client.post(upload + name + "&overwrite=true", content=b"change").is_success
+        return digest(messages)
+
+    monkeypatch.setattr(runs, "history_digests", concurrent_change)
+    files = [] if change == "implicit" else [original["path"]]
+    response = client.post(f"{BASE}/messages", json={"message": "check", "files": files})
+    if change == "unrelated":
+        assert response.is_success and len(received) == 1
+        assert [item["id"] for item in received[0][2]["inputs"]] == [original["id"]]
+    else:
+        assert response.status_code == 409
+        assert not received and not client.app.state.storage.list_runs("owned")
+        assert not client.app.state.storage.get_session("owned").messages
+
+
+@pytest.mark.parametrize("with_initial_file", [True, False])
+def test_implicit_manifest_uses_only_the_inputs_at_reservation(conversation, monkeypatch, with_initial_file):
+    from services.fusion_api.app.routers import runs
+
+    client, received = conversation
+    upload = f"{BASE}/files/upload?filename="
+    if with_initial_file:
+        assert client.post(upload + "notes.txt", content=b"original").status_code == 201
+    freeze = runs.freeze_run_inputs
+
+    def upload_draft_after_reservation(*args, **kwargs):
+        assert client.post(upload + "counts.csv", content=b"feature,a,b\nx,1,2\n").status_code == 201
+        return freeze(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "freeze_run_inputs", upload_draft_after_reservation)
+    response = client.post(f"{BASE}/messages", json={"message": "inspect"})
+    run = client.app.state.storage.get_run("owned", response.headers["x-run-id"])
+    assert run.status == "completed"
+    context = run.metadata["input_context"]
+    assert context["inputs"] == context["available_inputs"] == received[0][2]["inputs"]
+    assert [item["name"] for item in context["inputs"]] == (["notes.txt"] if with_initial_file else [])
+    assert "counts.csv" not in context["manifest"]["file_hashes"]
+
+
+@pytest.mark.parametrize("retry,selected", [(False, True), (True, False), (False, False)])
+def test_reservation_protects_only_bound_inputs_while_freezing(conversation, monkeypatch, retry, selected):
+    from services.fusion_api.app.routers import runs
+
+    client, received = conversation
+    upload = f"{BASE}/files/upload?filename="
+    paths = [client.post(upload + "bound.csv", content=b"bound").json()["path"]] if selected else []
+    original = client.post(f"{BASE}/messages", json={"message": "inspect", "files": paths})
+    draft = client.post(upload + "draft.csv", content=b"draft").json()
+    freeze = runs.freeze_run_inputs
+    statuses = []
+
+    def edit_during_admission(*args, **kwargs):
+        if selected:
+            statuses.append(client.post(upload + "bound.csv&overwrite=true", content=b"change").status_code)
+        statuses.append(client.post(upload + "draft.csv&overwrite=true", content=b"change").status_code)
+        statuses.append(client.delete(f"{BASE}/files/{draft['id']}").status_code)
+        return freeze(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "freeze_run_inputs", edit_during_admission)
+    options = {"retry_run_id": original.headers["x-run-id"]} if retry else {}
+    response = client.post(f"{BASE}/messages", json={"message": "inspect", **options})
+    assert statuses == ([409, 201, 204] if selected else [201, 204])
+    assert response.is_success and len(received) == 2
+    assert [item["path"] for item in received[-1][2]["inputs"]] == paths
+
+
+def test_follow_up_reserves_only_matching_file_ids_and_paths(conversation, monkeypatch):
+    from services.fusion_api.app.routers import runs
+
+    client, received = conversation
+    upload = f"{BASE}/files/upload?filename="
+    stable = client.post(upload + "stable.csv", content=b"stable").json()
+    old = client.post(upload + "draft.csv", content=b"same").json()
+    original = client.post(f"{BASE}/messages", json={"message": "inspect", "files": [stable["path"], old["path"]]})
+    assert original.is_success
+    assert client.delete(f"{BASE}/files/{old['id']}").status_code == 204
+    fresh = client.post(upload + "draft.csv", content=b"same").json()
+    assert fresh["id"] != old["id"] and fresh["path"] == old["path"]
+    freeze = runs.freeze_run_inputs
+    statuses = []
+
+    def edit_inputs():
+        statuses.append(client.post(upload + "draft.csv&overwrite=true", content=b"edited").status_code)
+        statuses.append(client.delete(f"{BASE}/files/{stable['id']}").status_code)
+
+    def edit_around_freeze(*args, **kwargs):
+        edit_inputs()
+        context = freeze(*args, **kwargs)
+        edit_inputs()
+        return context
+
+    monkeypatch.setattr(runs, "freeze_run_inputs", edit_around_freeze)
+    response = client.post(f"{BASE}/messages", json={"message": "continue"})
+    assert statuses == [201, 409, 201, 409]
+    run = client.app.state.storage.get_run("owned", response.headers["x-run-id"])
+    assert run.metadata["files"] == [stable["path"]]
+    assert run.metadata["input_context"]["validation_context_invalidated"]
+    assert [item["id"] for item in received[1][2]["inputs"]] == [stable["id"]]
+
+
+@pytest.mark.parametrize("before,after", [(b"old", b"longer"), (b"old", b""), (b"", b""), (b"same", b"same")])
+def test_legacy_input_freezes_actual_size_and_digest(conversation, tmp_path, before, after):
+    client, received = conversation
+    path = tmp_path / "owned" / "notes.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(before)
+    record = client.post(
+        f"{BASE}/files",
+        json={"name": path.name, "path": path.name, "mime_type": "text/plain", "size_bytes": len(before)},
+    ).json()
+    assert not record["sha256"]
+    path.write_bytes(after)
+    response = client.post(f"{BASE}/messages", json={"message": "inspect", "files": [path.name]})
+    run = client.app.state.storage.get_run("owned", response.headers["x-run-id"])
+    assert run.status == "completed"
+    (item,) = run.metadata["input_context"]["inputs"]
+    assert item["size_bytes"] == len(after)
+    assert item["sha256"] == sha256(after).hexdigest()
+    assert received[0][2]["inputs"] == [item]
+
+
+def test_explicit_attachment_cannot_discard_a_registered_digest(conversation, tmp_path):
+    client, received = conversation
+    record = client.post(f"{BASE}/files/upload?filename=input.csv", content=b"original").json()
+    (tmp_path / "owned" / record["path"]).write_bytes(b"modified")
+    response = client.post(f"{BASE}/messages", json={"message": "verify", "files": [record["path"]]})
+    assert response.status_code == 200 and "event: error" in response.text
+    assert not received
+    (run,) = client.app.state.storage.list_runs("owned")
+    assert run.status == "failed" and not run.frozen_report()
+
+
 @pytest.mark.parametrize("collision", ["file", "artifact"])
 def test_retry_archives_live_and_scanned_outputs_colliding_with_later_files(conversation, tmp_path, collision):
     client, _ = conversation
@@ -136,7 +287,7 @@ def test_retry_archives_live_and_scanned_outputs_colliding_with_later_files(conv
     detail = client.get(f"{BASE}/runs/{rid}").json()
     assert detail["run"]["status"] == "completed"
     types = [event["type"] for event in detail["events"] if event["type"] in {"artifact_created", "final_answer"}]
-    assert types == ["artifact_created", "final_answer", "artifact_created"]
+    assert types == ["artifact_created", "artifact_created", "final_answer"]
     outputs = [event["metadata"] for event in detail["events"] if event["type"] == "artifact_created"]
     assert all(item["path"].startswith(f".artifacts/{rid}/") for item in outputs)
     assert [(item["source_path"], (workspace / item["path"]).read_text()) for item in outputs] == [

@@ -2,36 +2,36 @@ from fastapi.testclient import TestClient
 
 from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
+from tests.execution_events import execution_completed
 
 
 class ExecutorStreamRuntimeClient:
     def create_session(self, *, workspace_path=None, session_id=None):
         return {"session_id": session_id or "sess-stream-order", "workspace_path": workspace_path}
 
-    def stream_message(self, session_id, message, *, files=None):
+    def stream_message(self, session_id, message, *, run_id, files=None):
+        action = {"run_id": run_id, "action_id": "action-1"}
         yield AgentEvent(
             type="tool_call_started", session_id=session_id, content="print('x')", metadata={"tool_name": "executor"}
         )
         yield AgentEvent(
-            type="execution_started", session_id=session_id, content="print('x')", metadata={"action_id": "action-1"}
+            type="execution_started", session_id=session_id, run_id=run_id, content="print('x')", metadata=action
         )
         yield AgentEvent(
             type="execution_stdout",
             session_id=session_id,
+            run_id=run_id,
             content="out-1\n",
-            metadata={"action_id": "action-1", "stream": "stdout"},
+            metadata={**action, "stream": "stdout"},
         )
         yield AgentEvent(
             type="execution_stderr",
             session_id=session_id,
+            run_id=run_id,
             content="err-1\n",
-            metadata={"action_id": "action-1", "stream": "stderr"},
+            metadata={**action, "stream": "stderr"},
         )
-        yield AgentEvent(
-            type="execution_completed",
-            session_id=session_id,
-            metadata={"action_id": "action-1", "exit_code": 0, "ok": True},
-        )
+        yield execution_completed(session_id, run_id, action["action_id"])
         yield AgentEvent(
             type="tool_result", session_id=session_id, content="out-1\n", metadata={"action_id": "action-1", "ok": True}
         )

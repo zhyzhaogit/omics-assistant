@@ -10,6 +10,7 @@ export type TurnNode =
 export interface ConversationTurn {
   id: string;
   user: ChatMessage | null;
+  runId?: string;
   assistants: ChatMessage[];
   traces: TraceAccordionRecord[];
   groupedNodes: TurnNode[];
@@ -28,74 +29,75 @@ export function formatCompactTokens(tokens: number): string {
   return `${(tokens / 1_000_000).toFixed(2)}M`;
 }
 
-export function hasCompletedAssistant(turn: ConversationTurn): boolean {
-  return turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
-}
-
 export function buildTurns(
   messages: ChatMessage[],
   compactedTraces: TraceAccordionRecord[],
   runStatusById: Map<string, string>,
 ): ConversationTurn[] {
   const turns: ConversationTurn[] = [];
-  let current: ConversationTurn | null = null;
-
-  for (const message of messages) {
-    if (message.role === 'user') {
-      current = {
-        id: `turn-${message.id}`,
-        user: message,
-        assistants: [],
-        traces: [],
-        groupedNodes: [],
-      };
-      turns.push(current);
-      continue;
-    }
-    if (!current) {
-      current = {
-        id: `turn-orphan-${message.id}`,
-        user: null,
-        assistants: [],
-        traces: [],
-        groupedNodes: [],
-      };
-      turns.push(current);
-    }
-    current.assistants.push(message);
+  const byRun = new Map<string, ConversationTurn>();
+  function createTurn(id: string, user: ChatMessage | null, runId = user?.runId): ConversationTurn {
+    const turn = { id, user, runId, assistants: [], traces: [], groupedNodes: [] };
+    turns.push(turn);
+    if (runId) byRun.set(runId, turn);
+    return turn;
   }
 
-  if (turns.length === 0) return [];
+  function owner(runId: string | undefined, fallback: ConversationTurn | undefined, id: string) {
+    if (!runId) return fallback ?? createTurn(`turn-orphan-${id}`, null);
+    const known = byRun.get(runId);
+    if (known) return known;
+    // Optimistic prompts and older projections can acquire their run id from the first reply.
+    if (fallback?.user && !fallback.runId) {
+      fallback.runId = runId;
+      byRun.set(runId, fallback);
+      return fallback;
+    }
+    return createTurn(`turn-run-${runId}`, null, runId);
+  }
 
-  for (const trace of compactedTraces) {
-    const traceTime = parseTimestamp(trace.createdAt);
-    if (traceTime === null) {
-      turns[turns.length - 1].traces.push(trace);
+  let current: ConversationTurn | undefined;
+  for (const message of messages) {
+    if (message.role === 'user') {
+      current = createTurn(`turn-${message.id}`, message);
       continue;
     }
-    const targetIdx = turns.findIndex((turn, index) => {
-      const start = parseTimestamp(turn.user?.createdAt) ?? Number.NEGATIVE_INFINITY;
-      const nextStart =
-        parseTimestamp(turns[index + 1]?.user?.createdAt) ?? Number.POSITIVE_INFINITY;
-      return traceTime >= start && traceTime < nextStart;
-    });
-    turns[targetIdx >= 0 ? targetIdx : turns.length - 1].traces.push(trace);
+    const target = owner(message.runId, current, message.id);
+    target.assistants.push(message);
+    current ??= target;
+  }
+
+  const timeline = turns.filter((turn) => turn.user);
+  for (const trace of compactedTraces) {
+    const known = trace.runId && byRun.get(trace.runId);
+    if (known) {
+      known.traces.push(trace);
+      continue;
+    }
+    const time = parseTimestamp(trace.createdAt);
+    const match =
+      time === null
+        ? undefined
+        : timeline.find((turn, index) => {
+            const start = parseTimestamp(turn.user?.createdAt) ?? Number.NEGATIVE_INFINITY;
+            const next = parseTimestamp(timeline[index + 1]?.user?.createdAt) ?? Number.POSITIVE_INFINITY;
+            return time >= start && time < next;
+          });
+    owner(trace.runId, match ?? current, trace.id).traces.push(trace);
   }
 
   for (const turn of turns) {
-    const turnDone = hasCompletedAssistant(turn);
+    const runStatus = turn.runId ? runStatusById.get(turn.runId) : undefined;
+    const legacyReply = !turn.runId && turn.assistants.some((m) => !m.isPending && m.content.trim().length > 0);
     turn.traces = turn.traces.map((tr) => {
-      if (tr.status !== 'in_progress') return tr;
-      const runStatus = tr.runId ? runStatusById.get(tr.runId) : undefined;
-      const settled =
-        runStatus === 'completed' || (turnDone && !runStatus)
-          ? 'completed'
-          : runStatus === 'failed'
-            ? 'failed'
-            : undefined;
-      if (!settled) return tr;
+      if (tr.status !== 'in_progress') {
+        return tr.status === 'failed' && runStatus ? { ...tr, runStatus } : tr;
+      }
+      const settled = legacyReply ? 'completed' : runStatus;
+      if (settled !== 'completed' && settled !== 'failed') return tr;
       return {
         ...tr,
+        runStatus,
         status: settled,
         duration: formatDurationMs(tr.durationMs, { running: false }),
       };
@@ -124,7 +126,7 @@ export function buildTurns(
       const tB = parseTimestamp(b.createdAt) ?? Number.MIN_SAFE_INTEGER;
       if (tA !== tB) return tA - tB;
       if (a.kind !== b.kind) return a.kind === 'message' ? -1 : 1;
-      return a.id.localeCompare(b.id);
+      return 0;
     });
 
     const grouped: TurnNode[] = [];

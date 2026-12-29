@@ -211,5 +211,17 @@ def test_fusion_api_orchestrator_emits_single_artifact_created_per_run(tmp_path)
     assert {"ok", "exit_code", "tool_name"}.issubset(success_completed["metadata"].keys())
 
     run = client.get("/api/v1/sessions/sess-single-art/runs").json()["runs"][0]
+    action = next(item for item in payloads if item["type"] == "tool_call_started")["metadata"]["action_id"]
+    assert (
+        success_completed["metadata"].items()
+        >= {
+            "run_id": run["id"],
+            "action_id": action,
+            "ok": True,
+            "exit_code": 0,
+            "cancelled": False,
+            "timed_out": False,
+        }.items()
+    )
     detail_events = client.get(f"/api/v1/sessions/sess-single-art/runs/{run['id']}").json()["events"]
     assert len([event for event in detail_events if event["type"] == "artifact_created"]) == 1

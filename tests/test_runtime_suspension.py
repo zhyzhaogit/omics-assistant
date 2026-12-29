@@ -179,10 +179,11 @@ def test_approval_during_unresolved_execution_cannot_release_reservation():
 
     async def disconnect():
         async for chunk in response.body_iterator:
-            if "event: enter_plan_mode" in chunk:
+            assert "event: enter_plan_mode" not in chunk
+            if "executor_stream_incomplete" in chunk:
                 await response.body_iterator.aclose()
                 return
-        pytest.fail("Expected approval event")
+        pytest.fail("Expected interruption for an approval with unfinished execution")
 
     anyio.run(disconnect)
     with TestClient(app) as client:

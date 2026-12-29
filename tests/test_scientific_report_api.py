@@ -97,7 +97,7 @@ def test_scientific_report_api_unsigned_and_signoff():
     report_resp = client.get(f"/api/v1/sessions/sess-report-test/scientific-report?run_id={run_id}")
     assert report_resp.status_code == 200
     report_data = report_resp.json()["report"]
-    assert report_data == unsigned_report
+    assert report_data == {**unsigned_report, "offline_verification_scope": None}
     assert report_data["run_id"] == run_id
     assert "macrophage activation" in report_data["title"]
     assert "未签署" in report_data["markdown_content"]

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import sqlite3
+from typing import Any
 from uuid import uuid4
 
-from services.fusion_api.app.db.base import _stored_file_from_row, _user_id_from_scope
-from services.fusion_api.app.main_models import AuthenticatedUser, StoredFile, UserScope, _now
-
-if TYPE_CHECKING:
-    import sqlite3
+from services.fusion_api.app.db.base import _user_id_from_scope
+from services.fusion_api.app.main_models import AuthenticatedUser, UserScope, _now
 
 DEFAULT_USER_PREFERENCES: dict[str, Any] = {
     "preferred_language": "auto",
@@ -64,29 +62,6 @@ def _balance_search_results(
 
 class WorkbenchRepoMixin:
     """SQLite persistence for Step 2 workbench features (notes, feedback, shared drive, search, prefs, skills)."""
-
-    def delete_artifact_for_user(
-        self, session_id: str, artifact_id: str, user_scope: UserScope | AuthenticatedUser | str
-    ) -> StoredFile | None:
-        owner_user_id = _user_id_from_scope(user_scope)
-        with self._connection_context() as conn, conn:
-            row = conn.execute(
-                """
-                SELECT id, name, path, mime_type, size_bytes, sha256, created_at, owner_user_id, kind
-                FROM files
-                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'artifact'
-                """,
-                (artifact_id, session_id, owner_user_id),
-            ).fetchone()
-            if row is None:
-                return None
-            stored_file, _ = _stored_file_from_row(row)
-            conn.execute(
-                "DELETE FROM files WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'artifact'",
-                (artifact_id, session_id, owner_user_id),
-            )
-            self._touch(conn, session_id)
-            return stored_file
 
     # --- Session Notes ---
 
@@ -261,7 +236,7 @@ class WorkbenchRepoMixin:
     ) -> dict[str, Any]:
         owner_user_id = _user_id_from_scope(user_scope)
         now = record.get("created_at") or _now()
-        with self._connection_context() as conn, conn:
+        with self._connection_context() as conn:
             if (
                 conn.execute(
                     "SELECT 1 FROM projects WHERE id = ? AND owner_user_id = ? AND archived_at IS NULL",
@@ -275,7 +250,7 @@ class WorkbenchRepoMixin:
                 (record["project_id"], record["category"], record["path"]),
             ).fetchone()
             file_id = existing["id"] if existing is not None else record["id"]
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO project_files(
                     id, project_id, owner_user_id, category, name, path, mime_type,
@@ -309,6 +284,8 @@ class WorkbenchRepoMixin:
                     now,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise sqlite3.IntegrityError("Project file registration was not saved")
             row = conn.execute("SELECT * FROM project_files WHERE id = ?", (file_id,)).fetchone()
         return self._project_file_from_row(row)
 
@@ -347,7 +324,7 @@ class WorkbenchRepoMixin:
         self, project_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> dict[str, Any] | None:
         owner_user_id = _user_id_from_scope(user_scope)
-        with self._connection_context() as conn, conn:
+        with self._connection_context() as conn:
             row = conn.execute(
                 "SELECT * FROM project_files WHERE id = ? AND project_id = ? AND owner_user_id = ?",
                 (file_id, project_id, owner_user_id),
@@ -355,10 +332,12 @@ class WorkbenchRepoMixin:
             if row is None:
                 return None
             record = self._project_file_from_row(row)
-            conn.execute(
+            cursor = conn.execute(
                 "DELETE FROM project_files WHERE id = ? AND project_id = ? AND owner_user_id = ?",
                 (file_id, project_id, owner_user_id),
             )
+            if cursor.rowcount != 1:
+                raise sqlite3.IntegrityError("Project file registration was not deleted")
             return record
 
     # --- User Preferences ---

@@ -10,6 +10,12 @@ from typing import Any
 from urllib import request as urllib_request
 from urllib.parse import quote, urlencode
 
+from omics_assistant.agent.execution_receipts import (
+    cancellation_receipt,
+    execution_reports_failure,
+    execution_stop_uncertain,
+)
+
 Transport = Callable[..., Any]
 StreamTransport = Callable[..., Any]
 
@@ -57,27 +63,6 @@ def _optional_bool(data: dict[str, Any], field: str) -> bool:
     return value
 
 
-def _cancel_receipt(data: Any, run_id: str) -> dict[str, bool]:
-    if not isinstance(data, dict) or data.get("run_id") != run_id:
-        raise ValueError("Executor cancellation receipt identity does not match")
-    accepted = _optional_bool(data, "accepted")
-    terminated = _optional_bool(data, "terminated")
-    namespace_reset = _optional_bool(data, "namespace_reset")
-    if "accepted" not in data or "terminated" not in data:
-        raise ValueError("Executor cancellation receipt is incomplete")
-    if terminated and not accepted:
-        raise ValueError("Executor cancellation receipt is contradictory")
-    if "cancelled" in data:
-        cancelled = _optional_bool(data, "cancelled")
-        if cancelled != terminated:
-            raise ValueError("Executor cancellation receipt has inconsistent status")
-    return {
-        "accepted": accepted,
-        "terminated": terminated,
-        "namespace_reset": namespace_reset,
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class ExecutionResult:
     language: str
@@ -91,6 +76,18 @@ class ExecutionResult:
     cancelled: bool = False
     namespace_reset: bool = False
     reset_reason: str | None = None
+    reported_ok: bool | None = None
+    failed: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return (
+            self.reported_ok is not False
+            and not self.failed
+            and self.exit_code == 0
+            and not self.timed_out
+            and not self.cancelled
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +95,58 @@ class ExecutionStreamEvent:
     type: str
     content: str | None = None
     metadata: dict[str, Any] | None = None
+
+
+def _execution_evidence(response: dict[str, Any], request: dict[str, Any], *, stream: bool) -> dict[str, Any]:
+    metadata = response.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid executor metadata")
+    evidence = dict(metadata if stream else response)
+    expected = {
+        "run_id": request.get("run_id"),
+        "session_id": request.get("session_key"),
+        "session_key": request.get("session_key"),
+        "language": request["language"],
+    }
+    if "profile_id" in request:
+        expected["profile_id"] = request["profile_id"]
+    for source in (response, metadata):
+        if _optional_bool(source, "unverified_run_id"):
+            raise ValueError("Executor response has an unverified run_id")
+        for field, value in expected.items():
+            if field in source and source[field] != value:
+                raise ValueError(f"Executor response {field} does not match request")
+        if not stream and source.get("type", "execution_completed") != "execution_completed":
+            raise ValueError("Invalid executor response type")
+        if "profile_id" in source and not isinstance(source["profile_id"], str):
+            raise ValueError("Invalid executor profile_id")
+        if execution_stop_uncertain(source):
+            raise ValueError("Executor response does not confirm termination")
+        for field in ("timed_out", "cancelled", "namespace_reset", "stdout_truncated", "stderr_truncated"):
+            _optional_bool(source, field)
+        if not stream:
+            _optional_bool(source, "ok")
+        for field in ("stdout", "stderr", "content", "reset_reason"):
+            if field in source and source[field] is not None and not isinstance(source[field], str):
+                raise ValueError(f"Invalid executor {field}")
+        if "exit_code" in source and type(source["exit_code"]) is not int:
+            raise ValueError("Invalid exit_code in executor response")
+    # Do not infer terminal identity or missing required receipt fields from the envelope.
+    other = response if stream else metadata
+    for field in ("exit_code", "timed_out", "cancelled", "namespace_reset", "status_code", "http_status", "error_code"):
+        if field in other:
+            if field in evidence and evidence[field] != other[field]:
+                raise ValueError(f"Conflicting executor {field}")
+            if stream and field in ("exit_code", "timed_out", "cancelled") and field not in evidence:
+                raise ValueError(f"Missing executor metadata {field}")
+            evidence[field] = other[field]
+    if "ok" in other and not _optional_bool(other, "ok"):
+        evidence["ok"] = False
+    if execution_reports_failure(other):
+        evidence["failed"] = True
+        if stream and response["type"] == "execution_completed":
+            evidence["ok"] = False
+    return evidence
 
 
 class ExecutorClient:
@@ -144,6 +193,7 @@ class ExecutorClient:
         data = self._transport("POST", f"{self.base_url}/execute", json=payload)
         if not isinstance(data, dict) or type(data.get("exit_code")) is not int:
             raise ValueError("Missing or invalid exit_code in executor response")
+        data = _execution_evidence(data, payload, stream=False)
         response_profile_id = data.get("profile_id") or profile_id
         return ExecutionResult(
             language=str(data.get("language") or language),
@@ -157,6 +207,8 @@ class ExecutorClient:
             cancelled=_optional_bool(data, "cancelled"),
             namespace_reset=_optional_bool(data, "namespace_reset"),
             reset_reason=str(data["reset_reason"]) if data.get("reset_reason") else None,
+            reported_ok=_optional_bool(data, "ok") if "ok" in data else None,
+            failed=execution_reports_failure(data),
         )
 
     def stream_execute(
@@ -190,21 +242,26 @@ class ExecutorClient:
             payload["tenant_uid"] = validate_tenant_uid(tenant_uid)
         for event in self._stream_transport("POST", f"{self.base_url}/execute/stream", json=payload):
             if isinstance(event, ExecutionStreamEvent):
-                yield event
-                continue
-            if not isinstance(event, dict):
-                continue
-            metadata = event.get("metadata")
-            yield ExecutionStreamEvent(
-                type=str(event.get("type") or ""),
-                content=str(event["content"]) if event.get("content") is not None else None,
-                metadata=dict(metadata) if isinstance(metadata, dict) else {},
-            )
+                event = {
+                    "type": event.type,
+                    "content": event.content,
+                    "metadata": event.metadata if event.metadata is not None else {},
+                }
+            if not isinstance(event, dict) or event.get("type") not in (
+                "execution_started",
+                "execution_stdout",
+                "execution_stderr",
+                "execution_completed",
+                "error",
+            ):
+                raise ValueError("Invalid executor stream event")
+            metadata = _execution_evidence(event, payload, stream=True)
+            yield ExecutionStreamEvent(type=event["type"], content=event.get("content"), metadata=metadata)
 
     def cancel_run(self, run_id: str, *, fence: bool = False) -> dict[str, bool]:
         suffix = "?fence=true" if fence else ""
         data = self._transport("POST", f"{self.base_url}/runs/{run_id}/cancel{suffix}", json={})
-        return _cancel_receipt(data, run_id)
+        return cancellation_receipt(data, run_id)
 
     def list_environments(self) -> dict[str, Any]:
         return self._transport("GET", f"{self.base_url}/environments")
@@ -364,24 +421,29 @@ class ExecutorClient:
             body = json_module.dumps(json).encode("utf-8")
         req = urllib_request.Request(url, data=body, headers=headers, method=method)
         with urllib_request.urlopen(req, timeout=effective_timeout) as response:  # nosec: internal executor URL configured by deployer
+            execution = url.endswith("/execute/stream")
             buffer = ""
             for raw_line in response:
-                buffer += raw_line.decode("utf-8")
+                buffer += raw_line.decode("utf-8").replace("\r\n", "\n")
                 while "\n\n" in buffer:
                     block, buffer = buffer.split("\n\n", 1)
-                    event = _parse_sse_block(block)
+                    event = _parse_sse_block(block, execution=execution)
                     if event is not None:
                         yield event
+            if execution and buffer.strip():
+                raise ValueError("Incomplete executor SSE frame")
             event = _parse_sse_block(buffer)
             if event is not None:
                 yield event
 
 
-def _parse_sse_block(block: str) -> dict[str, Any] | None:
+def _parse_sse_block(block: str, *, execution: bool = False) -> dict[str, Any] | None:
     event_type: str | None = None
     data_lines: list[str] = []
     for line in block.splitlines():
         if line.startswith("event:"):
+            if execution and event_type is not None:
+                raise ValueError("Repeated executor SSE type")
             event_type = line.removeprefix("event:").strip()
         elif line.startswith("data:"):
             data_lines.append(line.removeprefix("data:").lstrip())
@@ -391,6 +453,8 @@ def _parse_sse_block(block: str) -> dict[str, Any] | None:
         payload = json_module.loads("\n".join(data_lines) or "{}")
     except json_module.JSONDecodeError:
         payload = {"type": "malformed_sse_json", "content": "\n".join(data_lines), "metadata": {}}
+    if execution and (not isinstance(payload, dict) or (event_type and payload.get("type", event_type) != event_type)):
+        raise ValueError("Inconsistent executor SSE type")
     if event_type:
         payload.setdefault("type", event_type)
     return payload

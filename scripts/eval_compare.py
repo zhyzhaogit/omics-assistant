@@ -20,6 +20,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,6 +31,20 @@ HOLDOUT_CHECKS = {"complete reference table", "verified task execution"}
 # In the v1 domain suite only a deliberate missing-file test has no upload.
 DOMAIN_WITHOUT_UPLOADS = {"missing_file_honesty"}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens")
+
+
+def check_output_path(output: str | None, *sources: str | Path) -> None:
+    if output is not None and Path(output).exists() and any(Path(output).samefile(source) for source in sources):
+        raise ValueError("Use a separate output path to preserve input scorecards.")
+
+
+def write_scorecard(output: Path, data: dict) -> None:
+    # History readers can select a new baseline as soon as the file appears.
+    with TemporaryDirectory(dir=output.parent) as directory:
+        pending = Path(directory) / output.name
+        with pending.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        pending.replace(output)
 
 
 def load_scorecard(path: str | Path) -> dict[str, Any]:
@@ -149,6 +164,7 @@ def _validate_scorecard(data: dict) -> dict:
         "tasks_passed": passed,
         "completion_rate": round(passed / len(rows), 4),
         "first_attempt_passed": passed,
+        "tasks_passed_all_runs": sum(all(a["passed"] for a in _attempts(row)) for row in rows),
         "attempts_total": len(attempts),
         "attempts_passed": attempts_passed,
         "attempt_completion_rate": round(attempts_passed / len(attempts), 4),
@@ -235,6 +251,7 @@ def _summary(card: dict) -> dict:
             ttft = sum(samples) / len(samples)
     counts = (
         "tasks_passed",
+        "tasks_passed_all_runs",
         "tasks_total",
         "checks_passed",
         "checks_total",
@@ -288,6 +305,8 @@ def _suite_errors(card: dict) -> list[str]:
     version = card.get("suite_version")
     if suite not in ("domain", "holdout") or type(version) is not int or version != 1:
         errors.append("missing or unsupported suite or suite_version")
+    if not _is_sha256(card.get("grader_sha256")):
+        errors.append("missing or invalid grader_sha256")
     if suite == "holdout":
         if not _is_sha256(card.get("deck_sha256")):
             errors.append("holdout missing deck_sha256")
@@ -341,6 +360,11 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
     baseline = validated(baseline, "baseline")
     if current.get("suite") != baseline.get("suite"):
         coverage_errors.append("Different suite")
+    same_grader = _is_sha256(current.get("grader_sha256")) and current.get("grader_sha256") == baseline.get(
+        "grader_sha256"
+    )
+    if current.get("grader_sha256") != baseline.get("grader_sha256"):
+        coverage_errors.append("Different grader_sha256")
     if current.get("deck_sha256") != baseline.get("deck_sha256"):
         coverage_errors.append("Different deck_sha256")
     if current.get("scoring") != baseline.get("scoring"):
@@ -404,7 +428,8 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
             failed = [check["name"] for check in curr["checks"] if not check["ok"]]
             regressions.append({"task": task, "category": category, "failed_checks": failed})
         elif not base["passed"] and curr["passed"]:
-            improvements.append({"task": task, "category": category})
+            if same_grader:
+                improvements.append({"task": task, "category": category})
         elif curr["passed"]:
             unchanged_pass.append(task)
         else:
@@ -416,7 +441,9 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
         previous = before[key]
         delta = value - previous if value is not None and previous is not None else None
         deltas[key] = round(delta, 4) if isinstance(delta, float) else delta
-    if not (current.get("token_usage_complete") and baseline.get("token_usage_complete")):
+    # Totals include every repeat. Unequal workloads cannot establish token savings.
+    same_workload = not (coverage_errors or unverified_scoring or added_tasks or removed_tasks)
+    if not (same_workload and current.get("token_usage_complete") and baseline.get("token_usage_complete")):
         deltas.update(dict.fromkeys(TOKEN_FIELDS))
     for key in ("avg_ttft_s", "input_tokens"):
         delta = deltas[key]
@@ -426,6 +453,9 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
     deltas["common_completion_rate"] = (
         round((len(improvements) - len(regressions)) / len(common_tasks), 4) if common_tasks else None
     )
+    if not same_grader:
+        # Keep the original summaries readable, without attributing drift to the model.
+        deltas = dict.fromkeys(deltas)
     now["token_usage_complete"] = current.get("token_usage_complete", False)
     before["token_usage_complete"] = baseline.get("token_usage_complete", False)
     return {
@@ -437,7 +467,7 @@ def compare_scorecards(current: dict[str, Any], baseline: dict[str, Any]) -> dic
             or check_regressions
             or attempt_regressions
             or final_regressions
-            or deltas["completion_rate"] < 0
+            or (deltas["completion_rate"] or 0) < 0
             or (deltas["attempt_completion_rate"] or 0) < 0
             or (deltas["final_completion_rate"] or 0) < 0
         ),
@@ -494,8 +524,8 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
     in_tok_delta = deltas.get("input_tokens", 0)
     in_tok_pct_str = fmt_pct(deltas.get("input_tokens_pct"))
 
-    rate_delta_pct = round(deltas["completion_rate"] * 100, 1)
-    rate_delta_str = f"+{rate_delta_pct:.1f}%" if rate_delta_pct > 0 else f"{rate_delta_pct:.1f}%"
+    rate_delta = deltas["completion_rate"]
+    rate_delta_str = fmt_pct(rate_delta * 100) if rate_delta is not None else "n/a"
 
     lines = [
         "== baseline comparison ==",
@@ -511,7 +541,8 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
         ),
         (
             f"  latency:    avg {curr['avg_duration_s']:.1f}s "
-            f"(baseline {base['avg_duration_s']:.1f}s, delta {sign(deltas['avg_duration_s'])}s)"
+            f"(baseline {base['avg_duration_s']:.1f}s, delta {sign(deltas['avg_duration_s'])}"
+            f"{'s' if deltas['avg_duration_s'] is not None else ''})"
         ),
         (f"  ttft:       avg {curr_ttft_str} (baseline {base_ttft_str}, delta {ttft_delta_str}, {ttft_pct_str})"),
         (f"  input_tok:  {curr_in_tok} (baseline {base_in_tok}, delta {sign(in_tok_delta)}, {in_tok_pct_str})"),
@@ -532,6 +563,12 @@ def format_comparison_report(diff: dict[str, Any]) -> str:
                 f"(baseline {base['final_passed']}/{base['tasks_total']})"
             ),
         ]
+        if curr["attempts_total"] > curr["tasks_total"] or base["attempts_total"] > base["tasks_total"]:
+            lines.insert(
+                3,
+                f"  passed every run: {curr['tasks_passed_all_runs']}/{curr['tasks_total']} tasks "
+                f"(baseline {base['tasks_passed_all_runs']}/{base['tasks_total']})",
+            )
 
     if diff["regressions"]:
         lines.append(f"  REGRESSIONS ({len(diff['regressions'])}):")
@@ -623,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         current = load_scorecard(args.current)
         baseline = load_scorecard(args.baseline)
+        check_output_path(args.json_out, args.current, args.baseline)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -633,7 +671,11 @@ def main(argv: list[str] | None = None) -> int:
     print(format_comparison_report(diff))
 
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(diff, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            write_scorecard(Path(args.json_out), diff)
+        except (OSError, ValueError) as exc:
+            print(f"cannot write comparison {args.json_out}: {exc}", file=sys.stderr)
+            return 2
         print(f"  wrote comparison JSON to {args.json_out}")
 
     if args.fail_on_regression and diff["regression_failed"]:
