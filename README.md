@@ -1,32 +1,43 @@
-# 组学助手 v3 · Omics Assistant
+# 组学助手 · Omics Assistant
 
-**中文** | [English](README.en.md)
+**中文** · [English](README.en.md)　 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
 
-组学助手是面向组学研究的独立、自托管分析工作台。你可以在项目中上传研究数据、核对实验设计、跟踪 Python、Bash 或 R 的执行过程，并在分享报告前对照代码、表格、图形与运行记录。
+**自托管的组学分析工作台。** 上传数据，用中文或英文描述研究问题，跟踪 Python、R 和 Bash 的实际执行过程。打开报告时，可以回到生成它的那次运行，核对输入文件、代码和图表。
 
-[v3.2.0](omics_assistant/version.py) 的独立部署使用本仓库维护的智能体、技能目录和执行服务。已有工作台请先阅读[升级说明](DETAILS.md#moving-to-v3)。
+[下载 v3.2.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-v3.2.0.md)
 
-## 从源码快速启动
+![工作台示例：左侧为分析对话，中间预览生存曲线，右侧可查看分析步骤和结果文件](docs/assets/workbench-preview.png)
 
-准备一份新的 v3 源码，启动 Docker 引擎并安装 Compose 插件。首次构建需要联网。以下命令均在包含 [docker-compose.yml](docker-compose.yml) 的仓库根目录执行。
+## 从研究问题到可复核的报告
 
-发布页的 `omics-assistant-v3.2.0.zip` 包含完整工作台的 Compose 配置。wheel 和 Python 源码包供单独安装服务模块使用。
+- **核对实验设计**　在项目对话中添加文件，或用课题向导确认分组、配对关系和批次。
+- **选择分析方法**　在「技能」中用中英文搜索 93 份指南，查看输入要求、版本和参考文献。也可以让助手按问题查找。
+- **按固定步骤分析**　在「方案」中选择分阶段工作流，查看每一步的执行记录和输出。
+- **复核或分享结论**　从回复打开对应报告，核对代码、图表和签核记录，导出卷宗或分享可撤销的只读快照。
 
-### 1. 配置本地账号和模型
+**v3.2.0 的变化**　执行前保留输入文件的私有恢复副本，审批恢复时继续核对之前的执行记录。输入完整性无法确认时，系统会拦截成功报告。[查看发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0)
+
+## 快速启动
+
+首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.0/omics-assistant-v3.2.0.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
+
+> **已有部署？** 默认项目名 `omics-assistant` 会复用同名服务和数据卷。升级前请停止写入，一并备份数据库卷和工作区卷，包括数据库旁的 `.inputs` 目录。另开试用实例时，请在新副本的 `.env` 中同时设置独立项目名和空闲端口，例如 `COMPOSE_PROJECT_NAME=omics-trial`、`BIOMNI_DEV_PORT=18012`。
+
+### 1. 配置账号和模型
 
 ```bash
 cp -n .env.example .env
 ```
 
-在本机编辑 `.env`。复制命令会保留已有文件。请将密码和密钥保存在本机，提交代码或反馈问题时移除凭据。
+编辑本机的 `.env`，保留 `BIOMNI_AUTH_MODE=local`。密码和密钥请保存在本机。研究上下文可能会发送到你配置的模型服务商。
 
-**同机并行试用**　Compose 默认项目名为 `omics-assistant`。同名项目会复用已有服务和数据卷。请在新副本的 `.env` 中同时指定未使用的项目名和端口，例如 `COMPOSE_PROJECT_NAME=omics-trial` 和 `BIOMNI_DEV_PORT=18012`。启动、检查和停止时都在该副本中执行命令，访问地址使用对应端口。
+- **登录账号**　设置 `BIOMNI_LOCAL_USERNAME` 和非空的 `BIOMNI_LOCAL_PASSWORD`。模板默认开放注册，个人使用可设置 `BIOMNI_ALLOW_REGISTER=false`。
+- **模型**　在[配置模板](.env.example)中选一组支持工具调用的模型配置，填写 `BIOMNI_SOURCE`、`BIOMNI_LLM_MODEL` 和对应凭据。
+- **OpenAI 兼容接口**　设置 `BIOMNI_SOURCE=Custom`，填写 `BIOMNI_CUSTOM_BASE_URL` 和 `BIOMNI_CUSTOM_API_KEY`。
 
-- 保留 `BIOMNI_AUTH_MODE=local`，设置用户名 `BIOMNI_LOCAL_USERNAME` 和非空密码 `BIOMNI_LOCAL_PASSWORD`。模板默认允许自行注册，单人使用时可设置 `BIOMNI_ALLOW_REGISTER=false`。
-- 参照 [.env.example](.env.example)，在本地副本中启用一组模型配置，填写 `BIOMNI_SOURCE`、`BIOMNI_LLM_MODEL` 及对应凭据。选择支持工具调用的模型。使用 OpenAI 兼容接口时，设置 `BIOMNI_SOURCE=Custom`，填写 `BIOMNI_CUSTOM_BASE_URL` 和 `BIOMNI_CUSTOM_API_KEY`。
-- 默认 R 执行器提供基础 R 环境。如需预装 DESeq2、edgeR 和 limma，在构建前设置 `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics`。
+默认提供基础 R 环境。需要预装 DESeq2、edgeR 和 limma 时，在构建前设置 `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics`。
 
-### 2. 构建并启动工作台
+### 2. 启动工作台
 
 ```bash
 docker compose -f docker-compose.yml config --quiet
@@ -34,34 +45,41 @@ docker compose -f docker-compose.yml up --build -d
 docker compose -f docker-compose.yml ps
 ```
 
-等待 5 个服务都显示 `healthy`。打开 `http://127.0.0.1:18002/health`，确认 API 进程返回 `{"status":"ok","service":"omics-assistant-api"}`。再访问 `http://127.0.0.1:18002/app/`，使用本地账号登录。若端口已被占用，将 `BIOMNI_DEV_PORT` 改为空闲端口，重新执行启动步骤，并同步修改两个访问地址中的端口。
+等待 5 个服务都显示 `healthy`，打开 [本地工作台](http://127.0.0.1:18002/app/) 登录。[健康检查](http://127.0.0.1:18002/health) 应返回 `{"status":"ok","service":"omics-assistant-api"}`。如已修改端口，请同步替换链接中的 `18002`。
 
-### 3. 用示例文件核对上传结果
+## 操作演示
 
-在项目对话中添加 [counts.csv](examples/rna_seq_mini/counts.csv) 和 [metadata.csv](examples/rna_seq_mini/metadata.csv)。请模型将计数矩阵的样本列与元数据的 `sample` 列逐一匹配，报告缺失或重复的 ID，并按 `condition` 统计样本数。
+从上传两份 CSV 到打开图表、查看报告并导出 ZIP。以下画面来自 v3.2.0 的真实浏览器操作，已压缩等待时间。
 
-示例包含 **20 个基因和 6 个完全匹配的样本 ID**，其中 `control` 和 `treated` 各 3 个样本。请对照执行记录核实这些数字。若登录成功但模型请求失败，检查模型名称、凭据及运行时容器到模型接口的网络连接。
+![36 秒操作演示：上传文件、检查样本、查看总计数和分组柱状图、导出卷宗](docs/assets/workbench-demo.gif)
 
-### 4. 停止服务
+### 自己试一遍
 
-```bash
-docker compose -f docker-compose.yml stop
-```
+在一个项目中上传 [counts.csv](examples/rna_seq_mini/counts.csv) 和 [metadata.csv](examples/rna_seq_mini/metadata.csv)，将下面的问题发给助手。
 
-数据库、工作区、项目软件包和执行器状态使用命名卷保存。删除卷会清空其中的数据。
+> 请用 Python 读取 counts.csv 和 metadata.csv，核对样本 ID 是否一一对应。报告基因数、样本数、重复或缺失的 ID，并按 condition 统计样本数。
 
-## 工作流与适用范围
+**预期结果**　20 个基因，6 个样本，`control` 和 `treated` 各 3 个。两个文件中的样本 ID 一一对应，无重复或缺失。展开执行记录，核对代码读入的文件和计算结果。
 
-- **项目与任务**　通过对话或课题向导检查上传文件、指定比较组。批准计划前核实样本独立性、配对关系和批次效应。模型请求可能将研究上下文发送给配置的模型服务商。
-- **附件与重试**　从项目首页添加附件会新建任务。同名文件默认保留原件。重试从原消息恢复输入、研究设计和先前对话，草稿可留给下一轮。原始文件有变动时，请选择当前文件发起新分析。
-- **研究方案**　在 `/app/protocols` 选择分阶段执行的方案。批量 RNA 测序方案针对两个独立组，在相同样本的 `log2(CPM + 1)` 上分别运行 Python 双侧 Welch t 检验和 R 等方差双样本 t 检验。两组结果各自进行 BH 校正。详见[方法与输入限制](DETAILS.md#protocol-methods)。
-- **技能**　在 `/app/skills` 用中英文搜索 93 份第一方指南，查看输入条件、版本和参考资料。你可以在消息中指定指南，或让助手按问题查找。在任务卷宗中可以核对实际读取的正文和资源摘要。旧版 92 个入口的去向、范围和验证结果见[逐项清单](docs/skill-coverage.tsv)和[验证说明](docs/skill-validation.md)。
-- **结果复核**　从带报告的回复打开对应那次运行的报告、签核记录和卷宗。SHA-256 校验用于核对归档文件与清单是否一致。解释验证结果前请查看[回放验证范围](DETAILS.md#run-evidence)。
+要复现动图中的图表，可直接用下面的问题。点击生成的文件名预览结果，再点回复下方的「审查」打开报告和导出卷宗。
 
-## 从 Biomni 迁移
+> 请用 Python 核对两份文件的样本 ID 和分组，统计每个样本的总计数。导出 totals.csv（sample、condition、total）和按组着色的柱状图 totals.png，简要说明结果。
+
+对照原表逐列求和，`ctrl_1` 应为 **26,105**，`treat_1` 应为 **28,840**。这里统计的是示例中 20 个基因的原始计数之和。
+
+如果能登录但无法得到回复，请检查模型名称、凭据及运行时容器到模型接口的网络连接。
+
+## 日常使用
+
+- **附件与重试**　从项目首页添加附件会新建任务。同名文件默认保留原件。重试会恢复原消息的输入、研究设计和前序对话。若原件有变化，请选取当前文件发起新分析。
+- **方法与限制**　批量 RNA 方案在相同的两个独立组上使用 `log2(CPM + 1)`，Python 做双侧 Welch t 检验，R 做等方差双样本 t 检验，分别对全部特征做 BH 校正。每组仅 2 个样本时，合成实验中的共识灵敏度从 18.0% 降至 1.9%。[方法说明](DETAILS.md#protocol-methods) · [实验设计与局限](docs/skill-validation.md)
+- **运行证据**　卷宗记录实际读取的指南和资源摘要。SHA-256 可校验归档文件与清单的一致性。哪些计算可以独立复核，见[回放范围](DETAILS.md#run-evidence)。
+- **停止服务**　在同一目录运行 `docker compose -f docker-compose.yml stop`。数据库、工作区、项目软件包和执行器状态均保存在命名卷中，删除卷会清空相应数据。
+
+## 项目来源与许可
 
 v3 的 Python 发行包名为 `omics-assistant`，导入名为 `omics_assistant`。运行时源码迁至 `services/agent_runtime/`，Compose 服务名沿用 `biomni-runtime`。保留已有 `BIOMNI_*` 配置键、Cookie 和项目 ID。独立部署使用上传文件，不自动下载数据湖。v3 发行范围排除旧版 Biomni 包、环境脚本及上游技能库。
 
 组学助手源自基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni) 构建的工作台，保留上游作者 Biomni Team 的署名。详见 [Apache-2.0 许可证](LICENSE)、[来源与修改声明](NOTICE)及[数据和第三方使用条款](license_info.md)。
 
-[架构与迁移](DETAILS.md) · [设计规范](DESIGN.md) · [贡献指南](CONTRIBUTING.md)
+[旧版 92 个技能入口的逐项映射](docs/skill-coverage.tsv) · [架构与迁移](DETAILS.md) · [设计规范](DESIGN.md) · [贡献指南](CONTRIBUTING.md)

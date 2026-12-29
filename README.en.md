@@ -1,32 +1,43 @@
-# Omics Assistant v3 · 组学助手
+# Omics Assistant · 组学助手
 
-**English** | [中文](README.md)
+**English** · [中文](README.md)　 [![CI](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zhyzhaogit/omics-assistant/actions/workflows/ci.yml)
 
-Omics Assistant is an independent, self-hosted workbench for omics research. Upload study files, inspect the design, and follow Python, Bash, or R execution from a project workspace. Review the code, tables, figures, and run records together before sharing a report.
+**A self-hosted workbench for omics research.** Upload study files, ask a question in English or Chinese, and follow the Python, R and Bash execution logs. Each report links back to the run that produced it, so you can check the inputs, code and figures together.
 
-The [v3.2.0](omics_assistant/version.py) standalone build uses the agent, skill catalog and execution services maintained in this repository.
+[Download v3.2.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0) · [36-second demo](#demo) · [Quick start](#quick-start) · [Upgrade](DETAILS.md#moving-to-v3) · [Benchmark](docs/benchmark-v3.2.0.md)
 
-## Quick start from source
+![Workbench example with an analysis conversation, a survival curve preview, execution steps and output files](docs/assets/workbench-preview.png)
 
-Use a fresh v3 checkout, a running Docker engine with the Compose plugin, and network access for the first build. Run the commands from the directory containing [docker-compose.yml](docker-compose.yml). For an existing installation, read the [upgrade notes](DETAILS.md#moving-to-v3) first.
+## From a question to a report
 
-The release archive `omics-assistant-v3.2.0.zip` includes Compose files for the full workbench. The wheel and Python source distribution package the individual service modules.
+- **Check the study design** — Attach files in a project or use the guided form to review groups, pairing and batch effects.
+- **Choose a method** — Search 93 guides in English or Chinese under Skills. Inspect requirements, versions and references, or ask the assistant to find a guide.
+- **Run a fixed workflow** — Open Protocols to follow each stage and inspect its execution record and outputs.
+- **Review or share results** — Open the report from its reply. Inspect code, figures and sign-off records, export a dossier or share a revocable read-only snapshot.
 
-### 1. Configure local login and a model
+**New in v3.2.0** · The workbench keeps private recovery copies of inputs and checks earlier execution records when a run resumes after approval. It blocks success reports when it cannot verify input integrity. [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0)
+
+## Quick start
+
+Install Docker with the Compose plugin. The first build needs network access. Download the [full workbench ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.0/omics-assistant-v3.2.0.zip), extract it and open the directory containing [docker-compose.yml](docker-compose.yml). The wheel and Python source distribution package the individual service modules.
+
+> **Existing installation?** Compose reuses the services and volumes of a project with the same name. Before upgrading, pause writes and back up the database and workspace volumes together, including the `.inputs` directory beside the database. To test a second instance, set both a unique project name and a free port in its `.env`, for example `COMPOSE_PROJECT_NAME=omics-trial` and `BIOMNI_DEV_PORT=18012`. The default project name is `omics-assistant`.
+
+### 1. Configure an account and model
 
 ```bash
 cp -n .env.example .env
 ```
 
-Edit `.env` locally. The copy command preserves an existing file. Keep credentials out of Git and issue reports.
+Edit your local `.env` and keep `BIOMNI_AUTH_MODE=local`. Keep passwords and keys private. Model requests may send study context to your configured provider.
 
-**Running a second instance on the same host** — Compose uses `omics-assistant` as the default project name. Reusing that name shares the existing services and volumes. Set an unused project name and port in the second checkout's `.env`, for example `COMPOSE_PROJECT_NAME=omics-trial` and `BIOMNI_DEV_PORT=18012`. Run the start, status and stop commands from that checkout and use its port in both URLs.
+- **Login** — Set `BIOMNI_LOCAL_USERNAME` and a nonempty `BIOMNI_LOCAL_PASSWORD`. Registration is enabled by default. For personal use, set `BIOMNI_ALLOW_REGISTER=false`.
+- **Model** — Choose a provider in the [template](.env.example) and a model with tool support. Set `BIOMNI_SOURCE`, `BIOMNI_LLM_MODEL` and the provider credentials.
+- **OpenAI-compatible endpoint** — Set `BIOMNI_SOURCE=Custom`, `BIOMNI_CUSTOM_BASE_URL` and `BIOMNI_CUSTOM_API_KEY`.
 
-- Keep `BIOMNI_AUTH_MODE=local`. Choose `BIOMNI_LOCAL_USERNAME` and set a nonempty `BIOMNI_LOCAL_PASSWORD`. The template enables self-registration. Set `BIOMNI_ALLOW_REGISTER=false` for a private account.
-- In `.env`, enable one provider from the [template](.env.example). Set `BIOMNI_SOURCE`, `BIOMNI_LLM_MODEL`, and the provider credentials. Choose a model that supports tool calls. For an OpenAI-compatible endpoint, use `BIOMNI_SOURCE=Custom`, `BIOMNI_CUSTOM_BASE_URL`, and `BIOMNI_CUSTOM_API_KEY`.
-- The default R executor includes base R. To preinstall DESeq2, edgeR, and limma, set `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics` before building.
+The default R executor includes base R. To preinstall DESeq2, edgeR and limma, set `BIOMNI_EXECUTOR_R_DOCKERFILE=docker/standalone/Dockerfile.executor-r-omics` before building.
 
-### 2. Build and start the workbench
+### 2. Start the workbench
 
 ```bash
 docker compose -f docker-compose.yml config --quiet
@@ -34,34 +45,41 @@ docker compose -f docker-compose.yml up --build -d
 docker compose -f docker-compose.yml ps
 ```
 
-Wait for all five services to report `healthy`. Open `http://127.0.0.1:18002/health` and look for `{"status":"ok","service":"omics-assistant-api"}`. This checks the API process. Open `http://127.0.0.1:18002/app/` and sign in with the local account. If the port is busy, set `BIOMNI_DEV_PORT` to a free port, repeat the startup step, and use that port in both URLs.
+Once all five services report `healthy`, open the [local workbench](http://127.0.0.1:18002/app/) and sign in. The [health endpoint](http://127.0.0.1:18002/health) should return `{"status":"ok","service":"omics-assistant-api"}`. If you changed the port, replace `18002` in both links.
 
-### 3. Check an upload
+## Demo
 
-In a project, attach [counts.csv](examples/rna_seq_mini/counts.csv) and [metadata.csv](examples/rna_seq_mini/metadata.csv) to a message. Ask the model to match the count columns to the `sample` field, report any missing or duplicate IDs, and count samples by `condition`.
+Follow two CSV files from upload to chart preview, report review and ZIP export. This recording uses the v3.2.0 workbench with wait times shortened.
 
-The example has **20 genes and 6 matching sample IDs**, with 3 `control` and 3 `treated` samples. Check the trace against those counts. If login works but the request fails, check the model name, credentials, and endpoint reachability from the runtime container.
+![36-second walkthrough of file upload, sample checks, totals, grouped bar chart and dossier export](docs/assets/workbench-demo.gif)
 
-### 4. Stop the services
+### Try it yourself
 
-```bash
-docker compose -f docker-compose.yml stop
-```
+Attach [counts.csv](examples/rna_seq_mini/counts.csv) and [metadata.csv](examples/rna_seq_mini/metadata.csv) in a project and send this prompt.
 
-The database, workspace, project packages, and executor state use named volumes. Removing volumes deletes their contents.
+> Use Python to read counts.csv and metadata.csv. Check that sample IDs match one-to-one. Report the number of genes and samples, any duplicate or missing IDs, and the sample count for each condition.
 
-## Workflows and limits
+**Expected result** · 20 genes, 6 samples, 3 per group (`control` and `treated`). All sample IDs match with no duplicates or omissions. Expand the execution log to check which files the code read and how it counted samples.
 
-- **Projects and tasks** — Use chat or the guided study form to inspect uploads and specify comparisons. Check sample independence, pairing, and batch effects before approving a plan. Model requests can send research context to the configured provider.
-- **Attachments and retries** — Attaching files from the project home page starts a new task. Uploads keep the existing file on a name conflict by default. Retrying a message restores its inputs, study design and earlier conversation. Your draft stays available for the next turn. If an input has changed, select the current files and start a new analysis.
-- **Protocols** — Open `/app/protocols` for staged workflows. The bulk RNA protocol runs a two-sided Welch t-test in Python and a pooled two-sample t-test in R on the same independent groups using `log2(CPM + 1)`. Each engine applies BH adjustment separately. See [methods and input limits](DETAILS.md#protocol-methods).
-- **Skills** — Search 93 first-party guides in English or Chinese at `/app/skills`. Review input requirements, versions and references, add your own instructions, and select guides in the composer or let the assistant search. Run dossiers identify the text and resources actually delivered. See the [mapping of all 92 historical entries](docs/skill-coverage.tsv) and [validation results](docs/skill-validation.md).
-- **Review** — Open a report from the reply that produced it to inspect the run, scientist sign-off and dossier. Share a revocable read-only snapshot or export a dossier. SHA-256 checksums let you compare archived files with the manifest. Review the [scope of replay](DETAILS.md#run-evidence) before interpreting a verification result.
+To reproduce the chart in the demo, use this prompt with the same files. Click a filename to preview the result, then open Review under the reply to inspect the report and export the dossier.
 
-## Moving from Biomni
+> Use Python to check sample IDs and groups across the two files. Sum the counts per sample. Export totals.csv (sample, condition, total) and a bar chart colored by group as totals.png. Briefly explain the results.
+
+Summing the raw counts across the 20 example genes should give **26,105** for `ctrl_1` and **28,840** for `treat_1`.
+
+If login works but the request fails, check the model name, credentials and endpoint connectivity from the runtime container.
+
+## Using the workbench
+
+- **Attachments and retries** — Adding files from the project home page starts a task. Uploads preserve existing files on name conflicts by default. A retry restores the original inputs, design and conversation. If a file changed, select the current inputs and start a new analysis.
+- **Methods and limits** — The bulk RNA protocol uses the same two independent groups and `log2(CPM + 1)` for a two-sided Welch t-test in Python and a pooled two-sample t-test in R. Each engine applies BH correction across all features. With two samples per group, consensus sensitivity fell from 18.0% to 1.9% in the synthetic experiment. [Methods](DETAILS.md#protocol-methods) · [Experiment and limitations](docs/skill-validation.md)
+- **Run evidence** — Dossiers record which guides and resources the assistant read. SHA-256 checksums let you compare archived files against the manifest. See the [scope of independent replay](DETAILS.md#run-evidence).
+- **Stopping services** — Run `docker compose -f docker-compose.yml stop` from the same directory. Named volumes hold the database, workspace, project packages and executor state. Removing volumes deletes their contents.
+
+## Origins and license
 
 The v3 Python distribution is `omics-assistant`. Its import namespace is `omics_assistant`. The runtime source moves to `services/agent_runtime/` while Compose uses `biomni-runtime`. Keep existing `BIOMNI_*` settings, cookies, and project IDs. The standalone stack uses uploads without automatically fetching a data lake. The v3 distribution excludes the legacy Biomni package, environment scripts, and upstream skill collection.
 
 Omics Assistant grew out of a workbench based on Stanford's [Biomni](https://github.com/snap-stanford/Biomni). The Biomni Team retains credit for upstream work. See the [Apache-2.0 license](LICENSE), [modified-source notices](NOTICE), and [data and third-party terms](license_info.md).
 
-[Architecture and migration](DETAILS.md) · [Design](DESIGN.md) · [Contributing](CONTRIBUTING.md)
+[Mapping of the 92 historical skill entries](docs/skill-coverage.tsv) · [Architecture and migration](DETAILS.md) · [Design](DESIGN.md) · [Contributing](CONTRIBUTING.md)
