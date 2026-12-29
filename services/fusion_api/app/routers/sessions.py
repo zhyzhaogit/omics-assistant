@@ -14,6 +14,8 @@ from fastapi.responses import Response
 
 from services.fusion_api.app.capabilities import build_capabilities
 from services.fusion_api.app.event_records import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT, build_events_page
+from services.fusion_api.app.file_publication import publication_lock
+from services.fusion_api.app.input_protection import discard_session_copies
 from services.fusion_api.app.main_models import (
     DEFAULT_PROJECT_ID,
     ChatSession,
@@ -141,13 +143,15 @@ def build_sessions_router(
             session = storage.get_session_meta_for_user(session_id, current_user)
             if session is None:
                 raise HTTPException(status_code=404, detail="Session not found")
-            try:
-                deleted = storage.delete_session_for_user(session_id, current_user)
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            if not deleted:
-                raise HTTPException(status_code=404, detail="Session not found")
+            with publication_lock:
+                try:
+                    deleted = storage.delete_session_for_user(session_id, current_user)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                if not deleted:
+                    raise HTTPException(status_code=404, detail="Session not found")
             _cleanup_session_workspace(storage, artifact_workspace_root, session)
+            discard_session_copies(storage, session)
             try:
                 delete_fn = getattr(make_runtime_client(), "delete_session", None)
                 if callable(delete_fn):
@@ -228,7 +232,9 @@ def build_sessions_router(
         )
         if result.compacted:
             try:
-                storage.replace_messages_for_user(session_id, result.new_messages, _current_user())
+                storage.replace_messages_for_user(
+                    session_id, result.new_messages, _current_user(), expected_session=session
+                )
             except KeyError:
                 raise HTTPException(status_code=404, detail="Session not found") from None
             except ValueError as exc:

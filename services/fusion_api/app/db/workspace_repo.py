@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+import sqlite3
 
 from services.fusion_api.app.db.base import (
     OWNED_SESSION_EVENTS_SQL,
+    _check_session_snapshot,
     _event_record_from_row,
     _is_internal_runtime_trace,
     _project_from_row,
+    _session_messages,
     _stored_file_from_row,
     _stored_session_from_row,
     _user_id_from_scope,
@@ -27,9 +29,6 @@ from services.fusion_api.app.main_models import (
     _now,
     default_project_id_for_user,
 )
-
-if TYPE_CHECKING:
-    import sqlite3
 
 
 class WorkspaceRepoMixin:
@@ -209,13 +208,7 @@ class WorkspaceRepoMixin:
             if row is None:
                 return None
             session = _stored_session_from_row(row)
-            session.messages = [
-                StoredMessage(**item)
-                for item in conn.execute(
-                    "SELECT role, content, created_at, run_id FROM messages WHERE session_id = ? ORDER BY id",
-                    (session_id,),
-                )
-            ]
+            session.messages = _session_messages(conn, session_id)
             if include_traces:
                 session.traces = self._session_traces(conn, session_id)
             files = [
@@ -350,7 +343,12 @@ class WorkspaceRepoMixin:
         self._touch(conn, session_id)
 
     def replace_messages_for_user(
-        self, session_id: str, messages: list[StoredMessage], user_scope: UserScope | AuthenticatedUser | str
+        self,
+        session_id: str,
+        messages: list[StoredMessage],
+        user_scope: UserScope | AuthenticatedUser | str,
+        *,
+        expected_session: ChatSession,
     ) -> None:
         owner_user_id = _user_id_from_scope(user_scope)
         with self._connection_context() as conn, conn:
@@ -370,6 +368,7 @@ class WorkspaceRepoMixin:
                 is not None
             ):
                 raise ValueError("Session has an active run; wait for it to finish or cancel it before compacting.")
+            _check_session_snapshot(conn, session_id, expected_session)
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM message_feedback WHERE session_id = ?", (session_id,))
             for message in messages:
@@ -384,6 +383,31 @@ class WorkspaceRepoMixin:
             conn.execute(
                 "INSERT INTO traces(session_id, type, payload, created_at) VALUES (?, ?, ?, ?)",
                 (session_id, trace.type, json.dumps(trace.payload, ensure_ascii=False), trace.created_at),
+            )
+
+    def is_current_registration(self, session: ChatSession, item: StoredFile) -> bool:
+        """Recheck a staged file without loading the entire conversation for each copy."""
+        with self._connection_context() as conn:
+            return (
+                conn.execute(
+                    """
+                SELECT 1 FROM files f JOIN sessions s ON f.session_id = s.id
+                WHERE s.id = ? AND s.owner_user_id = ? AND s.created_at = ?
+                  AND f.id = ? AND f.path = ? AND f.created_at = ?
+                  AND f.size_bytes = ? AND COALESCE(f.sha256, '') = ?
+                """,
+                    (
+                        session.id,
+                        session.owner_user_id,
+                        session.created_at,
+                        item.id,
+                        item.path,
+                        item.created_at,
+                        item.size_bytes,
+                        item.sha256,
+                    ),
+                ).fetchone()
+                is not None
             )
 
     def add_file(self, session_id: str, file: StoredFile, *, kind: str) -> None:
@@ -404,7 +428,7 @@ class WorkspaceRepoMixin:
             (file.id, session_id, kind),
         ).fetchone()
         if existing_by_id is not None and (existing_by_path is None or existing_by_path["id"] == file.id):
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE files
                 SET owner_user_id = ?, name = ?, path = ?, mime_type = ?, size_bytes = ?, sha256 = ?, created_at = ?
@@ -425,7 +449,7 @@ class WorkspaceRepoMixin:
             )
         else:
             file_id = existing_by_path["id"] if existing_by_path is not None else file.id
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO files(id, session_id, owner_user_id, kind, name, path, mime_type, size_bytes, sha256, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -450,6 +474,8 @@ class WorkspaceRepoMixin:
                     file.created_at,
                 ),
             )
+        if cursor.rowcount != 1:
+            raise sqlite3.IntegrityError("File registration was not saved")
         self._touch(conn, session_id)
 
     def add_file_for_user(
@@ -493,23 +519,33 @@ class WorkspaceRepoMixin:
     def delete_file_for_user(
         self, session_id: str, file_id: str, user_scope: UserScope | AuthenticatedUser | str
     ) -> StoredFile | None:
-        owner_user_id = _user_id_from_scope(user_scope)
-        with self._connection_context() as conn, conn:
+        return self._delete_session_file(session_id, file_id, _user_id_from_scope(user_scope), "file")
+
+    def delete_artifact_for_user(
+        self, session_id: str, artifact_id: str, user_scope: UserScope | AuthenticatedUser | str
+    ) -> StoredFile | None:
+        return self._delete_session_file(session_id, artifact_id, _user_id_from_scope(user_scope), "artifact")
+
+    def _delete_session_file(self, session_id: str, file_id: str, owner_user_id: str, kind: str) -> StoredFile | None:
+        identity = (file_id, session_id, owner_user_id, kind)
+        with self._connection_context() as conn:
             row = conn.execute(
                 """
                 SELECT id, name, path, mime_type, size_bytes, sha256, created_at, owner_user_id, kind
                 FROM files
-                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'file'
+                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = ?
                 """,
-                (file_id, session_id, owner_user_id),
+                identity,
             ).fetchone()
             if row is None:
                 return None
             stored_file, _ = _stored_file_from_row(row)
-            conn.execute(
-                "DELETE FROM files WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = 'file'",
-                (file_id, session_id, owner_user_id),
+            cursor = conn.execute(
+                "DELETE FROM files WHERE id = ? AND session_id = ? AND owner_user_id = ? AND kind = ?",
+                identity,
             )
+            if cursor.rowcount != 1:
+                raise sqlite3.IntegrityError("File registration was not deleted")
             self._touch(conn, session_id)
             return stored_file
 
@@ -621,7 +657,7 @@ class WorkspaceRepoMixin:
                     return False
                 if (
                     conn.execute(
-                        "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')",
+                        "SELECT 1 FROM runs WHERE session_id = ? AND status IN ('queued', 'running', 'awaiting_approval')",
                         (session_id,),
                     ).fetchone()
                     is not None

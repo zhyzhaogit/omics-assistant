@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.governance_pipeline import finalize_session_governance
 from services.fusion_api.app.main import create_app
+from tests.execution_events import execution_completed
 from tests.test_run_evidence_reports import _setup
 
 BASE = "/api/v1/sessions/study"
@@ -19,12 +20,17 @@ def test_chat_report_question_and_export_follow_the_owning_run(tmp_path):
         def create_session(self, *, session_id, workspace_path):
             return {"session_id": session_id, "workspace_path": workspace_path}
 
-        def stream_message(self, session_id, message, **kwargs):
+        def stream_message(self, session_id, message, *, run_id, **kwargs):
             if message.startswith("Calculate"):
-                yield AgentEvent(type="execution_started", session_id=session_id)
+                yield AgentEvent(
+                    type="execution_started",
+                    session_id=session_id,
+                    run_id=run_id,
+                    metadata={"run_id": run_id, "action_id": "calculate"},
+                )
                 result = tmp_path / session_id / f"{message[-1]}.csv"
                 result.write_text(f"value\n{message[-1]}\n")
-                yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"ok": True})
+                yield execution_completed(session_id, run_id, "calculate")
                 yield AgentEvent(
                     type="artifact_created",
                     session_id=session_id,

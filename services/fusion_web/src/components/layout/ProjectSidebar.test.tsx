@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { ProjectSidebar } from './ProjectSidebar';
+import { fusionClient } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
 
@@ -58,6 +59,34 @@ describe('ProjectSidebar', () => {
       renameSession: originalRename,
       deleteSession: originalDelete,
     });
+  });
+
+  it.each([
+    'rejected',
+    'switched',
+    'deleted',
+  ])('leaves the current task only after its own deletion: %s', async (outcome) => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const deletion = vi.spyOn(fusionClient, 'deleteSession').mockImplementation(async () => {
+      if (outcome === 'rejected') throw new Error('Task still running');
+      if (outcome === 'switched') useOmicsStore.setState({ activeSessionId: 'sess-2' });
+    });
+    useOmicsStore.setState({ deleteSession: originalDelete, startNewSession: originalStartNew });
+    try {
+      render(
+        <MemoryRouter initialEntries={['/app/projects/proj-1/tasks/sess-1']}>
+          <ProjectSidebar onNavigate={onNavigate} />
+        </MemoryRouter>,
+      );
+      await user.click(screen.getAllByRole('button', { name: '任务操作菜单' })[0]);
+      await user.click(screen.getByRole('button', { name: '删除 LUAD Survival' }));
+      await act(async () => useUiStore.getState().dialog!.onConfirm());
+      expect(deletion).toHaveBeenCalledWith('sess-1');
+      expect(onNavigate).toHaveBeenCalledTimes(outcome === 'deleted' ? 1 : 0);
+    } finally {
+      deletion.mockRestore();
+    }
   });
 
   it('keeps the previous drive inaccessible until the routed task is loaded', () => {

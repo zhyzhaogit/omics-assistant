@@ -10,9 +10,15 @@ test <- lcpm[, group == 1, drop = FALSE]
 ref <- lcpm[, group == 0, drop = FALSE]
 lfc <- rowMeans(test) - rowMeans(ref)
 pval <- vapply(seq_along(genes), function(i) {
-  # An invariant gene has no contrast. Other test errors must terminate the stage.
-  if (length(unique(lcpm[i, ])) == 1) return(1)
-  t.test(test[i, ], ref[i, ], var.equal = TRUE)$p.value
+  # Keep zero or numerically unresolved pooled standard errors in the BH family.
+  x <- test[i, ]
+  y <- ref[i, ]
+  nx <- length(x)
+  ny <- length(y)
+  pooled <- ((nx - 1) * var(x) + (ny - 1) * var(y)) / (nx + ny - 2)
+  se <- sqrt(pooled * (1 / nx + 1 / ny))
+  if (se <= 10 * .Machine$double.eps * max(abs(mean(x)), abs(mean(y)))) return(1)
+  t.test(x, y, var.equal = TRUE, alternative = "two.sided")$p.value
 }, numeric(1))
 stopifnot(all(is.finite(pval)))
 out <- data.frame(gene = genes, log2FoldChange_r = lfc, pvalue_r = pval, padj_r = p.adjust(pval, method = "BH"))

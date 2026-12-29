@@ -8,6 +8,7 @@ import os
 import queue
 import sys
 import threading
+from http.client import HTTPException
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -154,7 +155,7 @@ class NativeAgentAdapter:
             return outcome
         try:
             downstream = cancel(run_id)
-        except (OSError, RuntimeError, ValueError):
+        except (HTTPException, EOFError, OSError, RuntimeError, ValueError):
             downstream = {}
         validated = self._validated_cancel_outcome(downstream)
         outcome = {
@@ -190,6 +191,14 @@ class NativeAgentAdapter:
         if values["terminated"] and not values["accepted"]:
             return empty
         return values
+
+    def _begin_execution(self) -> None:
+        # The tool producer dispatches sequentially. Its queued events can arrive
+        # after the next dispatch, so only the producer owns action receipts.
+        with self._cancel_lock:
+            if self._cancel_event.is_set():
+                raise RunCancelledSignal()
+            self._cancel_outcome = {"accepted": False, "terminated": False, "namespace_reset": False}
 
     def _record_execution_cancellation(self, metadata: dict[str, Any]) -> None:
         cancelled = metadata.get("cancelled") is True
@@ -485,6 +494,7 @@ class NativeAgentAdapter:
                 provenance_tracker=tracker,
                 emit_event=lambda _payload: None,
                 on_project_env_changed=self._on_project_env_changed,
+                on_execution_dispatch=self._begin_execution,
                 on_execution_cancel_meta=self._record_execution_cancellation,
             )
             core_tools = build_core_tools(tool_ctx)
@@ -506,10 +516,15 @@ class NativeAgentAdapter:
                 if self._cancel_event.is_set():
                     raise RunCancelledSignal()
                 if install_ok:
+                    next_step = (
+                        "Obtain plan approval before running the analysis."
+                        if normalized_mode == "plan"
+                        else "Proceed with the approved task."
+                    )
                     effective_message = (
                         f"{message}\n\n[Pre-executed approved package installation result]\n{install_result}\n"
                         "The approved packages are now installed in this project environment. Do NOT call "
-                        "`request_package_install` again for these packages; proceed directly with the analysis."
+                        f"`request_package_install` again for these packages. {next_step}"
                     )
                 else:
                     ok = False
@@ -574,7 +589,6 @@ class NativeAgentAdapter:
                         non_exec_error = True
                     ok = False
                 if event.type == "execution_completed":
-                    self._record_execution_cancellation(event.metadata)
                     if event.metadata.get("ok") is False:
                         ok = False
                     elif not non_exec_error and not plan_rejected_terminated:

@@ -9,6 +9,7 @@ from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import ChatSession, RunRecord
 from services.fusion_api.app.storage import SQLiteFusionStorage
+from tests.execution_events import execution_completed
 
 
 class Runtime:
@@ -61,17 +62,33 @@ def test_message_rejected_while_session_has_active_run(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["memory", "sqlite"])
-def test_storage_rejects_second_active_run_but_accepts_followup(tmp_path, kind):
+@pytest.mark.parametrize("status", ["running", "queued", "awaiting_approval"])
+def test_storage_rejects_second_active_run_but_accepts_followup(tmp_path, kind, status):
     storage = (
         SQLiteFusionStorage(":memory:") if kind == "memory" else SQLiteFusionStorage(str(tmp_path / "test.sqlite3"))
     )
     storage.save_session(ChatSession(id="sess-active"))
-    storage.create_run(RunRecord(id="run-first", session_id="sess-active"))
+    storage.create_run(RunRecord(id="run-first", session_id="sess-active", status=status))
     with pytest.raises(ValueError, match="active run"):
         storage.create_run(RunRecord(id="run-second", session_id="sess-active"))
     storage.complete_run("sess-active", "run-first", status="completed")
     storage.create_run(RunRecord(id="run-second", session_id="sess-active"))
     assert len(storage.list_runs("sess-active")) == 2
+
+
+def test_queued_request_can_be_cancelled_via_the_run_endpoint(tmp_path):
+    class Queued(Runtime):
+        def cancel_run(self, session_id, run_id):
+            assert (session_id, run_id) == ("pending", "reserved")
+            return {"accepted": True, "terminated": True, "namespace_reset": False}
+
+    app = create_app(runtime_client_factory=Queued, workspace_root=str(tmp_path))
+    client = TestClient(app)
+    client.post("/api/v1/sessions", json={"session_id": "pending"})
+    app.state.storage.create_run(RunRecord(id="reserved", session_id="pending", status="queued"))
+    response = client.post("/api/v1/sessions/pending/runs/reserved/cancel")
+    assert response.status_code == 202 and response.json()["terminated"] is True
+    assert app.state.storage.get_run_status("pending", "reserved") == "cancelled"
 
 
 def test_failed_executor_probe_does_not_advertise_host_binaries(tmp_path):
@@ -220,7 +237,7 @@ def test_cancellation_request_is_persisted_before_runtime_is_signalled(tmp_path)
 def test_finalization_failure_has_failed_run_and_failed_sse_terminal(tmp_path, monkeypatch, stage):
     class ExecutingRuntime(Runtime):
         def stream_message(self, session_id, message, **kwargs):
-            yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"ok": True, "exit_code": 0})
+            yield execution_completed(session_id, kwargs["run_id"], "execute")
             yield from super().stream_message(session_id, message, **kwargs)
 
     app = create_app(runtime_client_factory=ExecutingRuntime, workspace_root=str(tmp_path))

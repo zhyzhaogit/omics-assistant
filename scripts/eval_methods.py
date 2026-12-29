@@ -1,6 +1,7 @@
 """Static method hints for successful actions. Never execute submitted code."""
 
 import ast
+import operator
 import re
 import shlex
 from textwrap import dedent
@@ -36,6 +37,14 @@ _ACCUMULATED_MEAN = (
     # division of those two variables. Literals and dead code were stripped.
     r"(?m)^([ \t]+)(\w+) \+= [a-z_][^\n]*\n"
     r"\1(\w+) \+= 1\s*$[\s\S]*?\b\2 / \3\b"
+    # Dictionary accumulators must both start at zero and use the same key
+    # for the update and the final division. Match normalized Python only.
+    r"|^(?P<indent>[ \t]+)(?P<total>\w+)\[(?P<key>\w+)\] = "
+    r"(?P=total)\.get\((?P=key), (?:0|decimal\('0'\))\) \+ [a-z_]\w*\n"
+    r"(?P=indent)(?!(?P=total)\[)(?P<count>\w+)\[(?P=key)\] = "
+    r"(?P=count)\.get\((?P=key), 0\) \+ 1\n"
+    r"[ \t]*\w+ = \{(?P=key): (?P=total)\[(?P=key)\] / (?P=count)\[(?P=key)\] "
+    r"for (?P=key) in (?P=total)\}$"
 )
 MANUAL_PATTERNS = {
     "dirty_tsv_semicolon_recovery": _ACCUMULATED_MEAN,
@@ -51,7 +60,9 @@ MANUAL_PATTERNS = {
 
 
 def _literal_hint(value):
-    # Keep only the batch covariate, never code-like text inside a formula.
+    # Keep a Decimal zero initializer and the batch covariate, never code-like text.
+    if value == "0":
+        return value
     if re.search(r"~.*\bbatch\b", value, re.I):
         return "~batch"
     return "batch" if value.lower() == "batch" else ""
@@ -90,8 +101,181 @@ def _checked_runs(body):
                 yield call
 
 
+_SESSION_NAME = "__biomni_session__"  # services/executor/app/python_worker.py
+_SCRIPT_NAMES = {"exec", "compile", "Path", "textwrap", "str", "print", "runpy", "matplotlib", "__name__"}
+_SCRIPT_IMPORTS = {"from pathlib import Path", "import textwrap", "import runpy", "import matplotlib"}
+
+
+def _import_bindings(statement):
+    return {item.asname or item.name.split(".")[0] for item in statement.names}
+
+
+def _shadows_execution(tree):
+    # Python actions can share a namespace. Reject even conditional bindings.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in _SCRIPT_NAMES:
+            return True
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if isinstance(node.value, ast.Name) and node.value.id in _SCRIPT_NAMES:
+                return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in _SCRIPT_NAMES:
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) not in _SCRIPT_IMPORTS:
+            bindings = _import_bindings(node)
+            if "*" in bindings or bindings & _SCRIPT_NAMES:
+                return True
+    return False
+
+
+def _script_text(node, literals):
+    match node:
+        case ast.Constant(value=str(value)):
+            return value
+        case ast.Name(id=name):
+            return literals.get(name)
+        case ast.Call(func=func, args=[ast.Name(id=name)], keywords=[]) if ast.unparse(func) == "textwrap.dedent":
+            if name in literals:
+                return dedent(literals[name])
+    return None
+
+
+def _literal_path(node):
+    match node:
+        case ast.Call(func=ast.Name(id="Path"), args=[ast.Constant(value=str(path))], keywords=[]):
+            return path
+    return None
+
+
+def _script_io(node, method, paths):
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr != method:
+        return None
+    if len(node.args) != (1 if method == "write_text" else 0):
+        return None
+    match node.keywords:
+        case []:
+            pass
+        case [ast.keyword(arg="encoding", value=ast.Constant(value=str(codec)))] if codec.lower() == "utf-8":
+            pass
+        case _:
+            return None
+    target = node.func.value
+    return paths.get(target.id) if isinstance(target, ast.Name) else _literal_path(target)
+
+
+def _compiled_source(statement, path, paths):
+    match statement:
+        case ast.Expr(value=ast.Call(func=ast.Name(id="exec"), args=[compiled, *extra], keywords=[])):
+            if extra and (len(extra) != 1 or ast.unparse(extra[0]) != "{'__name__': '__main__'}"):
+                return None
+        case _:
+            return None
+    match compiled:
+        case ast.Call(func=ast.Name(id="compile"), args=[source, filename, ast.Constant(value="exec")], keywords=[]):
+            match filename:
+                case ast.Constant(value=value) if value == path:
+                    return source, bool(extra)
+                case ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[]):
+                    return (source, bool(extra)) if paths.get(name) == path else None
+    return None
+
+
+def _runs_script_path(statement, path, paths):
+    match statement:
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_path"),
+                args=[ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[])],
+                keywords=[ast.keyword(arg="run_name", value=ast.Constant(value="__main__"))],
+            )
+        ):
+            return paths.get(name) == path
+    return False
+
+
+def _executed_script(body, script_source):
+    # Keep all bindings local to one action and stop at the first unknown statement.
+    literals = {}
+    paths = {}
+    reserved = _SCRIPT_NAMES.copy()
+    imports = set()
+    for index, statement in enumerate(body):
+        match statement:
+            case ast.Import() | ast.ImportFrom():
+                bindings = _import_bindings(statement)
+                if "*" in bindings or (bindings & reserved and ast.unparse(statement) not in _SCRIPT_IMPORTS):
+                    return None
+                reserved.update(bindings)
+                imports.add(ast.unparse(statement))
+            case ast.Expr() if "import matplotlib" in imports and ast.unparse(statement) == "matplotlib.use('Agg')":
+                continue
+            case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                if name in reserved:
+                    return None
+                reserved.add(name)
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    literals[name] = value.value
+                elif path := _literal_path(value):
+                    paths[name] = path
+                else:
+                    return None
+            case ast.Expr(value=writer) if index + 1 < len(body):
+                break
+            case _:
+                return None
+    else:
+        return None
+
+    path = _script_io(writer, "write_text", paths)
+    if not path:
+        return None
+    written = _script_text(writer.args[0], literals)
+    if not written or _archived_script(script_source, path, ".py") != written:
+        return None
+    index += 1
+    if ast.unparse(body[index]) == "import runpy":
+        imports.add("import runpy")
+        index += 1
+    if "import runpy" in imports and index < len(body) and _runs_script_path(body[index], path, paths):
+        return written, "__main__"
+    # A version label can vary, but the attribute must be from this import.
+    match body[index : index + 2]:
+        case [ast.Import(names=[ast.alias(name=module, asname=None)]), ast.Expr(value=report)]:
+            if not module.isidentifier() or module in reserved:
+                return None
+            match report:
+                case ast.Call(
+                    func=ast.Name(id="print"),
+                    args=[ast.Constant(value=str()), ast.Attribute(value=ast.Name(id=name), attr="__version__")],
+                    keywords=[],
+                ) if name == module:
+                    pass
+                case _:
+                    return None
+            index += 2
+    if index >= len(body):
+        return None
+    compiled = _compiled_source(body[index], path, paths)
+    if compiled is None:
+        return None
+    source, explicit_main = compiled
+    if _script_io(source, "read_text", paths) != path and _script_text(source, literals) != written:
+        return None
+    return written, "__main__" if explicit_main else _SESSION_NAME
+
+
+_COMPARISONS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
 class _PythonHints(ast.NodeTransformer):
-    def __init__(self):
+    def __init__(self, module_name):
+        self.module_name = module_name
         self.functions = {}
         self.calls = set()
         self.paths = {}
@@ -124,6 +308,10 @@ class _PythonHints(ast.NodeTransformer):
             self.scripts.append(self._path(args.elts[1]))
 
     def visit_FunctionDef(self, node):
+        for index, statement in enumerate(node.body):
+            if isinstance(statement, (ast.Return, ast.Raise)):
+                node.body = node.body[: index + 1]
+                break
         self.functions[node.name] = node.body
         return None
 
@@ -161,10 +349,59 @@ class _PythonHints(ast.NodeTransformer):
             return ast.Constant(b"")
         return node
 
-    def visit_If(self, node):
+    def _literal(self, node):
+        if isinstance(node, ast.Name) and node.id == "__name__":
+            return self.module_name
+        return ast.literal_eval(node)
+
+    def _condition(self, node):
+        # Only fold known literals. Never resolve user functions or evaluate source.
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            value = self._condition(node.operand)
+            return None if value is None else not value
+        if isinstance(node, ast.BoolOp):
+            stop = isinstance(node.op, ast.Or)
+            unknown = False
+            for operand in node.values:
+                value = self._condition(operand)
+                if value is stop:
+                    return stop
+                unknown |= value is None
+            return None if unknown else not stop
         try:
-            condition = ast.literal_eval(node.test)
+            if isinstance(node, ast.Compare):
+                left = self._literal(node.left)
+                for index, op in enumerate(node.ops):
+                    compare = _COMPARISONS.get(type(op))
+                    if compare is None:
+                        return None
+                    right = self._literal(node.comparators[index])
+                    if not compare(left, right):
+                        # Chained comparisons short-circuit even outside a branch.
+                        node.ops = node.ops[: index + 1]
+                        node.comparators = node.comparators[: index + 1]
+                        return False
+                    left = right
+                return True
+            return bool(self._literal(node))
         except (ValueError, TypeError):
+            return None
+
+    def visit_Compare(self, node):
+        self._condition(node)
+        return self.generic_visit(node)
+
+    def visit_If(self, node):
+        condition = self._condition(node.test)
+        if condition is None:
+            return self.generic_visit(node)
+        if any(isinstance(part, ast.Call) for part in ast.walk(node.test)):
+            # A known outcome can still require calls before a short circuit.
+            empty = ast.Constant(None) if isinstance(node, ast.IfExp) else [ast.Pass()]
+            if condition:
+                node.orelse = empty
+            else:
+                node.body = empty
             return self.generic_visit(node)
         branch = node.body if condition else node.orelse
         if isinstance(node, ast.IfExp):
@@ -176,21 +413,42 @@ class _PythonHints(ast.NodeTransformer):
 
     def visit_BoolOp(self, node):
         for index, value in enumerate(node.values):
-            if isinstance(value, ast.Constant) and bool(value.value) == isinstance(node.op, ast.Or):
+            if self._condition(value) is isinstance(node.op, ast.Or):
                 node.values = node.values[: index + 1]
                 break
         return self.generic_visit(node)
 
+    def visit_Try(self, node):
+        # A successful action cannot attest to calls protected by a swallowing handler.
+        if any(not isinstance(handler.body[-1], ast.Raise) for handler in node.handlers):
+            return self.visit(ast.Module(body=node.finalbody, type_ignores=[])).body
+        return self.generic_visit(node)
 
-def _python_hints(sources, script_source=None):
+    visit_TryStar = visit_Try
+
+    def visit_With(self, node):
+        for item in node.items:
+            expr = item.context_expr
+            if isinstance(expr, ast.Call) and ast.unparse(expr.func) in {"suppress", "contextlib.suppress"}:
+                return None
+        return self.generic_visit(node)
+
+
+def _python_hints(sources, script_source=None, *, module_name="__main__"):
     # A later successful Python action can invoke a helper defined in an earlier one.
-    hints = _PythonHints()
+    hints = _PythonHints(module_name)
+    shadowed = False
     for source in sources:
         hints.calls.clear()
         try:
             tree = ast.parse(dedent(source))
         except (SyntaxError, ValueError):
             continue
+        if script_source and not shadowed:
+            if executed := _executed_script(tree.body, script_source):
+                script, script_name = executed
+                yield from _python_hints([script], module_name=script_name)
+            shadowed = _shadows_execution(tree)
         hints.checked_runs = set(_checked_runs(tree.body))
         yield ast.unparse(hints.visit(tree))
         while pending := hints.calls.intersection(hints.functions):
@@ -220,6 +478,8 @@ _WRITER = re.compile(
     r"(?:\s|#[^\n]*\n)*(?P<strict>set[ \t]+(?:-e|-eu|-euo[ \t]+pipefail)[ \t]*\n\s*)?"
     r"cat[ \t]*>[ \t]*(?:\./)?(?P<path>[\w.-]+\.py)[ \t]*" + _HEREDOC
 )
+# Only a single literal invocation can redirect its output without masking its status.
+_LOGGED_SCRIPT = re.compile(r"\s*([\w./-]+(?:[ \t]+[\w./-]+)+)[ \t]+>[ \t]*[\w-][\w.-]*\.log(?:[ \t]+2>&1)?\s*")
 # Match whole words before interpreting operators. Reject expansions and ||.
 _SHELL_TOKEN = re.compile(
     rf"""(?P<stdin>{_HEREDOC})|"""
@@ -274,18 +534,20 @@ def _bash_commands(source):
 
 def _bash_python(source, script_source=None):
     writer = _WRITER.match(source)
-    commands = _bash_commands(source[writer.end() :] if writer else source)
+    invocation = source[writer.end() :] if writer else source
+    logged = writer and _LOGGED_SCRIPT.fullmatch(invocation)
+    commands = _bash_commands(logged[1] if logged else invocation)
     if not commands:
         return
     if writer:
         args, op = commands[0]
         if len(args) < 2 or not _PYTHON.fullmatch(args[0]) or args[1].removeprefix("./") != writer["path"] or op == "|":
             return
-        if writer["strict"] and not writer["quote"]:
+        if (writer["strict"] or logged) and not writer["quote"]:
             return
         # Matching bytes identify the script, but a later check can mask its exit status.
         script = _heredoc_body(writer)
-        if writer["strict"] or len(commands) > 1:
+        if writer["strict"] or logged or len(commands) > 1:
             if any(not _is_output_check(cmd) for cmd, _ in commands[1:]):
                 return
             if _archived_script(script_source, writer["path"], ".py") != script:
@@ -423,5 +685,5 @@ def method_hints(actions, *, script_source=None):
         elif language == "bash":
             for script in _bash_python(source, script_source):
                 parts.extend(_python_hints([script]))
-    parts.extend(_python_hints(python, script_source))
+    parts.extend(_python_hints(python, script_source, module_name=_SESSION_NAME))
     return "\n".join(parts).lower()

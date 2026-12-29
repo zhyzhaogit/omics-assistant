@@ -73,6 +73,7 @@ def test_result_found_without_runtime_artifact_event_is_run_scoped(tmp_path):
             path = tmp_path / session_id / "results.csv"
             path.write_text("feature,value\nM1,3\n")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     app = create_app(
         runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0
@@ -81,6 +82,7 @@ def test_result_found_without_runtime_artifact_event_is_run_scoped(tmp_path):
     client.post("/api/v1/sessions", json={"session_id": "sess-reconcile"})
     client.post("/api/v1/sessions/sess-reconcile/messages", json={"message": "inspect"})
     run = app.state.storage.list_runs("sess-reconcile")[0]
+    assert run.status == "completed"
     artifact = app.state.storage.get_session("sess-reconcile").artifacts[0]
     assert run.id in artifact.path
     assert artifact.sha256
@@ -142,6 +144,7 @@ def test_early_artifact_event_is_not_registered_until_file_exists(tmp_path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("feature,value\nM1,5\n")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Done")
+            yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
     app = create_app(
         runtime_client_factory=Runtime, workspace_root=str(tmp_path), runtime_heartbeat_seconds=0, runtime_max_seconds=0

@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future
 from contextlib import aclosing
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import uuid4
@@ -23,9 +22,11 @@ from omics_assistant.agent.failure_tracker import sanitize_failure_message
 from omics_assistant.model_profiles import resolve_model_profile
 from services.fusion_api.app.artifact_helpers import prepare_retry_workspace
 from services.fusion_api.app.deps import FusionAppDeps
+from services.fusion_api.app.file_publication import publication_lock
 from services.fusion_api.app.governance_pipeline import (
     prepare_confirmed_design,
 )
+from services.fusion_api.app.input_protection import protect_run_inputs
 from services.fusion_api.app.main_models import (
     ChatSession,
     EventRecord,
@@ -33,7 +34,12 @@ from services.fusion_api.app.main_models import (
     RunRecord,
     StoredMessage,
 )
-from services.fusion_api.app.run_context import build_task_context, freeze_run_inputs
+from services.fusion_api.app.run_context import (
+    build_task_context,
+    freeze_run_inputs,
+    history_digests,
+    verify_execution_inputs,
+)
 from services.fusion_api.app.run_execution import (
     RunStream,
     RunWorker,
@@ -228,7 +234,7 @@ def build_runs_router(
     def cancel_run(session_id: str, run_id: str) -> dict[str, Any]:
         session = _get_session_meta_or_404(storage, session_id)
         run = storage.get_run(session_id, run_id)
-        if run is None or run.status not in {"running", "awaiting_approval"}:
+        if run is None or run.status not in {"queued", "running", "awaiting_approval"}:
             raise HTTPException(status_code=404, detail="Running run not found")
         requested_event = AgentEvent(
             type="trace",
@@ -239,7 +245,7 @@ def build_runs_router(
         )
         if run.metadata.get("protocol_id"):
             with run_manager.cancel_guard(run_id):
-                if storage.get_run_status(session_id, run_id) != "running":
+                if storage.get_run_status(session_id, run_id) not in {"queued", "running"}:
                     raise HTTPException(status_code=404, detail="Running run not found")
                 if not _has_cancellation_request(storage, session_id, run_id):
                     _append_control_event(storage, session_id, run_id, requested_event)
@@ -263,13 +269,13 @@ def build_runs_router(
                 "namespace_reset": event_data["metadata"].get("namespace_reset", False),
             }
         with run_manager.cancel_guard(run_id):
-            if storage.get_run_status(session_id, run_id) not in {"running", "awaiting_approval"}:
+            if storage.get_run_status(session_id, run_id) not in {"queued", "running", "awaiting_approval"}:
                 raise HTTPException(status_code=404, detail="Running run not found")
             pending = storage.cancellation_request(session_id, run_id)
             if pending is None:
                 _append_control_event(storage, session_id, run_id, requested_event)
                 run_manager.notify(run_id)
-            acknowledgement = cancel_active_runtime_stream(session_id, run_id)
+            acknowledgement = cancel_active_runtime_stream(session_id, run_id, fence=run.status == "queued")
             if not acknowledgement["accepted"]:
                 if pending is None and not acknowledgement.get("unconfirmed"):
                     rejected = AgentEvent(
@@ -396,14 +402,25 @@ def build_runs_router(
                 raise HTTPException(
                     status_code=409, detail="Skill version conflict. Restore the original catalog and retry approval."
                 ) from exc
+            try:
+                if checkpoint.get("version") == 2:
+                    context = checkpoint["task_context"]
+                    if context.get("inputs") != run.metadata["input_context"]["inputs"] or context.get(
+                        "retry_run_id"
+                    ) != run.metadata.get("retry_run_id"):
+                        raise ValueError("Checkpoint input mismatch")
+                verify_execution_inputs(deps, artifact_workspace_root, session, run)
+            except (KeyError, TypeError, ValueError, OSError, HTTPException) as exc:
+                raise HTTPException(
+                    status_code=409, detail="Run inputs changed. Restore the inputs or reject this request."
+                ) from exc
             if callable(resume) and not run_manager.is_active(run_id):
-                # A surviving runtime may still have a gate on the previous API's
-                # disconnected socket. Never send an approval to that stream.
-                _deliver_decision(decide, session_id, run_id, request.approval_id, "release", None)
+                if run.metadata.get("execution_mode") == "plan":
+                    checkpoint["execution_mode"] = "plan"
                 return _start_checkpoint_resume(
                     session=session,
-                    run_id=run_id,
-                    approval_id=request.approval_id,
+                    pending=pending,
+                    decide=decide,
                     action=action,
                     feedback=feedback,
                     checkpoint=checkpoint,
@@ -544,8 +561,8 @@ def build_runs_router(
     def _start_checkpoint_resume(
         *,
         session: ChatSession,
-        run_id: str,
-        approval_id: str,
+        pending: PlanApprovalRecord,
+        decide: Callable[..., Any] | None,
         action: str,
         feedback: str | None,
         checkpoint: dict[str, Any],
@@ -554,6 +571,22 @@ def build_runs_router(
         resume_fn: Callable[..., Any],
     ) -> dict[str, Any]:
         session_id = session.id
+        run_id, approval_id = pending.run_id, pending.approval_id
+        if not isinstance(pending.metadata, dict):
+            raise HTTPException(status_code=409, detail="Invalid pending approval.")
+        kind = pending.metadata.get("approval_kind", "plan")
+        package = pending.metadata.get("package_request")
+        if (
+            kind not in ("plan", "package_install")
+            or checkpoint.get("approval_kind", "plan") != kind
+            or checkpoint.get("package_request") != package
+            or (kind == "plan" and package is not None)
+            or checkpoint.get("summary", pending.summary) != pending.summary
+            or checkpoint.get("steps", pending.steps) != pending.steps
+        ):
+            raise HTTPException(status_code=409, detail="Checkpoint differs from the pending approval.")
+        # Older checkpoints omitted the proposal shown to the user.
+        checkpoint.update(summary=pending.summary, steps=pending.steps)
         raw_tc = checkpoint.get("task_context")
         context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
         context.update(
@@ -562,6 +595,27 @@ def build_runs_router(
             env_id=session.project_id,
         )
         checkpoint = {**checkpoint, "workspace_path": session.workspace_path or session_id, "task_context": context}
+        # Read before claiming the current request. Only committed decisions on this run
+        # may affect the recovered plan, including those made on a live stream.
+        previous = []
+        for item in storage.approved_requests(session_id, run_id):
+            # Keep edits with missing kind, but never infer plan permission.
+            if not isinstance(item.metadata, dict):
+                raise HTTPException(status_code=409, detail="Inconsistent approval history.")
+            prior_kind = item.metadata.get("approval_kind")
+            if (
+                prior_kind not in (None, "plan", "package_install")
+                or (prior_kind == "plan" and item.metadata.get("package_request") is not None)
+                or not isinstance(item.summary, str)
+                or not item.summary.strip()
+                or not isinstance(item.steps, list)
+            ):
+                raise HTTPException(status_code=409, detail="Inconsistent approval history.")
+            previous.append(
+                {"approval_kind": prior_kind, "proposal": item.summary, "steps": item.steps, "feedback": item.reason}
+            )
+        # Retire a surviving gate only after checking the saved request.
+        _deliver_decision(decide, session_id, run_id, approval_id, "release", None)
         workspace_before = (
             dict(checkpoint["workspace_before"])
             if isinstance(checkpoint.get("workspace_before"), dict)
@@ -569,9 +623,9 @@ def build_runs_router(
         )
 
         def open_stream() -> RunStream:
-            runtime_checkpoint = checkpoint
+            runtime_checkpoint = {**checkpoint, "previous_approvals": previous}
             if documents is not None:
-                runtime_checkpoint = {**checkpoint, "task_context": {**context, DOCUMENTS_KEY: documents}}
+                runtime_checkpoint["task_context"] = {**context, DOCUMENTS_KEY: documents}
             events = resume_fn(
                 session_id,
                 run_id,
@@ -613,9 +667,6 @@ def build_runs_router(
             "resumed": True,
         }
 
-    def _history_digest(messages: list[StoredMessage]) -> str:
-        return sha256(json.dumps([(m.role, m.content) for m in messages], ensure_ascii=False).encode()).hexdigest()
-
     def _restore_request(
         session: ChatSession, request: ChatMessageRequest
     ) -> tuple[ChatMessageRequest, dict[str, Any], list[StoredMessage], str]:
@@ -634,7 +685,7 @@ def build_runs_router(
         # intervening answers or an unrelated subsequent analysis.
         anchor = source.metadata.get("history_anchor", source.id)
         cutoff = next((i for i, m in enumerate(session.messages) if m.run_id == anchor and m.role == "user"), None)
-        if cutoff is None or _history_digest(session.messages[:cutoff]) != source.metadata.get("history_sha256"):
+        if cutoff is None or history_digests(session.messages[:cutoff])[-1] != source.metadata.get("history_sha256"):
             raise HTTPException(status_code=409, detail="The original conversation has been compacted.")
         context = source.metadata["input_context"]
         registered = {item.id: item.path for item in (*session.files, *session.artifacts)}
@@ -665,11 +716,10 @@ def build_runs_router(
         # A reference is pinned to the session's original archive. Never resolve
         # a bare filename to the most recent result or add unrelated archives.
         selected_paths = set(request.files)
-        if reusable_input_context:
-            selected_paths.update(item.get("path") for item in reusable_input_context.get("inputs") or [])
+        prior_ids_by_path = {item["path"]: item["id"] for item in (reusable_input_context or {}).get("inputs", [])}
         available_by_path = {item.path: item for item in session.files if not item.path.startswith(".artifacts/")}
         for item in session.artifacts:
-            if item.path not in selected_paths:
+            if item.path not in selected_paths and prior_ids_by_path.get(item.path) != item.id:
                 continue
             parts = item.path.split("/", 3)
             if (
@@ -684,9 +734,7 @@ def build_runs_router(
                 if deps.compute_file_sha256(path) != item.sha256:
                     raise HTTPException(status_code=409, detail="The referenced result is missing or has changed.")
             available_by_path[item.path] = item
-        if len(set(request.files)) != len(request.files) or any(
-            path not in available_by_path for path in request.files
-        ):
+        if len(selected_paths) != len(request.files) or not selected_paths.issubset(available_by_path):
             raise HTTPException(status_code=422, detail="Every message attachment must belong to this session.")
         resolved_profile = None
         if request.model_profile_id is not None:
@@ -718,32 +766,45 @@ def build_runs_router(
         settle_requested_cancellations(session)
         run_id = f"run-{uuid4().hex}"
         workspace_before = {} if request.retry_run_id else _workspace_file_snapshot(artifact_workspace_root, session)
-        try:
-            storage.create_run(
-                RunRecord(
-                    id=run_id,
-                    session_id=session_id,
-                    worker_instance_id=worker_instance_id,
-                    metadata={
-                        "files": list(request.files),
-                        "workspace_snapshot": workspace_before,
-                        "execution_mode": request.execution_mode,
-                        "history_sha256": _history_digest(history_messages),
-                        "request_options": request.model_dump(
-                            include={
-                                "execution_mode",
-                                "mode",
-                                "tool_loop",
-                                "orchestrator",
-                                "model_profile_id",
-                                "selected_skills",
-                                "selected_custom_skill_ids",
-                            }
-                        ),
-                        **retry_metadata,
-                    },
-                )
+        if request_inputs:
+            bound_inputs = tuple(request_inputs)
+        elif reusable_input_context is not None:
+            bound_inputs = tuple(
+                item for path, item in available_by_path.items() if prior_ids_by_path.get(path) == item.id
             )
+        else:
+            bound_inputs = tuple(available_by_path.values())
+        reservation = RunRecord(
+            id=run_id,
+            session_id=session_id,
+            worker_instance_id=worker_instance_id,
+            metadata={
+                "files": [item.path for item in bound_inputs],
+                "workspace_snapshot": workspace_before,
+                "execution_mode": request.execution_mode,
+                "history_sha256": history_digests(history_messages)[-1],
+                "request_options": request.model_dump(
+                    include={
+                        "execution_mode",
+                        "mode",
+                        "tool_loop",
+                        "orchestrator",
+                        "model_profile_id",
+                        "selected_skills",
+                        "selected_custom_skill_ids",
+                    }
+                ),
+                **retry_metadata,
+            },
+        )
+        try:
+            with publication_lock:
+                storage.create_run(
+                    reservation,
+                    expected_session=session,
+                    expected_inputs=bound_inputs,
+                    workspace_root=artifact_workspace_root,
+                )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
@@ -776,6 +837,7 @@ def build_runs_router(
                     session, files=request_inputs if request.retry_run_id else list(available_by_path.values())
                 ),
                 run_id=run_id,
+                bound_inputs=bound_inputs,
                 request_inputs=request_inputs,
                 contract=contract,
                 confirmed_design=confirmed_design,
@@ -785,6 +847,8 @@ def build_runs_router(
                 if input_context["validation_context_invalidated"]:
                     raise ValueError("Original inputs changed while starting the retry.")
                 workspace = prepare_retry_workspace(artifact_workspace_root, session, run_id, input_context["inputs"])
+            else:
+                protect_run_inputs(storage, session, workspace, run_id, input_context["inputs"])
             orchestrated = _use_fusion_orchestrator(request)
             catalog = None
             if not orchestrated:

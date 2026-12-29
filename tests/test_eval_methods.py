@@ -45,6 +45,15 @@ def _check(task, language, code, *, script=None, published_sha256=None):
         ("de_analysis", "python", "data = b'ttest_ind(x,y)'"),
         ("de_analysis", "python", """note = '''~batch + stats.ttest_ind(x,y)''' # t.test(x,y)"""),
         ("plot_artifact", "python", "if False: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if 1 == 2: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if __name__ == 'never': plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if __name__ == '__main__': plt.scatter(x,y)"),
+        ("plot_artifact", "python", "while 3 < 2: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "plt.scatter(x,y) if not (1 <= 2 < 3) else None"),
+        ("plot_artifact", "python", "1 != 2 or plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if flag and 1 == 2: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "result = 2 < 1 < plt.scatter(x,y)"),
+        ("plot_artifact", "python", "def helper():\n    return\n    plt.scatter(x,y)\nhelper()"),
         ("plot_artifact", "python", "False and plt.scatter(x,y)"),
         ("plot_artifact", "python", "plt.scatter(x,y) if 0 else None"),
         ("rdkit_tanimoto_similarity", "python", "fingerprint=None"),
@@ -88,6 +97,13 @@ def test_decoys_do_not_count_as_computation(task, language, code):
         ("scrna_qc", "r", "Matrix::colSums(x > 0)"),
         ("scrna_qc", "r", "qc <- function(x) { colSums(x) }\nqc(x)"),
         ("plot_artifact", "bash", "python3 - <<'PY'\nplt.scatter(x,y)\nPY"),
+        ("plot_artifact", "bash", "python3 - <<'PY'\nif __name__ == '__main__': plt.scatter(x,y)\nPY"),
+        ("plot_artifact", "python", "if 2 < 1: pass\nelse: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if flag: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if plt.scatter(x,y) and False: pass"),
+        ("plot_artifact", "python", "try: plt.scatter(x,y)\nexcept Exception: raise"),
+        ("plot_artifact", "python", "try: pass\nexcept Exception: pass\nfinally: plt.scatter(x,y)"),
+        ("plot_artifact", "python", "if '__biomni_session__' == __name__: plt.scatter(x,y)"),
         ("plot_artifact", "bash", """python -c 'plt.scatter(x,y, color="#333")'"""),
         ("plot_artifact", "bash", "python3 -c 'import matplotlib.pyplot as plt\nplt.scatter(x,y)'"),
     ],
@@ -119,6 +135,29 @@ def test_bash_archive_requires_matching_publication_hash():
     result = _check("plot_artifact", "bash", "python out/fit.py", script=b"plt.scatter(x,y)", published_sha256="0" * 64)
     assert not result.ok
     assert "artifact identity" in result.detail
+
+
+def test_logged_generated_script_requires_the_actual_published_file_and_status():
+    body = "plt.scatter(x, y)\n"
+    prefix = f"cat > fit.py <<'PY'\n{body}PY\n"
+    archive = {"fit.py": body}
+
+    def hints(command, files=archive):
+        return method_hints([("bash", prefix + command)], script_source=files.get)
+
+    launch = "python3 ./fit.py > fit.log 2>&1"
+    assert "scatter(" in hints(launch)
+    assert "scatter(" in hints("python fit.py input.csv >run.log\n")
+    for mismatch in [{}, {"fit.py": body.rstrip()}, {"other.py": body}]:
+        assert "scatter(" not in hints(launch, mismatch)
+    for suffix in [" || true", " | cat", "; true", "\nls", " && true", " > fit.py"]:
+        assert "scatter(" not in hints(launch + suffix)
+    for target in ["fit.py", "$LOGFILE", "out/../fit.log", "other.csv", "$(echo fit.log)"]:
+        assert "scatter(" not in hints(f"python fit.py > {target} 2>&1")
+    for command in ["python other.py > fit.log", "cat fit.py > fit.log", "python fit.py | cat > fit.log"]:
+        assert "scatter(" not in hints(command)
+    unquoted = prefix.replace("'PY'", "PY") + launch
+    assert "scatter(" not in method_hints([("bash", unquoted)], script_source=archive.get)
 
 
 @pytest.mark.parametrize(
@@ -255,6 +294,158 @@ def test_python_script_uses_exact_archive_path(steps):
     hints = method_hints((("python", step) for step in steps), script_source=archive.get)
     assert "scatter(" in hints
     assert "sum(" not in hints
+
+
+_BODY = "plt.scatter([1], [2])\n"
+_PATH = "Path('out/fit.py')"
+_WRITE = f"{_PATH}.write_text(textwrap.dedent(script))"
+_COMPILE = "compile(textwrap.dedent(script), 'out/fit.py', 'exec')"
+_EXEC = f"exec({_COMPILE})"
+_READ = _EXEC.replace("textwrap.dedent(script)", f"{_PATH}.read_text()")
+_PREFIX = f'from pathlib import Path; import textwrap; script = r"""    {_BODY}"""\n'
+_MAIN = (
+    f"script_path = {_PATH}; script = {_BODY!r}; script_path.write_text(script); "
+    "import other; print('version', other.__version__); "
+    "exec(compile(script, str(script_path), 'exec'), {'__name__': '__main__'})"
+)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f"{_PREFIX}{_WRITE}; {_EXEC}",
+        f"{_PREFIX}{_PATH}.write_text(textwrap.dedent(script), encoding='utf-8'); {_EXEC}",
+        f"{_PREFIX}{_WRITE}; " + _READ.replace("read_text()", "read_text(encoding='UTF-8')"),
+        f'from pathlib import Path; {_PATH}.write_text(r"""{_BODY}"""); {_READ}',
+        _MAIN,
+        "from pathlib import Path; import pandas as pd; " + _MAIN.replace("'version'", "'Library version:'"),
+    ],
+)
+def test_python_compiled_script_requires_exact_publication(code):
+    def check(script, **kwargs):
+        return _check("plot_artifact", "python", code, script=script, **kwargs).ok
+
+    assert check(_BODY.encode())
+    assert not check(None)
+    assert not check(_BODY.rstrip().encode())
+    assert not check(_BODY.encode(), published_sha256="0" * 64)
+    assert not check(b" " + _BODY.encode())
+    assert not check(b"\xef\xbb\xbf" + _BODY.encode())
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ("'__main__'", "dynamic()"),
+        ("'__main__'", "'__main__', 'other': 1"),
+        ("'__name__'", "'other'"),
+        ("str(script_path)", "str(other_path)"),
+        ("import other", "script_path = Path('out/fit.py')"),
+        ("import other", "import other as compile"),
+        ("other.__version__", "other.run()"),
+        ("other.__version__", "another.__version__"),
+        ("'version'", "get_version()"),
+        ("script_path =", "import other as exec; script_path ="),
+    ],
+)
+def test_python_compiled_script_rejects_unverified_main(original, replacement):
+    code = _MAIN.replace(original, replacement)
+    assert not _check("plot_artifact", "python", code, script=_BODY.encode()).ok
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        _EXEC,
+        _WRITE,
+        f"{_WRITE}\n{_COMPILE}",
+        f"{_WRITE}\nprint({_COMPILE})",
+        f"{_WRITE}\ndef unused(): {_EXEC}",
+        f"{_WRITE}\nif flag: {_EXEC}",
+        f"{_WRITE}\ntry: {_READ}\nexcept Exception: pass",
+        f"{_WRITE}\nwith suppress(Exception): {_EXEC}",
+        f"{_WRITE}\n{_EXEC.replace('out/', 'other/')}",
+        f"{_WRITE}\n{_READ.replace('out/', 'other/', 1)}",
+        f"{_WRITE}\n{_EXEC.replace('textwrap.dedent(script)', 'dynamic()')}",
+        f"{_WRITE}\nexec(compile('pass', 'out/fit.py', 'exec'))",
+        f"{_WRITE}\n{_EXEC.replace('textwrap.dedent(script)', 'script')}",
+        f"{_PATH}.write_text(dynamic())\n{_READ}",
+        f"{_PATH}.write_text(textwrap.dedent(script), encoding='utf-16')\n{_READ}",
+        f"{_PATH}.write_text(textwrap.dedent(script), encoding=codec)\n{_READ}",
+        f"{_PATH}.write_text(textwrap.dedent(script), encoding='utf-8', errors='ignore')\n{_READ}",
+        f"{_WRITE}\n" + _READ.replace("read_text()", "read_text(**options)"),
+        f"{_WRITE}\nscript = 'pass'\n{_EXEC}",
+        f"script = dynamic()\n{_WRITE}\n{_READ}",
+        f"exec = print\n{_WRITE}\n{_EXEC}",
+        f"def compile(*args): return 'pass'\n{_WRITE}\n{_READ}",
+        f"from other import Path\n{_WRITE}\n{_READ}",
+    ],
+)
+def test_python_compiled_script_requires_direct_verified_execution(steps):
+    assert not _check("plot_artifact", "python", _PREFIX + steps, script=_BODY.encode()).ok
+
+
+@pytest.mark.parametrize("shadow", ["exec = print", "def compile(*args): return 'pass'", "from other import exec"])
+def test_python_compiled_script_rejects_previous_shadowing(shadow):
+    actions = [("python", shadow), ("python", f"{_PREFIX}{_WRITE}; {_EXEC}")]
+    assert "scatter(" not in method_hints(actions, script_source={"out/fit.py": _BODY}.get)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "print('plt.scatter(x,y)')",
+        "def unused(): plt.scatter(x,y)",
+        "if 1 == 2: plt.scatter(x,y)",
+        "if __name__ == '__main__': plt.scatter(x,y)",
+        "try: plt.scatter(x,y)\nexcept Exception: pass",
+        "with contextlib.suppress(Exception): plt.scatter(x,y)",
+    ],
+)
+def test_python_compiled_script_requires_active_method(body):
+    code = f"from pathlib import Path; {_PATH}.write_text({body!r}); {_READ}"
+    assert not _check("plot_artifact", "python", code, script=body.encode()).ok
+
+
+@pytest.mark.parametrize("guard, expected", [("__main__", True), ("never", False)])
+def test_python_script_explicit_main_guard(guard, expected):
+    body = f"if __name__ == {guard!r}: plt.scatter([1], [2])  # 图\n"
+    prefix = f"from pathlib import Path\np = {_PATH}\np.write_text({body!r}, encoding='utf-8')\n"
+    for run in (
+        "exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), {'__name__': '__main__'})",
+        "import runpy\nrunpy.run_path(str(p), run_name='__main__')",
+        "subprocess.run([sys.executable, 'out/fit.py'], check=True)",
+    ):
+        assert _check("plot_artifact", "python", prefix + run, script=body.encode()).ok is expected
+
+
+def test_runpy_requires_a_direct_successful_run_of_the_archived_script():
+    code = (
+        "from pathlib import Path\nimport matplotlib\nmatplotlib.use('Agg')\n"
+        f"script = {_PATH}\nscript.write_text({_BODY!r})\n"
+        "import runpy\nrunpy.run_path(str(script), run_name='__main__')"
+    )
+    assert _check("plot_artifact", "python", code, script=_BODY.encode()).ok
+    early_import = "import runpy\n" + code.replace("import runpy\n", "")
+    assert _check("plot_artifact", "python", early_import, script=_BODY.encode()).ok
+    actions = [("python", "import runpy; runpy.run_path = print"), ("python", code)]
+    assert "scatter(" not in method_hints(actions, script_source={"out/fit.py": _BODY}.get)
+    assert not _check("plot_artifact", "python", code, script=b"# changed\n" + _BODY.encode()).ok
+    for variant in (
+        code.replace("str(script)", "'other.py'"),
+        code.replace("__main__", "disabled"),
+        code.replace("runpy.run_path", "if False: runpy.run_path"),
+        code.replace("import runpy", "import other as runpy"),
+        code.replace("import runpy", ""),
+        code.replace("import matplotlib", ""),
+        code.replace("str(script)", "str(other)"),
+        code.replace("str(script)", "str(get_path())"),
+        code.replace("import runpy", "import runpy\nrunpy.run_path = print"),
+        code.replace("import runpy", "import runpy\nscript = Path('other.py')"),
+        code.replace("runpy.run_path", "try:\n    runpy.run_path") + "\nexcept Exception: pass",
+        code.replace("matplotlib.use('Agg')", "matplotlib.use(dynamic())"),
+    ):
+        assert not _check("plot_artifact", "python", variant, script=_BODY.encode()).ok
 
 
 @pytest.mark.parametrize("interpreter", ["python", "python3", "python3.11"])

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from services.fusion_api.app.db.base import (
     OWNED_SESSION_EVENTS_SQL,
     _canonical_run_snapshot,
+    _check_session_snapshot,
     _event_record_from_row,
     _plan_approval_from_row,
     _run_record_from_row,
@@ -15,24 +16,74 @@ from services.fusion_api.app.db.base import (
 )
 from services.fusion_api.app.main_models import (
     AuthenticatedUser,
+    ChatSession,
     EventRecord,
     PlanApprovalRecord,
     RunRecord,
+    StoredFile,
     StoredMessage,
     StoredPlanStep,
     UserScope,
     _now,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _check_workspace_available(conn: sqlite3.Connection, root: Path, session_id: str, path: str) -> None:
+    """Reserve overlapping physical workspaces in the same transaction as run creation."""
+    active = conn.execute(
+        """
+        SELECT s.id, s.workspace_path FROM sessions s JOIN runs r ON s.id = r.session_id
+        WHERE s.id != ? AND r.status IN ('queued', 'running', 'awaiting_approval')
+        """,
+        (session_id,),
+    )
+    workspace = (root / (path or session_id)).resolve()
+    for other in active:
+        occupied = (root / (other["workspace_path"] or other["id"])).resolve()
+        if workspace.is_relative_to(occupied) or occupied.is_relative_to(workspace):
+            raise ValueError("A different session is using this workspace. Wait for its run to finish.")
+
 
 class RunRepoMixin:
-    def create_run(self, run: RunRecord) -> None:
+    def create_run(
+        self,
+        run: RunRecord,
+        *,
+        expected_session: ChatSession | None = None,
+        expected_inputs: tuple[StoredFile, ...] = (),
+        workspace_root: Path | None = None,
+    ) -> None:
         with self._connection_context() as conn, conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
-            session = conn.execute("SELECT owner_user_id FROM sessions WHERE id = ?", (run.session_id,)).fetchone()
+            session = conn.execute(
+                "SELECT owner_user_id, workspace_path FROM sessions WHERE id = ?", (run.session_id,)
+            ).fetchone()
             if session is None:
                 raise ValueError("session does not exist")
+            if expected_session is not None:
+                _check_session_snapshot(conn, run.session_id, expected_session)
+            if workspace_root is not None:
+                _check_workspace_available(conn, workspace_root, run.session_id, session["workspace_path"])
+            if expected_inputs:
+                # A replacement can retain the file ID and size while changing
+                # the bytes after design confirmation, before run reservation.
+                registrations = {
+                    tuple(row)
+                    for row in conn.execute(
+                        "SELECT id, path, size_bytes, COALESCE(sha256, ''), created_at FROM files "
+                        "WHERE session_id = ? AND owner_user_id = ?",
+                        (run.session_id, session["owner_user_id"]),
+                    )
+                }
+                if any(
+                    (item.id, item.path, item.size_bytes, item.sha256, item.created_at) not in registrations
+                    for item in expected_inputs
+                ):
+                    raise ValueError("Run inputs changed. Refresh and select the files again.")
             run.owner_user_id = session["owner_user_id"]
             heartbeat_at = run.heartbeat_at or run.started_at
             run.heartbeat_at = heartbeat_at
@@ -44,7 +95,7 @@ class RunRepoMixin:
                 )
                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM runs WHERE session_id = ? AND status IN ('running', 'awaiting_approval')
+                    SELECT 1 FROM runs WHERE session_id = ? AND status IN ('queued', 'running', 'awaiting_approval')
                 )
                 """,
                 (
@@ -747,6 +798,19 @@ class RunRepoMixin:
                 (session_id,),
             ).fetchone()
             return _plan_approval_from_row(row) if row is not None else None
+
+    def approved_requests(self, session_id: str, run_id: str) -> list[PlanApprovalRecord]:
+        """Read committed decisions in request order, without loading tool outputs or chat deltas."""
+        with self._connection_context() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM plan_approvals
+                WHERE session_id = ? AND run_id = ? AND status = 'approved'
+                ORDER BY rowid
+                """,
+                (session_id, run_id),
+            )
+            return [_plan_approval_from_row(row) for row in rows]
 
     def decide_plan_approval(
         self,

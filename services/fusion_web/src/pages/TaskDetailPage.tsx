@@ -42,7 +42,7 @@ import { useEscapeKey } from '../lib/useEscapeKey';
 import { cn } from '../lib/utils';
 import { summarizeTaskTitle } from '../utils/taskTitler';
 import { useI18n } from '../i18n';
-import { buildTurns, hasCompletedAssistant, parseTimestamp } from './taskDetail/turnUtils';
+import { buildTurns, parseTimestamp } from './taskDetail/turnUtils';
 import { TaskDetailTopBar } from './taskDetail/TaskDetailTopBar';
 
 export function TaskDetailPage() {
@@ -752,7 +752,6 @@ export function TaskDetailPage() {
                 ) : (
                   turns.map((turn, turnIndex) => {
                     const isSupersededTurn = turnIndex < turns.length - 1;
-                    const turnDone = hasCompletedAssistant(turn);
                     const retryRunId = turn.user?.canRetry ? turn.user.runId : undefined;
 
                     return (
@@ -804,7 +803,6 @@ export function TaskDetailPage() {
                               <TraceAccordion
                                 key={node.id}
                                 traces={node.traces}
-                                turnCompleted={turnDone}
                                 isSupersededTurn={isSupersededTurn}
                                 activeTraceId={activeTraceId}
                                 focusedStepId={focusedStepId}
@@ -817,6 +815,9 @@ export function TaskDetailPage() {
                           if (node.kind !== 'message') return null;
 
                           const msg = node.message;
+                          const legacyTurn = turn.user?.id.startsWith('user-') && !turn.user.runId;
+                          const artifactRunId =
+                            msg.runId ?? (legacyTurn && msg.id !== 'streaming-assistant' ? undefined : null);
                           const reportRunId = msg.hasReport ? msg.runId : undefined;
                           const isPendingEmpty = Boolean(msg.isPending && !msg.content.trim());
 
@@ -828,7 +829,7 @@ export function TaskDetailPage() {
                                   <span>{msg.pendingLabel ?? t('taskDetailStreamingLabel')}</span>
                                 </div>
                               ) : (
-                                <MarkdownRenderer content={msg.content} density="chat" runId={msg.runId} />
+                                <MarkdownRenderer content={msg.content} density="chat" runId={artifactRunId} />
                               )}
 
                               {!msg.isPending && msg.content.trim() ? (

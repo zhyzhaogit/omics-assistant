@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -16,10 +15,17 @@ from services.fusion_api.app.artifact_helpers import (
     _safe_workspace_write_file,
     _stored_file_preview,
 )
-from services.fusion_api.app.file_publication import copy_to_stage, publication_lock, publish_file, staged_file
+from services.fusion_api.app.file_publication import (
+    copy_to_stage,
+    publication_lock,
+    publish_file,
+    publish_session_file,
+    remove_file,
+    staged_file,
+)
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.main_models import AuthenticatedUser, StoredFile
-from services.fusion_api.app.routers.files import _content_file_response, _sanitize_mime_type
+from services.fusion_api.app.routers.files import _check_stored_content, _content_file_response, _sanitize_mime_type
 from services.fusion_api.app.schemas import (
     ImportProjectFileRequest,  # noqa: TC001
     SaveProjectFileFromSessionRequest,  # noqa: TC001
@@ -28,8 +34,6 @@ from services.fusion_api.app.schemas import (
 if TYPE_CHECKING:
     from services.fusion_api.app.deps import FusionAppDeps
     from services.fusion_api.app.storage import FusionStorage
-
-_logger = logging.getLogger("biomni.fusion")
 
 
 def _validate_clean_filename(filename: str) -> str:
@@ -108,7 +112,7 @@ def build_project_files_router(
                 "source_file_id": None,
                 "source_kind": "upload",
             }
-            with publish_file(staged, dest, overwrite=overwrite):
+            with publish_file(storage, artifact_workspace_root, staged, dest, overwrite=overwrite):
                 return storage.save_project_file_for_user(record, user)
 
     @router.post("/api/v1/projects/{project_id}/files/save-from-session", status_code=201)
@@ -145,7 +149,7 @@ def build_project_files_router(
                 "source_file_id": item.id,
                 "source_kind": payload.source_kind,
             }
-            with publish_file(staged, dst_path, overwrite=payload.overwrite):
+            with publish_file(storage, artifact_workspace_root, staged, dst_path, overwrite=payload.overwrite):
                 return storage.save_project_file_for_user(record, user)
 
     @router.post("/api/v1/sessions/{session_id}/files/import-from-project", status_code=201)
@@ -172,10 +176,9 @@ def build_project_files_router(
             )
             if not stored.sha256 or (project_file["sha256"] and stored.sha256 != project_file["sha256"]):
                 raise HTTPException(status_code=409, detail="Project file changed during import")
-            with publish_file(staged, dst_path, overwrite=payload.overwrite):
-                storage.add_file_for_user(session_id, stored, kind="file", user_scope=user)
-        refreshed = deps.get_session_or_404(storage, session_id)
-        persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
+            persisted = publish_session_file(
+                storage, artifact_workspace_root, session, user, stored, staged, dst_path, overwrite=payload.overwrite
+            )
         return persisted.to_dict()
 
     @router.get("/api/v1/projects/{project_id}/files/{file_id}/preview")
@@ -186,8 +189,7 @@ def build_project_files_router(
             raise HTTPException(status_code=404, detail="Project file not found")
         shared_ws = _project_shared_workspace(user, project_id)
         path = _safe_artifact_file(artifact_workspace_root, shared_ws, record["path"])
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Project file not found")
+        _check_stored_content(path, record["sha256"], "Project file")
         stored = StoredFile(
             id=record["id"],
             name=record["name"],
@@ -208,8 +210,7 @@ def build_project_files_router(
             raise HTTPException(status_code=404, detail="Project file not found")
         shared_ws = _project_shared_workspace(user, project_id)
         path = _safe_artifact_file(artifact_workspace_root, shared_ws, record["path"])
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Project file not found")
+        _check_stored_content(path, record["sha256"], "Project file")
         return _content_file_response(
             path,
             filename=record["name"],
@@ -222,20 +223,13 @@ def build_project_files_router(
         user = _require_owned_project(project_id)
         shared_ws = _project_shared_workspace(user, project_id)
         with publication_lock:
-            removed = storage.delete_project_file_for_user(project_id, file_id, user)
-            if removed is None:
+            record = storage.get_project_file_for_user(project_id, file_id, user)
+            if record is None:
                 raise HTTPException(status_code=404, detail="Project file not found")
-            try:
-                path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, removed["path"])
-                if path.is_file():
-                    path.unlink()
-            except (HTTPException, OSError):
-                _logger.warning(
-                    "Failed to unlink deleted project file %s (%s)",
-                    file_id,
-                    removed["path"],
-                    exc_info=True,
-                )
+            path = _safe_workspace_write_file(artifact_workspace_root, shared_ws, record["path"])
+            with remove_file(storage, artifact_workspace_root, path):
+                if storage.delete_project_file_for_user(project_id, file_id, user) is None:
+                    raise HTTPException(status_code=404, detail="Project file not found")
         return Response(status_code=204)
 
     return router

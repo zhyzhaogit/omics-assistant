@@ -14,7 +14,7 @@ from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app import file_publication
 from services.fusion_api.app.example_datasets import resolve_example_dataset
 from services.fusion_api.app.main import _stream_request_body_to_file, create_app
-from services.fusion_api.app.main_models import StoredMessage
+from services.fusion_api.app.main_models import StoredFile, StoredMessage
 
 
 class UploadRuntimeClient:
@@ -251,6 +251,158 @@ def _sqlite_client(tmp_path, runtime=UploadRuntimeClient):
     client = TestClient(app)
     assert client.post("/api/v1/sessions", json={"session_id": "sess-upload"}).status_code == 200
     return client
+
+
+def test_metadata_registration_preserves_uploaded_digest(tmp_path):
+    client = _sqlite_client(tmp_path)
+    files = "/api/v1/sessions/sess-upload/files"
+    original = _upload(client, "one.csv", b"original").json()
+    metadata = {"name": "renamed.csv", "path": original["path"], "mime_type": "text/csv", "size_bytes": 8}
+    response = client.post(files, json=metadata)
+    assert response.status_code == 200
+    assert response.json()["sha256"] == original["sha256"]
+    assert response.json()["name"] == metadata["name"]
+    assert response.json()["id"] == original["id"]
+    assert client.get(files).json()["files"] == [response.json()]
+    replaced = client.post(f"{files}/upload?filename=one.csv&overwrite=true", content=b"new").json()
+    assert replaced["id"] == original["id"]
+    assert replaced["sha256"] == hashlib.sha256(b"new").hexdigest()
+    assert client.delete(f"{files}/{response.json()['id']}").status_code == 204
+    assert client.get(files).json()["files"] == []
+    assert not (tmp_path / "ws/sess-upload/uploads/one.csv").exists()
+
+
+def test_metadata_registration_failure_keeps_previous_record_and_bytes(tmp_path):
+    client = _sqlite_client(tmp_path)
+    files = "/api/v1/sessions/sess-upload/files"
+    original = _upload(client, "one.csv", b"original").json()
+    with sqlite3.connect(tmp_path / "fusion.sqlite3") as conn:
+        conn.execute("CREATE TRIGGER reject_touch BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT,'busy'); END")
+    metadata = {"name": "changed.csv", "path": original["path"], "mime_type": "text/csv", "size_bytes": 8}
+    with pytest.raises(sqlite3.IntegrityError, match="busy"):
+        client.post(files, json=metadata)
+    assert client.get(files).json()["files"] == [original]
+    assert client.get(f"{files}/{original['id']}/content").content == b"original"
+
+
+@pytest.mark.parametrize("path", ["workspace/input.csv", "inputs/a.csv", "results/.notes.txt"])
+def test_metadata_registration_reuses_id_before_file_exists(tmp_path, path):
+    client = _sqlite_client(tmp_path)
+    files = "/api/v1/sessions/sess-upload/files"
+    metadata = {"name": "one.csv", "path": path, "mime_type": "text/csv", "size_bytes": 1}
+    first = client.post(files, json=metadata).json()
+    second = client.post(files, json={**metadata, "size_bytes": 2}).json()
+    assert first["id"] == second["id"]
+    assert second["size_bytes"] == 2
+    assert client.get(files).json()["files"] == [second]
+    target = f"{files}/{second['id']}"
+    assert client.delete(target).status_code == 204
+    assert client.delete(target).status_code == 404
+    assert client.get(files).json()["files"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".artifacts/run/hash/report.csv",
+        r".artifacts\run\report.csv",
+        ".scratch/retry-run/input.csv",
+        ".cache/data",
+        ".protocol_params.json",
+        "work/__pycache__/module.pyc",
+        "uploads/.upload-123/payload",
+        "uploads/.previous-123/data",
+    ],
+)
+def test_metadata_registration_rejects_reserved_paths(tmp_path, path):
+    client = _sqlite_client(tmp_path)
+    files = "/api/v1/sessions/sess-upload/files"
+    metadata = {"name": "one.csv", "path": path, "mime_type": "text/csv", "size_bytes": 1}
+    assert client.post(files, json=metadata).status_code == 400
+    assert client.get(files).json()["files"] == []
+
+
+def test_metadata_registration_rejects_archive_alias(tmp_path):
+    client = _sqlite_client(tmp_path)
+    workspace = tmp_path / "ws/sess-upload"
+    archive = workspace / ".artifacts/run/hash"
+    archive.mkdir(parents=True)
+    (archive / "report.txt").write_bytes(b"report")
+    (workspace / "alias").symlink_to(archive)
+    files = "/api/v1/sessions/sess-upload/files"
+    metadata = {"name": "report.txt", "path": "alias/report.txt", "mime_type": "text/plain", "size_bytes": 6}
+    assert client.post(files, json=metadata).status_code == 400
+    assert client.get(files).json()["files"] == []
+
+
+@pytest.mark.parametrize("scope,table", [("sessions", "files"), ("projects", "project_files")])
+@pytest.mark.parametrize("operation", ["INSERT", "UPDATE", "DELETE"])
+def test_ignored_file_write_rolls_back_publication(tmp_path, scope, table, operation):
+    client = _sqlite_client(tmp_path)
+    session = client.app.state.storage.get_session("sess-upload")
+    owner_id = session.id if scope == "sessions" else session.project_id
+    files = f"/api/v1/{scope}/{owner_id}/files"
+    original = client.post(f"{files}/upload?filename=one.csv", content=b"original").json()
+    target = f"{files}/{original['id']}"
+    with sqlite3.connect(tmp_path / "fusion.sqlite3") as conn:
+        conn.execute(f"CREATE TRIGGER skip_write BEFORE {operation} ON {table} BEGIN SELECT RAISE(IGNORE); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        if operation == "INSERT":
+            client.post(f"{files}/upload?filename=two.csv", content=b"new")
+        elif operation == "UPDATE":
+            client.post(f"{files}/upload?filename=one.csv&overwrite=true", content=b"changed")
+        else:
+            client.delete(target)
+    assert client.get(files).json()["files"] == [original]
+    assert client.get(f"{target}/content").content == b"original"
+    assert not list((tmp_path / "ws").rglob("two.csv"))
+
+
+def test_ignored_artifact_delete_preserves_archive(tmp_path):
+    client = _sqlite_client(tmp_path)
+    storage = client.app.state.storage
+    relative = ".artifacts/owner/sha/result.csv"
+    path = tmp_path / "ws/sess-upload" / relative
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"result")
+    item = StoredFile(id="output", name=path.name, path=relative, mime_type="text/csv", size_bytes=6)
+    storage.add_file("sess-upload", item, kind="artifact")
+    with sqlite3.connect(tmp_path / "fusion.sqlite3") as conn:
+        conn.execute("CREATE TRIGGER skip_write BEFORE DELETE ON files BEGIN SELECT RAISE(IGNORE); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        client.delete("/api/v1/sessions/sess-upload/artifacts/output")
+    assert storage.get_session("sess-upload").artifacts == [item]
+    assert path.read_bytes() == b"result"
+
+
+@pytest.mark.parametrize("scope", ["sessions", "projects"])
+@pytest.mark.parametrize("failure", ["unlink", "database"])
+def test_delete_preserves_the_file_and_registration_on_failure(tmp_path, monkeypatch, scope, failure):
+    client = _sqlite_client(tmp_path)
+    storage = client.app.state.storage
+    session = storage.get_session("sess-upload")
+    owner_id = session.id if scope == "sessions" else session.project_id
+    files = f"/api/v1/{scope}/{owner_id}/files"
+    original = client.post(f"{files}/upload?filename=one.csv", content=b"original").json()
+    target = f"{files}/{original['id']}"
+    if failure == "unlink":
+        unlink = Path.unlink
+
+        def refuse(path, *args, **kwargs):
+            if path.name == "one.csv":
+                raise PermissionError("busy")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", refuse)
+        assert client.delete(target).status_code == 409
+    else:
+        table = "files" if scope == "sessions" else "project_files"
+        with sqlite3.connect(tmp_path / "fusion.sqlite3") as conn:
+            conn.execute(f"CREATE TRIGGER reject_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT,'busy'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="busy"):
+            client.delete(target)
+    assert client.get(files).json()["files"] == [original]
+    assert client.get(f"{target}/content").content == b"original"
 
 
 @pytest.mark.parametrize("scope", ["sessions", "projects"])

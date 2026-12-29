@@ -357,6 +357,7 @@ export interface ScientificReportState {
   report_id: string;
   run_id: string;
   session_id: string;
+  offline_verification_scope?: string | null;
   title: string;
   abstract: string;
   markdown_content: string;

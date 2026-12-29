@@ -180,6 +180,8 @@ def test_retry_without_inputs_excludes_later_draft_from_native_prompt(conversati
 
     _send(client, "ordinary")
     assert "- uploads/draft.csv" in calls[-1][0].content
+    assert "Use the recorded `inputs`" in calls[-1][0].content
+    assert _context(calls[-1])["inputs"] == []
 
 
 def test_archived_input_follows_the_selected_run_through_followup_and_retry(conversation, executor, monkeypatch):
@@ -199,6 +201,11 @@ def test_archived_input_follows_the_selected_run_through_followup_and_retry(conv
     snapshot = storage.get_run("scope", source).metadata["input_context"]
     assert [item["id"] for item in snapshot["inputs"]] == [selected["id"]]
     assert snapshot["inputs"][0]["sha256"] == hashlib.sha256(original).hexdigest()
+    assert snapshot["manifest"]["file_hashes"] == {path: selected["sha256"]}
+    hashes = storage.get_run("scope", source).metadata["governance"]["manifest"]["file_hashes"]
+    assert hashes[path] == selected["sha256"]
+    assert hashes["inventory.json"] == hashlib.sha256((root / "inventory.json").read_bytes()).hexdigest()
+    assert hashes["inventory.json"] != hashes[path]
     _send(client, "follow up")
     assert _context(calls[-1])["inputs"] == snapshot["inputs"]
 
@@ -215,6 +222,7 @@ def test_archived_input_follows_the_selected_run_through_followup_and_retry(conv
     retry = _send(client, "list uploads", retry_run_id=source)
     assert retry in executor.runs
     assert storage.get_run("scope", retry).metadata["input_context"]["inputs"] == snapshot["inputs"]
+    assert storage.get_run("scope", retry).metadata["governance"]["manifest"]["file_hashes"][path] == selected["sha256"]
     assert (root / path).read_bytes() == original
     assert not executor.runs[retry][0].exists()
 
@@ -264,7 +272,29 @@ def test_compacted_prefix_rejects_retry_before_model_call(conversation):
     _send(client, "prefix")
     source = _send(client, "check")
     assert client.post(f"{BASE}/compact", json={"keep_recent_messages": 2}).is_success
+    messages = client.get(f"{BASE}/projection").json()["messages"]
+    assert messages[-2]["run_id"] == source and not messages[-2].get("can_retry")
     response = client.post(f"{BASE}/messages", json={"message": "check", "retry_run_id": source})
     assert response.status_code == 409
     assert "compacted" in response.json()["detail"]
     assert len(calls) == 2
+    fresh = _send(client, "fresh")
+    retried = _send(client, "fresh", files=[], retry_run_id=fresh)
+    messages = client.get(f"{BASE}/projection").json()["messages"]
+    assert [m["run_id"] for m in messages if m.get("can_retry")] == [fresh, retried]
+
+
+def test_projected_retry_digests_match_existing_conversation_format():
+    from services.fusion_api.app.main_models import StoredMessage
+    from services.fusion_api.app.run_context import history_digests
+
+    messages = [
+        StoredMessage(role="user", content='查看 "group"\n数据'),
+        StoredMessage(role="assistant", content="Two groups — A, B."),
+        StoredMessage(role="user", content="继续"),
+    ]
+    expected = [
+        hashlib.sha256(json.dumps([(m.role, m.content) for m in messages[:i]], ensure_ascii=False).encode()).hexdigest()
+        for i in range(len(messages) + 1)
+    ]
+    assert history_digests(messages) == expected

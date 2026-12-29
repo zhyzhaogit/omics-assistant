@@ -41,6 +41,39 @@ class RecordingRuntimeClient:
         yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 
 
+@pytest.mark.parametrize("operation", ["compact", "messages"])
+def test_concurrent_completed_turn_survives_stale_session_snapshot(tmp_path, monkeypatch, operation):
+    app = create_app(
+        storage_path=str(tmp_path / "race.sqlite3"),
+        workspace_root=str(tmp_path),
+        runtime_client_factory=RecordingRuntimeClient,
+    )
+    storage = app.state.storage
+    client = TestClient(app)
+    base = "/api/v1/sessions/race"
+    assert client.post("/api/v1/sessions", json={"session_id": "race"}).is_success
+    for text in ("first", "second"):
+        assert client.post(f"{base}/messages", json={"message": text}).is_success
+    method = "replace_messages_for_user" if operation == "compact" else "latest_input_context"
+    write = getattr(storage, method)
+
+    def concurrent_turn(*args, **kwargs):
+        # The other request finished between the read and the write transaction.
+        monkeypatch.setattr(storage, method, write)
+        assert client.post(f"{base}/messages", json={"message": "newest"}).is_success
+        assert client.put(f"{base}/messages/5/feedback", json={"rating": "up"}).is_success
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(storage, method, concurrent_turn)
+    payload = {"keep_recent_messages": 2} if operation == "compact" else {"message": "stale"}
+    response = client.post(f"{base}/{operation}", json=payload)
+    assert response.status_code == 409
+    projection = client.get(f"{base}/projection").json()
+    assert [m["content"] for m in projection["messages"] if m["role"] == "user"] == ["first", "second", "newest"]
+    assert projection["feedback"]["5"]["rating"] == "up"
+    assert len(projection["runs"]) == 3
+
+
 def _storage_path(backend: str, tmp_path: Path) -> str | None:
     if backend == "sqlite":
         return str(tmp_path / "fusion-p3.sqlite3")

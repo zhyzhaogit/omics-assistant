@@ -296,7 +296,8 @@ def test_react_store_resets_new_task_but_preserves_activity_until_session_projec
     assert "activeRunId: current.activeRunId" in switch_body
     assert "isStreaming: false" not in switch_body
     assert "activeRunId: null" not in switch_body
-    assert "preservedPendingFiles" in switch_body
+    assert "loadSessionDraft(" in switch_body
+    assert "pendingMessageFiles" in store.split("function loadSessionDraft(", 1)[1].split("\n}", 1)[0]
 
 
 def test_react_store_optimistically_titles_first_task_and_refreshes_after_cancel():

@@ -82,6 +82,7 @@ export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], Workben
           ? state.composerHistory.length - 1
           : Math.max(0, state.composerHistoryCursor - 1);
       return {
+        draftBeforeHistory: state.composerHistoryCursor === null ? state.composerDraft : state.draftBeforeHistory,
         composerDraft: state.composerHistory[nextCursor],
         composerHistoryCursor: nextCursor,
       };
@@ -91,7 +92,7 @@ export const createWorkbenchSlice: StateCreator<OmicsStoreState, [], [], Workben
     set((state) => {
       if (state.composerHistoryCursor === null) return {};
       if (state.composerHistoryCursor >= state.composerHistory.length - 1) {
-        return { composerDraft: '', composerHistoryCursor: null };
+        return { composerDraft: state.draftBeforeHistory, composerHistoryCursor: null };
       }
       const nextCursor = state.composerHistoryCursor + 1;
       return {

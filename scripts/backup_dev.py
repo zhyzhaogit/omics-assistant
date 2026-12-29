@@ -6,11 +6,11 @@ Creates a timestamped backup under .runtime/backups/ containing:
 - fusion-dev.sqlite3   copied with the SQLite online backup API (safe while
                        the dev stack is running)
 - workspace.tar.gz     gzipped snapshot of .runtime/workspace
+- <database>.inputs.tar.gz  optional private recovery inputs beside the database
 - MANIFEST.txt         timestamp, commit, sizes, and SHA-256 checksums
 
 Retention keeps the newest ``--keep-daily`` backups plus, for older ones, the
-first backup of each ISO week up to ``--keep-weekly``. Backups never contain
-.env files or credentials; the database holds user records and sessions only.
+first backup of each ISO week up to ``--keep-weekly``. Keep backups private.
 
 Usage:
     python3 scripts/backup_dev.py            # from the repository root
@@ -24,6 +24,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -73,15 +74,44 @@ def copy_database_online(source: Path, destination: Path) -> None:
     raise RuntimeError(f"could not back up {source}: {last_error}") from last_error
 
 
+def private_inputs_directory(database: Path, workspace: Path, backup_dir: Path) -> Path | None:
+    inputs = database.with_name(database.name + ".inputs")
+    workspace = workspace.resolve()
+    backup_dir = backup_dir.resolve()
+    if backup_dir.is_relative_to(workspace):
+        raise ValueError("backups must be outside the workspace")
+    resolved = inputs.resolve()
+    if backup_dir.is_relative_to(resolved):
+        raise ValueError("backups must be outside private inputs")
+    try:
+        mode = inputs.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"expected a private inputs directory: {inputs}")
+    if resolved.is_relative_to(workspace) or workspace.is_relative_to(resolved):
+        raise ValueError("private inputs and workspace must be separate")
+    return inputs
+
+
+def private_input_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    if not (member.isdir() or member.isfile()):
+        raise ValueError("private inputs must contain only directories and regular files")
+    member.mode = 0o700 if member.isdir() else 0o600
+    return member
+
+
 def create_backup(root: Path, backup_dir: Path, database: Path | None = None) -> Path:
     database = database or (root / ".runtime" / "db" / "fusion-dev.sqlite3")
     workspace = root / ".runtime" / "workspace"
     if not database.is_file():
         raise SystemExit(f"database not found: {database}")
 
+    inputs = private_inputs_directory(database, workspace, backup_dir)
+
     stamp = datetime.now().strftime(BACKUP_NAME_FORMAT)
     target = backup_dir / stamp
-    target.mkdir(parents=True, exist_ok=False)
+    target.mkdir(mode=0o700, parents=True, exist_ok=False)
 
     db_copy = target / database.name
     copy_database_online(database, db_copy)
@@ -90,7 +120,16 @@ def create_backup(root: Path, backup_dir: Path, database: Path | None = None) ->
     with tarfile.open(workspace_archive, "w:gz") as tar:
         tar.add(workspace, arcname="workspace")
 
+    input_lines = []
+    if inputs is not None:
+        archive = target / (inputs.name + ".tar.gz")
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(inputs, arcname=inputs.name, filter=private_input_member)
+        input_lines = [f"inputs_archive: {archive.name}", f"inputs_sha256: {sha256_of(archive)}"]
+
     entries = sorted(path for path in target.iterdir() if path.is_file())
+    for entry in entries:
+        entry.chmod(0o600)
     commit = ""
     try:
         commit = subprocess.run(
@@ -109,10 +148,13 @@ def create_backup(root: Path, backup_dir: Path, database: Path | None = None) ->
         f"database: {database.name}",
         f"database_sha256: {sha256_of(db_copy)}",
         f"workspace_sha256: {sha256_of(workspace_archive)}",
+        *input_lines,
         "",
     ]
     lines += [f"{entry.name}: {entry.stat().st_size} bytes" for entry in entries]
-    (target / "MANIFEST.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    manifest = target / "MANIFEST.txt"
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    manifest.chmod(0o600)
     return target
 
 
@@ -166,8 +208,11 @@ def main() -> int:
         raise SystemExit(f"database not found: {database}")
 
     if args.dry_run:
+        inputs = private_inputs_directory(database, workspace, backup_dir)
         stamp = datetime.now().strftime(BACKUP_NAME_FORMAT)
         print(f"would create backup: {backup_dir / stamp} (db={database}, workspace={workspace})")
+        if inputs is not None:
+            print(f"would archive private inputs: {inputs}")
         stale = prune_backups(list_backups(backup_dir), args.keep_daily, args.keep_weekly)
         for path in stale:
             print(f"would prune: {path}")

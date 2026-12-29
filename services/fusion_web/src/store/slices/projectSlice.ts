@@ -8,6 +8,7 @@ import {
   persistActiveProjectId,
 } from '../storeHelpers';
 import { storeRuntime, type OmicsStoreState } from './runtimeContext';
+import { saveSessionDraft } from './sessionSlice';
 
 export type ProjectSlice = Pick<
   OmicsStoreState,
@@ -26,6 +27,7 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
     try {
       const sessions = await fusionClient.listProjectTasks(projectId);
       if (sessionLoadGeneration !== storeRuntime.activeSessionLoadGeneration) return;
+      saveSessionDraft(get());
       clearActiveSessionId();
       persistActiveProjectId(projectId);
       set({
@@ -39,8 +41,10 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
         artifacts: [],
         cloudFiles: [],
         pendingMessageFiles: [],
+        invalidatedDraft: null,
         runs: [],
         composerDraft: '',
+        composerPrefill: null,
         composerHistoryCursor: null,
         isStreaming: false,
         isStoppingRun: false,
@@ -81,6 +85,7 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
         await fusionClient.createProject(get().locale === 'zh' ? '新建组学助手项目' : 'New Omics Assistant Project'),
       );
       const sessions = await fusionClient.listProjectTasks(project.id);
+      saveSessionDraft(get());
       clearActiveSessionId();
       persistActiveProjectId(project.id);
       set((state) => ({
@@ -95,8 +100,10 @@ export const createProjectSlice: StateCreator<OmicsStoreState, [], [], ProjectSl
         artifacts: [],
         cloudFiles: [],
         pendingMessageFiles: [],
+        invalidatedDraft: null,
         runs: [],
         composerDraft: '',
+        composerPrefill: null,
         composerHistoryCursor: null,
         isStreaming: false,
         isStoppingRun: false,

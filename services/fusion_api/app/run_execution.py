@@ -8,11 +8,13 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from omics_assistant.agent.events import AgentEvent, error_event
+from omics_assistant.agent.execution_receipts import ExecutionLedger, runtime_done_succeeded
 from omics_assistant.agent.failure_tracker import sanitize_failure_message
 from services.fusion_api.app.artifact_helpers import discard_retry_workspace, retry_input_paths
 from services.fusion_api.app.governance_pipeline import persist_session_evidence
 from services.fusion_api.app.main_models import EventRecord, StoredMessage
 from services.fusion_api.app.plan_sync import _apply_plan_event
+from services.fusion_api.app.run_context import verify_execution_inputs
 from services.fusion_api.app.runtime_provenance import normalize_runtime_provenance
 
 if TYPE_CHECKING:
@@ -139,51 +141,28 @@ class RunOutcome:
     interrupted: bool = False
     termination: dict[str, bool] | None = None
     plan_rejected: bool = False
-    final_content: str | None = None
+    pending_final: AgentEvent | None = None
     deltas: list[str] = field(default_factory=list)
-    rejected_actions: set[str] = field(default_factory=set)
-    retry_confirmed: bool = False
-    retry_blocked: bool = False
 
-    def track_retry(self, event: AgentEvent, *, same_run: bool) -> None:
-        metadata = event.metadata or {}
-        action = metadata.get("action_id")
-        if event.type == "error" and metadata.get("error_code") == "executor_execution_rejected":
-            if isinstance(action, str) and action.strip():
-                self.rejected_actions.add(action)
-            else:
-                self.retry_blocked = True
-            self.retry_confirmed = False
-        elif event.type in {"error", "failure_converged"}:
-            self.retry_blocked = True
-        elif event.type == "execution_completed" and self.rejected_actions:
-            self.retry_confirmed = bool(
-                same_run
-                and isinstance(action, str)
-                and action.strip()
-                and action not in self.rejected_actions
-                and type(metadata.get("exit_code")) is int
-                and metadata["exit_code"] == 0
-                and metadata.get("timed_out") is False
-                and metadata.get("cancelled") is False
-                and metadata.get("ok") is not False
-            )
+    def discard_answer(self) -> None:
+        self.pending_final = None
+        self.deltas.clear()
 
-    def observe_done(self, event: AgentEvent, *, cancellation_requested: bool) -> None:
+    def answer_content(self) -> str:
+        if self.pending_final is not None:
+            return self.pending_final.content or ""
+        return "".join(self.deltas) if self.ok else ""
+
+    def observe_done(self, event: AgentEvent) -> None:
         self.pending_done = event
         if event.metadata.get("rejected") is True:
             self.plan_rejected = True
-            self.ok = False
-        elif event.metadata.get("ok") is not True:
-            self.ok = False
-        elif (
-            event.metadata.get("ok") is True
-            and self.retry_confirmed
-            and not self.retry_blocked
-            and not self.interrupted
-            and not cancellation_requested
-        ):
-            self.ok = True
+        # All successful done events have passed the action ledger. In particular,
+        # a prior executor rejection can now be cleared by a verified retry.
+        # A concurrent cancellation may still be rejected. Resolve it under
+        # cancel_guard in _finalize before committing this candidate.
+        self.ok = event.metadata["ok"] and not self.plan_rejected and not self.interrupted
+        if self.ok:
             self.error_summary = None
 
 
@@ -252,10 +231,19 @@ class RunWorker:
             elif state.ok and current is not None and current.status == "awaiting_approval" and current.checkpoint_json:
                 # A runtime may suspend after handing off a plan for review.
                 return
-            elif state.ok and not state.final_content and not state.deltas:
-                raise RuntimeError("Runtime ended without an answer.")
+            elif state.ok and not state.answer_content().strip():
+                # The runtime has already acknowledged completion. Waiting for a
+                # second stop receipt would keep the session reserved indefinitely.
+                state.ok = False
+                state.discard_answer()
+                state.error_summary = "Runtime ended without an answer."
+                self._append(
+                    error_event("invalid_runtime_completion", state.error_summary, session_id=sid, run_id=rid),
+                    error_summary=state.error_summary,
+                )
         except Exception as exc:
             state.ok = False
+            state.discard_answer()
             state.error_summary = sanitize_failure_message(str(exc)) or "Runtime execution failed."
             state.interrupted = True
             self.request_interruption(sid, rid, state.error_summary, "runtime_interruption")
@@ -320,6 +308,7 @@ class RunWorker:
                     },
                 )
             )
+        execution = ExecutionLedger(rid)
         reported = []
         last_heartbeat = 0.0
         for raw in self.deps.stream_with_runtime_heartbeats(
@@ -337,15 +326,32 @@ class RunWorker:
                 last_heartbeat = now
             if self._cancelled(state):
                 break
-            if raw.type in {
-                "enter_plan_mode",
-                "execution_started",
-                "execution_completed",
-                "artifact_created",
-            } or self.deps.is_runtime_provenance_event(raw):
-                raw = _check_evidence_identity(raw, sid, rid)
-            # Validate retry identity against the actual receipt before normalizing event IDs for the UI.
-            same_run = (raw.metadata or {}).get("run_id") == rid
+            raw = _check_evidence_identity(raw, sid, rid)
+            if raw.type == "execution_completed":
+                raw = replace(raw, metadata=dict(raw.metadata))
+            execution.observe(raw)
+            if execution.has_unresolved and raw.type in {"enter_plan_mode", "done"}:
+                break
+            if state.pending_done is not None:
+                # Fusion can emit a heartbeat while the runtime closes its transport.
+                if raw.type == "trace" and raw.metadata.get("phase") == "runtime_heartbeat":
+                    continue
+                raw = error_event(
+                    "invalid_runtime_completion",
+                    "Unexpected event after runtime completion.",
+                    session_id=sid,
+                    run_id=rid,
+                )
+            elif raw.type == "done" and (
+                type(raw.metadata.get("ok")) is not bool
+                or raw.metadata.get("unverified_run_id")
+                or (
+                    raw.metadata["ok"] and (not runtime_done_succeeded(raw.metadata) or not execution.permits_success())
+                )
+            ):
+                raw = error_event(
+                    "invalid_runtime_completion", "Invalid runtime completion receipt.", session_id=sid, run_id=rid
+                )
             event = self.deps.event_with_run_id(self.deps.sanitize_runtime_event(raw), rid)
             if self.deps.is_runtime_provenance_event(event):
                 event = self._provenance(event)
@@ -358,7 +364,15 @@ class RunWorker:
             if suppress_noise and self.deps.is_lifecycle_noise_event(event):
                 continue
             if event.type == "done":
-                state.observe_done(event, cancellation_requested=self.storage.has_cancellation_request(sid, rid))
+                # A negative done alone cannot turn an earlier success claim
+                # into an explanation of a failure the runtime never reported.
+                if not event.metadata["ok"] and execution.permits_success():
+                    state.discard_answer()
+                state.observe_done(event)
+                continue
+            if event.type == "final_answer":
+                # Keep the candidate private until the terminal transaction.
+                state.pending_final = replace(event, session_id=sid, metadata=dict(event.metadata))
                 continue
             if event.type == "enter_plan_mode":
                 # The runtime can request a second decision before the first
@@ -373,10 +387,28 @@ class RunWorker:
                 event = self._archive(event, retry=bool(context.get("retry_run_id")))
                 if event is None:
                     continue
-            state.track_retry(event, same_run=same_run)
+                if event.type == "error":
+                    execution.observe(event)
             self._observe(event, stream.checkpoint, state)
             error = state.error_summary if event.type in {"error", "failure_converged"} else None
             self._append(event, error_summary=error)
+            if event.type == "error" and event.metadata.get("error_code") in {
+                "runtime_evidence_identity_mismatch",
+                "invalid_runtime_completion",
+            }:
+                break
+
+        if execution.has_unresolved and not state.interrupted and state.termination is None:
+            state.plan_rejected = False
+            failure = error_event(
+                "executor_stream_incomplete",
+                "Executor action ended without a confirmed terminal result.",
+                session_id=sid,
+                run_id=rid,
+                details={"execution_uncertain": True},
+            )
+            self._observe(failure, stream.checkpoint, state)
+            self._append(failure, error_summary=state.error_summary)
 
         # An earlier checkpoint's environment cannot attest to a silent resume.
         if self.resumed and not reported and state.pending_done is not None:
@@ -430,6 +462,18 @@ class RunWorker:
     def _observe(self, event: AgentEvent, checkpoint: dict[str, Any], state: RunOutcome) -> None:
         sid, rid = self.session.id, self.run_id
         metadata = event.metadata or {}
+        if event.type in {
+            "tool_call_started",
+            "tool_result",
+            "execution_started",
+            "execution_stdout",
+            "execution_stderr",
+            "execution_completed",
+            "error",
+            "failure_converged",
+            "enter_plan_mode",
+        }:
+            state.discard_answer()
         if event.type == "enter_plan_mode":
             _apply_plan_event(
                 self.storage,
@@ -466,8 +510,6 @@ class RunWorker:
                 self.request_interruption(
                     sid, rid, state.error_summary or "Runtime stream interrupted.", "runtime_interruption"
                 )
-        elif event.type == "final_answer" and event.content:
-            state.final_content = event.content
         elif event.type == "assistant_delta" and event.content:
             state.deltas.append(event.content)
 
@@ -488,6 +530,10 @@ class RunWorker:
             if current is None:
                 return
             request = self.storage.cancellation_request(sid, rid)
+            # A pending stop can still be writing the workspace. The confirmed
+            # termination path handles recovery and archives the partial results.
+            if request is not None and state.termination is None and current.status != "cancelled":
+                return
             if current.status == "awaiting_approval" and current.checkpoint_json and state.ok and request is None:
                 return
             retry = bool(current.metadata.get("retry_run_id"))
@@ -498,11 +544,14 @@ class RunWorker:
                     self.deps.reconcile_workspace_artifacts(
                         self.storage, self.session, self.workspace_root, self.workspace_before, run_id=rid, retry=retry
                     )
-                    if state.ok and request is None:
-                        self._freeze_evidence(current)
                     archived = True
+                    if state.ok and request is None:
+                        if retry:
+                            verify_execution_inputs(self.deps, self.workspace_root, self.session, current)
+                        self._freeze_evidence(current)
             except Exception as exc:
                 state.ok = False
+                state.discard_answer()
                 state.error_summary = sanitize_failure_message(str(exc)) or "Result finalization failed."
                 _logger.exception("Failed to finalize run %s", rid)
                 terminal.append(error_event("finalization_failed", state.error_summary, session_id=sid, run_id=rid))
@@ -511,13 +560,8 @@ class RunWorker:
                 # The API already committed the receipt. Close the worker's stream.
                 state.ok = False
             elif request is not None:
-                if state.termination is None:
-                    # An unavailable runtime or a later registry miss is not a
-                    # termination receipt. Retain the reservation for reconciliation.
-                    for event in terminal:
-                        self._append(event)
-                    return
                 state.ok = False
+                assert state.termination is not None
                 receipt = termination_event(request, state.termination)
                 terminal.append(receipt)
                 state.error_summary = receipt.content
@@ -573,27 +617,30 @@ class RunWorker:
         done_meta = {**(state.pending_done.metadata if state.pending_done else {}), "ok": state.ok}
         if state.plan_rejected:
             done_meta["rejected"] = True
+        cancelling = state.plan_rejected or cancellation_requested
+        message = None
+        if status != "cancelled" and not cancelling and state.pending_done is not None:
+            content = state.answer_content()
+            if content.strip():
+                message = StoredMessage(role="assistant", content=content, run_id=rid)
+                if state.pending_final is not None:
+                    terminal.append(replace(state.pending_final, timestamp=message.created_at))
         done = AgentEvent(type="done", session_id=sid, run_id=rid, metadata=done_meta)
         if status == "cancelled":
             self._append(done)
             return
         terminal.append(done)
         records = tuple(EventRecord.from_event(sid, rid, event) for event in terminal)
-        if state.plan_rejected or cancellation_requested:
+        if cancelling:
             self.storage.cancel_run(sid, rid, error_summary=state.error_summary, terminal_events=records)
         else:
             _apply_plan_event(self.storage, sid, done)
-            # A runtime can explicitly explain a failed execution. Draft deltas
-            # alone are committed only when the runtime confirmed success.
-            content = state.final_content if state.pending_done is not None else None
-            if state.ok and not content:
-                content = "".join(state.deltas)
             self.storage.complete_run(
                 sid,
                 rid,
                 status="completed" if state.ok else "failed",
                 error_summary=state.error_summary,
                 terminal_events=records,
-                assistant_message=StoredMessage(role="assistant", content=content) if content else None,
+                assistant_message=message,
             )
         self.manager.notify(rid)

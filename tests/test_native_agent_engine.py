@@ -874,7 +874,90 @@ def test_self_healing_recovery_stuck_guidance_and_token_usage_fallback(tmp_path:
         "token_usage_complete": True,
     }
     first_tool_msg = next(m for m in fake_llm.recorded_inputs[1] if isinstance(m, ToolMessage))
+    assert first_tool_msg.status == "error"
+    assert fake_llm.recorded_inputs[2][-1].status == "success"
     assert "Self-Healing Guidance" in first_tool_msg.content
+
+
+def _execution_events(stdout="", **fields):
+    receipt = {"run_id": "run", "exit_code": 0, "timed_out": False, "cancelled": False, **fields}
+    return [
+        {"type": "execution_started", "metadata": {"run_id": "run"}},
+        {"type": "execution_stdout", "content": stdout, "metadata": {"run_id": "run"}},
+        {"type": "execution_completed", "metadata": receipt},
+    ]
+
+
+def _native_sse(tmp_path, model, executor, message):
+    def make_adapter(*, session_id, run_id=None, workspace_path=None):
+        return NativeAgentAdapter(
+            session_id=session_id,
+            run_id=run_id,
+            workspace_path=str(tmp_path),
+            llm_factory=lambda: model,
+            executor_client=executor,
+            mcp_tools_builder=lambda **kwargs: ([], []),
+        )
+
+    with TestClient(create_runtime_app(adapter_factory=make_adapter)) as client:
+        client.post("/sessions", json={"session_id": "session", "workspace_path": str(tmp_path)}).raise_for_status()
+        response = client.post("/sessions/session/messages/stream", json={"message": message, "run_id": "run"})
+        response.raise_for_status()
+        events = _parse_sse_events(response.text)
+    assert events[-1]["type"] == "done"
+    return events
+
+
+@pytest.mark.parametrize("failure", [{"timed_out": True}, {"cancelled": True}, {"exit_code": 1}])
+@pytest.mark.parametrize("retry", [False, True])
+def test_failed_execution_invalidates_precomputed_actions(tmp_path, failure, retry):
+    executor = _FakeStreamingExecutor([_execution_events(**failure), *[_execution_events("ok") for _ in range(3)]])
+    calls = [
+        {"name": "execute_code", "args": {"code": "bad()"}, "id": "first"},
+        {"name": "execute_code", "args": {"code": "print(1)"}, "id": "second"},
+        {"name": "search_skills", "args": {"query": "notes"}, "id": "lookup"},
+        {"name": "execute_code", "args": {"code": "print(2)"}, "id": "third"},
+    ]
+    turns = [AIMessage(content="", tool_calls=calls)]
+    if retry:
+        turns.append(
+            AIMessage(content="", tool_calls=[{"name": "execute_code", "args": {"code": "fixed()"}, "id": "retry"}])
+        )
+    model = _FakeChatModel([*turns, AIMessage(content="Done")])
+    events = _native_sse(tmp_path, model, executor, "Run the checks")
+    done = events[-1]["metadata"]
+    assert (done["ok"], done["self_heal_recovered"]) == (retry, retry)
+    assert done["execution_failures"] == 1
+    assert done["execution_count"] == (2 if retry else 1)
+    assert [call["code"] for call in executor.calls] == (["bad()", "fixed()"] if retry else ["bad()"])
+    results = [msg for msg in model.recorded_inputs[1] if isinstance(msg, ToolMessage)]
+    assert [(msg.tool_call_id, msg.name) for msg in results] == [(call["id"], call["name"]) for call in calls]
+    assert [msg.status for msg in results] == ["error", "error", "success", "error"]
+    assert "Skipped" in results[1].content and "Skipped" in results[3].content
+
+
+@pytest.mark.parametrize("answer", ["Saved results.csv", ""])
+def test_empty_reply_after_file_delivery(tmp_path, answer):
+    executor = _FakeStreamingExecutor([_execution_events("Verified results.csv")])
+    model = _FakeChatModel(
+        [
+            AIMessage(content="", tool_calls=[{"name": "execute_code", "args": {"code": "save_csv()"}, "id": "save"}]),
+            AIMessage(content=""),
+            AIMessage(content=answer),
+        ]
+    )
+    events = _native_sse(tmp_path, model, executor, "Save and verify the CSV")
+    assert len(executor.calls) == 1
+    assert len(model.recorded_inputs) == 3
+    receipt, correction = model.recorded_inputs[2][-2:]
+    assert receipt.status == "success" and "Verified results.csv" in receipt.content
+    assert correction.type == "system"
+    assert "verified filenames" in correction.content
+    assert "do not repeat successful operations with side effects" in correction.content.lower()
+    assert events[-1]["metadata"]["ok"] is bool(answer)
+    assert [e["content"] for e in events if e["type"] == "final_answer"] == ([answer] if answer else [])
+    if not answer:
+        assert any(e["metadata"].get("error_code") == "empty_model_response" for e in events)
 
 
 def test_real_stdio_mcp_discovery_and_direct_tool_call(tmp_path: Path):
@@ -967,6 +1050,129 @@ def test_checkpointer_put_writes_preserves_writes_idx_map_and_positive_entries()
         assert tup.pending_writes == [("task-1", "__error__", "err-2"), ("task-1", "ch", "first")]
     finally:
         saver.close()
+
+
+@pytest.mark.parametrize(
+    "metadata,complete",
+    [
+        ({"finish_reason": "length"}, False),
+        ({"finish_reason": "content_filter"}, False),
+        ({"finish_reason": "incomplete"}, False),
+        ({"finish_reason": "failed"}, False),
+        ({"status": "incomplete"}, False),
+        ({"finish_reason": "stop"}, True),
+        ({"finish_reason": "completed"}, True),
+    ],
+)
+def test_native_stream_finish_reason_controls_final_answer(tmp_path: Path, metadata, complete):
+    model = _FakeChatModel(
+        [
+            [
+                AIMessageChunk(content="First result"),
+                AIMessageChunk(content="", response_metadata=metadata),
+            ]
+        ]
+    )
+    adapter = NativeAgentAdapter(
+        session_id="session",
+        workspace_path=str(tmp_path),
+        llm_factory=lambda: model,
+        mcp_tools_builder=lambda **kwargs: ([], []),
+    )
+    try:
+        events = list(adapter.stream_message("Report all results"))
+    finally:
+        adapter.close()
+    assert events[-1].type == "done" and events[-1].metadata["ok"] is complete
+    assert events[-1].metadata["usage"]["generate_calls"] == 1
+    assert any(event.type == "final_answer" for event in events) is complete
+    if not complete:
+        (error,) = [event for event in events if event.type == "error"]
+        assert error.metadata["error_code"] == "agent_response_protocol_error"
+
+
+def test_truncated_tool_batch_never_reaches_executor(tmp_path: Path):
+    executor = _FakeStreamingExecutor([])
+    model = _FakeChatModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "execute_code", "args": {"code": "print(1)"}, "id": "c1"}],
+                response_metadata={"finish_reason": "length"},
+            )
+        ]
+    )
+    adapter = NativeAgentAdapter(
+        session_id="session",
+        workspace_path=str(tmp_path),
+        executor_client=executor,
+        llm_factory=lambda: model,
+        mcp_tools_builder=lambda **kwargs: ([], []),
+    )
+    try:
+        events = list(adapter.stream_message("Run the calculation"))
+    finally:
+        adapter.close()
+    assert not executor.calls
+    assert not any(event.type in {"tool_call_started", "final_answer"} for event in events)
+    assert events[-1].type == "done" and events[-1].metadata["ok"] is False
+
+
+@pytest.mark.parametrize("action", ["approve", "edit_and_resume"])
+def test_live_plan_edits_invalidate_precomputed_calls(tmp_path: Path, action: str):
+    executor = _FakeStreamingExecutor(
+        [
+            [
+                {"type": "execution_started", "content": "export_results()", "metadata": {"run_id": "run"}},
+                {
+                    "type": "execution_completed",
+                    "metadata": {"run_id": "run", "exit_code": 0, "timed_out": False, "cancelled": False},
+                },
+            ]
+        ]
+    )
+    model = _FakeChatModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "enter_plan_mode", "args": {"summary": "Export results"}, "id": "plan"},
+                    {"name": "execute_code", "args": {"code": "export_results()"}, "id": "export"},
+                ],
+            ),
+            AIMessage(content="Done"),
+        ]
+    )
+    adapter = NativeAgentAdapter(
+        session_id="session",
+        workspace_path=str(tmp_path),
+        executor_client=executor,
+        llm_factory=lambda: model,
+        mcp_tools_builder=lambda **kwargs: ([], []),
+    )
+    try:
+        adapter.bind_run("run")
+        feedback = "Do not export results" if action == "edit_and_resume" else None
+        for event in adapter.stream_message("Review before exporting", execution_mode="plan"):
+            if event.type == "enter_plan_mode":
+                receipt = adapter.decide_plan_approval("run", event.metadata["approval_id"], action, feedback=feedback)
+                assert receipt["resumed"]
+    finally:
+        adapter.close()
+    assert len(executor.calls) == (1 if action == "approve" else 0)
+    results = [message for message in model.recorded_inputs[1] if isinstance(message, ToolMessage)]
+    assert [message.tool_call_id for message in results] == ["plan", "export"]
+    if feedback:
+        assert feedback in results[0].content
+        assert results[1].status == "error"
+
+
+@pytest.mark.parametrize("name", ["enter_plan_mode", "request_package_install"])
+def test_compaction_keeps_user_edits_in_approval_receipts(name: str):
+    feedback = "USER_EDIT_AND_RESUME: Feedback: " + "a" * 650 + "Do not export results" + "b" * 650
+    receipt = ToolMessage(content=feedback, name=name, tool_call_id="approval")
+    later = [ToolMessage(content="ok", name="execute_code", tool_call_id=str(i)) for i in range(3)]
+    assert compact_tool_messages([receipt, *later])[0].content == feedback
 
 
 def test_engine_retries_invalid_tool_calls_and_fails_closed_on_empty_or_malformed(tmp_path: Path):

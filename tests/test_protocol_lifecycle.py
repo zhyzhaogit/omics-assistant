@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from omics_assistant.agent.executor_client import ExecutorClient
+from omics_assistant.agent.executor_client import ExecutionResult, ExecutorClient
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.protocol_catalog import execution
 from services.fusion_api.app.routers import protocols
@@ -91,7 +91,7 @@ def test_stage_cancel_during_dispatch_preserves_receipt(client):
     def execute(*, run_id, **kwargs):
         calls.append(run_id)
         client.app.state.run_manager.request_cancel(run_id.removesuffix("-s1"))
-        return SimpleNamespace(exit_code=0, stdout="", stderr="", timed_out=False, cancelled=True)
+        return ExecutionResult(language="python", exit_code=0, stdout="", stderr="", cancelled=True)
 
     client.app.state.fixture_executor.execute = execute
     result = client.post(URL, json=DEMO).json()
@@ -127,9 +127,7 @@ def test_stage_failure_survives_invalid_footer_and_archive_error(client, monkeyp
     monkeypatch.setattr(protocols, "_reconcile_workspace_artifacts", fail)
 
     def execute(**kwargs):
-        return SimpleNamespace(
-            exit_code=2, stdout="OMICS_VERSIONS={", stderr="fixture exit", timed_out=False, cancelled=False
-        )
+        return ExecutionResult(language="python", exit_code=2, stdout="OMICS_VERSIONS={", stderr="fixture exit")
 
     client.app.state.fixture_executor.execute = execute
     result = client.post(URL, json=DEMO).json()
@@ -137,6 +135,99 @@ def test_stage_failure_survives_invalid_footer_and_archive_error(client, monkeyp
     assert run.status == "failed"
     assert "fixture exit" in run.error_summary
     assert run.metadata["protocol_execution"]["stages"][0]["error"] == "fixture exit"
+
+
+def _write_first_stage_outputs(workspace_path):
+    for name in execution._STAGE_OUTPUTS[PROTOCOL][0]:
+        path = Path(workspace_path) / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text("partial")
+
+
+def test_explicit_executor_failure_prevents_protocol_progress_even_when_output_exists(client):
+    calls = []
+
+    def transport(method, url, *, json):
+        calls.append(json["run_id"])
+        _write_first_stage_outputs(json["workspace_path"])
+        return {"ok": False, "exit_code": 0, "timed_out": False, "cancelled": False, "stderr": "incomplete output"}
+
+    client.app.state.fixture_executor.execute = ExecutorClient("http://fixture", transport=transport).execute
+    result = client.post(URL, json=DEMO).json()
+    run = client.app.state.storage.get_run(result["session_id"], result["run_id"])
+    assert calls == [f"{run.id}-s1"]
+    assert run.status == "failed" and "incomplete output" in run.error_summary
+    assert run.metadata["protocol_execution"]["stages"][0]["ok"] is False
+    assert run.frozen_report() is None
+
+
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        pytest.param({}, "failed", id="missing-ok"),
+        ({"ok": 1}, "failed"),
+        ({"ok": "true"}, "failed"),
+        ({"ok": True, "failed": True}, "failed"),
+        ({"ok": True, "error_code": "executor_execution_rejected"}, "failed"),
+        ({"ok": True, "rejected": True}, "failed"),
+        ({"ok": True, "terminated": False}, "running"),
+        ({"ok": True, "execution_uncertain": True}, "running"),
+        ({"ok": True, "run_id": "wrong-stage"}, "running"),
+        ({"ok": True, "unverified_run_id": True}, "running"),
+        ({"ok": True, "exit_code": False}, "running"),
+        ({"ok": True, "exit_code": 0.0}, "running"),
+        ({"ok": True, "exit_code": "0"}, "running"),
+        ({"ok": True, "cancelled": 0}, "running"),
+        ({"ok": True, "timed_out": 0}, "running"),
+        ({"ok": True, "cancelled": "false"}, "running"),
+        ({"ok": True, "timed_out": "false"}, "running"),
+    ],
+)
+def test_contradictory_or_incomplete_stage_cannot_advance(client, fields, status):
+    calls = []
+
+    def execute(*, workspace_path, run_id, **kwargs):
+        calls.append(run_id)
+        _write_first_stage_outputs(workspace_path)
+        defaults = {"exit_code": 0, "cancelled": False, "timed_out": False}
+        return SimpleNamespace(
+            stdout='OMICS_VERSIONS={"python":"invalid"}', stderr="fixture failure", **(defaults | fields)
+        )
+
+    client.app.state.fixture_executor.execute = execute
+    client.app.state.fixture_executor.cancel_run = lambda run_id, *, fence: {"accepted": True, "terminated": False}
+    result = client.post(URL, json=DEMO).json()
+    run = client.app.state.storage.get_run(result["session_id"], result["run_id"])
+    assert calls == [f"{run.id}-s1"]
+    receipt = run.metadata["protocol_execution"]
+    (stage,) = receipt["stages"]
+    assert stage["ok"] is False
+    if status == "running":
+        assert stage["execution_uncertain"] is True
+        assert client.app.state.storage.has_cancellation_request(result["session_id"], run.id)
+    else:
+        assert stage["error"] == "fixture failure"
+    assert receipt["environment"].get("python") != "invalid"
+    assert run.status == status and run.frozen_report() is None
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [({"timed_out": True}, "Stage 2 timed out"), ({"cancelled": True}, "Protocol cancelled by user.")],
+)
+def test_execution_result_advances_then_preserves_stop_message(client, flags, message):
+    def execute(*, workspace_path, run_id, **kwargs):
+        if run_id.endswith("-s1"):
+            _write_first_stage_outputs(workspace_path)
+            return ExecutionResult(language="python", exit_code=0, stdout="done", stderr="")
+        return ExecutionResult(language="python", exit_code=1, stdout="", stderr="fixture failure", **flags)
+
+    client.app.state.fixture_executor.execute = execute
+    result = client.post(URL, json=DEMO).json()
+    run = client.app.state.storage.get_run(result["session_id"], result["run_id"])
+    first, second = run.metadata["protocol_execution"]["stages"]
+    assert first["ok"] is True
+    assert second["ok"] is False and second["error"] == message
 
 
 def test_persisted_cancel_request_blocks_dispatch(client, monkeypatch):
@@ -167,9 +258,7 @@ def test_persisted_cancel_request_blocks_dispatch(client, monkeypatch):
 def test_failure_keeps_partial_artifacts_and_output(client):
     def execute(*, workspace_path, **kwargs):
         (Path(workspace_path) / "diagnostic.txt").write_text("fixture")
-        return SimpleNamespace(
-            exit_code=1, stdout="diagnostic", stderr="fixture exit", timed_out=False, cancelled=False
-        )
+        return ExecutionResult(language="python", exit_code=1, stdout="diagnostic", stderr="fixture exit")
 
     client.app.state.fixture_executor.execute = execute
     result = client.post(URL, json=DEMO).json()
@@ -235,7 +324,7 @@ def test_cancel_waits_for_receipt_and_all_stage_proofs(client, early_proof):
         entered.set()
         if not release.wait(10):
             raise TimeoutError("fixture release timeout")
-        return SimpleNamespace(exit_code=1, stdout="", stderr="", timed_out=False, cancelled=True)
+        return ExecutionResult(language="python", exit_code=1, stdout="", stderr="", cancelled=True)
 
     def cancel(run_id, *, fence=False):
         cancellations.append((run_id, fence))
@@ -271,6 +360,7 @@ def test_cancel_waits_for_receipt_and_all_stage_proofs(client, early_proof):
     kinds = [event.type for event in events]
     assert kinds.count("run_cancelled") == kinds.count("done") == 1
     assert kinds[-2:] == ["run_cancelled", "done"]
+    assert events[-2].metadata["cancelled_by"] == "user"
     assert not any(event.type in {"error", "final_answer"} for event in events)
 
 
@@ -286,7 +376,7 @@ def test_uploaded_input_is_frozen_before_worker_start(client):
 
     def execute(*, workspace_path, **kwargs):
         observed.append((Path(workspace_path) / "uploads/input.csv").read_bytes())
-        raise RuntimeError("fixture exit")
+        return ExecutionResult(language="python", exit_code=1, stdout="", stderr="fixture exit")
 
     client.app.state.fixture_executor.execute = execute
     result = client.post(

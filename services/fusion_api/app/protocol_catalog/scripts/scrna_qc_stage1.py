@@ -19,6 +19,12 @@ def validate_scrna_columns(params):
 def filter_cells(counts, obs, params):
     """Apply protocol QC with pct_counts_mt in percentage points (0 to 100)."""
     validate_scrna_columns(params)
+    if not obs.index.str.strip().is_unique or not counts.index.str.strip().is_unique:
+        raise ValueError("Duplicate cell or gene IDs after trimming whitespace")
+    for column in obs.columns:
+        canonical = column.strip().casefold()
+        if canonical in {"pct_counts_mt", "predicted_doublet"} and column != canonical:
+            raise ValueError(f"Use the exact QC column name '{canonical}'")
     max_mt = params["max_mt_pct"]
     min_genes = params["min_genes"]
     cond_col = params["condition_col"]

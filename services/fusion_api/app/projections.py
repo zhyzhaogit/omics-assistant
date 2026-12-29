@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 from omics_assistant.memory import GovernedMemoryService, MemoryRecallQuery
 from services.fusion_api.app.follow_ups import build_follow_up_suggestions
 from services.fusion_api.app.governance_pipeline import current_session_contract
+from services.fusion_api.app.run_context import history_digests
 from services.fusion_api.app.run_evidence import latest_analysis_run, report_for_run
 
 if TYPE_CHECKING:
@@ -39,14 +40,19 @@ def build_session_projection(
     follow_ups = build_follow_up_suggestions(storage, session, runs=runs)
     runs_by_id = {run.id: run for run in runs}
     session_data = session.to_dict()
-    for message in session_data["messages"]:
+    digests = history_digests(session.messages)
+    prefixes = {}
+    for index, message in enumerate(session_data["messages"]):
         run = runs_by_id.get(message.get("run_id"))
         if not run:
             continue
         if message["role"] == "assistant" and run.status == "completed" and run.frozen_report() is not None:
             message["has_report"] = True
-        elif message["role"] == "user" and run.can_retry():
-            message["can_retry"] = True
+        elif message["role"] == "user":
+            prefixes[run.id] = digests[index]
+            anchor = run.metadata.get("history_anchor", run.id)
+            if run.can_retry() and anchor in prefixes and prefixes[anchor] == run.metadata.get("history_sha256"):
+                message["can_retry"] = True
     return {
         "session": session_data,
         "messages": session_data["messages"],

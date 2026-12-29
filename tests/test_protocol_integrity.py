@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from omics_assistant.agent.executor_client import ExecutorClient
 from scripts.replay_dossier import replay_dossier
 from services.executor.app.main import create_app as create_executor_app
+from services.fusion_api.app.governance_pipeline import _clinical_model
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG, seed_demo_cohort, stage_scripts
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
@@ -103,7 +104,9 @@ def test_launch_freezes_executed_inputs_and_replays_downloaded_dossier(tmp_path)
 
 def test_successful_exit_without_a_required_result_cannot_publish_a_report(tmp_path):
     executor = SimpleNamespace(
-        execute=lambda **kwargs: SimpleNamespace(exit_code=0, stdout="", stderr="", timed_out=False, cancelled=False)
+        execute=lambda **kwargs: SimpleNamespace(
+            ok=True, exit_code=0, stdout="", stderr="", timed_out=False, cancelled=False
+        )
     )
     app = create_app(workspace_root=str(tmp_path), executor_client_factory=lambda: executor)
     with TestClient(app) as client:
@@ -155,6 +158,7 @@ def test_r_failure_stops_consensus(tmp_path, failure):
             raise RuntimeError("R unavailable")
         missing = language == "r" and failure == "not_found"
         return SimpleNamespace(
+            ok=not missing,
             exit_code=127 if missing else 0,
             stdout="",
             stderr="Rscript not found" if missing else "",
@@ -162,14 +166,41 @@ def test_r_failure_stops_consensus(tmp_path, failure):
             cancelled=False,
         )
 
-    client = TestClient(
-        create_app(workspace_root=str(tmp_path), executor_client_factory=lambda: SimpleNamespace(execute=execute))
-    )
+    executor = SimpleNamespace(execute=execute)
+    if failure == "exception":
+        fences = []
+        confirmed = False
+
+        def cancel_run(run_id, *, fence):
+            fences.append((run_id, fence))
+            return {"accepted": True, "terminated": confirmed or not run_id.endswith("-s2"), "namespace_reset": False}
+
+        executor.cancel_run = cancel_run
+    client = TestClient(create_app(workspace_root=str(tmp_path), executor_client_factory=lambda: executor))
     response = client.post(
         f"/api/v1/protocols/{BULK}/launch", json={"use_demo_cohort": True, "run_synchronously": True}
     )
     assert response.status_code == 200, response.text
     result = response.json()
+    if failure == "exception":
+        sid, rid = result["session_id"], result["run_id"]
+        storage = client.app.state.storage
+        assert result["status"] == "running" and storage.has_cancellation_request(sid, rid)
+        assert languages == ["python", "r"]
+        assert fences == [(f"{rid}-s{i}", True) for i in (1, 2, 3)]
+        first, second = storage.get_run(sid, rid).metadata["protocol_execution"]["stages"]
+        assert first["ok"] is True and second["execution_uncertain"] is True
+        assert not storage.get_session(sid).artifacts
+        events = storage.list_events(sid, rid)
+        assert [e.metadata["language"] for e in events if e.type == "execution_completed"] == ["python"]
+        assert not any(e.type in {"error", "run_cancelled", "done", "final_answer"} for e in events)
+
+        confirmed = True
+        detail = client.get(f"/api/v1/sessions/{sid}/runs/{rid}").json()
+        assert detail["run"]["status"] == "cancelled"
+        assert [e["type"] for e in detail["events"][-2:]] == ["run_cancelled", "done"]
+        assert detail["events"][-1]["metadata"]["ok"] is False
+        return
     assert result["status"] == "failed"
     assert languages == ["python", "r"]
     events = client.get(f"/api/v1/sessions/{result['session_id']}/runs/{result['run_id']}").json()["events"]
@@ -209,6 +240,89 @@ def test_replication_required_after_qc(tmp_path, monkeypatch, problem):
     assert not Path("results/scrna_pseudobulk_de_results.csv").exists()
 
 
+@pytest.mark.parametrize("sep,extension", [(",", "csv"), ("\t", "tsv")])
+def test_clinical_rejects_duplicate_event_before_pandas_renames_it(tmp_path, monkeypatch, sep, extension):
+    params = prepare_demo(tmp_path, monkeypatch, CLINICAL, covariates="")
+    path = Path(f"cohort.{extension}")
+    params["metadata_path"] = str(path)
+    Path(".protocol_params.json").write_text(json.dumps(params))
+    table = 'id,os_months,os_event,"os_event",treatment_arm\np1,2,1,0,A\np2,4,1,0,B\n'
+    path.write_text("   \n" + table.replace(",", sep), encoding="utf-8-sig")
+    with pytest.raises(ValueError, match="distinct"):
+        run_stage(CLINICAL, 0)
+    assert not Path("results/cohort_baseline_summary.csv").exists()
+    assert not Path(".scratch/clinical_model.csv").exists()
+
+
+@pytest.mark.parametrize("value", ["1.0000000000000001", "1e-999"])
+def test_clinical_requires_exact_binary_events(tmp_path, monkeypatch, value):
+    params = prepare_demo(tmp_path, monkeypatch, CLINICAL, covariates="")
+    path = Path(params["metadata_path"])
+    path.write_text(f"id,os_months,os_event,treatment_arm\np1,2,{value},A\np2,4,1,B\n")
+    with pytest.raises(ValueError, match="binary"):
+        run_stage(CLINICAL, 0)
+
+
+@pytest.mark.parametrize("arms", [("A", "B", "C"), ("01", "02", "03"), ("01", "1", "02")])
+def test_clinical_preserves_arm_labels(tmp_path, monkeypatch, arms):
+    params = prepare_demo(tmp_path, monkeypatch, CLINICAL, covariates="")
+    Path(params["metadata_path"]).write_text(
+        "id,os_months,os_event,treatment_arm\n"
+        + "".join(f"p{i},{i + 1},{int(i % 4 != 0)},{arms[i % 3]}\n" for i in range(30))
+    )
+    run_stage(CLINICAL, 0)
+    summary = pd.read_csv("results/cohort_baseline_summary.csv", dtype={"treatment_arm": str})
+    assert dict(zip(summary.treatment_arm, summary.n_patients, strict=True)) == dict.fromkeys(arms, 10)
+    manifest_data = _clinical_model(Path(params["metadata_path"]), {**params, "covariates": []})
+    assert manifest_data.treatment_arm.value_counts().to_dict() == dict.fromkeys(arms, 10)
+    run_stage(CLINICAL, 1)
+    terms = pd.read_csv("results/cox_hazard_ratios.csv").covariate
+    assert sorted(terms) == [f"treatment_arm_{arm}" for arm in sorted(arms)[1:]]
+
+
+def test_distinct_clinical_patient_ids_survive_csv_type_inference(tmp_path, monkeypatch):
+    params = prepare_demo(tmp_path, monkeypatch, CLINICAL, covariates="")
+    path = Path(params["metadata_path"])
+    path.write_text("id,os_months,os_event,treatment_arm\n01,2,1,A\n1,4,1,B\n")
+    run_stage(CLINICAL, 0)
+    model = _clinical_model(path, {**params, "covariates": []})
+    assert list(model.index) == ["01", "1"]
+
+
+def test_cox_adjustment_preserves_ties_and_never_lowers_a_p_value(tmp_path, monkeypatch):
+    import lifelines
+
+    prepare_demo(tmp_path, monkeypatch, CLINICAL)
+    run_stage(CLINICAL, 0)
+    summary = pd.DataFrame(
+        {
+            "exp(coef)": [1.0] * 3,
+            "exp(coef) lower 95%": [0.8] * 3,
+            "exp(coef) upper 95%": [1.2] * 3,
+            "p": [0.7, 0.02, 0.02],
+        },
+        index=["arm", "age", "stage"],
+    )
+    fitted = SimpleNamespace(fit=lambda *args, **kwargs: None, summary=summary)
+    monkeypatch.setattr(lifelines, "CoxPHFitter", lambda **kwargs: fitted)
+    run_stage(CLINICAL, 1)
+    table = pd.read_csv("results/cox_hazard_ratios.csv", float_precision="round_trip")
+    assert (table.padj >= table.p_value).all()
+    assert list(table.padj) == pytest.approx([0.03, 0.03, 0.7])
+
+
+def test_clinical_rejects_missing_arm_in_both_stages(tmp_path, monkeypatch):
+    params = prepare_demo(tmp_path, monkeypatch, CLINICAL, covariates="")
+    table = "id,os_months,os_event,treatment_arm\np1,2,1,A\np2,4,1,B\np3,6,0,NA\n"
+    Path(params["metadata_path"]).write_text(table)
+    with pytest.raises(ValueError, match="complete model columns"):
+        run_stage(CLINICAL, 0)
+    Path(".scratch").mkdir(exist_ok=True)
+    Path(".scratch/clinical_model.csv").write_text(table)
+    with pytest.raises(ValueError, match="nonempty arms"):
+        run_stage(CLINICAL, 1)
+
+
 def test_cox_fit_failure_is_terminal(tmp_path, monkeypatch):
     from lifelines import CoxPHFitter
 
@@ -244,6 +358,51 @@ def test_python_demos(tmp_path, monkeypatch, protocol, output):
         assert set(result.covariate) == {"age", "stage_numeric", "treatment_arm_Targeted_Combo"}
     else:
         assert result.padj.between(0, 1).all()
+
+
+@pytest.mark.parametrize("value", ["1.0000000000000001", "1e-999"])
+def test_bulk_rejects_fractional_counts_before_float_rounding(tmp_path, monkeypatch, value):
+    params = prepare_demo(tmp_path, monkeypatch, BULK)
+    path = Path(params["matrix_path"])
+    counts = pd.read_csv(path, dtype=str)
+    counts.iloc[0, 1] = value
+    counts.to_csv(path, index=False)
+    with pytest.raises(ValueError, match="integer counts"):
+        run_stage(BULK, 0)
+
+
+def test_counts_cannot_wrap_to_a_positive_library_size(tmp_path, monkeypatch):
+    params = prepare_demo(tmp_path, monkeypatch, BULK)
+    Path(params["metadata_path"]).write_text("id,condition\na,treated\nb,treated\nc,control\nd,control\n")
+    Path(params["matrix_path"]).write_text("gene,a,b,c,d\n" + "".join(f"g{i},{2**62 + 1},1,2,3\n" for i in range(4)))
+    with pytest.raises(ValueError, match="exact"):
+        run_stage(BULK, 0)
+    assert not Path("results/sample_qc.csv").exists()
+
+
+def test_bulk_bh_lower_bound(tmp_path, monkeypatch):
+    params = prepare_demo(tmp_path, monkeypatch, BULK)
+    Path(params["metadata_path"]).write_text("id,condition\na,treated\nb,treated\nc,control\nd,control\n")
+    Path(params["matrix_path"]).write_text("gene,a,b,c,d\nA,18,9,14,10\nB,6,9,8,12\nC,7,13,16,9\n")
+    run_stage(BULK, 0)
+    table = pd.read_csv("results/py_de_results.csv", float_precision="round_trip")
+    assert (table.padj >= table.pvalue).all()
+    assert table.iloc[-1].padj == table.iloc[-1].pvalue
+
+
+def test_bulk_requires_exactly_one_sample_axis(tmp_path, monkeypatch):
+    params = prepare_demo(tmp_path, monkeypatch, BULK)
+    Path(params["metadata_path"]).write_text("id,condition\nd,treated\nc,treated\nb,control\na,control\n")
+    matrix = Path(params["matrix_path"])
+    matrix.write_text("id,a,b,c,d\na,1,2,3,4\nb,4,3,2,1\nc,1,3,2,5\nd,2,1,1,2\n")
+    with pytest.raises(ValueError, match="Both matrix axes"):
+        run_stage(BULK, 0)
+    assert not Path("results/py_de_results.csv").exists()
+    matrix.write_text("id,W,X,Y,Z\na,1e0,2.0,3,4\nb,4,3,2,1\nc,1,3,2,5\nd,2,1,1,2\n")
+    run_stage(BULK, 0)
+    qc = pd.read_csv("results/sample_qc.csv")
+    assert qc.sample_id.tolist() == list("abcd")
+    assert qc.library_size.tolist() == [10, 10, 11, 6]
 
 
 @pytest.mark.parametrize("problem", ["negative", "mismatch", "unreplicated"])

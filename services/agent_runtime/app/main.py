@@ -23,10 +23,10 @@ from starlette.concurrency import iterate_in_threadpool
 
 from omics_assistant import __version__
 from omics_assistant.agent.events import AgentEvent, error_event
+from omics_assistant.agent.execution_receipts import ExecutionLedger, runtime_done_succeeded
 from omics_assistant.agent.executor_client import ExecutorClient
 from omics_assistant.agent.failure_tracker import sanitize_error_message
 from omics_assistant.agent.runtime_factory import RuntimeConfig
-from services.agent_runtime.app.execution_bridge import ExecutionLedger
 from services.agent_runtime.app.native_agent import NativeAgentAdapter
 from services.agent_runtime.app.provenance import RunProvenanceTracker, runtime_environment_identity
 from services.skill_snapshot import DOCUMENTS_KEY, run_documents, verify_skill_snapshot
@@ -436,7 +436,6 @@ def create_app(
             execution = ExecutionLedger(run_id)
             execution_count = 0
             execution_failures = 0
-            self_heal_recovered = False
             tracker: RunProvenanceTracker | None = None
             adapter: Any | None = None
             env_id = _resolve_env_id(request.task_context)
@@ -567,14 +566,8 @@ def create_app(
                             runtime_session.pending_approval_id = event.metadata.get("approval_id")
                     if event.type == "execution_completed":
                         execution_count += 1
-                        exec_exit = event.metadata.get("exit_code")
-                        exec_failed = event.metadata.get("ok") is False or (
-                            isinstance(exec_exit, int) and exec_exit != 0
-                        )
-                        if exec_failed:
+                        if event.metadata["ok"] is not True:
                             execution_failures += 1
-                        elif execution_failures > 0:
-                            self_heal_recovered = True
                     if event.type in {
                         "tool_call_started",
                         "tool_result",
@@ -586,7 +579,11 @@ def create_app(
                         "failure_converged",
                     }:
                         pending_final = None
-                    if event.type == "done" and execution.has_unresolved and not run_cancel_event.is_set():
+                    if (
+                        event.type in {"enter_plan_mode", "done"}
+                        and execution.has_unresolved
+                        and not run_cancel_event.is_set()
+                    ):
                         ok = False
                         yield _format_sse(retain_unresolved_execution())
                     if event.type == "error" and event.metadata.get("execution_uncertain") is True:
@@ -625,14 +622,18 @@ def create_app(
                     if event.type in {"enter_plan_mode", "done"}:
                         yield from emit_provenance()
                     if event.type == "done":
+                        succeeded = runtime_done_succeeded(event.metadata) and execution.permits_success()
+                        if not succeeded and event.metadata.get("ok") is not False:
+                            # Preserve an explicit failure explanation, never a
+                            # success claim contradicted by execution evidence.
+                            pending_final = None
                         telemetry_meta = {
                             **event.metadata,
+                            "ok": succeeded,
                             "execution_count": execution_count,
                             "execution_failures": execution_failures,
-                            "self_heal_recovered": self_heal_recovered,
+                            "self_heal_recovered": execution_failures > 0 and succeeded,
                         }
-                        if event.metadata.get("ok") is not False and not execution.permits_success():
-                            telemetry_meta["ok"] = False
                         event.metadata = telemetry_meta
                     if (
                         event.type == "done"
@@ -675,7 +676,8 @@ def create_app(
                         pending = runtime_session.pending_approval_id
                         if pending and _retire_approval(runtime_session, run_id, pending):
                             raise
-                cancel_adapter()
+                if not run_cancel_event.is_set():
+                    cancel_adapter()
                 raise
             except _RuntimeRunCancelled:
                 ok = False
@@ -731,8 +733,7 @@ def create_app(
                                     adapter_ack,
                                 )
                                 runtime_proved = cancelled_before_stream or (
-                                    model_loop_finished
-                                    and (execution.all_actions_terminal or not execution.has_activity)
+                                    model_loop_finished and not execution.has_unresolved
                                 )
                                 if runtime_proved:
                                     final_ack = _merge_cancel_ack(
@@ -775,6 +776,26 @@ def create_app(
     @app.post("/sessions/{session_id}/runs/{run_id}/resume")
     def resume_run(session_id: str, run_id: str, request: ResumeRunRequest) -> StreamingResponse:
         checkpoint = request.checkpoint if isinstance(request.checkpoint, dict) else {}
+        identity = {"session_id": session_id, "run_id": run_id, "approval_id": request.approval_id}
+        approval_kind = checkpoint.get("approval_kind", "plan")
+        package_request = checkpoint.get("package_request")
+        previous = checkpoint.get("previous_approvals", [])
+        if (
+            any(checkpoint.get(key, value) != value for key, value in identity.items())
+            or approval_kind not in ("plan", "package_install")
+            or (approval_kind == "plan" and package_request is not None)
+            or not isinstance(previous, list)
+            or any(
+                not isinstance(item, dict)
+                or item.get("approval_kind") not in (None, "plan", "package_install")
+                or not isinstance(item.get("proposal"), str)
+                or not item["proposal"].strip()
+                or not isinstance(item.get("steps"), list)
+                or item.get("package_request") is not None
+                for item in previous
+            )
+        ):
+            raise HTTPException(status_code=409, detail="Inconsistent approval checkpoint.")
         raw_tc = checkpoint.get("task_context")
         task_context = dict(raw_tc) if isinstance(raw_tc, dict) else {}
         if checkpoint.get("version") == 2 or "skill_snapshot" in checkpoint:
@@ -802,9 +823,18 @@ def create_app(
 
         original_message = str(checkpoint.get("message") or "").strip()
         summary = str(checkpoint.get("summary") or "").strip()
-        approval_kind = str(checkpoint.get("approval_kind") or "plan").strip()
-        package_request = checkpoint.get("package_request")
         parts = [original_message or summary or "Resume the approved task."]
+        if previous:
+            parts.append(
+                "Earlier decisions on this task, in order. Apply the user's feedback over the original proposals. "
+                "Do not repeat earlier installation requests.\n" + json.dumps(previous, ensure_ascii=False)
+            )
+        needs_plan = (
+            approval_kind == "package_install"
+            and "plan" in (checkpoint.get("execution_mode"), task_context.get("execution_mode"))
+            and not any(item.get("approval_kind") == "plan" for item in previous)
+        )
+        execution_mode = "plan" if needs_plan else "run"
         if approval_kind == "package_install" and summary:
             parts.append(f"Package request:\n{summary}")
         if approval_kind == "package_install" and isinstance(package_request, dict):
@@ -819,7 +849,7 @@ def create_app(
             parts.append(f"User approval feedback:\n{request.feedback.strip()}")
         if approval_kind == "package_install":
             if request.action == "approve" and isinstance(package_request, dict):
-                parts.append("The package installation has been approved. Proceed with installing and executing.")
+                parts.append("The current package installation has been approved.")
             elif request.action == "approve":
                 parts.append(
                     "The package installation approval did not include a valid package request payload. "
@@ -837,7 +867,7 @@ def create_app(
         history = (
             [dict(item) for item in raw_history if isinstance(item, dict)] if isinstance(raw_history, list) else []
         )
-        task_context["execution_mode"] = "run"
+        task_context["execution_mode"] = execution_mode
         task_context["resumed_from_checkpoint"] = True
         task_context["approval_id"] = request.approval_id
         task_context.pop("approved_plan", None)
@@ -865,7 +895,7 @@ def create_app(
             history=history,
             run_id=run_id,
             task_context=task_context,
-            execution_mode="run",
+            execution_mode=execution_mode,
         )
         resumed_trace = AgentEvent(
             type="trace",

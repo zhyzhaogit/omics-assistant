@@ -17,6 +17,7 @@ function mockPreview(...paths: string[]) {
 describe('MarkdownRenderer', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    useOmicsStore.setState({ artifacts: [], cloudFiles: [], runs: [], isStreaming: false, locale: 'zh' });
     useUiStore.getState().clearDockedTabs();
   });
 
@@ -136,16 +137,45 @@ After execution
     expect(useOmicsStore.getState().artifactPreview.kind).toBe('empty');
   });
 
-  it('rejects an inventory belonging only to a different run', async () => {
+  it('rejects an inventory belonging only to a different run', () => {
     const preview = mockPreview(`.artifacts/run-a/${'a'.repeat(64)}/inventory.csv`);
     render(<MarkdownRenderer content="`inventory.csv`" runId="run-b" />);
-    fireEvent.click(screen.getByTestId('artifact-file-pill'));
-    expect(await screen.findByRole('status')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('inventory.csv')).toBeVisible();
     expect(preview).not.toHaveBeenCalled();
     expect(useUiStore.getState().dockedTabs).toEqual([]);
   });
 
+  it('keeps the missing input reply readable without a preview action', () => {
+    const content = '文件缺失，请上传 absent.csv';
+    const { container } = render(<MarkdownRenderer content={content} density="chat" runId="current" />);
+    expect(container.textContent).toBe(content);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('does not borrow the previous snapshot while the new reply has no run ID', () => {
+    mockPreview(`.artifacts/old/${'a'.repeat(64)}/result.csv`);
+    useOmicsStore.setState({ runs: [{ id: 'old', status: 'completed' }], isStreaming: true });
+    render(<MarkdownRenderer content="result.csv" density="chat" />);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('explains ambiguous names and opens only the exact current path', () => {
+    const root = `.artifacts/current/${'b'.repeat(64)}`;
+    const preview = mockPreview(`${root}/one/table.csv`, `${root}/two/table.csv`);
+    render(<MarkdownRenderer content="查看 `table.csv` 或 [结果](./two/table.csv)" runId="current" />);
+    expect(screen.getByRole('status')).toHaveTextContent('无法唯一定位');
+    fireEvent.click(screen.getByRole('button'));
+    expect(preview).toHaveBeenCalledExactlyOnceWith('session-a', `${root}/two/table.csv`);
+  });
+
+  it('retains unresolved file interactions outside chat', () => {
+    render(<MarkdownRenderer content="`unknown.csv`" density="preview" />);
+    expect(screen.getByTestId('artifact-file-pill')).toBeVisible();
+  });
+
   it('renders bare filenames in prose as clickable pills', () => {
+    mockPreview('summary_report.md');
     const content = '结果已保存至 summary_report.md 文件中。';
     render(<MarkdownRenderer content={content} density="chat" />);
 
@@ -228,7 +258,7 @@ After execution
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     useOmicsStore.setState({ locale: 'zh' });
     render(<MarkdownRenderer content="[summary.csv](results/summary.csv)" />);
-    fireEvent.click(screen.getByTestId('artifact-file-pill'));
+    expect(screen.queryByRole('button')).toBeNull();
     expect(await screen.findByRole('status')).toHaveTextContent('无法唯一定位');
     expect(openSpy).not.toHaveBeenCalled();
   });

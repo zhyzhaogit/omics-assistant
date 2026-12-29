@@ -13,8 +13,8 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
         "modality": "bulk_rna_seq",
         "title_zh": "双引擎 logCPM 差异分析 (Python + R)",
         "title_en": "Dual-Engine logCPM Differential Expression (Python + R)",
-        "summary_zh": "比较独立样本的 log2(CPM+1) 正态近似检验与 R 等方差 t 检验，报告 BH 校正、显著基因重叠和火山图。",
-        "summary_en": "Compare a Python normal approximation and an R pooled t-test on independent samples using log2(CPM+1), BH adjustment, overlap and a volcano plot.",
+        "summary_zh": "对两组独立样本的 log2(CPM+1) 分别做 Python 双侧 Welch t 检验和 R 双侧等方差 t 检验，各自对全部基因做 BH 校正，报告显著基因重叠和火山图。",
+        "summary_en": "Compare independent groups on log2(CPM+1) with two-sided tests (Python Welch t-test and R pooled t-test). Apply BH to all genes per engine and report overlap and a volcano plot.",
         "runtimes": ["python", "r"],
         "qc_gates": [
             "sample_metadata_match",
@@ -63,8 +63,8 @@ PROTOCOL_CATALOG: list[dict[str, Any]] = [
             {
                 "id": "stage_py_logcpm",
                 "language": "python",
-                "title_zh": "样本质控与 logCPM 正态近似检验",
-                "title_en": "Sample QC & Python logCPM Normal Approximation",
+                "title_zh": "样本质控与 Python logCPM 双侧 Welch t 检验",
+                "title_en": "Sample QC & Python Two-Sided Welch t-Test on logCPM",
             },
             {
                 "id": "stage_r_engine",

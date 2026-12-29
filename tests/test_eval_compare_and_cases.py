@@ -36,6 +36,7 @@ def _make_scorecard(results: list[dict], *, avg_duration_s: float = 10.0, total_
     checks_total = sum(len(r["checks"]) for r in results)
     checks_passed = sum(sum(1 for c in r["checks"] if c["ok"]) for r in results)
     return {
+        "grader_sha256": eval_domain.GRADER_SHA256,
         "tasks_passed": passed,
         "tasks_total": total,
         "completion_rate": round(passed / total, 4) if total else 0.0,
@@ -313,6 +314,8 @@ def test_automatic_baseline_uses_eligible_full_result(tmp_path):
             {**_make_scorecard(rows), "suite_size": len(names), "runs_per_task": 1},
             {k: v for k, v in full.items() if k != "runs_per_task"},
             {**full, "runs_per_task": 3},
+            {**full, "grader_sha256": "f" * 64},
+            {k: v for k, v in full.items() if k != "grader_sha256"},
             {**full, "comparison": None},
             {**full, "comparison": {"regression_failed": True}},
             {**full, "comparison": {"regression_failed": False, "has_regression": True}},

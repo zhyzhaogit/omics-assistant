@@ -29,6 +29,7 @@ from services.fusion_api.app.governance_pipeline import (
     ensure_session_contract,
     finalize_session_governance,
 )
+from services.fusion_api.app.input_protection import protect_run_inputs
 from services.fusion_api.app.main_models import (
     ChatSession,
     EventRecord,
@@ -42,7 +43,7 @@ from services.fusion_api.app.protocol_catalog import (
     seed_demo_cohort,
 )
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
-from services.fusion_api.app.protocol_catalog.execution import execute_stages
+from services.fusion_api.app.protocol_catalog.execution import ProtocolExecutionUncertain, execute_stages
 from services.fusion_api.app.routers.project_files import _project_shared_workspace
 from services.fusion_api.app.schemas import ProtocolLaunchRequest  # noqa: TC001
 
@@ -252,7 +253,8 @@ def build_protocols_router(
                             "workspace_snapshot": workspace_before,
                             "execution_mode": "run",
                         },
-                    )
+                    ),
+                    workspace_root=artifact_workspace_root,
                 )
                 storage.add_message(session_id, StoredMessage(role="user", content=prompt_summary, run_id=run_id))
                 try:
@@ -330,9 +332,11 @@ def build_protocols_router(
                     if not cancel_event.is_set():
                         _emit(event)
 
+            interrupted = False
             try:
                 stage_failed = True
                 try:
+                    protect_run_inputs(storage, session, workspace, run_id, inputs)
                     summaries = execute_stages(
                         spec,
                         receipt,
@@ -343,10 +347,26 @@ def build_protocols_router(
                         emit=emit_stage,
                     )
                     stage_failed = False
+                except ProtocolExecutionUncertain as exc:
+                    interrupted = True
+                    with run_manager.cancel_guard(run_id):
+                        if not _cancel_pending():
+                            _emit(
+                                AgentEvent(
+                                    type="trace",
+                                    content=str(exc),
+                                    metadata={
+                                        "phase": "cancellation_requested",
+                                        "cancelled_by": "protocol_interruption",
+                                        "execution_uncertain": True,
+                                    },
+                                )
+                            )
+                    return
                 finally:
                     storage.save_run_snapshot(session_id, run_id, key="protocol_execution", snapshot=receipt)
                     run_manager.notify(run_id)
-                    if not is_cancelled():
+                    if not interrupted and not is_cancelled():
                         try:
                             _reconcile_workspace_artifacts(
                                 storage, session, artifact_workspace_root, workspace_before, run_id=run_id
@@ -393,7 +413,7 @@ def build_protocols_router(
                 )
             except Exception as exc:
                 with run_manager.cancel_guard(run_id):
-                    if cancel_event.is_set() or _cancel_pending():
+                    if interrupted or cancel_event.is_set() or _cancel_pending():
                         return
                     _fail(exc)
             else:

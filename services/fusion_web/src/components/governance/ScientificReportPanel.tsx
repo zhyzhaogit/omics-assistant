@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -24,6 +24,7 @@ import { formatCheckName } from '../../domain/qualityChecks';
 import type { ScientistSignoffRequest } from '../../api/types';
 import { fusionClient, type ValidationPrimersResponse } from '../../api/fusionClient';
 import { useOmicsStore } from '../../store/useOmicsStore';
+import { resolveArtifactReference } from '../../store/reducers/artifactReducer';
 import { useUiStore } from '../../store/uiStore';
 import { useI18n } from '../../i18n';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
@@ -292,6 +293,19 @@ function SessionValidationReview({ sessionId }: { sessionId: string }) {
 
 type ReviewDecision = ScientistSignoffRequest['decision'] | '';
 
+function offlineCheckLabel(scope: string | null | undefined, isZh: boolean) {
+  switch (scope) {
+    case 'kaplan_meier/v1':
+      return isZh ? 'KM 风险表、曲线数值和中位生存时间' : 'KM risk table, curve values and median survival';
+    case 'clinical_survival_cox_km/cohort_baseline_summary.csv':
+      return isZh ? '临床基线汇总' : 'clinical baseline summary';
+    case 'dual_engine_consensus_deg/consensus_metrics.json':
+      return isZh ? '双引擎一致性指标' : 'dual-engine agreement metrics';
+    default:
+      return null;
+  }
+}
+
 export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: () => void; runId?: string }) {
   const { locale, t } = useI18n();
   const isZh = locale === 'zh';
@@ -314,6 +328,7 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
   const isExportingDossier = useOmicsStore((state) => state.isExportingDossier);
   const submitScientistSignoff = useOmicsStore((state) => state.submitScientistSignoff);
   const previewArtifactByName = useOmicsStore((state) => state.previewArtifactByName);
+  const sessionArtifacts = useOmicsStore((state) => state.artifacts);
   const pushToast = useUiStore((state) => state.pushToast);
 
   const handleOpenArtifactByName = async (filename: string) => {
@@ -328,6 +343,7 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
   const [signoffDecision, setSignoffDecision] = useState<ReviewDecision>('');
   const [reviewNotes, setReviewNotes] = useState('');
   const [isSubmittingSignoff, setIsSubmittingSignoff] = useState(false);
+  const signoffRequest = useRef<Promise<unknown> | null>(null);
   const [signoffError, setSignoffError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(0);
@@ -355,6 +371,7 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
   const caveats = useMemo(() => extractGovernanceCaveats(governance), [governance]);
 
   const resolvedRunId = report?.run_id ?? effectiveRunId ?? '';
+  const offlineCheck = offlineCheckLabel(report?.offline_verification_scope, isZh);
   const unrecorded = isZh ? '未记录' : 'Not recorded';
   useEffect(() => {
     setSignerName('');
@@ -363,6 +380,10 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
     setReviewNotes('');
     setSignoffError(null);
     setCopiedHash(false);
+    setIsSubmittingSignoff(false);
+    return () => {
+      signoffRequest.current = null;
+    };
   }, [activeSessionId, resolvedRunId]);
 
   const candidateSignoff = report?.signoff ?? governance?.signoff ?? null;
@@ -377,19 +398,26 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
     if (!cleanSigner || !signerRole.trim() || !signoffDecision || !resolvedRunId || isSubmittingSignoff) return;
     setIsSubmittingSignoff(true);
     setSignoffError(null);
+    const request = submitScientistSignoff({
+      run_id: resolvedRunId,
+      signer_name: cleanSigner,
+      signer_role: signerRole.trim(),
+      decision: signoffDecision,
+      review_notes: reviewNotes.trim() || undefined,
+    });
+    signoffRequest.current = request;
     try {
-      await submitScientistSignoff({
-        run_id: resolvedRunId,
-        signer_name: cleanSigner,
-        signer_role: signerRole.trim(),
-        decision: signoffDecision,
-        review_notes: reviewNotes.trim() || undefined,
-      });
+      await request;
+      if (signoffRequest.current !== request) return;
       pushToast(isZh ? '已记录人工复核决定' : 'Review decision recorded', 'success');
     } catch (err) {
+      if (signoffRequest.current !== request) return;
       setSignoffError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsSubmittingSignoff(false);
+      if (signoffRequest.current === request) {
+        signoffRequest.current = null;
+        setIsSubmittingSignoff(false);
+      }
     }
   };
 
@@ -433,7 +461,7 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
       className="flex h-full min-h-0 flex-col bg-background text-[13px] text-foreground"
     >
       {/* Sticky Editorial Header */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/20 bg-sidebar/70 px-4 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/20 bg-sidebar/70 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
@@ -483,7 +511,7 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
               data-testid="scientific-report-export-dossier"
               disabled={isExportingDossier}
               onClick={() => void exportDossier(resolvedRunId || undefined)}
-              title={isZh ? '导出可复现研究卷宗 ZIP' : 'Export research dossier ZIP'}
+              title={isZh ? '导出研究卷宗 ZIP' : 'Export research dossier ZIP'}
               className="inline-flex items-center gap-1.5 rounded-md border border-border/25 bg-card px-2.5 py-1 text-[12px] font-medium text-foreground transition hover:bg-sidebar-accent disabled:opacity-50 cursor-pointer"
             >
               {isExportingDossier ? (
@@ -499,6 +527,20 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
 
       {/* Scrollable Body */}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        {report && (
+          <p
+            data-testid="offline-verification-scope"
+            className="break-words text-xs leading-relaxed text-muted-foreground"
+          >
+            {offlineCheck
+              ? isZh
+                ? `可离线复核的范围为${offlineCheck}，不含模型全量重拟合。请导出 ZIP 后运行离线复核。`
+                : `Offline checks cover the ${offlineCheck} and exclude full model refitting. Export the ZIP and run the offline verifier.`
+              : isZh
+                ? 'ZIP 仅供归档，暂无对应的离线复核项。'
+                : 'The ZIP is for archiving only. No offline check applies.'}
+          </p>
+        )}
         {demoRun && (
           <p className="rounded-lg border border-hairline bg-sidebar/60 px-3 py-2 text-xs font-medium">
             {isZh ? '演示报告 · 本次运行使用模拟数据。' : 'Demo report · This run used synthetic data.'}
@@ -839,24 +881,37 @@ export function ScientificReportPanel({ onBack, runId: runIdProp }: { onBack: ()
               </span>
             </div>
             <ul className="divide-y divide-border/15">
-              {manifestSummary.fileHashes.map(({ filename, sha256 }) => (
-                <li key={filename} className="flex items-center justify-between gap-3 py-2 text-[12px]">
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenArtifactByName(filename)}
-                    className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-foreground transition hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
-                  >
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{filename}</span>
-                  </button>
-                  <span
-                    title={sha256}
-                    className="shrink-0 rounded bg-muted px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground"
-                  >
-                    sha256:{sha256.slice(0, 10)}
-                  </span>
-                </li>
-              ))}
+              {manifestSummary.fileHashes.map(({ filename, sha256 }) => {
+                const output = resolvedRunId && resolveArtifactReference(sessionArtifacts, filename, resolvedRunId);
+                const path = output && output.sha256 === sha256 ? output.path : undefined;
+                return (
+                  <li key={filename} className="flex items-center justify-between gap-3 py-2 text-[12px]">
+                    <span
+                      className="inline-flex min-w-0 items-center gap-1.5 font-mono text-foreground"
+                      title={filename}
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      {path ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenArtifactByName(path)}
+                          className="truncate transition hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
+                        >
+                          {filename}
+                        </button>
+                      ) : (
+                        <span className="truncate">{filename}</span>
+                      )}
+                    </span>
+                    <span
+                      title={sha256}
+                      className="shrink-0 rounded bg-muted px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                    >
+                      sha256:{sha256.slice(0, 10)}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ) : null}

@@ -1,4 +1,5 @@
 include README.md LICENSE NOTICE pyproject.toml uv.lock
+include tests/execution_events.py
 recursive-include omics_assistant/skills/library SKILL.md catalog.json
 include omics_assistant/skills/library/clinical/survival-analysis-clinical/references/risk-table.md
 recursive-include services/fusion_api/app/protocol_catalog/scripts *.py *.R

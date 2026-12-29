@@ -24,10 +24,7 @@ function metadataNumber(metadata: Record<string, unknown>, key: string): number 
   return undefined;
 }
 
-export function formatDurationMs(
-  durationMs: number | null | undefined,
-  options: { running?: boolean } = {},
-): string {
+export function formatDurationMs(durationMs: number | null | undefined, options: { running?: boolean } = {}): string {
   if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
     if (durationMs < 10_000) {
       return `${(durationMs / 1000).toFixed(1)}s`;
@@ -70,12 +67,12 @@ function statusForEvent(type: string, metadata: Record<string, unknown> = {}): T
   if (type === 'error' || type === 'failure_converged' || type.endsWith('_failed') || type === 'run_cancelled') {
     return 'failed';
   }
-  if (type === 'execution_completed' || type === 'tool_result') {
+  if (type === 'execution_completed' || type === 'tool_result' || type === 'tool_call_completed') {
     if (
-      metadata.ok === false
-      || (typeof metadata.exit_code === 'number' && metadata.exit_code !== 0)
-      || metadata.timed_out === true
-      || metadata.cancelled === true
+      metadata.ok === false ||
+      (typeof metadata.exit_code === 'number' && metadata.exit_code !== 0) ||
+      metadata.timed_out === true ||
+      metadata.cancelled === true
     ) {
       return 'failed';
     }
@@ -116,12 +113,7 @@ function displayLanguage(metadata: Record<string, unknown>): string {
   return 'Executor';
 }
 
-const START_EVENT_TYPES = new Set([
-  'tool_call_started',
-  'execution_started',
-  'retrieval_started',
-  'plan_step_started',
-]);
+const START_EVENT_TYPES = new Set(['tool_call_started', 'execution_started', 'retrieval_started', 'plan_step_started']);
 
 const COMPLETION_EVENT_TYPES = new Set([
   'tool_result',
@@ -221,27 +213,32 @@ export function titleForEvent(event: AgentEvent): string {
   if (normalized.type === 'retrieval_completed') return '检索完成';
   if (normalized.type === 'artifact_created') return '生成结果文件';
   if (normalized.type === 'failure_converged') return '重复失败已收敛';
-  if (normalized.type === 'run_cancelled') return '运行已安全终止';
+  if (normalized.type === 'run_cancelled') {
+    return extractStopProofFromAgentEvent(normalized) ? '运行已安全终止' : '运行取消，终止未确认';
+  }
   if (normalized.type === 'error') return '执行出错';
   return normalized.content ?? eventTitle(normalized.type);
 }
 
-export function extractStopProofFromAgentEvent(
-  event: AgentEvent,
-  timestamp?: string,
-): StopProofReceipt | undefined {
+export function extractStopProofFromAgentEvent(event: AgentEvent, timestamp?: string): StopProofReceipt | undefined {
   const normalized = normalizeAgentEvent(event);
   const metadata = normalized.metadata ?? {};
-  const isCancelEvent =
-    normalized.type === 'run_cancelled'
-    || (normalized.type === 'error' && metadataString(metadata, 'error_code') === 'run_cancelled');
-  if (!isCancelEvent) return undefined;
+  if (
+    normalized.type !== 'run_cancelled' ||
+    !normalized.run_id?.trim() ||
+    (metadata.session_id !== undefined && metadata.session_id !== normalized.session_id) ||
+    (metadata.run_id !== undefined && metadata.run_id !== normalized.run_id) ||
+    metadata.accepted !== true ||
+    metadata.terminated !== true ||
+    typeof metadata.namespace_reset !== 'boolean'
+  )
+    return undefined;
   return {
-    runId: normalized.run_id ?? metadataString(metadata, 'run_id') ?? '',
+    runId: normalized.run_id,
     cancelledBy: metadataString(metadata, 'cancelled_by') ?? 'user',
-    accepted: metadata.accepted !== false,
-    terminated: metadata.terminated !== false,
-    namespaceReset: metadata.namespace_reset === true,
+    accepted: true,
+    terminated: true,
+    namespaceReset: metadata.namespace_reset,
     summary: normalized.content ?? undefined,
     timestamp: timestamp ?? normalized.timestamp,
   };
@@ -256,9 +253,7 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
   const actionId = metadataString(metadata, 'action_id') ?? metadataString(metadata, 'execution_id');
   const toolName = metadataString(metadata, 'tool_name');
   const status = statusForEvent(normalized.type, metadata);
-  const startedAt = START_EVENT_TYPES.has(normalized.type)
-    ? timestamp
-    : metadataString(metadata, 'started_at');
+  const startedAt = START_EVENT_TYPES.has(normalized.type) ? timestamp : metadataString(metadata, 'started_at');
   const completedAt = COMPLETION_EVENT_TYPES.has(normalized.type)
     ? (metadataString(metadata, 'completed_at') ?? timestamp)
     : undefined;
@@ -279,7 +274,7 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
         : undefined;
   const detailPayload = {
     type: normalized.type,
-    content: normalized.content ?? undefined,
+    content: normalized.type === 'run_cancelled' ? stopProof?.summary : (normalized.content ?? undefined),
     metadata,
     exit_code: metadata.exit_code,
   };
@@ -309,17 +304,12 @@ export function handleTraceUpdate(event: AgentEvent, index: number, createdAt?: 
 }
 
 function findMatchingStartTrace(traces: TraceRecord[], candidate: TraceRecord): TraceRecord | undefined {
-  const sameRun = (entry: TraceRecord) =>
-    !candidate.runId || !entry.runId || entry.runId === candidate.runId;
+  const sameRun = (entry: TraceRecord) => entry.runId === candidate.runId;
 
   if (candidate.toolCallId) {
     for (let i = traces.length - 1; i >= 0; i -= 1) {
       const entry = traces[i];
-      if (
-        START_EVENT_TYPES.has(entry.eventType ?? '')
-        && sameRun(entry)
-        && entry.toolCallId === candidate.toolCallId
-      ) {
+      if (START_EVENT_TYPES.has(entry.eventType ?? '') && sameRun(entry) && entry.toolCallId === candidate.toolCallId) {
         return entry;
       }
     }
@@ -328,11 +318,7 @@ function findMatchingStartTrace(traces: TraceRecord[], candidate: TraceRecord): 
   if (candidate.actionId) {
     for (let i = traces.length - 1; i >= 0; i -= 1) {
       const entry = traces[i];
-      if (
-        START_EVENT_TYPES.has(entry.eventType ?? '')
-        && sameRun(entry)
-        && entry.actionId === candidate.actionId
-      ) {
+      if (START_EVENT_TYPES.has(entry.eventType ?? '') && sameRun(entry) && entry.actionId === candidate.actionId) {
         return entry;
       }
     }
@@ -342,11 +328,11 @@ function findMatchingStartTrace(traces: TraceRecord[], candidate: TraceRecord): 
     for (let i = traces.length - 1; i >= 0; i -= 1) {
       const entry = traces[i];
       if (
-        START_EVENT_TYPES.has(entry.eventType ?? '')
-        && sameRun(entry)
-        && entry.stepId === candidate.stepId
-        && (!candidate.toolCallId || !entry.toolCallId || entry.toolCallId === candidate.toolCallId)
-        && (!candidate.actionId || !entry.actionId || entry.actionId === candidate.actionId)
+        START_EVENT_TYPES.has(entry.eventType ?? '') &&
+        sameRun(entry) &&
+        entry.stepId === candidate.stepId &&
+        (!candidate.toolCallId || !entry.toolCallId || entry.toolCallId === candidate.toolCallId) &&
+        (!candidate.actionId || !entry.actionId || entry.actionId === candidate.actionId)
       ) {
         return entry;
       }
@@ -392,9 +378,7 @@ export function appendTraceFromEvent(traces: TraceRecord[], event: AgentEvent, c
   return [...traces, next];
 }
 
-export function reduceTraceEvents(
-  events: Array<{ event: AgentEvent; createdAt?: string }>,
-): TraceRecord[] {
+export function reduceTraceEvents(events: Array<{ event: AgentEvent; createdAt?: string }>): TraceRecord[] {
   let traces: TraceRecord[] = [];
   for (const item of events) {
     traces = appendTraceFromEvent(traces, item.event, item.createdAt);

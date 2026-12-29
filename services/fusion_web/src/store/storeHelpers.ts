@@ -331,6 +331,7 @@ export interface TraceEvent extends TraceRecord {}
 export interface RunSummary {
   id: string;
   useDemoCohort?: boolean;
+  inputPaths?: string[];
   status: TaskStatus;
   rawStatus?: string;
   startedAt?: string;
@@ -745,8 +746,15 @@ export function mapPlanStep(step: ApiPlanStep): PlanStep {
 }
 
 export function mapRun(run: ApiRun): RunSummary {
+  const context = run.metadata?.input_context;
+  const inputs = context && typeof context === 'object' && 'inputs' in context ? context.inputs : undefined;
+  const inputPaths =
+    Array.isArray(inputs) && inputs.every((item) => typeof item?.path === 'string')
+      ? inputs.map((item) => item.path)
+      : undefined;
   return {
     id: run.id,
+    inputPaths,
     status: asTaskStatus(run.status),
     rawStatus: run.status,
     useDemoCohort: typeof run.metadata?.use_demo_cohort === 'boolean' ? run.metadata.use_demo_cohort : undefined,
@@ -889,13 +897,32 @@ export function mapTrace(trace: ApiTrace, index: number): TraceEvent {
   return traceFromEvent({ ...payload, type: payload.type ?? trace.type }, index, trace.created_at);
 }
 
+function historicalEvent(record: ApiEventRecord, run?: ApiRun | null): AgentEvent {
+  const { payload, type, run_id, session_id } = record;
+  const metadata = payload?.metadata ?? record.metadata;
+  if (type === 'run_cancelled' || payload?.type === 'run_cancelled') {
+    const conflicts = ['accepted', 'terminated', 'namespace_reset'].some(
+      (key) => record.metadata?.[key] !== undefined && record.metadata[key] !== metadata?.[key],
+    );
+    if (
+      conflicts ||
+      (record.metadata?.run_id !== undefined && record.metadata.run_id !== run_id) ||
+      (record.metadata?.session_id !== undefined && record.metadata.session_id !== session_id) ||
+      !session_id ||
+      run === null ||
+      (run && (run.status !== 'cancelled' || run.session_id !== session_id || run.id !== run_id)) ||
+      (payload?.type !== undefined && payload.type !== type) ||
+      (payload?.session_id !== undefined && payload.session_id !== session_id) ||
+      (payload?.run_id !== undefined && payload.run_id !== run_id)
+    ) {
+      return { type, run_id, session_id };
+    }
+  }
+  return { ...payload, type, run_id, session_id, metadata };
+}
+
 export function mapEventRecordToTrace(event: ApiEventRecord, index: number): TraceEvent {
-  const payload = event.payload ?? { type: event.type, metadata: event.metadata };
-  return traceFromEvent(
-    { ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id },
-    index,
-    event.created_at,
-  );
+  return traceFromEvent(historicalEvent(event), index, event.created_at);
 }
 
 export function mapMessage(message: ApiMessage, index: number): ChatMessage | null {
@@ -938,7 +965,7 @@ export function sortEventRecords(events: ApiEventRecord[]): ApiEventRecord[] {
 export async function listAllRunEvents(sessionId: string, runs: ApiRun[]): Promise<ApiEventRecord[]> {
   if (runs.length === 0) {
     const page = await fusionClient.listEvents(sessionId, undefined, undefined, 1000);
-    return sortEventRecords(page.events ?? []);
+    return sortEventRecords((page.events ?? []).filter((event) => event.session_id === sessionId));
   }
   const perRunEvents = await Promise.all(
     runs.map(async (run) => {
@@ -953,7 +980,7 @@ export async function listAllRunEvents(sessionId: string, runs: ApiRun[]): Promi
         page = await fusionClient.listEvents(sessionId, run.id, afterSequence, 1000);
         events.push(...(page.events ?? []));
       }
-      return events;
+      return events.filter((event) => event.session_id === sessionId && event.run_id === run.id);
     }),
   );
   return sortEventRecords(perRunEvents.flat());
@@ -1285,7 +1312,7 @@ export function buildTelemetryFromProjection(
     const eventType = event.payload?.type ?? event.type;
     if (eventType !== 'done') continue;
     const meta = (event.payload?.metadata ?? event.metadata) as Record<string, unknown> | undefined;
-    const runId = event.payload?.run_id ?? event.run_id;
+    const runId = event.run_id;
     const extracted = extractRunTelemetryFromMetadata(meta, runId);
     if (extracted) {
       const key = runId || `event-${event.event_id}`;
@@ -1326,35 +1353,14 @@ export function selectLatestRun<T extends { id: string; startedAt?: string; star
 
 export function extractLatestStopProof(events: ApiEventRecord[], runs: ApiRun[]): StopProofReceipt | null {
   const latestRun = selectLatestRun(runs);
-  if (latestRun && latestRun.status !== 'cancelled') {
+  if (latestRun?.status !== 'cancelled') {
     return null;
   }
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const record = events[i];
-    const eventRunId = record.payload?.run_id ?? record.run_id;
-    if (latestRun && eventRunId && eventRunId !== latestRun.id) continue;
-    const payload = record.payload ?? { type: record.type, metadata: record.metadata, run_id: record.run_id };
-    const proof = extractStopProofFromAgentEvent(
-      {
-        ...payload,
-        type: payload.type ?? record.type,
-        run_id: payload.run_id ?? record.run_id,
-        metadata: payload.metadata ?? record.metadata ?? null,
-      },
-      record.created_at,
-    );
-    if (proof) return proof;
-  }
-  if (latestRun?.status === 'cancelled') {
-    return {
-      runId: latestRun.id,
-      cancelledBy: 'user',
-      accepted: true,
-      terminated: true,
-      namespaceReset: false,
-      summary: latestRun.error_summary ?? undefined,
-      timestamp: latestRun.ended_at ?? latestRun.started_at,
-    };
+    if (record.run_id !== latestRun.id || record.session_id !== latestRun.session_id) continue;
+    const proof = extractStopProofFromAgentEvent(historicalEvent(record, latestRun), record.created_at);
+    if (proof?.runId === latestRun.id) return proof;
   }
   return null;
 }
@@ -1470,14 +1476,12 @@ export async function refreshSessionProjection(sessionId: string) {
       : fusionClient.getPlanApproval(sessionId),
   ]);
   const session = { ...projection.session, messages: projection.messages ?? projection.session.messages };
+  const runsById = new Map(runs.map((run) => [run.id, run]));
   const traces = reduceTraceEvents(
-    events.map((event) => {
-      const payload = event.payload ?? { type: event.type, metadata: event.metadata };
-      return {
-        event: { ...payload, type: payload.type ?? event.type, run_id: payload.run_id ?? event.run_id },
-        createdAt: event.created_at,
-      };
-    }),
+    events.map((record) => ({
+      event: historicalEvent(record, runsById.get(record.run_id) ?? null),
+      createdAt: record.created_at,
+    })),
   );
   const files = projection.files ?? [];
   const artifacts = projection.artifacts ?? [];

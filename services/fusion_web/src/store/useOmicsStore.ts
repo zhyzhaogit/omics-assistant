@@ -26,11 +26,13 @@ import { createPlanSlice } from './slices/planSlice';
 import { createProjectSlice } from './slices/projectSlice';
 import {
   isAwaitingStopConfirmation,
+  readUrlRouteScope,
   STOP_CONFIRMATION_STATUS_TEXT,
   storeRuntime,
   type OmicsStoreState,
 } from './slices/runtimeContext';
-import { createSessionSlice } from './slices/sessionSlice';
+import { useUiStore } from './uiStore';
+import { clearSessionDrafts, createSessionSlice } from './slices/sessionSlice';
 import { __setReconnectDelayForTests, createStreamSlice } from './slices/streamSlice';
 import { createWorkbenchSlice } from './slices/workbenchSlice';
 
@@ -85,6 +87,8 @@ export const useOmicsStore = create<OmicsStoreState>((set, get, api) => {
     composerDraft: '',
     composerPrefill: null,
     composerHistory: [],
+    draftBeforeHistory: '',
+    invalidatedDraft: null,
     composerHistoryCursor: null,
     templates: [],
     isLoadingTemplates: false,
@@ -132,9 +136,34 @@ if (typeof window !== 'undefined') {
       ensureRunStreamAttached(activeSessionId, activeRunId);
     }
   };
-  window.addEventListener('biomni:auth-restored', () => {
-    const { activeSessionId, hydrateFromApi } = useOmicsStore.getState();
-    if (activeSessionId) void hydrateFromApi();
+  window.addEventListener('biomni:auth-restored', (event) => {
+    const owner = useUiStore.getState().uiPrefsUserId;
+    const userId = (event as CustomEvent<{ userId: string }>).detail?.userId;
+    if (owner && userId && owner !== userId) {
+      useOmicsStore.getState().disconnectActiveStream();
+      storeRuntime.activeSessionLoadGeneration += 1;
+      storeRuntime.activeWorkspaceHydrationGeneration += 1;
+      storeRuntime.inFlightHydration = null;
+      clearSessionDrafts();
+      useOmicsStore.setState({
+        ...useOmicsStore.getInitialState(),
+        activeSessionId: '',
+        activeProjectId: defaultProject.id,
+      });
+      return;
+    }
+    const { activeSessionId, loadedSessionId, hydrateFromApi } = useOmicsStore.getState();
+    if (!activeSessionId) return;
+    if (
+      owner &&
+      owner === userId &&
+      loadedSessionId === activeSessionId &&
+      readUrlRouteScope().sessionId === activeSessionId
+    ) {
+      // Revalidate file identities before enabling send after an in-page login.
+      useOmicsStore.setState({ loadedSessionId: null });
+    }
+    void hydrateFromApi();
   });
   window.addEventListener('online', resumeActiveRunStream);
   document.addEventListener('visibilitychange', () => {

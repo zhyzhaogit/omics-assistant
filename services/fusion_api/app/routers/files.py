@@ -1,16 +1,17 @@
 """Session uploaded files and verified artifacts routes (/api/v1)."""
 
 import hashlib
-import logging
 import mimetypes
 import re
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from services.fusion_api.app.artifact_helpers import (
     _artifact_tree,
@@ -19,8 +20,18 @@ from services.fusion_api.app.artifact_helpers import (
     _query_tabular_slice,
 )
 from services.fusion_api.app.artifact_policy import is_core_dump
-from services.fusion_api.app.file_publication import publication_lock, publish_file, staged_file
+from services.fusion_api.app.file_publication import (
+    check_registration_mutable,
+    check_session_identity,
+    publication_lock,
+    publish_file,
+    publish_session_file,
+    remove_file,
+    staged_file,
+    validate_input_path,
+)
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
+from services.fusion_api.app.input_protection import discard_input_copy, publish_registration
 from services.fusion_api.app.main_models import (
     RunRecord,
     StoredFile,
@@ -36,9 +47,6 @@ from services.fusion_api.app.schemas import (
     FileMetadataRequest,
     LoadExampleRequest,
 )
-
-_logger = logging.getLogger("biomni.fusion")
-
 
 _SAFE_INLINE_MIME_TYPES = frozenset(
     {
@@ -65,6 +73,21 @@ def _sanitize_mime_type(filename: str, client_mime: str | None) -> str:
     if not normalized or normalized == "application/octet-stream":
         return guessed or "application/octet-stream"
     return normalized
+
+
+@lru_cache(maxsize=256)
+def _verified_digest(path: Path, device: int, inode: int, size: int, modified: int, changed: int) -> str:
+    """Avoid rehashing a large table for every page. Recheck on any file change."""
+    return compute_file_sha256(path)
+
+
+def _check_stored_content(path: Path, digest: str, label: str) -> None:
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    if digest:
+        info = path.stat()
+        if digest != _verified_digest(path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            raise HTTPException(status_code=409, detail=f"{label} failed integrity verification.")
 
 
 def _content_file_response(path: Path, *, filename: str, mime_type: str, inline: bool) -> FileResponse:
@@ -108,17 +131,29 @@ def build_files_router(
 
     @router.post("/api/v1/sessions/{session_id}/files")
     def register_file(session_id: str, request: FileMetadataRequest) -> dict[str, Any]:
-        _get_session_or_404(storage, session_id)
-        if not _is_safe_relative_path(request.path):
-            raise HTTPException(status_code=400, detail="Unsafe path")
-        stored = StoredFile(
-            id=f"file-{uuid4().hex}",
-            name=request.name,
-            path=request.path,
-            mime_type=_sanitize_mime_type(request.name, request.mime_type),
-            size_bytes=request.size_bytes,
-        )
-        storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
+        with publication_lock:
+            session = _get_session_or_404(storage, session_id)
+            if not _is_safe_relative_path(request.path):
+                raise HTTPException(status_code=400, detail="Unsafe path")
+            check_registration_mutable(storage, session_id, request.path)
+            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, request.path)
+            if path.is_file() and path.stat().st_size != request.size_bytes:
+                raise HTTPException(status_code=409, detail="File size does not match the workspace file.")
+            existing = next((item for item in session.files if item.path == request.path), None)
+            stored = StoredFile(
+                id=existing.id if existing else f"file-{uuid4().hex}",
+                name=request.name,
+                path=request.path,
+                mime_type=_sanitize_mime_type(request.name, request.mime_type),
+                size_bytes=request.size_bytes,
+                sha256=existing.sha256 if existing else "",
+            )
+            if existing and existing.size_bytes == stored.size_bytes:
+                # The same registration may now have bytes for the first time.
+                stored.created_at = existing.created_at
+        workspace = (artifact_workspace_root / (session.workspace_path or session.id)).resolve()
+        with publish_registration(storage, session, stored, path, workspace, metadata_only=True):
+            storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
         return stored.to_dict()
 
     @router.post("/api/v1/sessions/{session_id}/files/upload", status_code=201)
@@ -153,10 +188,17 @@ def build_files_router(
                 size_bytes=size_bytes,
                 sha256=digest,
             )
-            with publish_file(staged, path, overwrite=overwrite):
-                storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
-        refreshed = _get_session_or_404(storage, session_id)
-        persisted = next((f for f in refreshed.files if f.path == relative_path), stored)
+            persisted = await run_in_threadpool(
+                publish_session_file,
+                storage,
+                artifact_workspace_root,
+                session,
+                _current_user(),
+                stored,
+                staged,
+                path,
+                overwrite=overwrite,
+            )
         return persisted.to_dict()
 
     @router.post("/api/v1/sessions/{session_id}/load-example")
@@ -174,7 +216,9 @@ def build_files_router(
         targets = []
         registrations = []
         with publication_lock, ExitStack() as batch:
-            existing_by_path = {f.path: f for f in _get_session_or_404(storage, session_id).files}
+            current = _get_session_or_404(storage, session_id)
+            check_session_identity(session, current)
+            existing_by_path = {f.path: f for f in current.files}
             for item in dataset_files:
                 relative_path = f"uploads/{item.name}"
                 targets.append(relative_path)
@@ -186,10 +230,14 @@ def build_files_router(
                         raise HTTPException(status_code=409, detail="Example filename conflicts with an existing file")
                     if existing is not None and existing.sha256 == digest:
                         continue
+                    check_registration_mutable(storage, session_id, relative_path)
                 else:
+                    validate_input_path(relative_path)
                     staged = batch.enter_context(staged_file(dest))
                     staged.write_bytes(item.content)
-                    batch.enter_context(publish_file(staged, dest))
+                    batch.enter_context(
+                        publish_file(storage, artifact_workspace_root, staged, dest, session_id=session_id)
+                    )
                 registrations.append(
                     StoredFile(
                         id=existing.id if existing is not None else f"file-{uuid4().hex}",
@@ -200,13 +248,16 @@ def build_files_router(
                         sha256=digest,
                     )
                 )
+                workspace = (artifact_workspace_root / (session.workspace_path or session.id)).resolve()
+                batch.enter_context(publish_registration(storage, session, registrations[-1], dest, workspace))
             storage.add_files_for_user(session_id, registrations, current_user)
+            batch.close()  # Commit the file replacements before reading the receipt.
 
-        refreshed = _get_session_or_404(storage, session_id)
-        by_path = {f.path: f.to_dict() for f in refreshed.files}
+            refreshed = _get_session_or_404(storage, session_id)
+            by_path = {f.path: f.to_dict() for f in refreshed.files}
         return {
             "example_id": spec.example_id,
-            "files": [by_path[rel_path] for rel_path in targets if rel_path in by_path],
+            "files": [by_path[rel_path] for rel_path in targets],
             "suggested_prompt": spec.suggested_prompt,
         }
 
@@ -220,8 +271,7 @@ def build_files_router(
         session = _get_session_or_404(storage, session_id)
         stored_file = _get_file_or_404(session, file_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        _check_stored_content(path, stored_file.sha256, "Uploaded file")
         return _stored_file_preview(
             stored_file,
             path,
@@ -243,8 +293,7 @@ def build_files_router(
         if _preview_kind(stored_file) != "table":
             raise HTTPException(status_code=422, detail="File is not a tabular CSV/TSV dataset")
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        _check_stored_content(path, stored_file.sha256, "Uploaded file")
         delimiter = "\t" if stored_file.path.lower().endswith(".tsv") else ","
         try:
             return _query_tabular_slice(
@@ -265,8 +314,7 @@ def build_files_router(
         session = _get_session_or_404(storage, session_id)
         stored_file = _get_file_or_404(session, file_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, stored_file.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Uploaded file not found")
+        _check_stored_content(path, stored_file.sha256, "Uploaded file")
         return _content_file_response(
             path,
             filename=stored_file.name,
@@ -276,17 +324,17 @@ def build_files_router(
 
     @router.delete("/api/v1/sessions/{session_id}/files/{file_id}", status_code=204)
     def delete_file(session_id: str, file_id: str) -> Response:
-        session = _get_session_or_404(storage, session_id)
         with publication_lock:
-            removed = storage.delete_file_for_user(session_id, file_id, _current_user())
-            if removed is None:
-                raise HTTPException(status_code=404, detail="File not found")
-            try:
-                path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
-                if path.is_file():
-                    path.unlink()
-            except HTTPException:
-                pass
+            session = _get_session_or_404(storage, session_id)
+            item = _get_file_or_404(session, file_id)
+            if not _is_safe_relative_path(item.path):
+                raise HTTPException(status_code=400, detail="Unsafe path")
+            validate_input_path(item.path)
+            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, item.path)
+            with remove_file(storage, artifact_workspace_root, path, session_id=session_id):
+                if storage.delete_file_for_user(session_id, file_id, _current_user()) is None:
+                    raise HTTPException(status_code=404, detail="File not found")
+            discard_input_copy(storage, session, item)
         return Response(status_code=204)
 
     @router.get("/api/v1/sessions/{session_id}/artifacts")
@@ -304,8 +352,7 @@ def build_files_router(
         session = _get_session_or_404(storage, session_id)
         artifact = _get_artifact_or_404(session, artifact_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Artifact file not found")
+        _check_stored_content(path, artifact.sha256, "Artifact file")
         if is_core_dump(path):
             raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         return _artifact_preview(session_id, artifact, path)
@@ -325,8 +372,7 @@ def build_files_router(
         if _preview_kind(artifact) != "table":
             raise HTTPException(status_code=422, detail="Artifact is not a tabular CSV/TSV dataset")
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Artifact file not found")
+        _check_stored_content(path, artifact.sha256, "Artifact file")
         if is_core_dump(path):
             raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         delimiter = "\t" if artifact.path.lower().endswith(".tsv") else ","
@@ -349,8 +395,7 @@ def build_files_router(
         session = _get_session_or_404(storage, session_id)
         artifact = _get_artifact_or_404(session, artifact_id)
         path = _safe_artifact_file(artifact_workspace_root, session.workspace_path, artifact.path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="Artifact file not found")
+        _check_stored_content(path, artifact.sha256, "Artifact file")
         if is_core_dump(path):
             raise HTTPException(status_code=403, detail="Process core dumps are not deliverable artifacts")
         return _content_file_response(
@@ -362,6 +407,10 @@ def build_files_router(
 
     @router.delete("/api/v1/sessions/{session_id}/artifacts/{artifact_id}", status_code=204)
     def delete_artifact(session_id: str, artifact_id: str) -> Response:
+        with publication_lock:
+            return _delete_artifact(session_id, artifact_id)
+
+    def _delete_artifact(session_id: str, artifact_id: str) -> Response:
         session = _get_session_or_404(storage, session_id)
         artifact = _get_artifact_or_404(session, artifact_id)
         runs = storage.list_runs(session.id)
@@ -375,20 +424,11 @@ def build_files_router(
                 status_code=409,
                 detail="Cannot delete artifact protected by a signed ScientistSignoff attestation.",
             )
-        removed = storage.delete_artifact_for_user(session_id, artifact_id, _current_user())
-        if removed is None:
-            raise HTTPException(status_code=404, detail="Artifact not found")
-        try:
-            path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, removed.path)
-            if path.is_file():
-                path.unlink()
-        except (HTTPException, OSError):
-            logging.getLogger("biomni.fusion").warning(
-                "Failed to unlink deleted artifact %s (%s) from workspace",
-                removed.id,
-                removed.path,
-                exc_info=True,
-            )
+        path = _safe_workspace_write_file(artifact_workspace_root, session.workspace_path, artifact.path)
+        with remove_file(storage, artifact_workspace_root, path, session_id=session_id):
+            if storage.delete_artifact_for_user(session_id, artifact_id, _current_user()) is None:
+                raise HTTPException(status_code=404, detail="Artifact not found")
+        discard_input_copy(storage, session, artifact)
         return Response(status_code=204)
 
     return router

@@ -29,7 +29,7 @@ import { useOmicsStore } from '../../store/useOmicsStore';
 import { fusionClient } from '../../api/fusionClient';
 import { getArtifactRunLabels, parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
 import { formatLanguageBadge, highlightCode, isCodeFilename } from '../../utils/codeHighlight';
-import { formatTraceDisplayTitle, type TraceAccordionRecord } from './TraceAccordion';
+import { formatTraceDisplayTitle, isCancelledTrace, type TraceAccordionRecord } from './TraceAccordion';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../i18n';
 
@@ -298,7 +298,7 @@ export function DockedFileViewer({ traces = [], onLocateTrace, className }: Dock
   };
 
   const traceStatusMeta = (tr: TraceAccordionRecord) => {
-    if (tr.terminalOutcome === 'cancelled' || tr.stopProof) {
+    if (isCancelledTrace(tr)) {
       return {
         label: t('viewerStatusCancelled'),
         cls: 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300',

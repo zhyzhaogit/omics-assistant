@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ from omics_assistant.report import ScientificReportGenerator
 from services.fusion_api.app.main_models import StoredFile
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG, stage_scripts
 from services.fusion_api.app.protocol_catalog.catalog import validate_parameters
+from services.fusion_api.app.protocol_catalog.scripts.clinical_survival_stage1 import read_clinical_model
 from services.fusion_api.app.protocol_catalog.scripts.count_inputs import count_inputs, read_table
 from services.fusion_api.app.protocol_catalog.scripts.scrna_qc_stage1 import filter_cells
 from services.fusion_api.app.run_evidence import chat_execution_receipt
@@ -509,6 +511,8 @@ def _scrna_cohort(
 
 
 def _completed_protocol_stages(events: list[EventRecord], run: RunRecord) -> bool:
+    from omics_assistant.agent.execution_receipts import completion_succeeded
+
     scripts = stage_scripts(run.metadata["protocol_id"])
     receipt = run.metadata.get("protocol_execution")
     if not isinstance(receipt, dict):
@@ -538,13 +542,33 @@ def _completed_protocol_stages(events: list[EventRecord], run: RunRecord) -> boo
                 for event in (start, end)
             )
             or completion.get("ok") is not True
-            or type(completion.get("exit_code")) is not int
-            or completion["exit_code"] != 0
-            or completion.get("timed_out") is not False
-            or completion.get("cancelled") is not False
+            or completion.get("unverified_run_id")
+            or stage.get("unverified_run_id")
+            or not completion_succeeded(completion)
+            or not completion_succeeded(completion | stage)
         ):
             return False
     return True
+
+
+def _read_consensus_csv(path: Path, suffix: str = "") -> pd.DataFrame:
+    from decimal import Decimal
+
+    def probability(token: str) -> float:
+        value = float(token)
+        if not token.isascii() or "_" in token or not 0 <= value <= 1:
+            raise ValueError("Invalid probability.")
+        if value in (0, 1) and Decimal(token) != value:
+            raise ValueError("Probability rounded to an endpoint.")
+        return value
+
+    return pd.read_csv(
+        path,
+        dtype={"gene": str},
+        keep_default_na=False,
+        float_precision="round_trip",
+        converters={field + suffix: probability for field in ("pvalue", "padj")},
+    )
 
 
 def _read_consensus_metrics(
@@ -555,6 +579,7 @@ def _read_consensus_metrics(
     summary: dict[str, Any],
 ) -> dict[str, Any]:
     """Recompute concordance from the two archived stage outputs before trusting metrics."""
+    from scipy.stats import false_discovery_control
 
     def unique_metrics(pairs: list) -> dict:
         metrics = dict(pairs)
@@ -563,8 +588,8 @@ def _read_consensus_metrics(
         return metrics
 
     raw = json.loads(metrics_path.read_text(encoding="utf-8"), object_pairs_hook=unique_metrics)
-    py = pd.read_csv(python_path, dtype={"gene": str}, keep_default_na=False).set_index("gene")
-    r = pd.read_csv(r_path, dtype={"gene": str}, keep_default_na=False).set_index("gene")
+    py = _read_consensus_csv(python_path).set_index("gene")
+    r = _read_consensus_csv(r_path, "_r").set_index("gene")
     if result.index.name != "gene" or list(result.columns) != [
         "baseMean",
         "log2FoldChange",
@@ -588,12 +613,19 @@ def _read_consensus_metrics(
     x, y = paired["log2FoldChange"], paired["log2FoldChange_r"]
     p, q = paired["padj"], paired["padj_r"]
     python_p, r_p = paired["pvalue"], paired["pvalue_r"]
-    for raw_p, adjusted in ((python_p, p), (r_p, q)):
-        if not ((0 <= raw_p) & (raw_p <= adjusted) & (adjusted <= 1)).all():
-            raise ValueError("Invalid engine p-values.")
-    # Both stages use the same logCPM contrast. A null contrast can also give identical unit p-values.
-    if x.eq(y).all() and p.eq(q).all() and python_p.eq(r_p).all() and not (x.eq(0).all() and python_p.eq(1).all()):
-        raise ValueError("Duplicated engine results cannot establish independent completion.")
+    fdr, lfc = summary["adjusted_p_threshold"], summary["abs_log2fc_threshold"]
+    # R write.csv rounds raw and adjusted probabilities independently to 15 significant digits.
+    for raw_p, adjusted, tolerance in ((python_p, p, 0.0), (r_p, q, 1.1e-14)):
+        expected_bh = false_discovery_control(raw_p.to_numpy(), method="bh")
+        if (
+            (adjusted < raw_p).any()
+            or ((adjusted < fdr) != (expected_bh < fdr)).any()
+            or not all(
+                math.isclose(actual, expected, rel_tol=tolerance)
+                for actual, expected in zip(adjusted, expected_bh, strict=True)
+            )
+        ):
+            raise ValueError("Inconsistent engine BH adjustment.")
     expected_columns = {
         "baseMean": paired["baseMean"],
         "log2FoldChange": (x + y) / 2,
@@ -601,13 +633,14 @@ def _read_consensus_metrics(
         "padj": paired[["padj", "padj_r"]].max(axis=1),
     }
     for column, values in expected_columns.items():
+        if column == "padj" and ((result[column].to_numpy() < fdr) != (values.to_numpy() < fdr)).any():
+            raise ValueError("Consensus FDR classification disagrees with engine outputs.")
         tolerance = 1e-15 if column == "log2FoldChange" else 0.0
         if not all(
             math.isclose(observed, expected, rel_tol=1e-12, abs_tol=tolerance)
             for observed, expected in zip(result[column], values, strict=True)
         ):
             raise ValueError("Consensus table disagrees with engine outputs.")
-    fdr, lfc = summary["adjusted_p_threshold"], summary["abs_log2fc_threshold"]
     py_sig = (p < fdr) & (x.abs() >= lfc)
     r_sig = (q < fdr) & (y.abs() >= lfc)
     both = py_sig & r_sig
@@ -779,7 +812,7 @@ def _parse_de_result(
             ):
                 return None, None, [], "Archived pseudobulk result disagrees with retained donors' Welch tests or BH."
         elif csv_path.name == "consensus_de_results.csv":
-            result = pd.read_csv(csv_path, dtype={"gene": str}, keep_default_na=False)
+            result = _read_consensus_csv(csv_path)
         else:
             result = pd.read_csv(csv_path, sep=sep, encoding_errors="replace")
     except Exception as exc:
@@ -945,21 +978,31 @@ def _parse_de_result(
 
 def _clinical_model(path: Path, contract: dict[str, Any]) -> pd.DataFrame:
     time, event, arm = (contract[key] for key in ("time_col", "event_col", "arm_col"))
-    columns = [time, event, arm, *contract["covariates"]]
-    if len(set(columns)) != len(columns):
-        raise ValueError("Clinical model columns must be distinct.")
-    model = pd.read_csv(path, sep=_tabular_sep(path), index_col=0)[columns].copy()
-    if model.empty or not model.index.is_unique or model.index.hasnans or model.isna().any().any():
-        raise ValueError("Clinical model requires unique patient IDs and complete columns.")
-    model[time] = pd.to_numeric(model[time])
-    model[event] = pd.to_numeric(model[event])
-    if not model[time].map(math.isfinite).all() or (model[time] <= 0).any() or not model[event].isin([0, 1]).all():
-        raise ValueError("Clinical follow-up must be finite and positive and events must be binary.")
-    if model[arm].astype(str).str.strip().eq("").any() or any(model[c].nunique() < 2 for c in columns[2:]):
-        raise ValueError("Clinical model requires nonempty arms and varying predictors.")
+    model = read_clinical_model(path, time, event, arm, contract["covariates"])
     # Stage 2 dummy-encodes the arm even when its labels are numeric.
     model[arm] = model[arm].astype("category")
     return model
+
+
+def _chat_fingerprints(
+    inputs: list[StoredFile], digests: dict[str, str], outputs: list[StoredFile]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Use verified run digests. Preserve snapshot identity and disambiguate duplicate filenames."""
+    input_counts = Counter(Path(item.path).name for item in inputs)
+    output_counts = Counter(item.name for item in outputs)
+    frozen = {}
+    for item in inputs:
+        name = Path(item.path).name
+        if item.path.startswith(".artifacts/") or input_counts[name] > 1 or name in output_counts:
+            name = item.path
+        if digest := digests.get(item.id):
+            frozen[name] = digest
+    published = {}
+    for item in outputs:
+        name = item.path if output_counts[item.name] > 1 or item.name in frozen else item.name
+        if item.sha256:
+            published[name] = item.sha256
+    return frozen, published
 
 
 def finalize_session_governance(
@@ -994,6 +1037,10 @@ def finalize_session_governance(
             session,
             files=[StoredFile(**{**item, "owner_user_id": session.owner_user_id}) for item in input_context["inputs"]],
         )
+    elif input_hashes is not None:
+        # At first admission the digest map contains exactly the reserved input IDs,
+        # including an empty set. A concurrent upload belongs to a later turn.
+        session = replace(session, files=[item for item in registered_files if item.id in input_hashes])
     if input_context is not None and not protocol_id:
         # Recheck actual bytes at completion, reusing these digests only within
         # this final gate. Later session registrations do not change run inputs.
@@ -1361,9 +1408,14 @@ def finalize_session_governance(
             for check_name in required_checks
         )
 
-    file_hashes: dict[str, str] = {artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256}
-    for kind, input_path in (("matrix", matrix_path), ("metadata", metadata_path)):
-        if input_path is not None:
+    if not protocol_id and input_hashes is not None:
+        input_fingerprints, output_fingerprints = _chat_fingerprints(session.files, input_hashes, artifacts)
+    else:
+        input_fingerprints = {}
+        output_fingerprints = {artifact.name: artifact.sha256 for artifact in artifacts if artifact.sha256}
+        for kind, input_path in (("matrix", matrix_path), ("metadata", metadata_path)):
+            if input_path is None:
+                continue
             if protocol_id:
                 # _protocol_inputs verified the selected bytes against this registration.
                 digest = next(item.sha256 for item in session.files if item.path == parameters[f"{kind}_path"])
@@ -1372,7 +1424,7 @@ def finalize_session_governance(
             else:
                 digest = compute_file_sha256(input_path)
             if digest:
-                file_hashes[input_path.name] = digest
+                input_fingerprints[input_path.name] = digest
 
     manifest = DatasetManifest(
         dataset_id=f"ds-{session_id[:8]}",
@@ -1384,7 +1436,7 @@ def finalize_session_governance(
         feature_count=feature_count,
         groups=groups,
         validation_status=input_status,
-        file_hashes=file_hashes,
+        file_hashes={**output_fingerprints, **input_fingerprints},
     )
 
     execution_metadata = next(
@@ -1618,11 +1670,7 @@ def finalize_session_governance(
             execution_id=execution_id,
             runner_backend="executor" if execution_records else "unknown",
             code_hash=code_hashes[-1] if code_hashes else None,
-            input_hashes={
-                name: digest
-                for name, digest in file_hashes.items()
-                if name in {path.name for path in (matrix_path, metadata_path) if path is not None}
-            },
+            input_hashes=input_fingerprints,
             output_artifacts=output_records,
             parameters=parameters,
             executed_at=run.started_at,

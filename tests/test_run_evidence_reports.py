@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from omics_assistant.agent.events import AgentEvent
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import RunRecord, StoredFile
+from tests.execution_events import execution_completed
 
 
 def _setup(tmp_path, disk=False, on_execution=None, done_ok=True):
@@ -21,26 +22,26 @@ def _setup(tmp_path, disk=False, on_execution=None, done_ok=True):
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": session_id, "workspace_path": workspace_path}
 
-        def stream_message(self, session_id, message, *, task_context=None, **kwargs):
+        def stream_message(self, session_id, message, *, run_id, task_context=None, **kwargs):
             if message.startswith("execution-only"):
                 if on_execution is not None:
                     on_execution(storage, workspace)
-                yield AgentEvent(
-                    type="execution_completed",
-                    session_id=session_id,
-                    metadata={
-                        "ok": message == "execution-only-success",
-                        "exit_code": 0 if message == "execution-only-success" else 1,
-                    },
+                yield execution_completed(
+                    session_id, run_id, "execute", exit_code=0 if message == "execution-only-success" else 1
                 )
             elif message != "discussion":
-                yield AgentEvent(type="execution_started", session_id=session_id)
+                yield AgentEvent(
+                    type="execution_started",
+                    session_id=session_id,
+                    run_id=run_id,
+                    metadata={"run_id": run_id, "action_id": "calculate"},
+                )
                 if on_execution is not None:
                     on_execution(storage, workspace)
                 sign = 1 if task_context["confirmed_design"]["contrast"][0] == "treated" else -1
                 result = workspace / "de_results.csv"
                 result.write_text(f"gene,log2FoldChange,padj\ng1,{sign * 2},0.001\ng2,0.2,0.8\n")
-                yield AgentEvent(type="execution_completed", session_id=session_id, metadata={"ok": True})
+                yield execution_completed(session_id, run_id, "calculate")
                 yield AgentEvent(
                     type="artifact_created",
                     session_id=session_id,
@@ -51,7 +52,10 @@ def _setup(tmp_path, disk=False, on_execution=None, done_ok=True):
                         "size_bytes": result.stat().st_size,
                     },
                 )
-            yield AgentEvent(type="final_answer", session_id=session_id, content="Recorded test output.")
+            answer = "Recorded test output."
+            if message == "execution-only-failed" and not done_ok:
+                answer = "Execution failed with exit code 1."
+            yield AgentEvent(type="final_answer", session_id=session_id, content=answer)
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": done_ok})
 
     app = create_app(
@@ -82,6 +86,27 @@ def _setup(tmp_path, disk=False, on_execution=None, done_ok=True):
         "contrast": ["treated", "control"],
     }
     return client, storage, workspace, design
+
+
+def test_design_cannot_start_after_a_bound_registration_changed(tmp_path, monkeypatch):
+    from services.fusion_api.app.routers import runs
+
+    client, storage, workspace, design = _setup(tmp_path, disk=True)
+    prepare = runs.prepare_confirmed_design
+
+    def replace_after_confirmation(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        path = workspace / "counts.csv"
+        path.write_text(path.read_text().replace("2000", "2001"))
+        item = next(item for item in storage.get_session("study").files if item.path == path.name)
+        item.sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        storage.add_file("study", item, kind="file")
+        return result
+
+    monkeypatch.setattr(runs, "prepare_confirmed_design", replace_after_confirmation)
+    response = client.post("/api/v1/sessions/study/messages", json={"message": "analyze", "design_context": design})
+    assert response.status_code == 409
+    assert not storage.list_runs("study") and not storage.get_session("study").messages
 
 
 def _analyze(client, storage, design):
@@ -170,7 +195,9 @@ def test_signoff_requires_explicit_run_and_does_not_sign_a_later_analysis(tmp_pa
     assert signoff["run_id"] == a
     assert signoff["signature_hash"] == _review_digest(signoff, original["markdown_content"])
     assert client.get(f"/api/v1/sessions/study/scientific-report?run_id={b}").json()["report"]["signoff"] is None
-    assert storage.get_run("study", a).metadata["governance"]["report"] == original
+    frozen = storage.get_run("study", a).metadata["governance"]["report"]
+    assert "offline_verification_scope" not in frozen
+    assert original == {**frozen, "offline_verification_scope": None}
 
 
 @pytest.mark.parametrize("marked", [False, True])
@@ -198,7 +225,7 @@ def test_demo_review_preserves_signed_text_and_skips_scientific_memory(tmp_path,
     assert original["data_source"] == "synthetic_demo"
     assert original["markdown_content"].count(label) == 1
     if marked:
-        assert original == report
+        assert original == {**report, "offline_verification_scope": None}
     else:
         assert original["frozen_markdown_content"] == markdown
     result = client.post(f"{base}/signoff", json={**REVIEW, "run_id": "demo"}).json()
@@ -261,15 +288,33 @@ def test_explicit_unpublished_run_is_unavailable_for_all_endpoints(tmp_path, sta
 
 
 @pytest.mark.parametrize(
-    "message,available", [("discussion", False), ("execution-only-failed", False), ("execution-only-success", True)]
+    "message,status,available",
+    [
+        ("discussion", "completed", False),
+        ("execution-only-failed", "failed", False),
+        ("execution-only-success", "completed", True),
+    ],
 )
-def test_publication_requires_successful_execution_or_registered_output(tmp_path, message, available):
+def test_publication_requires_successful_execution_or_registered_output(tmp_path, message, status, available):
     client, storage, _, _ = _setup(tmp_path)
     assert client.post("/api/v1/sessions/study/messages", json={"message": message}).status_code == 200
     run = storage.list_runs("study")[-1]
-    assert run.status == "completed"
+    assert run.status == status
     assert ("governance" in run.metadata) is available
     assert client.get("/api/v1/sessions/study/scientific-report").status_code == (200 if available else 404)
+
+
+def test_explained_execution_failure_persists_answer_without_report(tmp_path):
+    client, storage, _, _ = _setup(tmp_path, done_ok=False)
+    response = client.post("/api/v1/sessions/study/messages", json={"message": "execution-only-failed"})
+    assert response.status_code == 200
+    run = storage.get_run("study", response.headers["x-run-id"])
+    assert run.status == "failed"
+    answer = storage.get_session("study").messages[-1]
+    assert answer.role == "assistant"
+    assert answer.content == "Execution failed with exit code 1."
+    assert "governance" not in run.metadata
+    assert client.get("/api/v1/sessions/study/scientific-report").status_code == 404
 
 
 def test_failed_run_with_outputs_does_not_publish_report(tmp_path):

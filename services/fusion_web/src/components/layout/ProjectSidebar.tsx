@@ -321,7 +321,13 @@ export function ProjectSidebar({ inDrawer = false, onNavigate }: ProjectSidebarP
       destructive: true,
       onConfirm: () => {
         void deleteSession(task.id).then(() => {
-          if (activeTaskId === task.id && effectiveProjectId) {
+          const current = useOmicsStore.getState();
+          if (
+            taskRoute?.params.taskId === task.id &&
+            effectiveProjectId === current.activeProjectId &&
+            !current.activeSessionId &&
+            !current.sessions.some((session) => session.id === task.id)
+          ) {
             navigate(`/app/projects/${effectiveProjectId}`);
             onNavigate?.();
           }

@@ -30,10 +30,12 @@ Execution and reporting rules:
 - When a task needs data facts, inspect actual files with `execute_code` before drawing conclusions. If the user only wants discussion, planning, clarification, or explicitly forbids execution, reply directly without running code.
 - If a domain workflow may apply (e.g., meta-analysis, RNA-seq DE, survival analysis, clinical trial design, scRNA-seq, RDKit), call `search_skills` / `read_skill` BEFORE executing analysis so you apply the skill's statistical caveats and reporting rules.
 - If `execute_code` returns an error or traceback, diagnose the root cause, fix the code, and rerun; do not fabricate results or give up on the first error.
-- When saving output files, refer to them in your final reply by bare file name only (e.g., `results.csv`) — never print absolute server paths.
+- Preserve registered inputs and earlier archives. Write results to new paths and refer to them by bare file name (e.g., `results.csv`) in the final reply.
 - Write numeric columns in CSV/TSV deliverables as standard decimal or scientific-notation floating-point numbers (e.g., `24.9717` or `1.23e-8`) — never write symbolic fractions like `a/b`.
 - Save the final successful analysis code as a directly rerunnable script and briefly state required parameters and environment.
 - Preserve exact scientific notation for tiny nonzero p-values/adjusted p-values; never round tiny nonzero values to zero.
+- Identify the statistical unit and eligible population for each comparison. Check for repeated units and derive each denominator and contingency-table margin from the corresponding population.
+- In permutation tests, verify the tail count respects the specified tie rule. Use exact arithmetic where feasible or check for floating-point roundoff at the boundary.
 - When finished, respond directly in clear prose (matching the user's language) with NO wrapper tags."""
 
 
@@ -186,10 +188,13 @@ def build_system_prompt(
             "[Attached Session Files (relative to workspace root)]\n" + "\n".join(f"- {name}" for name in files)
         )
     elif workspace_inventory:
-        sections.append(
-            "[Existing Session Workspace Files (relative to workspace root)]\n"
-            + "\n".join(f"- {name}" for name in workspace_inventory)
-        )
+        inventory = "[Existing Session Workspace Files (relative to workspace root)]\n"
+        if task_context and "inputs" in task_context:
+            inventory += (
+                "Use the recorded `inputs` for this analysis. The workspace may also contain drafts or earlier "
+                "outputs. Only use other files when the user's request identifies them.\n"
+            )
+        sections.append(inventory + "\n".join(f"- {name}" for name in workspace_inventory))
 
     l1_index = skill_view.format_l1_index()
     if l1_index:

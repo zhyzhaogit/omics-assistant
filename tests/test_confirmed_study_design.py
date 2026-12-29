@@ -7,6 +7,7 @@ from omics_assistant.agent.events import AgentEvent
 from omics_assistant.governance.contract import ResearchContract
 from services.fusion_api.app.main import create_app
 from services.fusion_api.app.main_models import StoredFile
+from tests.execution_events import execution_completed
 
 
 def _client(tmp_path, *, executes=False):
@@ -16,12 +17,10 @@ def _client(tmp_path, *, executes=False):
         def create_session(self, *, workspace_path=None, session_id=None):
             return {"session_id": session_id, "workspace_path": workspace_path}
 
-        def stream_message(self, session_id, message, *, task_context=None, **kwargs):
+        def stream_message(self, session_id, message, *, run_id, task_context=None, **kwargs):
             contexts.append(task_context)
             if executes:
-                yield AgentEvent(
-                    type="execution_completed", session_id=session_id, metadata={"ok": True, "exit_code": 0}
-                )
+                yield execution_completed(session_id, run_id, "inspect")
             yield AgentEvent(type="final_answer", session_id=session_id, content="Inspected.")
             yield AgentEvent(type="done", session_id=session_id, metadata={"ok": True})
 

@@ -19,7 +19,7 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "3.1.1"
+VERSION = "3.2.0"
 STEM = f"omics_assistant-{VERSION}"
 DIST_INFO = f"{STEM}.dist-info"
 LIBRARY = "omics_assistant/skills/library"
@@ -141,6 +141,7 @@ def expected_files(*, wheel: bool, require_web: bool) -> set[str]:
     else:
         required.update({"README.md", "MANIFEST.in", "pyproject.toml", "uv.lock", "PKG-INFO", "setup.cfg"})
         required.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").glob("test*.py"))
+        required.add("tests/execution_events.py")
         for name in ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "requires.txt", "top_level.txt"):
             required.add(f"omics_assistant.egg-info/{name}")
     if require_web or (ROOT / WEB).is_dir():

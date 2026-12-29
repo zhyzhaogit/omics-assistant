@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasScientificReportEvidence, ScientificReportPanel } from './ScientificReportPanel';
 import { useOmicsStore } from '../../store/useOmicsStore';
@@ -23,6 +23,7 @@ describe('ScientificReportPanel', () => {
     useOmicsStore.setState({
       locale: 'zh',
       activeSessionId: 'session-gov-1',
+      artifacts: [],
       runs: [],
       loadScientificReport: vi.fn().mockResolvedValue(null),
       scientificReport: {
@@ -123,6 +124,53 @@ describe('ScientificReportPanel', () => {
     });
   });
 
+  it.each([
+    ['kaplan_meier/v1', 'KM 风险表、曲线数值和中位生存时间', 'KM risk table, curve values and median survival'],
+    ['clinical_survival_cox_km/cohort_baseline_summary.csv', '临床基线汇总', 'clinical baseline summary'],
+    ['dual_engine_consensus_deg/consensus_metrics.json', '双引擎一致性指标', 'dual-engine agreement metrics'],
+  ])('describes the candidate ZIP check for %s in both languages', async (scope, zh, en) => {
+    const report = useOmicsStore.getState().scientificReport!;
+    const exportDossier = vi.fn().mockResolvedValue(true);
+    useOmicsStore.setState({ scientificReport: { ...report, offline_verification_scope: scope }, exportDossier });
+    render(<ScientificReportPanel onBack={vi.fn()} runId={report.run_id} />);
+    await screen.findByText('本会话未记录验证候选项。');
+    const note = screen.getByTestId('offline-verification-scope');
+    expect(note).toHaveTextContent('可离线复核的范围');
+    expect(note).toHaveTextContent(zh);
+    expect(note).toHaveTextContent('导出 ZIP');
+    expect(note).toHaveTextContent('不含模型全量重拟合');
+    expect(note).not.toHaveTextContent(/已通过|已验证|可复现/);
+    const button = screen.getByTestId('scientific-report-export-dossier');
+    expect(button).toHaveAttribute('title', '导出研究卷宗 ZIP');
+    fireEvent.click(button);
+    expect(exportDossier).toHaveBeenCalledWith(report.run_id);
+    act(() => useOmicsStore.setState({ locale: 'en' }));
+    expect(note).toHaveTextContent(en);
+    expect(note).toHaveTextContent('Export the ZIP');
+    expect(note).not.toHaveTextContent(/ready|verified|passed/i);
+  });
+
+  it.each([
+    null,
+    undefined,
+    'unknown/v2',
+  ])('shows archive-only guidance for %s and hides stale run scope', async (scope) => {
+    const report = useOmicsStore.getState().scientificReport!;
+    useOmicsStore.setState({ scientificReport: { ...report, offline_verification_scope: 'kaplan_meier/v1' } });
+    const { rerender } = render(<ScientificReportPanel onBack={vi.fn()} runId={report.run_id} />);
+    await screen.findByText('本会话未记录验证候选项。');
+    rerender(<ScientificReportPanel onBack={vi.fn()} runId="other" />);
+    expect(screen.queryByTestId('offline-verification-scope')).toBeNull();
+    act(() =>
+      useOmicsStore.setState({ scientificReport: { ...report, run_id: 'other', offline_verification_scope: scope } }),
+    );
+    const note = screen.getByTestId('offline-verification-scope');
+    expect(note).toHaveTextContent('仅供归档，暂无对应的离线复核项');
+    expect(note).not.toHaveTextContent(/KM|unknown/);
+    act(() => useOmicsStore.setState({ locale: 'en' }));
+    expect(note).toHaveTextContent('No offline check applies');
+  });
+
   it('labels the report source and distinguishes missing, invalid and unavailable records', async () => {
     useOmicsStore.setState({ runs: [{ id: 'run-gov-1', status: 'completed', useDemoCohort: true }] });
     render(<ScientificReportPanel onBack={vi.fn()} />);
@@ -206,7 +254,46 @@ describe('ScientificReportPanel', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it('clears the review draft when changing runs', async () => {
+  it('only links a file fingerprint to the matching verified output of this report', () => {
+    const digest = 'a'.repeat(64);
+    const archivedInput = `.artifacts/earlier/${digest}/inventory.json`;
+    const outputPath = `.artifacts/run-gov-1/${digest}/inventory.json`;
+    const previewArtifactByName = vi.fn().mockResolvedValue(true);
+    const output = {
+      id: 'result',
+      type: 'data' as const,
+      filename: 'inventory.json',
+      path: outputPath,
+      size: '1 KB',
+      generatedAt: 'now',
+      sha256: digest,
+    };
+    useOmicsStore.setState({
+      artifacts: [output, { ...output, id: 'input', path: archivedInput }],
+      governance: {
+        ...useOmicsStore.getState().governance!,
+        manifest: { file_hashes: { [archivedInput]: digest, 'notes.txt': digest, 'inventory.json': digest } },
+      },
+      previewArtifactByName,
+    });
+    render(<ScientificReportPanel onBack={vi.fn()} />);
+    const ledger = within(screen.getByTestId('report-provenance-section'));
+    expect(ledger.getByText(archivedInput)).toBeVisible();
+    expect(ledger.getByText('notes.txt')).toBeVisible();
+    expect(ledger.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(ledger.getByRole('button', { name: 'inventory.json' }));
+    expect(previewArtifactByName).toHaveBeenCalledWith(outputPath, 'run-gov-1');
+    act(() => useOmicsStore.setState({ artifacts: [{ ...output, sha256: 'b'.repeat(64) }] }));
+    expect(ledger.queryByRole('button')).toBeNull();
+  });
+
+  it('clears the review draft and ignores late review failures when changing runs', async () => {
+    let rejectReview!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => {
+      rejectReview = reject;
+    });
+    const submit = vi.spyOn(fusionClient, 'submitScientistSignoff').mockReturnValue(pending);
+    useOmicsStore.setState({ errorMessage: null });
     const report = useOmicsStore.getState().scientificReport!;
     const { rerender } = render(<ScientificReportPanel onBack={vi.fn()} runId={report.run_id} />);
     await screen.findByText('本会话未记录验证候选项。');
@@ -215,6 +302,8 @@ describe('ScientificReportPanel', () => {
     fireEvent.change(screen.getByTestId('signoff-decision'), { target: { value: 'REVISION_REQUESTED' } });
     fireEvent.change(screen.getByTestId('signoff-review-notes'), { target: { value: 'Old notes' } });
     expect(screen.getByTestId('signoff-submit-button')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('signoff-submit-button'));
+    expect(submit).toHaveBeenCalledOnce();
 
     act(() => useOmicsStore.setState({ scientificReport: { ...report, run_id: 'other' } }));
     rerender(<ScientificReportPanel onBack={vi.fn()} runId="other" />);
@@ -222,6 +311,9 @@ describe('ScientificReportPanel', () => {
       expect(screen.getByTestId(`signoff-${field}`)).toHaveValue('');
     }
     expect(screen.getByTestId('signoff-submit-button')).toBeDisabled();
+    await act(async () => rejectReview(new Error('Previous review failed')));
+    expect(screen.queryByText('Previous review failed')).toBeNull();
+    expect(useOmicsStore.getState().errorMessage).toBeNull();
   });
 
   it('displays a historical review without inferring a role or decision', async () => {

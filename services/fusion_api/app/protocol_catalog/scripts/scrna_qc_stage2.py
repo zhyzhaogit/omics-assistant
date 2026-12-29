@@ -14,7 +14,13 @@ def pseudobulk_de(counts, obs, cond_col, donor_col):
         raise ValueError("Two independent donor groups with replication are required")
     pb_counts = counts.T.groupby(obs[donor_col]).sum().T
     pb_cond = donors.set_index(donor_col).loc[pb_counts.columns, cond_col]
-    expr = np.log2(pb_counts.values / pb_counts.sum(axis=0).values * 1e6 + 1.0)
+    libraries = pb_counts.sum(axis=0).values
+    # Integer aggregation can wrap to a positive value. Cross-check against floating-point cell totals.
+    cell_totals = pd.Series(counts.values.sum(axis=0, dtype=float), index=obs.index)
+    donor_totals = cell_totals.groupby(obs[donor_col]).sum().loc[pb_counts.columns]
+    if not np.isfinite(libraries).all() or (libraries <= 0).any() or not np.allclose(libraries, donor_totals):
+        raise ValueError("Invalid donor pseudobulk counts or library sizes")
+    expr = np.log2(pb_counts.values / libraries * 1e6 + 1.0)
     cond_levels = sorted(pb_cond.unique())
     m_a = (pb_cond == cond_levels[1]).values
     m_b = (pb_cond == cond_levels[0]).values
@@ -25,7 +31,9 @@ def pseudobulk_de(counts, obs, cond_col, donor_col):
     pvalues = np.ones(len(expr))
     if testable.any():
         test = ttest_ind(group_a[testable], group_b[testable], axis=1, equal_var=False, alternative="two-sided")
-        pvalues[testable] = np.where(np.isfinite(test.pvalue), test.pvalue, 1.0)
+        if not np.isfinite(test.pvalue).all():
+            raise ValueError("Welch test returned non-finite p-values")
+        pvalues[testable] = test.pvalue
 
     res = pd.DataFrame(
         {
@@ -35,6 +43,7 @@ def pseudobulk_de(counts, obs, cond_col, donor_col):
             "padj": false_discovery_control(pvalues, method="bh"),
         }
     ).sort_values("pvalue")
+    res.attrs["tested_genes"] = int(testable.sum())
     return res, cond_levels
 
 
@@ -75,8 +84,11 @@ if not globals().get("__package__"):
     plt.close(fig)
     bh_hits = res["padj"] < 0.05
     report_hits = bh_hits & (res["log2FoldChange"].abs() >= 1)
+    tested = res.attrs["tested_genes"]
     print(
         f"Donor pseudobulk log2(CPM+1), two-sided Welch t-test ({cond_levels[1]} vs {cond_levels[0]}): "
+        f"tested {tested}/{len(res)} genes; "
+        f"{len(res) - tested} with zero within-group variation in at least one group retained at p=1 for BH. "
         f"{int(bh_hits.sum())} genes with BH-adjusted p < 0.05; "
         f"{int(report_hits.sum())} of these also meet |log2FC| >= 1."
     )

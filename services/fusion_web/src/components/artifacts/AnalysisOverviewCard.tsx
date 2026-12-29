@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
-import { CheckCircle2, Circle, Database, FileCheck2, Globe, Loader2 } from 'lucide-react';
+import { CheckCircle2, Circle, Database, FileCheck2, Globe } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
 import { getRunLifecycleStatus, selectLatestRun } from '../../store/storeHelpers';
-import { parseArtifactSnapshotPath } from '../../store/reducers/artifactReducer';
+import { parseArtifactSnapshotPath, resolveArtifactReference } from '../../store/reducers/artifactReducer';
 import type { Artifact } from '../../store/storeHelpers';
 
 const PUBLIC_SOURCE_PATTERNS: { label: string; pattern: RegExp }[] = [
@@ -17,8 +17,8 @@ const PUBLIC_SOURCE_PATTERNS: { label: string; pattern: RegExp }[] = [
   { label: 'UniProt', pattern: /\buniprot\b/i },
 ];
 
-const REQUESTED_FILE_RE =
-  /\b([a-zA-Z0-9][a-zA-Z0-9._-]{1,64}\.(?:csv|tsv|png|pdf|svg|jpg|jpeg|html|json|xlsx|py|R|ipynb))\b/g;
+const MENTIONED_FILE_RE =
+  /(?<![\w./-])((?:[\w.-]+\/)*[a-zA-Z0-9][a-zA-Z0-9._-]{0,64}\.(?:csv|tsv|png|pdf|svg|jpg|jpeg|html|json|xlsx|py|R|ipynb))\b/g;
 
 export function detectPublicDataSources(texts: string[]): string[] {
   const combined = texts.join('\n');
@@ -32,21 +32,16 @@ export function detectPublicDataSources(texts: string[]): string[] {
   return found;
 }
 
-export function extractRequestedFilenames(userMessages: string[], excludeNames?: Set<string>): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  for (const text of userMessages) {
-    for (const match of text.matchAll(REQUESTED_FILE_RE)) {
-      const name = match[1];
-      const key = name.toLowerCase();
-      if (excludeNames?.has(key)) continue;
-      if (!seen.has(key)) {
-        seen.add(key);
-        ordered.push(name);
-      }
-    }
+function extractMentionedFilenames(text: string, inputPaths: string[]): string[] {
+  const names = new Set<string>();
+  const inputs = new Set(inputPaths.flatMap((path) => [path, path.split('/').pop()!]));
+  for (const match of text.matchAll(MENTIONED_FILE_RE)) {
+    const name = match[1];
+    if (inputs.has(name.replace(/^(\.\/)+/, ''))) continue;
+    names.add(name);
+    if (names.size === 6) break;
   }
-  return ordered.slice(0, 6);
+  return [...names];
 }
 
 interface AnalysisOverviewCardProps {
@@ -56,13 +51,6 @@ interface AnalysisOverviewCardProps {
 export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps) {
   const { locale } = useI18n();
   const isZh = locale === 'zh';
-  const userTextsKey = useOmicsStore((state) => {
-    const parts: string[] = [];
-    for (const msg of state.messages) {
-      if (msg.role === 'user') parts.push(msg.content);
-    }
-    return parts.join('\u0000');
-  });
   const cloudFiles = useOmicsStore((state) => state.cloudFiles);
   const runs = useOmicsStore((state) => state.runs);
   const activeRunId = useOmicsStore((state) => state.activeRunId);
@@ -71,58 +59,71 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
   const previewArtifact = useOmicsStore((state) => state.previewArtifact);
   const openDockedTab = useUiStore((state) => state.openDockedTab);
 
-  const userTexts = useMemo(() => (userTextsKey ? userTextsKey.split('\u0000') : []), [userTextsKey]);
+  const currentRun = isStreaming ? runs.find((run) => run.id === activeRunId) : selectLatestRun(runs);
+  const runId = isStreaming ? activeRunId : currentRun?.id;
+  const userText = useOmicsStore(({ messages }) => {
+    if (!runId) return '';
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role !== 'user') continue;
+      if (message.runId === runId) return message.content;
+      if (!message.runId && runs.length === 1 && runs[0].id === runId) return message.content;
+    }
+    return '';
+  });
 
   const publicSources = useMemo(() => {
-    const traceTexts = traces.slice(0, 20).map((tr) => `${tr.title} ${tr.code ?? ''}`);
-    return detectPublicDataSources([...userTexts, ...traceTexts]);
-  }, [userTexts, traces]);
+    if (!runId) return [];
+    const traceTexts = traces
+      .filter((trace) => trace.runId === runId)
+      .slice(0, 20)
+      .map((trace) => `${trace.title} ${trace.code ?? ''}`);
+    return detectPublicDataSources([userText, ...traceTexts]);
+  }, [runId, userText, traces]);
 
-  const requestedFiles = useMemo(() => {
-    const inputNames = new Set(cloudFiles.map((file) => file.filename.toLowerCase()));
-    return extractRequestedFilenames(userTexts, inputNames);
-  }, [userTexts, cloudFiles]);
-
-  const currentRun = useMemo(() => {
-    if (isStreaming && activeRunId) {
-      const active = runs.find((run) => run.id === activeRunId);
-      return active;
-    }
-    return selectLatestRun(runs);
-  }, [runs, activeRunId, isStreaming]);
+  // A later upload or deletion must not change the inputs shown for a completed run.
+  const boundPaths = currentRun?.inputPaths;
+  const paths = useMemo(
+    () => boundPaths ?? cloudFiles.map((file) => file.path || file.filename),
+    [boundPaths, cloudFiles],
+  );
+  const mentionedFiles = useMemo(() => extractMentionedFilenames(userText, paths), [userText, paths]);
 
   const runStatus = currentRun ? getRunLifecycleStatus(currentRun) : isStreaming ? 'running' : null;
 
   const runDeliverables = useMemo(() => {
-    const runId = isStreaming ? activeRunId : currentRun?.id;
+    if (!runId) return [];
     return deliverables.filter((item) => {
       if (item.sizeBytes === 0) return false;
       const snapshot = parseArtifactSnapshotPath(item.path ?? '');
-      return !runId || (snapshot ? snapshot.runId === runId : runs.length <= 1);
+      return snapshot ? snapshot.runId === runId : runs.length === 1 && runs[0].id === runId;
     });
-  }, [deliverables, isStreaming, activeRunId, currentRun, runs.length]);
+  }, [deliverables, runId, runs]);
 
-  const matchedDeliverables = useMemo(() => {
-    const byName = new Map<string, Artifact>();
-    for (const item of runDeliverables) {
-      byName.set(item.filename.toLowerCase(), item);
-    }
-    return requestedFiles.map((filename) => ({
-      filename,
-      artifact: byName.get(filename.toLowerCase()) ?? null,
-    }));
-  }, [requestedFiles, runDeliverables]);
+  const fileMentions = mentionedFiles.map((filename) => {
+    const artifact = resolveArtifactReference(runDeliverables, filename);
+    const ambiguous = !artifact && runDeliverables.some((item) => resolveArtifactReference([item], filename));
+    return { filename, artifact, ambiguous };
+  });
 
   const hasContent =
     currentRun?.useDemoCohort !== undefined ||
     publicSources.length > 0 ||
-    requestedFiles.length > 0 ||
-    (cloudFiles.length > 0 && (runs.length > 0 || deliverables.length > 0));
+    mentionedFiles.length > 0 ||
+    runDeliverables.length > 0 ||
+    (paths.length > 0 && !!runId);
 
   if (!hasContent) return null;
 
-  const pending = runStatus === 'pending' || runStatus === 'running';
-  const completedRequested = matchedDeliverables.filter((item) => item.artifact !== null).length;
+  function sourceLabel() {
+    if (currentRun?.useDemoCohort === true) return isZh ? '模拟数据 · 演示运行' : 'Synthetic demo';
+    if (currentRun?.useDemoCohort === false) return isZh ? '课题文件' : 'Project files';
+    if (boundPaths?.length)
+      return isZh ? `本次输入 · ${boundPaths.length} 个文件` : `Run inputs · ${boundPaths.length}`;
+    if (paths.length) return isZh ? `会话文件 · ${paths.length} 个` : `Session files · ${paths.length}`;
+    if (publicSources.length) return `${isZh ? '提及' : 'Mentioned'} · ${publicSources.join(' / ')}`;
+    return isZh ? '来源未确认' : 'Unconfirmed';
+  }
 
   const statusMeta = (() => {
     switch (runStatus) {
@@ -185,34 +186,14 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
       <dl className="mt-2 space-y-1.5 text-[11.5px]">
         <div className="flex items-start justify-between gap-2">
           <dt className="flex shrink-0 items-center gap-1 text-muted-foreground">
-            {cloudFiles.length > 0 ? (
+            {paths.length > 0 ? (
               <Database className="h-3 w-3 text-muted-foreground" />
             ) : (
               <Globe className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
             )}
             <span>{isZh ? '数据来源' : 'Source'}</span>
           </dt>
-          <dd className="min-w-0 truncate text-right font-medium text-foreground">
-            {currentRun?.useDemoCohort === true
-              ? isZh
-                ? '模拟数据 · 演示运行'
-                : 'Synthetic demo'
-              : currentRun?.useDemoCohort === false
-                ? isZh
-                  ? '课题文件'
-                  : 'Project files'
-                : cloudFiles.length > 0
-                  ? isZh
-                    ? `会话文件 · ${cloudFiles.length} 个`
-                    : `Session files · ${cloudFiles.length}`
-                  : publicSources.length > 0
-                    ? isZh
-                      ? `提及 · ${publicSources.join(' / ')}`
-                      : `Mentioned · ${publicSources.join(' / ')}`
-                    : isZh
-                      ? '来源未确认'
-                      : 'Unconfirmed'}
-          </dd>
+          <dd className="min-w-0 text-right font-medium text-foreground">{sourceLabel()}</dd>
         </div>
 
         <div className="flex items-center justify-between gap-2">
@@ -220,22 +201,18 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
             <FileCheck2 className="h-3 w-3 text-muted-foreground" />
             <span>{isZh ? '已产出成果' : 'Deliverables'}</span>
           </dt>
-          <dd className="font-mono text-[11px] font-medium text-foreground">
-            {requestedFiles.length > 0
-              ? `${completedRequested}/${requestedFiles.length}`
-              : String(runDeliverables.length)}
-          </dd>
+          <dd className="font-mono text-[11px] font-medium text-foreground">{runDeliverables.length}</dd>
         </div>
       </dl>
 
-      {matchedDeliverables.length > 0 ? (
+      {fileMentions.length > 0 ? (
         <div data-testid="overview-deliverables-checklist" className="mt-2.5 border-t border-border/15 pt-2">
           <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-            {isZh ? '目标交付清单' : 'Expected Deliverables'}
+            {isZh ? '提及的文件' : 'Mentioned files'}
           </p>
           <ul className="space-y-1">
-            {matchedDeliverables.map(({ filename, artifact }) => (
-              <li key={filename} className="flex items-center justify-between gap-2">
+            {fileMentions.map(({ filename, artifact, ambiguous }) => (
+              <li key={filename} className="flex items-center justify-between gap-2" title={filename}>
                 {artifact ? (
                   <button
                     type="button"
@@ -256,34 +233,26 @@ export function AnalysisOverviewCard({ deliverables }: AnalysisOverviewCardProps
                   </button>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground">
-                    {pending ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-500" />
-                    ) : (
-                      <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
-                    )}
+                    <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50" />
                     <span className="truncate font-mono text-[11px]">{filename}</span>
                   </div>
                 )}
                 <span
-                  className={`shrink-0 text-[10.5px] font-medium ${
-                    artifact
-                      ? 'text-emerald-700 dark:text-emerald-300'
-                      : pending
-                        ? 'text-blue-600 dark:text-blue-300'
-                        : 'text-muted-foreground'
+                  className={`max-w-[48%] shrink-0 text-right text-[10.5px] font-medium ${
+                    artifact ? 'text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'
                   }`}
                 >
                   {artifact
                     ? isZh
                       ? '有文件'
                       : 'File present'
-                    : pending
+                    : ambiguous
                       ? isZh
-                        ? '待生成'
-                        : 'Pending'
+                        ? '同名文件'
+                        : 'Multiple matches'
                       : isZh
-                        ? '未找到'
-                        : 'Missing'}
+                        ? '本次结果中未找到'
+                        : 'Not found in this run'}
                 </span>
               </li>
             ))}

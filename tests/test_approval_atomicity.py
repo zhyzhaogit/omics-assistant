@@ -266,6 +266,73 @@ def test_omitted_runtime_ids_bind_approval_to_current_run(approval_client):
     assert (checkpoint["session_id"], checkpoint["run_id"], checkpoint["approval_id"]) == ("review", run.id, "check")
 
 
+@pytest.mark.parametrize("change", ["overwrite", "delete", "register", "import"])
+def test_pending_approval_protects_only_its_bound_inputs(approval_client, change):
+    client, runtime, storage = approval_client
+    base = "/api/v1/sessions/review"
+    runtime.requests = lambda sid, rid: [_request(session_id=sid, run_id=rid)]
+    upload = f"{base}/files/upload?filename=source.csv"
+    source = client.post(upload, content=b"original").json()
+    client.post(f"{base}/messages", json={"message": "check", "files": [source["path"]]})
+    assert storage.get_plan_approval("review").status == "pending"
+    draft = client.post(f"{base}/files/upload?filename=draft.csv", content=b"new").json()
+    assert client.delete(f"{base}/files/{draft['id']}").is_success
+    if change == "delete":
+        response = client.delete(f"{base}/files/{source['id']}")
+    elif change == "register":
+        response = client.post(f"{base}/files", json=source)
+    elif change == "import":
+        project = storage.get_session("review").project_id
+        shared = client.post(f"/api/v1/projects/{project}/files/upload?filename=source.csv", content=b"new").json()
+        response = client.post(
+            f"{base}/files/import-from-project", json={"project_file_id": shared["id"], "overwrite": True}
+        )
+    else:
+        response = client.post(f"{upload}&overwrite=true", content=b"new")
+    assert response.status_code == 409
+    assert client.get(f"{base}/files").json()["files"] == [source]
+    assert client.get(f"{base}/files/{source['id']}/content").content == b"original"
+
+
+@pytest.mark.parametrize("action", ["approve", "edit_and_resume"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_changed_workspace_bytes_cannot_authorize_a_checkpoint(approval_client, tmp_path, action, retry):
+    from omics_assistant.agent.executor_client import retry_workspace_path
+
+    client, runtime, storage = approval_client
+    base = "/api/v1/sessions/review"
+    source = client.post(f"{base}/files/upload?filename=source.csv", content=b"original").json()
+    request = {"message": "check", "files": [source["path"]]}
+    if retry:
+        runtime.requests = lambda sid, rid: [AgentEvent(type="final_answer", content="first")]
+        first = client.post(f"{base}/messages", json=request)
+        request = {"message": "check", "retry_run_id": first.headers["x-run-id"]}
+    runtime.requests = lambda sid, rid: [_request(session_id=sid, run_id=rid)]
+    rid = client.post(f"{base}/messages", json=request).headers["x-run-id"]
+    directory = tmp_path / "workspace/review"
+    if retry:
+        directory = retry_workspace_path(directory, rid)
+    path = directory / source["path"]
+    assert path.read_bytes() == b"original"
+    path.write_bytes(b"modified")
+    decisions = []
+
+    def decide(session_id, run_id, approval_id, action, **kwargs):
+        decisions.append(action)
+        return {"accepted": True, "resumed": False}
+
+    runtime.decide_plan_approval = decide
+    runtime.resume_run = lambda *args, **kwargs: iter([])
+    endpoint = f"{base}/runs/{rid}/plan-approval"
+    response = client.post(endpoint, json={"approval_id": "check", "action": action, "feedback": "keep the data"})
+    assert response.status_code == 409 and "input" in response.json()["detail"].lower()
+    assert decisions == []
+    assert storage.get_plan_approval("review").status == "pending"
+    assert storage.get_run_status("review", rid) == "awaiting_approval"
+    assert client.post(endpoint, json={"approval_id": "check", "action": "reject"}).is_success
+    assert decisions == ["reject"]
+
+
 def test_second_request_before_first_runtime_ack_can_be_approved(approval_client, monkeypatch):
     client, runtime, storage = approval_client
     released, second_at_guard, finish = Event(), Event(), Event()

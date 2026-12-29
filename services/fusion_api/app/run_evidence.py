@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from omics_assistant.agent.execution_receipts import verified_execution_success
 from omics_assistant.report import markdown_to_academic_html
 from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.protocol_catalog import PROTOCOL_CATALOG
@@ -61,12 +62,33 @@ def select_analysis_run(storage: FusionStorage, session_id: str, run_id: str | N
     return run
 
 
+def _offline_verification_scope(run: RunRecord) -> str | None:
+    """Name the applicable check. Only exporting and replaying the ZIP can verify it."""
+    protocol_id = run.metadata.get("protocol_id")
+    if protocol_id:
+        receipt = run.metadata.get("protocol_execution")
+        scopes = {
+            "clinical_survival_cox_km": "clinical_survival_cox_km/cohort_baseline_summary.csv",
+            "dual_engine_consensus_deg": "dual_engine_consensus_deg/consensus_metrics.json",
+        }
+        scope = scopes.get(protocol_id)
+    else:
+        receipt = run.metadata["governance"].get("chat_execution")
+        scope = "kaplan_meier/v1"
+    if not isinstance(receipt, dict) or receipt.get("session_id") != run.session_id or receipt.get("run_id") != run.id:
+        return None
+    if protocol_id:
+        return scope if receipt.get("protocol_id") == protocol_id else None
+    return scope if receipt.get("method") == scope else None
+
+
 def report_for_run(run: RunRecord) -> dict[str, Any]:
     """Return a detached presentation of the frozen report and optional review."""
     frozen = run.frozen_report()
     if run.status != "completed" or frozen is None:
         raise ValueError("analysis run unavailable")
     report = deepcopy(frozen)
+    report["offline_verification_scope"] = _offline_verification_scope(run)
     if run.metadata.get("use_demo_cohort") is True:
         markdown = str(frozen.get("markdown_content") or "")
         report.update(use_demo_cohort=True, data_source="synthetic_demo")
@@ -391,6 +413,7 @@ def chat_execution_receipt(
             or event.run_id != run.id
             or event.payload.get("session_id") not in (None, run.session_id)
             or event.payload.get("run_id") not in (None, run.id)
+            or meta.get("session_id") not in (None, run.session_id)
             or meta.get("run_id") != run.id
             or meta.get("unverified_run_id")
             or not isinstance(action, str)
@@ -425,13 +448,7 @@ def chat_execution_receipt(
         if not call or "ok" in call or any(meta.get(k) != call[k] for k in ("language", "code_sha256", "environment")):
             missing.add("execution_completed")
             continue
-        call["ok"] = (
-            meta.get("ok") is True
-            and type(meta.get("exit_code")) is int
-            and meta["exit_code"] == 0
-            and meta.get("cancelled") is False
-            and meta.get("timed_out") is False
-        )
+        call["ok"] = verified_execution_success(meta, run.id)
     receipt = {
         "session_id": run.session_id,
         "run_id": run.id,
@@ -565,6 +582,7 @@ def _protocol_evidence(
     params = receipt.get("parameters")
     if not isinstance(params, dict):
         params = {}
+    launch_params = run.metadata.get("parameters")
     # Never supply launch defaults or coerce strings when inspecting a frozen receipt.
     parameters = {}
     for field in spec["parameters"]:
@@ -580,6 +598,8 @@ def _protocol_evidence(
                 continue
         elif not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)):
             continue
+        if isinstance(launch_params, dict) and key in launch_params and launch_params[key] != value:
+            raise ValueError("protocol execution does not match selected run parameter")
         parameters[key] = value
     if len(parameters) != len(spec["parameters"]):
         parameters.clear()
@@ -598,7 +618,6 @@ def _protocol_evidence(
     if not isinstance(inputs, list):
         inputs = []
     selected = {}
-    launch_params = run.metadata.get("parameters")
     if spec["modality"] in {"bulk_rna_seq", "single_cell"} and params.get("matrix_path") == params.get("metadata_path"):
         missing.append("distinct_inputs")
     for role in ("matrix_path", "metadata_path"):

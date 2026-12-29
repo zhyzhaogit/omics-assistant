@@ -46,7 +46,18 @@ export function createRunsApi(http: FusionHttpClient) {
         ),
         'Run cancel',
       );
-      return (await readJson(response)) as unknown as ApiCancellation;
+      const receipt = (await readJson(response)) as unknown as ApiCancellation;
+      if (
+        receipt?.run?.id !== runId ||
+        receipt.run.session_id !== sessionId ||
+        receipt.accepted !== true ||
+        typeof receipt.terminated !== 'boolean' ||
+        typeof receipt.namespace_reset !== 'boolean' ||
+        receipt.terminated !== (receipt.run.status === 'cancelled')
+      ) {
+        throw new Error('Invalid cancellation receipt for the requested run.');
+      }
+      return receipt;
     },
 
     async getPlanApproval(sessionId: string): Promise<ApiPlanApproval> {

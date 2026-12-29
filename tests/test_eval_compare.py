@@ -32,6 +32,23 @@ def card(*outcomes, prefix="candidate"):
     }
 
 
+@pytest.mark.parametrize(
+    "source", ["eval_cases_extended.py", "eval_methods.py", "execution_receipts.py", "run_evidence.py"]
+)
+def test_grader_identity_covers_method_and_receipt_validation(monkeypatch, source):
+    from pathlib import Path
+
+    root = Path(eval_domain.__file__).resolve().parents[1]
+    original = Path.read_bytes
+
+    def edited(path):
+        return original(path) + (b"\n# changed\n" if path.name == source else b"")
+
+    assert eval_domain._grader_sha256(root) == eval_domain.GRADER_SHA256
+    monkeypatch.setattr(Path, "read_bytes", edited)
+    assert eval_domain._grader_sha256(root) != eval_domain.GRADER_SHA256
+
+
 def test_first_all_and_last_are_distinct_and_include_failed_costs(tmp_path):
     current = card(False, True, True)
     baseline = card(True, True, True, prefix="baseline")
@@ -52,6 +69,7 @@ def test_first_all_and_last_are_distinct_and_include_failed_costs(tmp_path):
     summary = diff["current_summary"]
     assert summary["tasks_passed"] == summary["first_attempt_passed"] == 0
     assert summary["attempts_passed"] == 2 and summary["attempts_total"] == 3
+    assert summary["tasks_passed_all_runs"] == 0
     assert summary["final_passed"] == 1
     assert summary["input_tokens"] == 30 and summary["output_tokens"] == 12 and summary["total_tokens"] == 42
     assert summary["total_duration_s"] == summary["avg_duration_s"] == 7.5
@@ -67,6 +85,9 @@ def test_partial_failure_even_when_first_passes(outcomes):
     assert diff["has_regression"] and eval_compare.exceeds_regression_budget(diff)
     assert diff["current_summary"]["final_passed"] == int(outcomes[-1])
     assert diff["attempt_regressions"] == ["a"]
+    assert diff["baseline_summary"]["tasks_passed_all_runs"] == 1
+    assert diff["current_summary"]["tasks_passed_all_runs"] == 0
+    assert "passed every run: 0/1" in eval_compare.format_comparison_report(diff)
     assert "REGRESSIONS: none" not in eval_compare.format_comparison_report(diff)
 
 
@@ -82,6 +103,7 @@ def test_partial_failure_even_when_first_passes(outcomes):
         lambda c, r, a: c.update(first_attempt_passed=1),
         lambda c, r, a: c.update(attempts_total=2.0),
         lambda c, r, a: c.update(attempts_passed=True),
+        lambda c, r, a: c.update(tasks_passed_all_runs=1),
         lambda c, r, a: c.update(attempt_completion_rate=1),
         lambda c, r, a: c.update(final_passed=0),
         lambda c, r, a: c.update(final_completion_rate=0.5),
@@ -145,6 +167,30 @@ def test_clean_independent_attempts_pass_and_missing_repeat_check_blocks(tmp_pat
     assert eval_compare.main([*args, "--max-regression", "1"]) == 1
     diff = eval_compare.compare_scorecards(current, baseline)
     assert diff["check_regressions"] == [{"task": "a", "check": "value", "attempt": 2}]
+
+
+@pytest.mark.parametrize("source", ["current", "baseline"])
+def test_comparison_cannot_replace_either_input(tmp_path, source):
+    files = {name: tmp_path / f"{name}.json" for name in ("current", "baseline")}
+    for name, path in files.items():
+        path.write_text(json.dumps(card(True, prefix=name)))
+    output = tmp_path / "report.json"
+    output.symlink_to(files[source])
+    args = [str(files["current"]), str(files["baseline"]), "--json-out"]
+    for path in (output, files[source]):
+        assert eval_compare.main([*args, str(path)]) == 2
+        assert json.loads(files[source].read_bytes()) == card(True, prefix=source)
+
+
+def test_evaluation_rejects_replacing_baseline_before_request(tmp_path, monkeypatch):
+    import sys
+
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps(card(True)))
+    monkeypatch.setattr(sys, "argv", ["eval_domain.py", "--baseline", str(path), "--json-out", str(path)])
+    monkeypatch.setattr(eval_domain, "run_task_live", lambda *_: pytest.fail("unexpected live call"))
+    assert eval_domain.main() == 2
+    assert json.loads(path.read_bytes()) == card(True)
 
 
 def test_first_attempt_loss_with_equal_total_and_last():
@@ -213,7 +259,9 @@ def test_historical_rows_are_displayed_but_positive_budget_cannot_verify_them():
     assert eval_compare.exceeds_regression_budget(diff, 1)
 
 
-@pytest.mark.parametrize("field", ["input_sha256", "runs_per_task", "suite_size", "suite", "suite_version"])
+@pytest.mark.parametrize(
+    "field", ["input_sha256", "runs_per_task", "suite_size", "suite", "suite_version", "grader_sha256"]
+)
 def test_matching_omissions_cannot_verify_two_independent_cards(tmp_path, field):
     cards = [card(True, True, prefix=prefix) for prefix in ("current", "baseline")]
     paths = []
@@ -231,6 +279,32 @@ def test_matching_omissions_cannot_verify_two_independent_cards(tmp_path, field)
     assert diff["has_regression"] and eval_compare.exceeds_regression_budget(diff, 1)
     if field == "input_sha256":
         assert len(diff["coverage_errors"]) == 2
+    assert eval_compare.main([*paths, "--fail-on-regression", "--max-regression", "1"]) == 1
+
+
+@pytest.mark.parametrize("previous", [None, True, "123", "X" * 64, "f" * 64])
+def test_changed_or_unknown_grader_cannot_establish_a_gain(tmp_path, previous):
+    current = card(True)
+    baseline = card(False, prefix="base")
+    assert current["grader_sha256"] == baseline["grader_sha256"]
+    assert not eval_compare.compare_scorecards(current, baseline)["coverage_errors"]
+    if previous is None:
+        del baseline["grader_sha256"]
+    else:
+        baseline["grader_sha256"] = previous
+    paths = []
+    for index, score in enumerate((current, baseline)):
+        path = tmp_path / f"{index}.json"
+        path.write_text(json.dumps(score))
+        assert eval_compare.load_scorecard(path)["tasks_passed"] == score["tasks_passed"]
+        paths.append(str(path))
+    diff = eval_compare.compare_scorecards(current, baseline)
+    assert any("grader_sha256" in error for error in diff["coverage_errors"])
+    assert diff["has_regression"] and eval_compare.exceeds_regression_budget(diff, 1)
+    assert not diff["improvements"] and diff["deltas"]["common_completion_rate"] is None
+    assert diff["deltas"]["completion_rate"] is None
+    assert diff["deltas"]["input_tokens"] is None and diff["deltas"]["avg_duration_s"] is None
+    assert "IMPROVEMENTS" not in eval_compare.format_comparison_report(diff)
     assert eval_compare.main([*paths, "--fail-on-regression", "--max-regression", "1"]) == 1
 
 
@@ -329,6 +403,27 @@ def test_incomplete_token_evidence_retains_spend_without_claiming_savings(level,
     assert "token_usage_complete" in report and "baseline 28, delta n/a" in report
 
 
+@pytest.mark.parametrize("current_runs,baseline_runs", [(1, 3), (3, 1)])
+def test_different_repeat_counts_report_spend_without_token_savings(current_runs, baseline_runs):
+    current = card(*([True] * current_runs))
+    baseline = card(*([True] * baseline_runs), prefix="baseline")
+    diff = eval_compare.compare_scorecards(current, baseline)
+    assert diff["current_summary"]["total_tokens"] == 14 * current_runs
+    assert diff["baseline_summary"]["total_tokens"] == 14 * baseline_runs
+    assert "a: different attempt counts" in diff["coverage_errors"]
+    assert all(diff["deltas"][key] is None for key in (*eval_compare.TOKEN_FIELDS, "input_tokens_pct"))
+    assert f"baseline {10 * baseline_runs}, delta n/a, n/a" in eval_compare.format_comparison_report(diff)
+
+
+def test_different_tasks_with_equal_attempt_counts_cannot_certify_token_savings():
+    candidate = card(True)
+    row = candidate["results"][0]
+    row["task"] = row["attempts"][0]["task"] = "other"
+    diff = eval_compare.compare_scorecards(candidate, card(True, prefix="baseline"))
+    assert diff["deltas"]["total_tokens"] is None
+    assert diff["deltas"]["input_tokens_pct"] is None
+
+
 def test_missing_model_call_cannot_certify_cost_even_with_complete_flag():
     current = card(True, True)
     current["results"][0]["attempts"][1]["generate_calls"] = 0
@@ -377,6 +472,7 @@ def test_input_identity_bound_to_filename_and_bytes(inputs):
     for left, right in ((current, baseline), (baseline, current)):
         diff = eval_compare.compare_scorecards(left, right)
         assert diff["coverage_errors"] and eval_compare.exceeds_regression_budget(diff, 1)
+        assert diff["deltas"]["input_tokens_pct"] is None
 
 
 def test_input_and_deck_identity_must_match_even_when_only_one_side_provides_them():

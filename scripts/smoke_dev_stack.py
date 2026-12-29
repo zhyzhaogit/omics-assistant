@@ -167,12 +167,17 @@ def _terminal_conflict(events: list[dict]) -> str | None:
             continue
         if index != len(events) - 1:
             return "duplicate or non-terminal done"
-        failed_statuses = ("failed", "cancelled", "rejected", "error", "timed_out", "interrupted")
+        failure_flags = ("failed", "cancelled", "rejected", "timed_out", "interrupted", "execution_uncertain")
+        failed_statuses = (*failure_flags, "error")
+        exit_code = meta.get("exit_code", 0)
         if (
-            any(meta.get(key) is True for key in failed_statuses)
+            type(exit_code) is not int
+            or exit_code != 0
+            or any(meta.get(key, False) is not False for key in failure_flags)
             or any(meta.get(key) in failed_statuses for key in ("status", "run_status", "terminal_status"))
             or event.get("status") in failed_statuses
             or meta.get("error_code")
+            or meta.get("error_summary")
             or meta.get("error")
         ):
             return "done reports a failed run"
