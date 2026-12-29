@@ -32,6 +32,8 @@ cp -n .env.example .env
 Edit your local `.env` and keep `BIOMNI_AUTH_MODE=local`. Keep passwords and keys private. Model requests may send study context to your configured provider.
 
 - **Login** — Set `BIOMNI_LOCAL_USERNAME` and a nonempty `BIOMNI_LOCAL_PASSWORD`. Registration is enabled by default. For personal use, set `BIOMNI_ALLOW_REGISTER=false`.
+  - **v3.3.0 release** — Use ASCII for the configured account’s username, email and password and for registered users’ usernames to avoid HTTP 500 at login.
+  - **Builds from `main`** — Non-ASCII characters are supported. Enter credentials exactly, including spaces and special characters.
 - **Model** — Choose a provider in the [template](.env.example) and a model with tool support. Set `BIOMNI_SOURCE`, `BIOMNI_LLM_MODEL` and the provider credentials.
 - **OpenAI-compatible endpoint** — Set `BIOMNI_SOURCE=Custom`, `BIOMNI_CUSTOM_BASE_URL` and `BIOMNI_CUSTOM_API_KEY`.
 
@@ -80,6 +82,10 @@ If login works but the request fails, check the model name, credentials and endp
 
 The v3 Python distribution is `omics-assistant`. Its import namespace is `omics_assistant`. The runtime source moves to `services/agent_runtime/` while Compose uses `biomni-runtime`. Keep existing `BIOMNI_*` settings, cookies, and project IDs. The standalone stack uses uploads without automatically fetching a data lake. The v3 distribution excludes the legacy Biomni package, environment scripts, and upstream skill collection.
 
-Omics Assistant grew out of a workbench based on Stanford's [Biomni](https://github.com/snap-stanford/Biomni). The Biomni Team retains credit for upstream work. See the [Apache-2.0 license](LICENSE), [modified-source notices](NOTICE), and [data and third-party terms](license_info.md).
+Omics Assistant is independently maintained and grew out of a workbench based on Stanford's [Biomni](https://github.com/snap-stanford/Biomni). Version 3 runs without installing Biomni. The model integration and cBioPortal client adapt upstream code credited to the Biomni Team. See the [Apache-2.0 license](LICENSE), [modified-source notices](NOTICE), and [data and third-party terms](license_info.md).
 
 [Mapping of the 92 historical skill entries](docs/skill-coverage.tsv) · [Architecture and migration](DETAILS.md) · [Design](DESIGN.md) · [Contributing](CONTRIBUTING.md)
+
+## Feedback
+
+Report ordinary bugs and request features through [GitHub Issues](https://github.com/zhyzhaogit/omics-assistant/issues/new/choose). For vulnerabilities or suspected data exposure, follow [SECURITY.md](SECURITY.md) to report privately. Keep vulnerability details, credentials, session cookies, share links and patient identifiers out of public posts.

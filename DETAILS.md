@@ -1,17 +1,17 @@
 # Omics Assistant v3 architecture and migration
 
-For a fresh deployment, follow the [English](README.en.md) or [Chinese](README.md) quick start from a source checkout. The root [docker-compose.yml](docker-compose.yml) defines the standalone application, including the web build and execution environments.
+For a fresh deployment, follow the [English](README.en.md#quick-start) or [Chinese](README.md#快速启动) quick start from the extracted workbench ZIP or a source checkout. The root [docker-compose.yml](docker-compose.yml) defines the standalone application, including the web build and execution environments.
 
 ## Moving to v3
 
-Omics Assistant grew out of the Biomni-based workbench. The [distribution metadata](pyproject.toml) defines `omics-assistant`, with the version in [omics_assistant/version.py](omics_assistant/version.py). The [source manifest](MANIFEST.in) excludes legacy trees. See [NOTICE](NOTICE) for attribution.
+Omics Assistant is independently maintained and grew out of the Biomni-based workbench. The v3 services run without the upstream Biomni package. The [distribution metadata](pyproject.toml) defines `omics-assistant`, with the version in [omics_assistant/version.py](omics_assistant/version.py). The [source manifest](MANIFEST.in) excludes legacy trees. See [NOTICE](NOTICE) for upstream attribution and modifications.
 
 | Area | Action for maintainers |
 | --- | --- |
 | Python callers | Point imports for the retained modules at `omics_assistant`. Review code that instantiated Biomni A1 or called upstream tools individually. The v3 workbench starts its agent through the native runtime service. |
 | Service entry points | Update source references to [services/agent_runtime/](services/agent_runtime/). Keep `biomni-runtime` as the Compose DNS name and `http://biomni-runtime:8001` as the internal runtime URL. |
 | Deployment identity | Preserve `BIOMNI_*`, `VITE_BIOMNI_API_TARGET`, `biomni_session`, `biomni_csrf`, browser storage keys, and existing project IDs such as `biomni-general-biology`. Keep the same local username and user ID mapping when reopening an installation. |
-| Skills and data | Review any `BIOMNI_KNOW_HOW_DIR` override. It selects a filesystem catalog in place of the bundled one. Replace references to upstream skill IDs with reviewed guides. Supply study files by upload. External datasets require separate access and terms. |
+| Skills and data | For a custom catalog, mount the same directory read-only in both `fusion-api` and `biomni-runtime` and set `BIOMNI_KNOW_HOW_DIR` to its shared container path. This replaces the bundled catalog. Replace references to upstream skill IDs with reviewed guides. Supply study files by upload. External datasets require separate access and terms. |
 
 Before upgrading an existing deployment, record its Compose project name, volume mappings, and image versions. Back up the SQLite database and corresponding workspace together while writes are stopped. Test the new services on an isolated copy and verify login, project ownership, file access, and previous runs before switching over. The root Compose stack uses named volumes. A separate development checkout's `.runtime/` directory requires an explicit transfer. Let the [schema migration code](services/fusion_api/app/db/migrations.py) check the database version.
 

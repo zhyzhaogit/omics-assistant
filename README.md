@@ -32,6 +32,8 @@ cp -n .env.example .env
 编辑本机的 `.env`，保留 `BIOMNI_AUTH_MODE=local`。密码和密钥请保存在本机。研究上下文可能会发送到你配置的模型服务商。
 
 - **登录账号**　设置 `BIOMNI_LOCAL_USERNAME` 和非空的 `BIOMNI_LOCAL_PASSWORD`。模板默认开放注册，个人使用可设置 `BIOMNI_ALLOW_REGISTER=false`。
+  - **v3.3.0 发行包**　预设账号的用户名、邮箱和密码，以及注册用户的用户名，请使用 ASCII 字符，避免登录时出现 HTTP 500。
+  - **从 `main` 构建**　支持中文等非 ASCII 字符。登录时请原样输入凭据，包括空格和特殊字符。
 - **模型**　在[配置模板](.env.example)中选一组支持工具调用的模型配置，填写 `BIOMNI_SOURCE`、`BIOMNI_LLM_MODEL` 和对应凭据。
 - **OpenAI 兼容接口**　设置 `BIOMNI_SOURCE=Custom`，填写 `BIOMNI_CUSTOM_BASE_URL` 和 `BIOMNI_CUSTOM_API_KEY`。
 
@@ -80,6 +82,10 @@ docker compose -f docker-compose.yml ps
 
 v3 的 Python 发行包名为 `omics-assistant`，导入名为 `omics_assistant`。运行时源码迁至 `services/agent_runtime/`，Compose 服务名沿用 `biomni-runtime`。保留已有 `BIOMNI_*` 配置键、Cookie 和项目 ID。独立部署使用上传文件，不自动下载数据湖。v3 发行范围排除旧版 Biomni 包、环境脚本及上游技能库。
 
-组学助手源自基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni) 构建的工作台，保留上游作者 Biomni Team 的署名。详见 [Apache-2.0 许可证](LICENSE)、[来源与修改声明](NOTICE)及[数据和第三方使用条款](license_info.md)。
+组学助手是独立维护的项目，源自基于斯坦福 [Biomni](https://github.com/snap-stanford/Biomni) 构建的工作台。v3 可独立运行，无需安装 Biomni。模型接入和 cBioPortal 客户端改编自上游代码，保留 Biomni Team 的署名。详见 [Apache-2.0 许可证](LICENSE)、[来源与修改声明](NOTICE)及[数据和第三方使用条款](license_info.md)。
 
 [旧版 92 个技能入口的逐项映射](docs/skill-coverage.tsv) · [架构与迁移](DETAILS.md) · [设计规范](DESIGN.md) · [贡献指南](CONTRIBUTING.md)
+
+## 反馈
+
+普通故障和功能建议可通过 [GitHub Issues](https://github.com/zhyzhaogit/omics-assistant/issues/new/choose) 提交。安全漏洞或疑似数据泄露请按 [SECURITY.md](SECURITY.md) 私下报告。请勿公开漏洞细节、凭据、会话 Cookie、分享链接或患者信息。
