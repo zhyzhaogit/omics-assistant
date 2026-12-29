@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible problem or an incorrect analysis result.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. [Report security vulnerabilities privately](https://github.com/zhyzhaogit/omics-assistant/security).
+        Use synthetic data. Remove credentials, share links and patient identifiers from text and screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Omics Assistant version or commit
+      placeholder: v3.2.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include your OS, deployment method and, if relevant, browser and model.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact prompt, command or UI steps and the smallest synthetic input that triggers the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: For incorrect output, show one example value and how you checked it.
+    validations:
+      required: true

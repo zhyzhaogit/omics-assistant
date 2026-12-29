@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to an Omics Assistant workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. [Report security vulnerabilities privately](https://github.com/zhyzhaogit/omics-assistant/security).
+        Use synthetic examples and omit credentials, share links and patient identifiers.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe where the current workflow falls short and any workaround you use.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: Give a concrete example of the input, action and result you need.
+    validations:
+      required: true

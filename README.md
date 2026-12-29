@@ -15,7 +15,7 @@
 - **按固定步骤分析**　在「方案」中选择分阶段工作流，查看每一步的执行记录和输出。
 - **复核或分享结论**　从回复打开对应报告，核对代码、图表和签核记录，导出卷宗或分享可撤销的只读快照。
 
-**v3.2.1 的变化**　简单表格分析可以一次完成输入检查、计算与结果核对。12 道合成题的工作台对照中，总 token 用量降低 31.6%，两版各答对 11 题。[评测数据](docs/benchmark-tables.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
+**v3.2.1 的变化**　简单表格分析可以一次完成输入检查、计算与结果核对。12 道合成题的工作台对照中，总 token 用量降低 31.6%，两版各答对 11 题。[评测数据](docs/benchmark-tables.md) · [公开实验数据复现](docs/public-growth-deck.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
 
 ## 快速启动
 

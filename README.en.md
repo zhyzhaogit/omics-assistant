@@ -15,7 +15,7 @@
 - **Run a fixed workflow** — Open Protocols to follow each stage and inspect its execution record and outputs.
 - **Review or share results** — Open the report from its reply. Inspect code, figures and sign-off records, export a dossier or share a revocable read-only snapshot.
 
-**New in v3.2.1** · Routine table tasks can validate inputs, compute and check outputs in one call. Across 12 synthetic tasks, the workbench used 31.6% fewer tokens and both versions returned 11 correct tables. [Benchmark data](docs/benchmark-tables.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
+**New in v3.2.1** · Routine table tasks can validate inputs, compute and check outputs in one call. Across 12 synthetic tasks, the workbench used 31.6% fewer tokens and both versions returned 11 correct tables. [Benchmark data](docs/benchmark-tables.md) · [Public dataset replay](docs/public-growth-deck.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
 
 ## Quick start
 
