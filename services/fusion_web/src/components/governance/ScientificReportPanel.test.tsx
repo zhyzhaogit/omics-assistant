@@ -209,6 +209,18 @@ describe('ScientificReportPanel', () => {
     expect(screen.queryByTestId('scientist-signoff-form')).toBeNull();
   });
 
+  it('binds historical cards to the requested run and rejects mismatched evidence', () => {
+    const { scientificReport, governance } = useOmicsStore.getState();
+    const historical = { ...scientificReport!, governance: governance! };
+    const newer = { ...governance!, analysis_run_id: 'newer', manifest: null };
+    useOmicsStore.setState({ scientificReport: historical, governance: newer });
+    render(<ScientificReportPanel onBack={vi.fn()} runId={historical.run_id} />);
+    expect(screen.getByTestId('report-dataset-summary')).toHaveTextContent('control (3)');
+    expect(screen.getByTestId('report-quality-gates')).toHaveTextContent('1/2 通过');
+    act(() => useOmicsStore.setState({ scientificReport: { ...historical, governance: newer } }));
+    expect(screen.queryByTestId('report-quality-gates')).toBeNull();
+  });
+
   it('renders dataset overview, executed quality checks, provenance ledger, collapsible raw markdown, and review form', () => {
     const loadScientificReport = vi.fn().mockResolvedValue(useOmicsStore.getState().scientificReport);
     const previewArtifactByName = vi.fn().mockResolvedValue(true);

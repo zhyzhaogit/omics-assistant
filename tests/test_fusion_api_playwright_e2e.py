@@ -828,6 +828,41 @@ def _send_turn(page, message, attachment=None):
     return sent.value.url.removesuffix("/messages"), run_id
 
 
+def test_first_analysis_reviews_example_without_submitting_or_mixing_uploads(conversation_page):
+    page = conversation_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    editor = page.locator("#message-input")
+    edit = page.get_by_test_id("example-edit")
+    expect(edit).to_be_in_viewport(ratio=1)
+    expect(page.get_by_test_id("onboarding-rna-seq-mini-card")).to_be_in_viewport(ratio=1)
+    _assert_no_horizontal_overflow(page, "first-analysis")
+    sent = []
+    page.on("request", lambda req: sent.append(req) if req.method == "POST" and req.url.endswith("/messages") else None)
+    with page.expect_file_chooser() as chooser:
+        page.locator("main form").get_by_role("button", name=re.compile("上传文件|Attach file")).click()
+    chooser.value.set_files({"name": "mine.csv", "mimeType": "text/csv", "buffer": b"x,y\n1,2\n"})
+    expect(page.locator("main form").get_by_text("uploads/mine.csv")).to_be_visible()
+    editor.fill("My draft")
+    edit.click()
+    dialog = page.get_by_test_id("action-dialog-backdrop")
+    dialog.get_by_role("button", name=re.compile("取消|Cancel")).last.click()
+    expect(editor).to_have_value("My draft")
+    expect(page.locator("main form").get_by_text("uploads/mine.csv")).to_be_visible()
+    edit.click()
+    page.get_by_test_id("action-dialog-confirm").click()
+    expect(page).to_have_url(re.compile(r"/tasks/[^/]+$"))
+    expect(editor).to_have_value(re.compile(r"counts\.csv.*metadata\.csv"))
+    assert not sent
+    editor.fill("Compare the two example files")
+    with page.expect_response(_message_post) as submitted:
+        page.locator("#send-button").click()
+    assert len(sent) == 1
+    payload = submitted.value.request.post_data_json
+    assert payload["message"] == "Compare the two example files"
+    assert sorted(payload["files"]) == ["uploads/counts.csv", "uploads/metadata.csv"]
+    _expect_reply(page, submitted.value, payload["message"], ", ".join(payload["files"]))
+
+
 def test_fusion_react_app_home_uploads_isolate_same_filename_before_and_after_send(conversation_page):
     page = conversation_page
     home = page.url

@@ -230,11 +230,81 @@ After execution
     expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
   });
 
+  it('opens sandbox CSV and PNG links using only the reply’s archived artifacts', () => {
+    const root = `.artifacts/current/${'a'.repeat(64)}`;
+    const preview = mockPreview(
+      `.artifacts/old/${'b'.repeat(64)}/sample_totals.csv`,
+      `${root}/results/sample_totals.csv`,
+      `${root}/plot.png`,
+    );
+    useOmicsStore.setState({ loadedSessionId: 'session-a' });
+    const content = '[CSV](sandbox:/mnt/data/sample_totals.csv) [PNG](sandbox:/mnt/data/plot.png)';
+    const { container } = render(<MarkdownRenderer content={content} runId="current" />);
+    expect(container.querySelector('a[href]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /sample_totals.csv/ }));
+    fireEvent.click(screen.getByRole('button', { name: /plot.png/ }));
+    expect(preview.mock.calls).toEqual([
+      ['session-a', `${root}/results/sample_totals.csv`],
+      ['session-a', `${root}/plot.png`],
+    ]);
+  });
+
+  it('resolves absolute workspace links only inside the active project and session', () => {
+    const path = `.artifacts/current/${'b'.repeat(64)}/totals.csv`;
+    const preview = mockPreview(path);
+    useOmicsStore.setState({ loadedSessionId: 'session-a', activeProjectId: 'project-a' });
+    const url = 'sandbox:/app/workspace/users/user-123/projects/project-a/sessions/session-a/totals.csv';
+    const content = [
+      url,
+      url.replace('project-a', 'project-b'),
+      url.replace('session-a', 'session-b'),
+      url.replace('totals', '../totals'),
+    ]
+      .map((href) => `[download](${href})`)
+      .join(' ');
+    const { container } = render(<MarkdownRenderer content={content} runId="current" />);
+    expect(container.querySelector('a[href]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /totals.csv/ }));
+    expect(preview.mock.calls).toEqual([['session-a', path]]);
+  });
+
+  it('keeps unbound, ambiguous, unsafe and out-of-session sandbox links inert', () => {
+    const root = `.artifacts/current/${'a'.repeat(64)}`;
+    mockPreview(
+      `${root}/plot.png`,
+      `${root}/a/x.csv`,
+      `${root}/b/x.csv`,
+      `.artifacts/old/${'b'.repeat(64)}/old.csv`,
+      'missing.csv',
+    );
+    useOmicsStore.setState({ loadedSessionId: 'session-a' });
+    const content = [
+      'sandbox:/mnt/data/missing.csv',
+      'sandbox:/mnt/data/old.csv',
+      'sandbox:/mnt/data/x.csv',
+      'sandbox:/mnt/data/../plot.png',
+      'sandbox:/mnt/data/%2e%2e%2fplot.png',
+      'sandbox:/mnt/data//plot.png',
+      'sandbox:/mnt/data/plot.png?x',
+      'javascript:/mnt/data/plot.png',
+    ]
+      .map((url) => `[plot.png](${url})`)
+      .join(' ');
+    const valid = '[PNG](sandbox:/mnt/data/plot.png)';
+    const { container, rerender } = render(<MarkdownRenderer content={content} runId="current" />);
+    expect(container.querySelector('a[href], button')).toBeNull();
+    rerender(<MarkdownRenderer content={valid} />);
+    expect(container.querySelector('a[href], button')).toBeNull();
+    useOmicsStore.setState({ loadedSessionId: 'session-b' });
+    rerender(<MarkdownRenderer content={valid} runId="current" />);
+    expect(container.querySelector('a[href], button')).toBeNull();
+  });
+
   it('does not reinterpret a custom-scheme link as a local file or bypass URL sanitization', () => {
     const previewSpy = mockPreview('summary.csv');
     const { container } = render(<MarkdownRenderer content="[`summary.csv`](sandbox:/results/summary.csv)" />);
-    expect(container.querySelector('a')).toBeInTheDocument();
-    expect(container.querySelector('a')).not.toHaveAttribute('href', 'sandbox:/results/summary.csv');
+    expect(container.querySelector('a[href]')).toBeNull();
+    expect(screen.getByText('summary.csv')).toBeVisible();
     expect(screen.queryByTestId('artifact-file-pill')).not.toBeInTheDocument();
     expect(previewSpy).not.toHaveBeenCalled();
   });

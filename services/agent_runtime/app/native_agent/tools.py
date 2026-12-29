@@ -316,9 +316,14 @@ def _emit_uncertain_failure(
 
 
 def _executor_http_failure(ctx: RunToolContext, exc: HTTPError, action_id: str, language: str, profile_id: str) -> str:
-    if exc.code not in _PRE_EXECUTION_HTTP_ERRORS:
+    if exc.code == 503 and exc.headers and exc.headers.get("X-Executor-Admission") == "busy":
+        message = "Executor is at capacity. This action did not start. Try again when a slot is free."
+    elif exc.code == 503 and exc.headers and exc.headers.get("X-Executor-Admission") == "disk":
+        message = "Insufficient workspace disk space. This action did not start."
+    elif exc.code in _PRE_EXECUTION_HTTP_ERRORS:
+        message = f"Executor rejected the request with HTTP {exc.code}."
+    else:
         return _emit_uncertain_failure(ctx, action_id=action_id, language=language, profile_id=profile_id)
-    message = f"Executor rejected the request with HTTP {exc.code}."
     ctx.last_execution_ok = False
     ctx.emit_event(
         _error_payload(

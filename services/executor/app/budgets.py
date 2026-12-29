@@ -87,6 +87,7 @@ class ExecutionBudget:
         if self._disk_usage(workspace).free < self.min_free_disk_bytes:
             raise HTTPException(
                 status_code=503,
+                headers={"X-Executor-Admission": "disk"},
                 detail=(
                     "Insufficient free workspace disk for execution preflight; this check is not a per-task hard quota"
                 ),
@@ -95,6 +96,7 @@ class ExecutionBudget:
             if len(self._active) >= self.max_concurrent:
                 raise HTTPException(
                     status_code=503,
+                    headers={"X-Executor-Admission": "busy"},
                     detail="Executor concurrency limit reached; execution was not queued",
                 )
             lease = ExecutionLease(self, run_id)

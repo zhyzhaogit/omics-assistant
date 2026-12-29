@@ -178,10 +178,6 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       const loadedPaths = (response.files.length > 0 ? response.files : effectiveFiles)
         .map((file) => file.path || file.name)
         .filter(Boolean);
-      const loadedNames = (response.files.length > 0 ? response.files : effectiveFiles)
-        .map((file) => file.name)
-        .filter(Boolean)
-        .join(', ');
       persistHasSeenOnboarding(true);
       set({
         cloudFiles: mappedFiles,
@@ -192,19 +188,15 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         isLoadingExample: false,
         statusText: 'Ready',
       });
-      useUiStore
-        .getState()
-        .pushToast(
-          get().locale === 'en'
-            ? `Loaded ${exampleId} example (${loadedNames || 'counts.csv, metadata.csv'})`
-            : `已载入 ${exampleId} 示例数据（${loadedNames || 'counts.csv, metadata.csv'}）`,
-          'success',
-        );
-      const fallbackPrompt =
-        get().locale === 'en'
-          ? 'Using the loaded example dataset (counts.csv and metadata.csv), run Bulk RNA-seq differential expression analysis (PyDESeq2/DESeq2): 1. Verify sample alignment, group labels, and count matrix integrity; 2. Normalize and fit the negative binomial model to identify DEGs; 3. Export de_results.csv and plot volcano_plot.png; 4. Summarize top significant DEGs and cite output files.'
-          : '请使用当前工作区已载入的 rna_seq_mini 示例数据（counts.csv 与 metadata.csv），运行 Bulk RNA-seq 差异表达分析（PyDESeq2/DESeq2）：1. 核对样本编号、分组与计数矩阵完整性；2. 执行标准化与负二项模型差异检验；3. 导出 de_results.csv 并绘制火山图 volcano_plot.png；4. 在总结中给出核心显著差异基因并引用生成文件。';
-      const prompt = response.suggested_prompt?.trim() || fallbackPrompt;
+      const englishPrompt =
+        'Check the sample IDs in counts.csv and metadata.csv. Compare treated vs control, assessing the batch effect. Export the FDR-adjusted results to de_results.csv, create a volcano plot and summarize the main changes.';
+      const prompt =
+        get().locale === 'en' && exampleId === 'rna_seq_mini'
+          ? englishPrompt
+          : response.suggested_prompt?.trim() ||
+            (get().locale === 'en'
+              ? englishPrompt
+              : '核对 counts.csv 和 metadata.csv 中的样本编号，比较处理组和对照组，评估批次效应，导出 FDR 校正后的差异表达表和火山图，概括主要变化。');
       if (options.autoRun !== false) {
         await get().submitMessage(prompt);
       } else {
@@ -740,7 +732,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
   },
 
   uploadCloudFiles: async (files) => {
-    if (files.length === 0 || !isCurrentTaskReady(get())) return false;
+    if (files.length === 0 || get().isLoadingExample || !isCurrentTaskReady(get())) return false;
     // The sidebar also uploads directly from the project home route.
     if (typeof window !== 'undefined' && /^\/app\/projects\/[^/]+\/?$/.test(window.location.pathname)) {
       if (readUrlRouteScope().projectId !== get().activeProjectId || !prepareHomeSession(get())) return false;

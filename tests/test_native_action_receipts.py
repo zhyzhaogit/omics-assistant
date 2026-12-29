@@ -88,6 +88,19 @@ def test_only_new_action_can_prove_stop(tmp_path, monkeypatch, failure, terminat
         assert (ack["terminated"], ack["namespace_reset"]) == (terminated, False)
 
 
+@pytest.mark.parametrize("reason", ["busy", "disk", "unknown"])
+def test_only_known_admission_failures_are_recoverable_before_dispatch(tmp_path, reason):
+    error = HTTPError("http://exec/execute", 503, "Unavailable", {"X-Executor-Admission": reason}, None)
+    executor = _FakeStreamingExecutor(outcomes=[error])
+    ctx, events = _make_tool_ctx(tmp_path, executor_client=executor)
+    result = _run_executor_code(ctx, code="print(1)", language="python")
+    assert len(executor.calls) == 1
+    assert ctx.execution_blocked is (reason == "unknown")
+    if reason != "unknown":
+        assert "did not start" in result
+        assert events[-1]["metadata"]["error_code"] == "executor_execution_rejected"
+
+
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("case", [400, 403, 409, 422, 503, 502, 408, "truncated", "unverified"])
 def test_dispatch_failure_recovery(tmp_path, monkeypatch, sync, case):

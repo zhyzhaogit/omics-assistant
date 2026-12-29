@@ -81,6 +81,20 @@ def build_governance_router(
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    def present_report(run):
+        report = report_for_run(run)
+        evidence = run.metadata["governance"]
+        report["governance"] = {
+            "analysis_run_id": run.id,
+            "contract": evidence.get("contract"),
+            "manifest": evidence.get("manifest"),
+            "validation_results": evidence.get("validation_results", []),
+            "claims": evidence.get("claims", []),
+            "research_brief": evidence.get("research_brief"),
+            "critic_review": evidence.get("critic_review"),
+        }
+        return report
+
     @router.get("/api/v1/sessions/{session_id}/contract")
     def get_session_contract(session_id: str) -> dict[str, Any]:
         session = get_session_or_404(storage, session_id)
@@ -127,7 +141,7 @@ def build_governance_router(
         get_session_or_404(storage, session_id)
         run = analysis_run_or_404(session_id, run_id)
         try:
-            return {"report": report_for_run(run)}
+            return {"report": present_report(run)}
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -181,7 +195,7 @@ def build_governance_router(
             return {
                 "status": "ok",
                 "signoff": signoff_record,
-                "report": report_for_run(signed_run),
+                "report": present_report(signed_run),
                 "memory_status": "skipped_demo",
                 "warnings": ["模拟数据签审已保存，仅供演示，已跳过科学记忆蒸馏。"],
             }
@@ -201,7 +215,7 @@ def build_governance_router(
             except Exception:
                 _logger.exception("Secondary memory distillation failed for signed run %s", run.id)
                 warnings.append("Signoff saved; a finding could not be added to scientific memory.")
-        return {"status": "ok", "signoff": signoff_record, "report": report_for_run(signed_run), "warnings": warnings}
+        return {"status": "ok", "signoff": signoff_record, "report": present_report(signed_run), "warnings": warnings}
 
     def _is_memory_visible_to_user(
         memory: dict[str, Any], user: AuthenticatedUser, owned_project_ids: set[str]

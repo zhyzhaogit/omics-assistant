@@ -274,7 +274,7 @@ def test_mcp_session_pool_reuses_process_and_recovers_after_error(tmp_path):
             def slow() -> str:
                 import time
 
-                time.sleep(5)
+                time.sleep(15)
                 return "late"
 
             if __name__ == "__main__":
@@ -319,7 +319,8 @@ def test_mcp_session_pool_reuses_process_and_recovers_after_error(tmp_path):
             name="pool-test",
             command=(sys.executable, str(server_script)),
             allowed_tools=("get_pid", "slow"),
-            timeout_seconds=1.5,
+            # This deadline includes a cold FastMCP import on both new workers.
+            timeout_seconds=5.0,
         )
         timeout_pid = json.loads(pool.call_sync(short_spec, "get_pid")["result"]["content"][0]["text"])
         with pytest.raises(TimeoutError):

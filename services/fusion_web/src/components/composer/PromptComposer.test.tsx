@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { fusionClient } from '../../api/fusionClient';
+import { TaskDetailPage } from '../../pages/TaskDetailPage';
 import { PromptComposer } from './PromptComposer';
 import { useOmicsStore } from '../../store/useOmicsStore';
 import { useUiStore } from '../../store/uiStore';
+
+vi.mock('../workspace/TaskInspector', () => ({ TaskInspector: () => null }));
 
 describe('PromptComposer', () => {
   const originalSubmit = useOmicsStore.getState().submitMessage;
@@ -26,6 +29,7 @@ describe('PromptComposer', () => {
       activeSessionId: 'sess-1',
       loadedSessionId: 'sess-1',
       isStreaming: false,
+      isLoadingExample: false,
       isStoppingRun: false,
       statusText: '',
       executionMode: 'run',
@@ -116,6 +120,39 @@ describe('PromptComposer', () => {
     fireEvent.click(document.getElementById('send-button')!);
     expect(useOmicsStore.getState().activeSessionId).toBe('fresh');
     expect(useOmicsStore.getState().submitMessage).toHaveBeenCalledWith('Run QC', undefined, expect.any(Function));
+  });
+
+  it('handles a drop once across the thread composer and task pane and clears the overlay', async () => {
+    vi.spyOn(fusionClient, 'getProjection').mockResolvedValue({ session: { id: 'sess-1' } });
+    vi.spyOn(fusionClient, 'getFollowUps').mockResolvedValue([]);
+    const { container, unmount } = render(
+      <MemoryRouter>
+        <TaskDetailPage />
+      </MemoryRouter>,
+    );
+    const editor = container.querySelector('#message-input')!;
+    const pane = container.querySelector('#center-pane')!;
+    const file = new File(['x'], 'mine.csv');
+    const dataTransfer = { files: [file], types: ['Files'], getData: () => '' };
+    const upload = useOmicsStore.getState().uploadCloudFiles;
+    fireEvent.dragEnter(editor, { dataTransfer });
+    expect(screen.getByTestId('workspace-dropzone-overlay')).toBeVisible();
+    await act(async () => {
+      fireEvent.drop(editor, { dataTransfer });
+    });
+    expect(upload).toHaveBeenCalledExactlyOnceWith([file]);
+    expect(screen.queryByTestId('workspace-dropzone-overlay')).toBeNull();
+    await act(async () => {
+      fireEvent.drop(pane, { dataTransfer });
+    });
+    expect(upload).toHaveBeenCalledTimes(2);
+
+    act(() => useOmicsStore.setState({ isLoadingExample: true }));
+    expect(container.querySelector('input[type="file"]')).toBeDisabled();
+    fireEvent.drop(editor, { dataTransfer });
+    fireEvent.drop(pane, { dataTransfer });
+    expect(upload).toHaveBeenCalledTimes(2);
+    unmount();
   });
 
   it('submits on plain Enter and keeps newline on Shift/Ctrl+Enter', async () => {

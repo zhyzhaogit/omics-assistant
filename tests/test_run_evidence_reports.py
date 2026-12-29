@@ -139,6 +139,9 @@ def test_two_contrasts_have_distinct_reports_and_export_only_selected_outputs(tm
     reversed_design = {**design, "contrast": ["control", "treated"]}
     b = _analyze(client, storage, reversed_design)
     assert b != a
+    assert old_report["governance"]["analysis_run_id"] == a
+    assert old_report["governance"]["contract"]["contrast"] == design["contrast"]
+    assert "governance" not in storage.get_run("study", a).frozen_report()
     assert client.get(f"/api/v1/sessions/study/scientific-report?run_id={a}").json()["report"] == old_report
     assert client.get("/api/v1/sessions/study/scientific-report").json()["report"]["run_id"] == b
     assert storage.get_run("study", a).metadata["governance"]["contract"]["contrast"] == design["contrast"]
@@ -197,6 +200,7 @@ def test_signoff_requires_explicit_run_and_does_not_sign_a_later_analysis(tmp_pa
     assert client.get(f"/api/v1/sessions/study/scientific-report?run_id={b}").json()["report"]["signoff"] is None
     frozen = storage.get_run("study", a).metadata["governance"]["report"]
     assert "offline_verification_scope" not in frozen
+    assert original.pop("governance")["analysis_run_id"] == a
     assert original == {**frozen, "offline_verification_scope": None}
 
 
@@ -225,6 +229,7 @@ def test_demo_review_preserves_signed_text_and_skips_scientific_memory(tmp_path,
     assert original["data_source"] == "synthetic_demo"
     assert original["markdown_content"].count(label) == 1
     if marked:
+        assert original.pop("governance")["claims"] == governance["claims"]
         assert original == {**report, "offline_verification_scope": None}
     else:
         assert original["frozen_markdown_content"] == markdown

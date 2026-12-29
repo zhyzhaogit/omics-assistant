@@ -25,7 +25,7 @@ For development backups, [backup_dev.py](scripts/backup_dev.py) uses the SQLite 
 
 Version 3.1.1 upgrades SQLite schema 6 to 7 on startup. The new `messages.run_id` links each reply to its own report. For existing sessions, the migration links a reply only when its content, session and timestamp identify one completed run and one final answer. Ambiguous messages retain their text. Retry requires the original request settings and input snapshot, which older requests lack. To roll back, restore the database, any private recovery inputs and the workspace from the same backup with the earlier images.
 
-Use the v3.2.1 release ZIP with Compose to start the complete workbench. For an isolated upgrade rehearsal, give the copy its own `COMPOSE_PROJECT_NAME` and `BIOMNI_DEV_PORT` before restoring data. For the `omics-trial` example, check the copy's volumes with `docker volume ls --filter label=com.docker.compose.project=omics-trial`.
+Use the v3.3.0 release ZIP with Compose to start the complete workbench. For an isolated upgrade rehearsal, give the copy its own `COMPOSE_PROJECT_NAME` and `BIOMNI_DEV_PORT` before restoring data. For the `omics-trial` example, check the copy's volumes with `docker volume ls --filter label=com.docker.compose.project=omics-trial`.
 
 For custom service deployments from the wheel, install the base package for the API, the `runtime` extra for the agent and the `executor` extra for the Python runner. Use the service commands, persistent paths (including `BIOMNI_FUSION_DB_PATH`), authentication and network settings from [docker-compose.yml](docker-compose.yml). The standalone Python executor image includes `uv`. For a wheel deployment, provide `uv` on the executor service's `PATH` to enable per-project Python package installation. Check `executor.python_package_install_available` in the signed-in capabilities response. R package management requires the R runner.
 
@@ -44,6 +44,8 @@ flowchart LR
 1. [Fusion API](services/fusion_api/) serves the [React workbench](services/fusion_web/), authenticates users, stores projects and run records in SQLite, and streams events. The default host binding is `127.0.0.1:18002`. See the [event contract](docs/architecture/fusion-event-contracts.md).
 2. The [agent runtime](services/agent_runtime/app/native_agent/) connects the configured model to tools and skill documents. The API also routes executor requests through the runtime's `/executor-proxy`.
 3. The [executor](services/executor/) runs Python and Bash and routes the R profile to a separate service. Both use the shared workspace on the internal executor network. The [egress proxy](services/egress_proxy/) applies the [outbound allowlist](deploy/egress-allowlist.conf). The API alone mounts the database volume.
+
+   For optional public data lookups, set `BIOMNI_EXECUTOR_ALLOW_SCIENCE_EGRESS=true` and list the exact trusted hosts in `BIOMNI_EGRESS_EXTRA_DOMAINS` (comma-separated, for example `rest.uniprot.org,www.ebi.ac.uk`). Recreate the stack with Compose after editing the project environment. By default analysis workers receive no proxy variables. The proxy validates DNS targets and rejects non-global addresses by default. Use only public identifiers for external requests.
 4. The API associates artifacts and reports with their run. Use the run ID and execution records when comparing repeated analyses in one task.
 
 ## Deployment settings

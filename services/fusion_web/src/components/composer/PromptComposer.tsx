@@ -105,6 +105,7 @@ export function PromptComposer({
   const isStreaming = useOmicsStore((state) => state.isStreaming);
   const isStopping = useOmicsStore(isAwaitingStopConfirmation);
   const latestStopProof = useOmicsStore((state) => state.latestStopProof);
+  const loadingExample = useOmicsStore((state) => state.isLoadingExample);
   const hasMessages = useOmicsStore((state) => state.messages.length > 0);
   const prevFocusNonceRef = useRef(inputFocusNonce);
 
@@ -510,7 +511,7 @@ export function PromptComposer({
 
   async function dispatchSubmit(rawText: string) {
     const trimmed = rawText.trim();
-    if (!trimmed || isStreaming) return;
+    if (!trimmed || isStreaming || loadingExample) return;
 
     const current = useOmicsStore.getState();
     if (variant === 'home' && !prepareHomeSession(current)) return;
@@ -539,7 +540,7 @@ export function PromptComposer({
   }
 
   function uploadAttachments(files: File[]) {
-    if (files.length === 0) return;
+    if (files.length === 0 || loadingExample) return;
     if (variant === 'home' && !prepareHomeSession(useOmicsStore.getState())) return;
     void uploadCloudFiles(files).then((ok) => {
       if (ok) {
@@ -554,6 +555,10 @@ export function PromptComposer({
     const types = Array.from(event.dataTransfer?.types ?? []);
     if (types.includes(OMICS_CHIP_MIME) || types.includes('Files')) {
       event.preventDefault();
+      if (loadingExample) {
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
       event.dataTransfer.dropEffect = 'copy';
       if (!isDraggingOver) setIsDraggingOver(true);
     }
@@ -567,6 +572,10 @@ export function PromptComposer({
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     setIsDraggingOver(false);
+    if (loadingExample) {
+      event.preventDefault();
+      return;
+    }
     const chipRaw = event.dataTransfer?.getData(OMICS_CHIP_MIME);
     if (chipRaw) {
       event.preventDefault();
@@ -741,7 +750,7 @@ export function PromptComposer({
       ) : null}
 
       {/* Quick Start chip for empty thread sessions */}
-      {variant === 'thread' && !hasMessages && !isStreaming ? (
+      {variant === 'thread' && !hasMessages && !draft && !loadingExample && !isStreaming ? (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
           <span className="flex shrink-0 select-none items-center gap-1 text-[11px] font-medium text-muted-foreground">
             <Sparkles className="h-3 w-3 text-primary-text" aria-hidden="true" />
@@ -812,6 +821,7 @@ export function PromptComposer({
         <input
           ref={fileInputRef}
           type="file"
+          disabled={loadingExample}
           multiple
           hidden
           onChange={handleAttachmentChange}
@@ -835,6 +845,7 @@ export function PromptComposer({
         <textarea
           id="message-input"
           ref={textareaRef}
+          readOnly={loadingExample}
           autoFocus={autoFocus}
           aria-label={t('inputAria')}
           value={draft}
@@ -870,6 +881,17 @@ export function PromptComposer({
         {/* Bottom toolbar */}
         <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5 pt-1 [container-type:inline-size]">
           <div className="flex shrink-0 items-center gap-1.5">
+            {variant === 'home' && (
+              <button
+                type="button"
+                disabled={loadingExample}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline px-2 text-xs font-medium text-foreground hover:bg-sidebar-accent disabled:opacity-50"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('composerAttachBtn')}
+              </button>
+            )}
             {/* + Add Menu */}
             <div ref={addMenuRef} className="relative">
               <button
@@ -895,11 +917,12 @@ export function PromptComposer({
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={loadingExample}
                     onClick={() => {
                       setAddMenuOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-sidebar-accent"
+                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-sidebar-accent disabled:opacity-50"
                   >
                     <Upload className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     <span>{t('composerAttachBtn')}</span>
@@ -1188,7 +1211,10 @@ export function PromptComposer({
                   const defId = modelProfiles.find((p) => p.default)?.id ?? modelProfiles[0].id;
                   setSelectedModelProfileId(chosen === defId ? null : chosen);
                 }}
-                className="h-7 min-w-0 max-w-[min(165px,100cqw)] cursor-pointer truncate rounded-full border border-border/25 bg-muted px-2.5 font-mono text-[11px] font-medium text-foreground transition hover:border-border/50"
+                className={cn(
+                  'h-7 min-w-0 cursor-pointer truncate rounded-full border border-border/25 bg-muted px-2.5 font-mono text-[11px] font-medium text-foreground transition hover:border-border/50',
+                  variant === 'home' ? 'max-w-[min(165px,32cqw)]' : 'max-w-[min(165px,100cqw)]',
+                )}
               >
                 {modelProfiles.map((profile) => (
                   <option key={profile.id} value={profile.id}>
@@ -1239,7 +1265,7 @@ export function PromptComposer({
               id="send-button"
               type={isStreaming ? 'button' : 'submit'}
               aria-label={isStreaming ? t('cancelCurrentRunAria') : t('send')}
-              disabled={isStreaming ? isStopping : !draft.trim()}
+              disabled={isStreaming ? isStopping : loadingExample || !draft.trim()}
               onClick={isStreaming ? () => void stopStreaming() : undefined}
               className={cn(
                 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border transition-all',

@@ -19,7 +19,7 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "3.2.1"
+VERSION = "3.3.0"
 STEM = f"omics_assistant-{VERSION}"
 DIST_INFO = f"{STEM}.dist-info"
 LIBRARY = "omics_assistant/skills/library"

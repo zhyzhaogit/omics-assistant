@@ -195,6 +195,49 @@ describe('project home uploads', () => {
     expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['uploads/one.csv', 'uploads/two + 2.csv']);
   });
 
+  it.each([true, false])('isolates attachments while the example loads (autoRun=%s)', async (autoRun) => {
+    const files = [stored('counts.csv'), stored('metadata.csv')];
+    const example = { example_id: 'rna_seq_mini', files, suggested_prompt: 'Review example' };
+    const dataset = deferred<typeof example>();
+    const pendingUpload = deferred<ReturnType<typeof stored>>();
+    vi.spyOn(fusionClient, 'loadExampleDataset').mockReturnValue(dataset.promise);
+    vi.spyOn(fusionClient, 'listFiles').mockResolvedValue(files);
+    const upload = vi.spyOn(fusionClient, 'uploadFile').mockReturnValue(pendingUpload.promise);
+    const { startNewSession, loadExampleIntoSession, uploadCloudFiles } = useOmicsStore.getState();
+    startNewSession();
+    const loading = loadExampleIntoSession(example.example_id, { autoRun });
+    await vi.waitFor(() => expect(fusionClient.loadExampleDataset).toHaveBeenCalledOnce());
+    window.history.replaceState({}, '', '/app/projects/project-a/tasks/new-task');
+    const mine = new File(['x'], 'mine.csv');
+    const attempt = uploadCloudFiles([mine]);
+    // Exercise both orderings: early upload in edit mode, late upload during automatic submission.
+    if (!autoRun) {
+      pendingUpload.resolve(stored(mine.name));
+      await attempt;
+    }
+    dataset.resolve(example);
+    if (autoRun) {
+      await vi.waitFor(() => expect(useOmicsStore.getState().isLoadingExample).toBe(false));
+      pendingUpload.resolve(stored(mine.name));
+    }
+    const [accepted] = await Promise.all([attempt, loading]);
+
+    const paths = files.map((file) => file.path);
+    if (autoRun) {
+      expect(fusionClient.streamMessage).toHaveBeenCalledOnce();
+      expect(vi.mocked(fusionClient.streamMessage).mock.calls[0][2]).toEqual(paths);
+    } else {
+      expect(fusionClient.streamMessage).not.toHaveBeenCalled();
+      expect(useOmicsStore.getState().pendingMessageFiles).toEqual(paths);
+    }
+    expect(accepted).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+    if (!autoRun) {
+      expect(await uploadCloudFiles([mine])).toBe(true);
+      expect(useOmicsStore.getState().pendingMessageFiles).toEqual([...paths, 'uploads/mine.csv']);
+    }
+  });
+
   it('shares one new session through delayed hydration, concurrent uploads and immediate send', async () => {
     const projects = deferred<(typeof project)[]>();
     const creation = deferred<typeof fresh>();

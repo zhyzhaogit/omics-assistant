@@ -354,6 +354,7 @@ export interface ScientistSignoffState {
 }
 
 export interface ScientificReportState {
+  governance?: GovernanceState;
   report_id: string;
   run_id: string;
   session_id: string;
