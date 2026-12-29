@@ -31,7 +31,7 @@ Return only Python source using the standard library. Read the named input in th
 
 ## Offline replay
 
-从包含[结果文件](benchmark-v3.2.0.json)的仓库根目录执行。使用 Python 3.11 和项目锁文件。首次准备依赖可能需要联网。复算只读取保存的 CSV 并重新生成合成真值，不调用模型，也不执行记录中的生成代码。
+请在提交 [a2d51da](https://github.com/zhyzhaogit/omics-assistant/tree/a2d51da4b14dd9b76023b4a56420173e4aac941e) 的仓库根目录执行。该快照同时包含[结果文件](benchmark-v3.2.0.json)和当时的评分器，后续评分器的指纹会不同。使用 Python 3.11 和项目锁文件。首次准备依赖可能需要联网。复算只读取保存的 CSV 并重新生成合成真值，不调用模型，也不执行记录中的生成代码。
 
 ```bash
 uv sync --frozen --no-install-project --only-group dev --python 3.11

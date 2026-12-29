@@ -82,74 +82,72 @@ class RunCancelledSignal(Exception):
 
 
 class ExecuteCodeInput(BaseModel):
-    code: str = Field(min_length=1, description="Code snippet to run in the isolated session executor container.")
+    code: str = Field(min_length=1)
     language: Literal["python", "r", "bash"] = Field(
         default="python",
-        description="Execution runtime language: 'python', 'r', or 'bash'.",
     )
 
 
 class TodoStepInput(BaseModel):
-    title: str = Field(min_length=1, description="Short step title.")
-    description: str | None = Field(default=None, description="Optional step details.")
+    title: str = Field(min_length=1)
+    description: str | None = None
     status: Literal["pending", "in_progress", "completed", "failed"] = Field(default="pending")
 
 
 class TodoWriteInput(BaseModel):
-    mode: Literal["create", "update_step"] = Field(description="Create a new checklist or update one step status.")
+    mode: Literal["create", "update_step"]
     steps: list[TodoStepInput] | None = Field(
         default=None,
-        description="Required when mode='create': ordered list of checklist steps.",
+        description="Required for create, in order.",
     )
     step_num: int | None = Field(
         default=None,
         ge=1,
-        description="Required when mode='update_step': 1-based step index.",
+        description="Required for update_step, 1-based.",
     )
     status: Literal["pending", "in_progress", "completed", "failed"] | None = Field(
         default=None,
-        description="Required when mode='update_step': new status.",
+        description="Required for update_step.",
     )
-    description: str | None = Field(default=None, description="Optional updated description.")
-    error: str | None = Field(default=None, description="Optional failure reason when status='failed'.")
+    description: str | None = None
+    error: str | None = Field(default=None, description="Failure reason.")
 
 
 class EnterPlanModeInput(BaseModel):
-    summary: str = Field(min_length=1, description="Concise summary of inspected facts and the proposed plan.")
+    summary: str = Field(min_length=1, description="Inspected facts and proposed plan.")
     steps: list[TodoStepInput] = Field(
         default_factory=list,
-        description="Proposed ordered execution steps for human review.",
     )
-    approval_id: str | None = Field(default=None, description="Optional stable approval identifier.")
-    plan_id: str | None = Field(default=None, description="Optional plan identifier.")
+    approval_id: str | None = Field(default=None, description="Stable approval ID.")
+    plan_id: str | None = None
     inspected_context: dict[str, Any] | None = Field(
         default=None,
-        description="Optional structured summary of read-only inspection findings.",
+        description="Read-only findings.",
     )
 
 
 class ExitPlanModeInput(BaseModel):
-    approval_id: str = Field(min_length=1, description="Approval identifier being closed.")
+    approval_id: str = Field(min_length=1)
 
 
 class RequestPackageInstallInput(BaseModel):
-    ecosystem: Literal["python", "r"] = Field(description="Target package ecosystem: 'python' or 'r'.")
+    ecosystem: Literal["python", "r"]
     packages: list[str] = Field(
         min_length=1,
         max_length=_MAX_PACKAGE_INSTALL_COUNT,
-        description="Validated package specs (PEP 508 for Python; CRAN/Bioconductor names for R).",
+        description="PEP 508 specs or R package names.",
     )
-    reason: str | None = Field(default=None, description="Why these packages are needed for the analysis.")
+    reason: str | None = Field(default=None, description="Analysis need.")
     source: Literal["pypi", "cran", "bioconductor"] | None = Field(
         default=None,
-        description="Optional package repository ('pypi' for python; 'cran' or 'bioconductor' for r).",
+        description="PyPI for Python, CRAN or Bioconductor for R.",
     )
 
 
 class SearchSkillsInput(BaseModel):
-    query: str = Field(default="", description="Search query (keywords, method name, modality, or skill ID).")
-    category: str | None = Field(default=None, description="Optional category filter.")
-    limit: int = Field(default=8, ge=1, le=25, description="Maximum number of skill matches to return.")
+    query: str = Field(default="", description="Keywords, method, modality or skill ID.")
+    category: str | None = None
+    limit: int = Field(default=8, ge=1, le=25)
 
 
 class ReadSkillInput(BaseModel):
@@ -1015,7 +1013,7 @@ def build_core_tools(ctx: RunToolContext) -> list[StructuredTool]:
             ctx.provenance_tracker.record_skill_matches(matches, ctx.active_tool_call_id)
         if not matches:
             return json.dumps({"matches": [], "note": "No matching skills found."}, ensure_ascii=False)
-        return json.dumps({"matches": matches}, ensure_ascii=False, indent=2)
+        return json.dumps({"matches": matches}, ensure_ascii=False, separators=(",", ":"))
 
     def read_skill(skill_id: str, resource_path: str | None = None) -> str:
         text, provenance_doc = ctx.skill_view.read(skill_id, resource_path=resource_path)

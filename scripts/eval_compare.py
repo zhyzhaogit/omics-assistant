@@ -62,6 +62,32 @@ def _is_sha256(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+def evidence_summary(rows: list[dict]) -> dict:
+    """Count only first attempts that reached execution grading, excluding refusal tasks."""
+    assessed = results = receipts = methods = 0
+    review = []
+    for row in rows:
+        checks = row["checks"]
+        execution = next((c for c in checks if c["name"] == "verified task execution"), None)
+        if execution is None or "receipt_verified" not in execution:
+            continue
+        assessed += 1
+        other_checks = [c for c in checks if c is not execution]
+        result_ok = bool(other_checks) and all(c["ok"] for c in other_checks)
+        results += int(result_ok)
+        receipts += int(execution["receipt_verified"])
+        methods += int(execution["ok"])
+        if result_ok and execution["receipt_verified"] and not execution["ok"]:
+            review.append(row["task"])
+    return {
+        "assessed": assessed,
+        "results_passed": results,
+        "receipts_verified": receipts,
+        "methods_verified": methods,
+        "review_tasks": review,
+    }
+
+
 def _validate_attempt(attempt: dict, task: str) -> None:
     if not isinstance(attempt, dict) or attempt.get("task") != task:
         raise ValueError(f"Wrong attempt identity for {task}")
@@ -80,6 +106,12 @@ def _validate_attempt(attempt: dict, task: str) -> None:
         ):
             raise ValueError(f"Invalid or duplicate check for {task}")
         names.add(name)
+        if "receipt_verified" in check and (
+            name != "verified task execution"
+            or type(check["receipt_verified"]) is not bool
+            or (check["ok"] and not check["receipt_verified"])
+        ):
+            raise ValueError(f"Invalid execution receipt status for {task}")
     if attempt.get("passed") is not all(check["ok"] for check in checks):
         raise ValueError(f"Task outcome disagrees with checks for {task}")
     if "input_sha256" in attempt:
@@ -175,6 +207,8 @@ def _validate_scorecard(data: dict) -> dict:
         "categories": categories,
     }
     expected.update(_cost_summary(data, attempts, nested=nested))
+    if "execution_evidence" in data:
+        expected["execution_evidence"] = evidence_summary(rows)
     for key, value in expected.items():
         if key not in data:
             continue

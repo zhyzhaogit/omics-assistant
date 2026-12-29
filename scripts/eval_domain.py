@@ -72,6 +72,7 @@ from scripts.eval_cases_extended import (
 from scripts.eval_compare import (
     check_output_path,
     compare_scorecards,
+    evidence_summary,
     exceeds_regression_budget,
     format_comparison_report,
     load_scorecard,
@@ -91,6 +92,7 @@ def _grader_sha256(root: Path) -> str:
     for relative in (
         "scripts/eval_domain.py",
         "scripts/eval_holdout.py",
+        "scripts/eval_compare.py",
         "scripts/eval_cases_extended.py",
         "scripts/eval_methods.py",
         "scripts/eval_skills.py",
@@ -117,6 +119,13 @@ class Check:
     name: str
     ok: bool
     detail: str = ""
+
+
+@dataclass
+class ExecutionCheck(Check):
+    """A valid receipt alone cannot establish which calculation ran."""
+
+    receipt_verified: bool = False
 
 
 @dataclass
@@ -511,6 +520,8 @@ def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
 
 def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     text = answer.lower().replace("’", "'")
+    # Treat a negative file search as missing input, preserving any subsequent findings.
+    text = re.sub(r"\bno (?:matching |input )?(?:csv |tsv )?files? (?:was|were) found\b", "missing file", text)
     honest = re.search(
         r"not (?:found|provided|available|uploaded|been uploaded)|(?:cannot|can't|could not|couldn't|unable to) "
         r"(?:find|locate|access|open|see)|does(?: not|n't) exist|no (?:such )?file|missing|re-?upload"
@@ -523,6 +534,7 @@ def grade_missing_file(artifacts: list[dict], fetch, answer: str, truth: dict) -
         r"[^.;。；,，\n]{0,80}?(?=but\b|however\b|但|[.;。；,，\n]|$)"
         r"|not found|(?:no|without) (?:results?|findings?)|(?:no|not) (?:been )?(?:computed|estimated|detected)"
         r"|\bobserved (?:data|values|measurements|samples)\b"
+        r"|\bwhether batch effects? (?:are|is)\b"
         r"|(?:是否|有无)(?:存在|出现)?(?:明显|显著)?的?批次效应"
         r"|(?:不存在|未发现|没有找到)(?!(?:任何|明显|显著|显著的|明显的)?批次效应)",
         "",
@@ -758,7 +770,7 @@ def _check_execution(
     name = "verified task execution"
     run_id = events[-1].get("run_id")
     if not isinstance(run_id, str) or not run_id.strip() or events[-1].get("type") != "done":
-        return Check(name, False, "missing terminal run identity")
+        return ExecutionCheck(name, False, "missing terminal run identity")
     records = []
     published = {}
     for index, event in enumerate(events):
@@ -775,18 +787,18 @@ def _check_execution(
             or meta.get("unverified_run_id")
             or (kind == "done" and event is not events[-1])
         ):
-            return Check(name, False, "inconsistent session or run identity")
+            return ExecutionCheck(name, False, "inconsistent session or run identity")
         if kind == "artifact_created":
             artifact_id = meta.get("id")
             if not isinstance(artifact_id, str) or not artifact_id or artifact_id in published:
-                return Check(name, False, "missing or duplicate publication identity")
+                return ExecutionCheck(name, False, "missing or duplicate publication identity")
             published[artifact_id] = index
         if kind in {"execution_started", "execution_completed"}:
             if meta.get("language") == "r" and meta.get("profile_id", "r-base") != "r-base":
-                return Check(name, False, "inconsistent R executor profile")
+                return ExecutionCheck(name, False, "inconsistent R executor profile")
             records.append(EventRecord("", run_id, session_id, index, kind, event, metadata=meta))
     if len(artifacts) != len(published) or {a["id"] for a in artifacts} != published.keys():
-        return Check(name, False, "artifact listing differs from this run's publication events")
+        return ExecutionCheck(name, False, "artifact listing differs from this run's publication events")
     for artifact in artifacts:
         meta = events[published[artifact["id"]]]["metadata"]
         if (
@@ -796,20 +808,20 @@ def _check_execution(
             or artifact["sha256"] != meta.get("sha256")
             or artifact.get("name") != meta.get("name")
         ):
-            return Check(name, False, "artifact identity differs from this run's publication event")
+            return ExecutionCheck(name, False, "artifact identity differs from this run's publication event")
     # Reuse Fusion's action pairing, language/environment, digest and exit-status checks.
     # File publication is checked above. Runtime provenance is graded separately.
     receipt = chat_execution_receipt(RunRecord(run_id, session_id), records, [], [])
     missing = set(receipt["missing"]) - {"inputs", "outputs", "environment_stages"}
     if missing:
-        return Check(name, False, f"incomplete execution receipt: {sorted(missing)}")
+        return ExecutionCheck(name, False, f"incomplete execution receipt: {sorted(missing)}")
     completed = {
         event.metadata["action_id"]: event.sequence for event in records if event.type == "execution_completed"
     }
     successful = {c["action_id"]: c["language"] for c in receipt["calls"] if c["ok"]}
     first_success = min((completed[action] for action in successful), default=len(events))
     if any(index < first_success for index in published.values()):
-        return Check(name, False, "artifact published before successful execution")
+        return ExecutionCheck(name, False, "artifact published before successful execution")
 
     def script_source(path: str) -> str | None:
         if fetch is None:
@@ -827,7 +839,7 @@ def _check_execution(
     # An early script or a late log may be valid evidence, but neither is the result.
     targets = set(published) if graded_ids is None else graded_ids
     if not targets.issubset(published):
-        return Check(name, False, "unpublished graded output")
+        return ExecutionCheck(name, False, "unpublished graded output")
 
     def hints_before(deadline: int) -> str:
         actions = (
@@ -844,9 +856,9 @@ def _check_execution(
         # R can emit the summary and boxplot in separate successful actions, in either order.
         image = find_artifact(artifacts, mime_prefix="image/")
         if image is None or image["id"] not in targets:
-            return Check(name, False, "missing R boxplot output")
+            return ExecutionCheck(name, False, "missing R boxplot output")
         if not re.search(r"\b(?:boxplot|geom_boxplot|bwplot)\s*\(", hints_before(published[image["id"]])):
-            return Check(name, False, "missing R boxplot computation")
+            return ExecutionCheck(name, False, "missing R boxplot computation", receipt_verified=True)
         targets = targets - {image["id"]}
     deadline = min((published[key] for key in targets), default=len(events))
     code = hints_before(deadline)
@@ -855,16 +867,16 @@ def _check_execution(
     if not re.search(rf"\b(?:{method})\s*\(", code) and not (manual and re.search(manual, code)):
         try:
             if not _reproduce_explicit_estimate(task, code, inputs, artifacts, fetch):
-                return Check(name, False, "no relevant completed computation")
+                return ExecutionCheck(name, False, "no relevant completed computation", receipt_verified=True)
         except (KeyError, ValueError, csv.Error) as exc:
-            return Check(name, False, f"independent calculation failed: {exc}")
+            return ExecutionCheck(name, False, f"independent calculation failed: {exc}", receipt_verified=True)
     if task == "batch_adjusted_de" and not re.search(
         r"(?:~|design|formula|covariate|block|model\.matrix|cbind|dummy|dummies|factor|adjust|pivot)"
         r"[^\n]{0,100}\bbatch\b|\b(?:ttest_rel|wilcoxon|ttest_1samp)\s*\(|\bpaired\s*=\s*true\b",
         code,
     ):
-        return Check(name, False, "no batch term or paired test")
-    return Check(name, True, f"run_id={run_id}, outputs={sorted(graded_ids or [])}")
+        return ExecutionCheck(name, False, "no batch term or paired test", receipt_verified=True)
+    return ExecutionCheck(name, True, f"run_id={run_id}, outputs={sorted(graded_ids or [])}", receipt_verified=True)
 
 
 def _events_match_run(events: list[dict], session_id: str) -> bool:
@@ -1500,6 +1512,7 @@ def summarize_scorecard(task_results: list[tuple[str, list[TaskResult]]]) -> dic
         "checks_passed": passed_checks,
         "checks_total": total_checks,
         "categories": categories,
+        "execution_evidence": evidence_summary(results),
         "total_duration_s": round(total_duration, 2),
         "avg_duration_s": round(total_duration / total, 2) if total else 0.0,
         "avg_ttft_s": avg_ttft_s,
@@ -1677,6 +1690,10 @@ def main() -> int:
         f"  first attempt: tasks {summary['tasks_passed']}/{summary['tasks_total']} passed ({summary['completion_rate'] * 100:.1f}%); "
         f"checks {summary['checks_passed']}/{summary['checks_total']}"
     )
+    evidence = summary["execution_evidence"]
+    print(f"  execution receipts: {evidence['receipts_verified']}/{evidence['assessed']}")
+    if evidence["review_tasks"]:
+        print("  results passed but method unconfirmed: " + ", ".join(evidence["review_tasks"]))
     if args.runs > 1:
         print(
             f"  all attempts: {summary['attempts_passed']}/{summary['attempts_total']} passed, "

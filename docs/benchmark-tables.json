@@ -1,0 +1,694 @@
+{
+	"cases": {
+		"group_stats": {
+			"prompt_sha256": "24d4031ba5055443eaaf95bee6ac14939dbca6f6392e81aafc948bd586abde7e",
+			"input_sha256": {
+				"measurements.csv": "457859cbb0737ead55485253184e6b62f039f5ce64e66d20042762a13a28eb0f"
+			},
+			"direct": {
+				"csv": "group,mean,sd\nA,10.278,1.289159\nB,18.796,3.082601\nC,36.825,3.662981",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 309,
+					"output_tokens": 1633,
+					"total_tokens": 1942
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "group,mean,sd\r\nA,10.278,1.2891582094098804\r\nB,18.796,3.082600633664158\r\nC,36.825,3.662980723096667\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 318,
+					"output_tokens": 201,
+					"total_tokens": 519
+				},
+				"complete": true,
+				"source": "import csv\nimport statistics\n\ngroups = {}\n\nwith open(\"measurements.csv\", newline=\"\") as infile:\n    reader = csv.DictReader(infile)\n    for row in reader:\n        groups.setdefault(row[\"group\"], []).append(float(row[\"value\"]))\n\nwith open(\"group_stats.csv\", \"w\", newline=\"\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"group\", \"mean\", \"sd\"])\n    for group, values in groups.items():\n        writer.writerow([\n            group,\n            statistics.mean(values),\n            statistics.stdev(values),\n        ])"
+			},
+			"base": {
+				"csv": "group,mean,sd\nA,10.278,1.2891582094098804\nB,18.796,3.082600633664158\nC,36.825,3.662980723096667\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9101,
+					"output_tokens": 547,
+					"total_tokens": 9648
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "group,mean,sd\r\nA,10.278,1.28915820940988\r\nB,18.796,3.08260063366416\r\nC,36.825,3.66298072309667\r\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4676,
+					"output_tokens": 902,
+					"total_tokens": 5578
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"filtered_aggregate": {
+			"prompt_sha256": "75b18d2e5f82abc008aa04c1489d7cfeebba35031238bfe677422d3468620ebc",
+			"input_sha256": {
+				"sales.csv": "205f8cf54ff96311ed8890d234d5b9534635dcafe6ab5971763d377fbf9d6e74"
+			},
+			"direct": {
+				"csv": "region,total\nwest,3466.07\nnorth,3397.79\nsouth,2613.57",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 212,
+					"output_tokens": 197,
+					"total_tokens": 409
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "region,total\r\nwest,3466.07\r\nnorth,3397.79\r\nsouth,2613.57\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 221,
+					"output_tokens": 210,
+					"total_tokens": 431
+				},
+				"complete": true,
+				"source": "import csv\nfrom collections import defaultdict\nfrom decimal import Decimal\n\ntotals = defaultdict(Decimal)\n\nwith open(\"sales.csv\", newline=\"\", encoding=\"utf-8\") as infile:\n    for row in csv.DictReader(infile):\n        totals[row[\"region\"]] += Decimal(row[\"revenue\"])\n\nwith open(\"region_totals.csv\", \"w\", newline=\"\", encoding=\"utf-8\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"region\", \"total\"])\n    for region, total in sorted(totals.items(), key=lambda item: (-item[1], item[0])):\n        writer.writerow([region, total])"
+			},
+			"base": {
+				"csv": "region,total\r\nwest,3466.07\r\nnorth,3397.79\r\nsouth,2613.57\r\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9195,
+					"output_tokens": 576,
+					"total_tokens": 9771
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": false
+				}
+			},
+			"candidate": {
+				"csv": "region,total\r\nwest,3466.07\r\nnorth,3397.79\r\nsouth,2613.57\r\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4382,
+					"output_tokens": 636,
+					"total_tokens": 5018
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": false
+				}
+			}
+		},
+		"batch_qc": {
+			"prompt_sha256": "dc154c46a922753f1c9d518014e1177e0e1838044e93b194896d9bcd5c02f5b4",
+			"input_sha256": {
+				"readings.csv": "81ae717780c6eb107d32d174fa0f6f9e00392477d9aa4fb8e4a9b2b65f3a96f1"
+			},
+			"direct": {
+				"csv": "batch,n,rejected,mean\nA,2,2,4\nB,2,1,70",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 150,
+					"output_tokens": 26,
+					"total_tokens": 176
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "batch,n,rejected,mean\r\nA,2,2,4.0\r\nB,2,1,70.0\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 159,
+					"output_tokens": 548,
+					"total_tokens": 707
+				},
+				"complete": true,
+				"source": "import csv\nimport math\n\nbatches = {}\n\nwith open(\"readings.csv\", newline=\"\", encoding=\"utf-8\") as infile:\n    reader = csv.DictReader(infile)\n    for row in reader:\n        batch = row[\"batch\"]\n        if batch not in batches:\n            batches[batch] = {\"accepted\": [], \"rejected\": 0}\n\n        accepted = False\n        if row.get(\"flag\") == \"OK\":\n            try:\n                value = float(row.get(\"value\", \"\"))\n                accepted = math.isfinite(value) and 0 <= value <= 100\n            except (TypeError, ValueError):\n                accepted = False\n\n        if accepted:\n            batches[batch][\"accepted\"].append(value)\n        else:\n            batches[batch][\"rejected\"] += 1\n\nwith open(\"batch_qc.csv\", \"w\", newline=\"\", encoding=\"utf-8\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"batch\", \"n\", \"rejected\", \"mean\"])\n    for batch in sorted(batches):\n        accepted = batches[batch][\"accepted\"]\n        count = len(accepted)\n        mean = sum(accepted) / count if count else 0\n        writer.writerow([batch, count, batches[batch][\"rejected\"], mean])"
+			},
+			"base": {
+				"csv": "batch,n,rejected,mean\nA,2,2,4\nB,2,1,70\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9139,
+					"output_tokens": 517,
+					"total_tokens": 9656
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "batch,n,rejected,mean\nA,2,2,4.000000000\nB,2,1,70.000000000\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4476,
+					"output_tokens": 594,
+					"total_tokens": 5070
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"median_fill": {
+			"prompt_sha256": "6d3176edc1a0155a92d94a324ef1694cccd9ae957a29d5eb8eb65a893592f928",
+			"input_sha256": {
+				"values.csv": "6763cea8d3329d484a3fe60276a2c280ca4c8c186af27598028b42904e33c912"
+			},
+			"direct": {
+				"csv": "site,missing,mean\nX,1,5\nY,2,5.2",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 138,
+					"output_tokens": 61,
+					"total_tokens": 199
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "site,missing,mean\r\nX,1,5\r\nY,2,5.2\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 147,
+					"output_tokens": 794,
+					"total_tokens": 941
+				},
+				"complete": true,
+				"source": "import csv\nfrom collections import defaultdict\nfrom decimal import Decimal\n\ngroups = defaultdict(list)\nmissing = defaultdict(int)\n\nwith open(\"values.csv\", \"r\", newline=\"\") as infile:\n    reader = csv.DictReader(infile)\n    for row in reader:\n        site = row[\"site\"]\n        value = row[\"value\"].strip()\n        if value == \"\" or value.upper() == \"NA\":\n            missing[site] += 1\n        else:\n            groups[site].append(Decimal(value))\n\nresults = []\n\nfor site in sorted(set(groups) | set(missing)):\n    observed = sorted(groups[site])\n    n = len(observed)\n    if n % 2:\n        median = observed[n // 2]\n    else:\n        median = (observed[n // 2 - 1] + observed[n // 2]) / Decimal(2)\n\n    total = sum(observed, Decimal(0)) + median * missing[site]\n    count = n + missing[site]\n    mean = total / Decimal(count)\n\n    results.append((site, missing[site], format(mean, \"f\")))\n\nwith open(\"median_fill.csv\", \"w\", newline=\"\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"site\", \"missing\", \"mean\"])\n    writer.writerows(results)\n"
+			},
+			"base": {
+				"csv": "site,missing,mean\nX,1,5\nY,2,5.2\n",
+				"calls": 4,
+				"usage": {
+					"input_tokens": 11763,
+					"output_tokens": 366,
+					"total_tokens": 12129
+				},
+				"complete": true,
+				"tools": 3,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "site,missing,mean\nX,1,5\nY,2,5.2\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4396,
+					"output_tokens": 519,
+					"total_tokens": 4915
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"weighted_stats": {
+			"prompt_sha256": "2e39988dce0c5f37d1ed35221d594f8e2b5fb2f01f5b73f330d1bb3a26ab6386",
+			"input_sha256": {
+				"scores.csv": "33ea190774aa10ac3538f19fd8b0029e5f54d76dea33c82d43d964785ca6f282"
+			},
+			"direct": {
+				"csv": "class,w,m,variance\nA,4,5,3\nB,3,5,8",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 144,
+					"output_tokens": 61,
+					"total_tokens": 205
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "class,w,m,variance\nA,4,5.000000000,3.000000000\nB,3,5.000000000,8.000000000\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 153,
+					"output_tokens": 583,
+					"total_tokens": 736
+				},
+				"complete": true,
+				"source": "import csv\nfrom decimal import Decimal, localcontext\nfrom fractions import Fraction\n\n\ndef exact_weight(value):\n    with localcontext() as context:\n        context.prec = len(str(value.numerator)) + value.denominator.bit_length()\n        return format(Decimal(value.numerator) / Decimal(value.denominator), \"f\")\n\n\ndef rounded_stat(value):\n    scale = 10**9\n    rounded = round(value * scale)\n    whole, fractional = divmod(abs(rounded), scale)\n    sign = \"-\" if rounded < 0 else \"\"\n    return f\"{sign}{whole}.{fractional:09d}\"\n\n\ndef main():\n    totals = {}\n    with open(\"scores.csv\", encoding=\"utf-8\", newline=\"\") as source:\n        for row in csv.DictReader(source):\n            weight = Fraction(Decimal(row[\"weight\"]))\n            if weight <= 0:\n                continue\n            label = row[\"class\"]\n            score = Fraction(Decimal(row[\"score\"]))\n            w, first, second = totals.get(label, (0, 0, 0))\n            totals[label] = (\n                w + weight,\n                first + weight * score,\n                second + weight * score * score,\n            )\n\n    with open(\"weighted_stats.csv\", \"w\", encoding=\"utf-8\", newline=\"\") as target:\n        writer = csv.writer(target, lineterminator=\"\\n\")\n        writer.writerow((\"class\", \"w\", \"m\", \"variance\"))\n        for label in sorted(totals):\n            w, first, second = totals[label]\n            mean = first / w\n            variance = second / w - mean * mean\n            writer.writerow(\n                (label, exact_weight(w), rounded_stat(mean), rounded_stat(variance))\n            )\n\n\nif __name__ == \"__main__\":\n    main()"
+			},
+			"base": {
+				"csv": "class,w,m,variance\nA,4,5,3\nB,3,5,8\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9277,
+					"output_tokens": 690,
+					"total_tokens": 9967
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "class,w,m,variance\nA,4,5,3\nB,3,5,8\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4419,
+					"output_tokens": 549,
+					"total_tokens": 4968
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"quartiles": {
+			"prompt_sha256": "b378d9a108f4af1069da18d85706fbac1b4383b992481baa9bc7a33bcd343d02",
+			"input_sha256": {
+				"observations.csv": "087a75e91dcab25f95535fc8c6e3d596d3255d3c186bdb8b9e3e7f08dc6b8809"
+			},
+			"direct": {
+				"csv": "series,q1,q3,iqr,n\nA,2,4,2,1\nB,3.25,6.5,3.25,0",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 190,
+					"output_tokens": 271,
+					"total_tokens": 461
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "series,q1,q3,iqr,n\r\nA,2,4,2,1\r\nB,3.25,6.5,3.25,0\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 199,
+					"output_tokens": 579,
+					"total_tokens": 778
+				},
+				"complete": true,
+				"source": "import csv\n\ngroups = {}\n\nwith open(\"observations.csv\", newline=\"\") as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        groups.setdefault(row[\"series\"], []).append(float(row[\"x\"]))\n\ndef quantile(values, p):\n    values = sorted(values)\n    index = (len(values) - 1) * p\n    lower = int(index)\n    upper = min(lower + 1, len(values) - 1)\n    fraction = index - lower\n    return values[lower] + (values[upper] - values[lower]) * fraction\n\nwith open(\"quartiles.csv\", \"w\", newline=\"\") as f:\n    writer = csv.writer(f)\n    writer.writerow([\"series\", \"q1\", \"q3\", \"iqr\", \"n\"])\n    for series in sorted(groups):\n        values = groups[series]\n        q1 = quantile(values, 0.25)\n        q3 = quantile(values, 0.75)\n        iqr = q3 - q1\n        lower_fence = q1 - 1.5 * iqr\n        upper_fence = q3 + 1.5 * iqr\n        n = sum(value < lower_fence or value > upper_fence for value in values)\n        writer.writerow([\n            series,\n            format(q1, \".15g\"),\n            format(q3, \".15g\"),\n            format(iqr, \".15g\"),\n            n,\n        ])"
+			},
+			"base": {
+				"csv": "series,q1,q3,iqr,n\nA,2.0,4.0,2.0,1\nB,3.25,6.5,3.25,0\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9479,
+					"output_tokens": 809,
+					"total_tokens": 10288
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "series,q1,q3,iqr,n\nA,2,4,2,5\nB,3.25,6.5,3.25,6\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 5254,
+					"output_tokens": 1404,
+					"total_tokens": 6658
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": false,
+					"verified task execution": true
+				}
+			}
+		},
+		"standardize": {
+			"prompt_sha256": "410835acbd053ef0394ad337dbe2c283481d28d5f2da6ff2f4b5674b03e3e2d6",
+			"input_sha256": {
+				"samples.csv": "c799b06428c0b1368ad2469ed366535c7c5020416f54121690099b2b6716f90a"
+			},
+			"direct": {
+				"csv": "sample,z\ns1,-0.800641\ns2,-0.320256\ns3,1.120897\ns4,0\ns5,0",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 132,
+					"output_tokens": 240,
+					"total_tokens": 372
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "sample,z\ns1,-0.8006407690254355\ns2,-0.32025630761017415\ns3,1.12089707663561\ns4,0.0\ns5,0.0\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 141,
+					"output_tokens": 489,
+					"total_tokens": 630
+				},
+				"complete": true,
+				"source": "import csv\nimport math\n\ninput_file = \"samples.csv\"\noutput_file = \"standardize.csv\"\n\nrows = []\ngroups = {}\n\nwith open(input_file, \"r\", newline=\"\") as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        sample = row[\"sample\"]\n        group = row[\"group\"]\n        x = float(row[\"x\"])\n        record = {\"sample\": sample, \"group\": group, \"x\": x}\n        rows.append(record)\n        groups.setdefault(group, []).append(x)\n\nstats = {}\nfor group, values in groups.items():\n    n = len(values)\n    mean = sum(values) / n\n    if n < 2:\n        sd = 0.0\n    else:\n        variance = sum((value - mean) ** 2 for value in values) / (n - 1)\n        sd = math.sqrt(variance)\n    stats[group] = (mean, sd)\n\nrows.sort(key=lambda row: row[\"sample\"])\n\nwith open(output_file, \"w\", newline=\"\") as f:\n    writer = csv.writer(f, lineterminator=\"\\n\")\n    writer.writerow([\"sample\", \"z\"])\n    for row in rows:\n        mean, sd = stats[row[\"group\"]]\n        z = 0.0 if sd == 0.0 else (row[\"x\"] - mean) / sd\n        writer.writerow([row[\"sample\"], repr(z)])"
+			},
+			"base": {
+				"csv": "sample,z\ns1,-0.800640769025\ns2,-0.32025630761\ns3,1.12089707664\ns4,0\ns5,0\n",
+				"calls": 4,
+				"usage": {
+					"input_tokens": 12103,
+					"output_tokens": 537,
+					"total_tokens": 12640
+				},
+				"complete": true,
+				"tools": 3,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "sample,z\ns1,-0.80064076902543546\ns2,-0.32025630761017415\ns3,1.1208970766356099\ns4,0\ns5,0\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 4803,
+					"output_tokens": 1113,
+					"total_tokens": 5916
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"linear_fit": {
+			"prompt_sha256": "4664bcacc5c305ce1b76b2a2df49c03a02ae9fb4e187cbfc8ab2d83af2bea5f4",
+			"input_sha256": {
+				"points.csv": "3eedfcc1cf32828d167408f7f3c6ac0ca9dfaa77daf0754fa2f9cbc0dbdd56ca"
+			},
+			"direct": {
+				"csv": "series,slope,intercept,r2\nA,1.6,1.2,0.861538\nB,1.485714,2.4,0.742857",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 167,
+					"output_tokens": 554,
+					"total_tokens": 721
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "series,slope,intercept,r2\nA,1.600000000000,1.200000000000,0.861538461538\nB,-1.714285714286,8.000000000000,0.989010989011\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 176,
+					"output_tokens": 600,
+					"total_tokens": 776
+				},
+				"complete": true,
+				"source": "import csv\nfrom collections import defaultdict\n\ngroups = defaultdict(list)\n\nwith open(\"points.csv\", newline=\"\") as infile:\n    reader = csv.DictReader(infile)\n    for row in reader:\n        groups[row[\"series\"]].append((float(row[\"x\"]), float(row[\"y\"])))\n\nwith open(\"linear_fit.csv\", \"w\", newline=\"\") as outfile:\n    writer = csv.writer(outfile, lineterminator=\"\\n\")\n    writer.writerow([\"series\", \"slope\", \"intercept\", \"r2\"])\n\n    for series in sorted(groups):\n        points = groups[series]\n        n = len(points)\n        mean_x = sum(x for x, _ in points) / n\n        mean_y = sum(y for _, y in points) / n\n\n        sxx = sum((x - mean_x) ** 2 for x, _ in points)\n        sxy = sum((x - mean_x) * (y - mean_y) for x, y in points)\n\n        slope = sxy / sxx if sxx else 0.0\n        intercept = mean_y - slope * mean_x\n\n        residual_sum = sum(\n            (y - (intercept + slope * x)) ** 2 for x, y in points\n        )\n        total_sum = sum((y - mean_y) ** 2 for _, y in points)\n        r2 = 1.0 - residual_sum / total_sum if total_sum else 0.0\n\n        writer.writerow([\n            series,\n            f\"{slope:.12f}\",\n            f\"{intercept:.12f}\",\n            f\"{r2:.12f}\",\n        ])"
+			},
+			"base": {
+				"csv": "series,slope,intercept,r2\nA,1.600000000000,1.200000000000,0.861538461538\nB,-1.714285714286,8.000000000000,0.989010989011\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9659,
+					"output_tokens": 1107,
+					"total_tokens": 10766
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "series,slope,intercept,r2\nA,1.6000000000000001,1.1999999999999997,0.86153846153846148\nB,-1.7142857142857142,8,0.98901098901098905\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9304,
+					"output_tokens": 2192,
+					"total_tokens": 11496
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"paired_changes": {
+			"prompt_sha256": "961496e9afbd8914889b89cf6859aa0ed613143aa5892589318aadfb1dac75d2",
+			"input_sha256": {
+				"before.csv": "47452f7acabcd01cb719db443e357eaa38d8a49b1e176fb6e0ce3fcddf64245f",
+				"after.csv": "af6719b8297df60907aac9a0342085c1d78c3a6f3e1e01cfb6dec3ad73417be9"
+			},
+			"direct": {
+				"csv": "arm,n,mean,sd\nA,3,1.000000,1.414214\nB,2,1.000000,2.828427",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 183,
+					"output_tokens": 167,
+					"total_tokens": 350
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "arm,n,mean,sd\r\nA,3,1.000000000000,2.000000000000\r\nB,2,1.000000000000,2.828427124746\r\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 192,
+					"output_tokens": 524,
+					"total_tokens": 716
+				},
+				"complete": true,
+				"source": "import csv\nimport math\nfrom collections import defaultdict\n\nbefore = {}\n\nwith open(\"before.csv\", newline=\"\") as f:\n    for row in csv.DictReader(f):\n        before[row[\"id\"]] = (row[\"arm\"], float(row[\"before\"]))\n\nchanges = defaultdict(list)\n\nwith open(\"after.csv\", newline=\"\") as f:\n    for row in csv.DictReader(f):\n        record = before.get(row[\"id\"])\n        if record is not None:\n            arm, before_value = record\n            changes[arm].append(float(row[\"after\"]) - before_value)\n\nwith open(\"paired_changes.csv\", \"w\", newline=\"\") as f:\n    writer = csv.writer(f)\n    writer.writerow([\"arm\", \"n\", \"mean\", \"sd\"])\n    for arm in sorted(changes):\n        values = changes[arm]\n        n = len(values)\n        mean = sum(values) / n\n        if n > 1:\n            variance = sum((value - mean) ** 2 for value in values) / (n - 1)\n            sd = math.sqrt(variance)\n        else:\n            sd = 0.0\n        writer.writerow([arm, n, f\"{mean:.12f}\", f\"{sd:.12f}\"])"
+			},
+			"base": {
+				"csv": "arm,n,mean,sd\nA,3,1.0,2.0\nB,2,1.0,2.8284271247461903\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9761,
+					"output_tokens": 609,
+					"total_tokens": 10370
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "arm,n,mean,sd\nA,3,1,2\nB,2,1,2.8284271247461903\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 5178,
+					"output_tokens": 1160,
+					"total_tokens": 6338
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"normalized_contrast": {
+			"prompt_sha256": "d9b816c64cf8bfe2bf6fd8d4242fa15d860b2c350c8421b07639d616bd14eb23",
+			"input_sha256": {
+				"counts.csv": "3ab440cf3ffba248a2d7b93ef6b9e00956a13152ca48ada08364854aab435f96",
+				"design.csv": "6eb67d5495c4fc2d801ab0bc8f0de8b2f345e0d26128b716a55967c053cd176c"
+			},
+			"direct": {
+				"csv": "feature,control,treated,log2fc\nf1,200,550,1.454857\nf2,600,200,-1.580169\nf3,200,250,0.320492",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 199,
+					"output_tokens": 1319,
+					"total_tokens": 1518
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "feature,control,treated,log2fc\nf1,200.0,550.0,1.454856817392229\nf2,600.0,200.0,-1.5801694895322569\nf3,200.0,250.0,0.3204918627718433\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 208,
+					"output_tokens": 853,
+					"total_tokens": 1061
+				},
+				"complete": true,
+				"source": "import csv\nimport math\n\nwith open(\"design.csv\", newline=\"\") as f:\n    design = {row[\"sample\"]: row[\"arm\"] for row in csv.DictReader(f)}\n\nwith open(\"counts.csv\", newline=\"\") as f:\n    reader = csv.DictReader(f)\n    sample_columns = reader.fieldnames[1:]\n    rows = list(reader)\n\ncolumn_sums = {\n    sample: sum(float(row[sample]) for row in rows)\n    for sample in sample_columns\n}\n\nnormalized = {}\nfor row in rows:\n    feature = row[\"feature\"]\n    normalized[feature] = {\n        sample: float(row[sample]) / column_sums[sample] * 1000\n        for sample in sample_columns\n    }\n\nwith open(\"normalized_contrast.csv\", \"w\", newline=\"\") as f:\n    writer = csv.writer(f, lineterminator=\"\\n\")\n    writer.writerow([\"feature\", \"control\", \"treated\", \"log2fc\"])\n\n    for feature in sorted(normalized):\n        control_values = [\n            normalized[feature][sample]\n            for sample in sample_columns\n            if design[sample] == \"control\"\n        ]\n        treated_values = [\n            normalized[feature][sample]\n            for sample in sample_columns\n            if design[sample] == \"treated\"\n        ]\n\n        control = sum(control_values) / len(control_values)\n        treated = sum(treated_values) / len(treated_values)\n        log2fc = math.log2((treated + 1) / (control + 1))\n\n        writer.writerow([feature, control, treated, log2fc])"
+			},
+			"base": {
+				"csv": "feature,control,treated,log2fc\nf1,200,550,1.45485681739223\nf2,600,200,-1.58016948953226\nf3,200,250,0.320491862771843\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9645,
+					"output_tokens": 733,
+					"total_tokens": 10378
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "feature,control,treated,log2fc\nf1,200,550,1.45485681739\nf2,600,200,-1.58016948953\nf3,200,250,0.320491862772\n",
+				"calls": 3,
+				"usage": {
+					"input_tokens": 9745,
+					"output_tokens": 1794,
+					"total_tokens": 11539
+				},
+				"complete": true,
+				"tools": 2,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"bh_all": {
+			"prompt_sha256": "89dacf920edcc9c5788cc655fffcd401c4bd326839ad03ad88cbb8b032e75fce",
+			"input_sha256": {
+				"tests.csv": "a4c04f5805a1c12ef88951930810b24ef1464ffe602523a219e9b83902cae2cd"
+			},
+			"direct": {
+				"csv": "feature,q,pass05\nf1,0.012,1\nf2,0.05,1\nf3,0.05,1\nf4,0.3,0\nf5,0.36,0\nf6,0.8,0",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 188,
+					"output_tokens": 287,
+					"total_tokens": 475
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "feature,q,pass05\nf1,0.012000000000,1\nf2,0.050000000000,0\nf3,0.050000000000,0\nf4,0.300000000000,0\nf5,0.360000000000,0\nf6,0.800000000000,0\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 197,
+					"output_tokens": 527,
+					"total_tokens": 724
+				},
+				"complete": true,
+				"source": "import csv\n\nwith open(\"tests.csv\", newline=\"\") as infile:\n    rows = list(csv.DictReader(infile))\n\nm = len(rows)\nordered = sorted(enumerate(rows), key=lambda x: (float(x[1][\"p\"]), x[0]))\n\nq_values = [0.0] * m\nrunning_min = 1.0\n\nfor rank in range(m, 0, -1):\n    _, row = ordered[rank - 1]\n    candidate = min(1.0, m * float(row[\"p\"]) / rank)\n    running_min = min(running_min, candidate)\n    q_values[rank - 1] = running_min\n\nresults = []\nfor index, row in enumerate(rows):\n    results.append((row[\"feature\"], q_values[next(i for i, (_, r) in enumerate(ordered) if r is row)]))\n\nresults.sort(key=lambda x: x[0])\n\nwith open(\"bh_all.csv\", \"w\", newline=\"\") as outfile:\n    writer = csv.writer(outfile, lineterminator=\"\\n\")\n    writer.writerow([\"feature\", \"q\", \"pass05\"])\n    for feature, q in results:\n        writer.writerow([feature, f\"{q:.12f}\", 1 if q <= 0.05 else 0])"
+			},
+			"base": {
+				"csv": "feature,q,pass05\nf1,0.012,1\nf2,0.05000000000000001,0\nf3,0.05000000000000001,0\nf4,0.30000000000000004,0\nf5,0.35999999999999999,0\nf6,0.80000000000000016,0\n",
+				"calls": 4,
+				"usage": {
+					"input_tokens": 12920,
+					"output_tokens": 1078,
+					"total_tokens": 13998
+				},
+				"complete": true,
+				"tools": 3,
+				"checks": {
+					"csv": false,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "feature,q,pass05\nf1,0.012,1\nf2,0.05,1\nf3,0.05,1\nf4,0.3,0\nf5,0.36,0\nf6,0.8,0\n",
+				"calls": 5,
+				"usage": {
+					"input_tokens": 16916,
+					"output_tokens": 2318,
+					"total_tokens": 19234
+				},
+				"complete": true,
+				"tools": 4,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		},
+		"paired_exact_bh": {
+			"prompt_sha256": "a84795be120c8ef4a0ddf6ccbc73cac9ad4f78ebc0a347d966f1edeae977c3ee",
+			"input_sha256": {
+				"pre.csv": "3f25e20034ff46755df0f6e0db675d19154b9e1faf9032cdee6eeeda01fc9549",
+				"post.csv": "f8aa303337fc5902da196b79fcaf418dd36bce3fe0231477914d181c3ff9b2aa"
+			},
+			"direct": {
+				"csv": "feature,mean,p,q\na,3,0.0625,0.25\nb,2.2,0.1875,0.375\nc,0.6,0.8125,1\nd,0,1,1",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 306,
+					"output_tokens": 859,
+					"total_tokens": 1165
+				},
+				"complete": true
+			},
+			"python": {
+				"csv": "feature,mean,p,q\na,3.000000000000,0.062500000000,0.250000000000\nb,2.200000000000,0.187500000000,0.375000000000\nc,0.600000000000,0.812500000000,1.000000000000\nd,0.000000000000,1.000000000000,1.000000000000\n",
+				"calls": 1,
+				"usage": {
+					"input_tokens": 315,
+					"output_tokens": 991,
+					"total_tokens": 1306
+				},
+				"complete": true,
+				"source": "import csv\nimport itertools\n\ndef read_csv(path):\n    with open(path, newline=\"\") as f:\n        reader = csv.DictReader(f)\n        rows = list(reader)\n        return reader.fieldnames, rows\n\npre_fields, pre_rows = read_csv(\"pre.csv\")\npost_fields, post_rows = read_csv(\"post.csv\")\n\npost_by_id = {row[\"id\"]: row for row in post_rows}\nfeatures = [field for field in pre_fields if field != \"id\"]\n\ndifferences = {}\nfor feature in features:\n    differences[feature] = [\n        float(post_by_id[row[\"id\"]][feature]) - float(row[feature])\n        for row in pre_rows\n    ]\n\ntotal_assignments = 2 ** len(pre_rows)\nresults = []\n\nfor feature in features:\n    ds = differences[feature]\n    observed = sum(ds)\n    threshold = abs(observed)\n    count = 0\n\n    for signs in itertools.product((-1, 1), repeat=len(ds)):\n        signed_sum = sum(sign * value for sign, value in zip(signs, ds))\n        if abs(signed_sum) >= threshold:\n            count += 1\n\n    p_value = count / total_assignments\n    mean = observed / len(ds)\n    results.append({\n        \"feature\": feature,\n        \"mean\": mean,\n        \"p\": p_value,\n        \"count\": count,\n    })\n\np_sorted = sorted(results, key=lambda item: item[\"p\"])\nm = len(p_sorted)\nrunning = 1.0\n\nfor rank in range(m, 0, -1):\n    item = p_sorted[rank - 1]\n    running = min(running, m * item[\"p\"] / rank)\n    item[\"q\"] = min(1.0, running)\n\nresults.sort(key=lambda item: item[\"feature\"])\n\nwith open(\"paired_exact_bh.csv\", \"w\", newline=\"\") as f:\n    writer = csv.writer(f, lineterminator=\"\\n\")\n    writer.writerow([\"feature\", \"mean\", \"p\", \"q\"])\n    for item in results:\n        writer.writerow([\n            item[\"feature\"],\n            format(item[\"mean\"], \".12f\"),\n            format(item[\"p\"], \".12f\"),\n            format(item[\"q\"], \".12f\"),\n        ])"
+			},
+			"base": {
+				"csv": "feature,mean,p,q\na,3.0,0.0625,0.25\nb,2.2,0.1875,0.375\nc,0.6,0.8125,1.0\nd,0.0,1.0,1.0\n",
+				"calls": 4,
+				"usage": {
+					"input_tokens": 16132,
+					"output_tokens": 1947,
+					"total_tokens": 18079
+				},
+				"complete": true,
+				"tools": 3,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			},
+			"candidate": {
+				"csv": "feature,mean,p,q\na,3,0.0625,0.25\nb,2.2000000000000002,0.1875,0.375\nc,0.59999999999999998,0.8125,1\nd,0,1,1\n",
+				"calls": 2,
+				"usage": {
+					"input_tokens": 5727,
+					"output_tokens": 1663,
+					"total_tokens": 7390
+				},
+				"complete": true,
+				"tools": 1,
+				"checks": {
+					"csv": true,
+					"verified task execution": true
+				}
+			}
+		}
+	},
+	"python_image": "omics-assistant-executor:v3.2.0",
+	"model": "gpt-6.2-sol",
+	"temperature": 0.2
+}

@@ -37,16 +37,39 @@ _ACCUMULATED_MEAN = (
     # division of those two variables. Literals and dead code were stripped.
     r"(?m)^([ \t]+)(\w+) \+= [a-z_][^\n]*\n"
     r"\1(\w+) \+= 1\s*$[\s\S]*?\b\2 / \3\b"
-    # Dictionary accumulators must both start at zero and use the same key
-    # for the update and the final division. Match normalized Python only.
+    # Updates share a key. A comprehension can introduce its own loop variable.
     r"|^(?P<indent>[ \t]+)(?P<total>\w+)\[(?P<key>\w+)\] = "
-    r"(?P=total)\.get\((?P=key), (?:0|decimal\('0'\))\) \+ [a-z_]\w*\n"
+    r"(?P=total)\.get\((?P=key), (?:0(?:\.0)?|decimal\('0'\))\) \+ [a-z_]\w*\n"
     r"(?P=indent)(?!(?P=total)\[)(?P<count>\w+)\[(?P=key)\] = "
     r"(?P=count)\.get\((?P=key), 0\) \+ 1\n"
-    r"[ \t]*\w+ = \{(?P=key): (?P=total)\[(?P=key)\] / (?P=count)\[(?P=key)\] "
-    r"for (?P=key) in (?P=total)\}$"
+    r"(?:[ \t]*if (?:not )?\w+:\n[ \t]+raise [^\n]+\n)*"
+    r"[ \t]*\w+ = \{(?P<item>\w+): (?P=total)\[(?P=item)\] / (?P=count)\[(?P=item)\] "
+    r"for (?P=item) in (?P=total)\}$"
+    # A single dictionary may store [sum, count] pairs instead.
+    r"|^(?P<pad>[ \t]+)if (?P<group>\w+) not in (?P<agg>\w+):\n"
+    r"(?P=pad)    (?P=agg)\[(?P=group)\] = \[0(?:\.0)?, 0\]\n"
+    r"(?P=pad)(?P=agg)\[(?P=group)\]\[0\] \+= [a-z_]\w*\n"
+    r"(?P=pad)(?P=agg)\[(?P=group)\]\[1\] \+= 1\n"
+    r"(?:(?![^\n]*\b(?P=agg)(?:\[| =))[^\n]*\n){0,20}?"
+    r"[ \t]*for \w+, \((?P<num>\w+), (?P<den>\w+)\) in (?P=agg)\.items\(\):\n"
+    r"[ \t]+[^\n]*\b(?P=num) / (?P=den)\b"
 )
 MANUAL_PATTERNS = {
+    "r_runtime_volcano_script": r"\bvapply\s*\(\s*[\w.]+\s*,\s*(?:fun\s*=\s*)?mean\s*,",
+    # Both metrics must use the same column and the same observed count.
+    "scrna_qc": (
+        r"(?m)^[ \t]*for (?P<index>\w+), (?P<raw>\w+) in enumerate\(\w+\[1:\]\):\n"
+        r"(?:[ \t]+(?P<clean>\w+) = (?P=raw)\.strip\(\)\n)?"
+        r"(?:[ \t]+if [^\n]+:\n[ \t]+raise [^\n]+\n)*"
+        r"(?:[ \t]+try:\n)?"
+        r"(?:[ \t]+(?P<parsed>\w+) = float\((?P=raw)\)\n(?:[ \t]+(?:except |if |raise )[^\n]+\n)*)?"
+        r"[ \t]+(?P<value>\w+) = int\((?(parsed)(?P=parsed)|(?(clean)(?P=clean)|(?P=raw)))\)\n"
+        r"(?:[ \t]+(?:except |if |raise )[^\n]+\n)*"
+        r"(?P<indent>[ \t]+)(?P<total>\w+)\[(?P=index)\] \+= (?P=value)\n"
+        r"(?P=indent)(?:"
+        r"(?!(?P=total)\[)\w+\[(?P=index)\] \+= (?P=value) > 0"
+        r"|if (?P=value) > 0:\n(?P=indent)[ \t]+(?!(?P=total)\[)\w+\[(?P=index)\] \+= 1)$"
+    ),
     "dirty_tsv_semicolon_recovery": _ACCUMULATED_MEAN,
     "unicode_na_recovery": _ACCUMULATED_MEAN,
     "plan_approval_resume": _ACCUMULATED_MEAN,
@@ -86,6 +109,10 @@ def _checks_result(body, start, name):
 
 
 def _checked_runs(body):
+    # A generated script must pass the source comparison in _executed_script,
+    # even when the launch repeats its path as a string literal.
+    if _generated_writer(body) is not None:
+        return
     # Inspect original top-level statements before the transformer folds branches.
     for index, statement in enumerate(body):
         if not isinstance(statement, (ast.Assign, ast.Expr, ast.AnnAssign)):
@@ -104,6 +131,7 @@ def _checked_runs(body):
 _SESSION_NAME = "__biomni_session__"  # services/executor/app/python_worker.py
 _SCRIPT_NAMES = {"exec", "compile", "Path", "textwrap", "str", "print", "runpy", "matplotlib", "__name__"}
 _SCRIPT_IMPORTS = {"from pathlib import Path", "import textwrap", "import runpy", "import matplotlib"}
+_LAUNCH_MODULES = {"subprocess", "sys", "SystemExit"}
 
 
 def _import_bindings(statement):
@@ -112,17 +140,37 @@ def _import_bindings(statement):
 
 def _shadows_execution(tree):
     # Python actions can share a namespace. Reject even conditional bindings.
+    protected = _SCRIPT_NAMES | _LAUNCH_MODULES
+    imports = _SCRIPT_IMPORTS | {"import sys", "import subprocess"}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in _SCRIPT_NAMES:
+        # Reimporting a module does not undo mutations through an alias.
+        if isinstance(node, ast.alias) and node.name in _LAUNCH_MODULES and node.asname:
+            return True
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id in _LAUNCH_MODULES:
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"setattr", "delattr"}:
+            if node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in protected:
+                return True
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if ast.unparse(node.value) == "sys.modules":
+                return True
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in protected:
             return True
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if isinstance(node.value, ast.Name) and node.value.id in _SCRIPT_NAMES:
+            if isinstance(node.value, ast.Name) and node.value.id in protected:
                 return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in _SCRIPT_NAMES:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in protected:
             return True
+        if isinstance(node, ast.Import):
+            # Evaluate each binding separately, including multi-module imports.
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound in protected and (alias.asname or f"import {alias.name}" not in imports):
+                    return True
+            continue
         if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) not in _SCRIPT_IMPORTS:
             bindings = _import_bindings(node)
-            if "*" in bindings or bindings & _SCRIPT_NAMES:
+            if "*" in bindings or bindings & protected:
                 return True
     return False
 
@@ -192,7 +240,147 @@ def _runs_script_path(statement, path, paths):
     return False
 
 
+def _generated_writer(body):
+    # Route generated Python files by target, even if the source is dynamic.
+    scripts = set()
+    created_directory = False
+    for index, statement in enumerate(body):
+        match statement:
+            case ast.Expr(value=ast.Call(func=ast.Attribute(attr="mkdir"))):
+                created_directory = True
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if created_directory:
+                if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div):
+                    value = value.right
+                path = value.value if isinstance(value, ast.Constant) else _literal_path(value)
+                if isinstance(path, str) and path.endswith(".py"):
+                    scripts.add(name)
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="write_text"))):
+                if name in scripts:
+                    return index
+    return None
+
+
+def _checked_launch(body, name):
+    if not body or not isinstance(body[0], (ast.Assign, ast.Expr)):
+        return False
+    launch = body[0].value
+    if not isinstance(launch, ast.Call) or ast.unparse(launch.func) != "subprocess.run":
+        return False
+    if len(launch.args) != 1 or ast.unparse(launch.args[0]) != f"[sys.executable, str({name})]":
+        return False
+    if any(
+        k.arg not in {"check", "capture_output", "text"}
+        or not isinstance(k.value, ast.Constant)
+        or k.value.value is not True
+        for k in launch.keywords
+    ):
+        return False
+    if any(k.arg == "check" for k in launch.keywords):
+        return True
+    # The session worker propagates a nonzero SystemExit as the action's exit code.
+    if not isinstance(body[0], ast.Assign) or len(body[0].targets) != 1 or not isinstance(body[0].targets[0], ast.Name):
+        return False
+    result = body[0].targets[0].id
+    for statement in body[1:]:
+        if ast.unparse(statement) in {f"print({result}.stdout)", f"print({result}.stderr)"}:
+            continue
+        if not isinstance(statement, ast.If) or ast.unparse(statement.test) != f"{result}.returncode != 0":
+            return False
+        return all(ast.unparse(s) == f"print({result}.stderr)" for s in statement.body[:-1]) and (
+            ast.unparse(statement.body[-1]) == f"raise SystemExit({result}.returncode)"
+        )
+    return False
+
+
+def _generated_script(body, index, script_source):
+    # A CSV preview may precede this block. Require fresh bindings and an
+    # uninterrupted mkdir -> write -> checked launch in the same action.
+    if index < 4 or _shadows_execution(ast.Module(body=body, type_ignores=[])):
+        return None
+    match body[index - 3 : index + 1]:
+        case [
+            ast.Assign(targets=[ast.Name(id=directory)], value=base),
+            mkdir,
+            ast.Assign(
+                targets=[ast.Name(id=name)],
+                value=ast.BinOp(left=ast.Name(id=parent), op=ast.Div(), right=ast.Constant(value=str(leaf))),
+            ),
+            ast.Expr(value=writer),
+        ] if parent == directory and name != directory:
+            pass
+        case _:
+            return None
+    root = _literal_path(base)
+    if not root or not re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)*", root) or not re.fullmatch(r"[\w-][\w.-]*\.py", leaf):
+        return None
+    path = f"{root}/{leaf}"
+    start = index + 1
+    while start < len(body) and isinstance(body[start], ast.Import):
+        start += 1
+    modules = {a.name for s in body[:start] if isinstance(s, ast.Import) for a in s.names if not a.asname}
+    checked = {"subprocess", "sys"} <= modules and _checked_launch(body[start:], name)
+    if start < len(body) and "runpy" in modules:
+        checked = checked or _runs_script_path(body[start], path, {name: path})
+    if (
+        not any(ast.unparse(s) == "from pathlib import Path" for s in body[: index - 3])
+        or ast.unparse(mkdir) not in {f"{directory}.mkdir(exist_ok={v})" for v in (True, False)}
+        or _script_io(writer, "write_text", {name: path}) != path
+        or not checked
+    ):
+        return None
+    source = _archived_script(script_source, path, ".py")
+    match writer.args[0]:
+        case ast.Constant(value=str(text)) if text == source:
+            return text, "__main__"
+        case ast.Call(
+            func=ast.Attribute(value=ast.Constant(value=str(template)), attr="replace"),
+            args=[ast.Constant(value=str(old)), ast.Constant(value=str(new))],
+            keywords=[],
+        ):
+            # Bound the expansion by the size of the published file.
+            if source and len(source) == len(template) + template.count(old) * (len(new) - len(old)):
+                if template.replace(old, new) == source:
+                    return source, "__main__"
+    return None
+
+
+def _archive_after_exec(launch, writer, paths, literals, script_source):
+    path = _script_io(writer, "write_text", paths)
+    if not path or not (compiled := _compiled_source(launch, path, paths)):
+        return None
+    source, explicit_main = compiled
+    script = _script_text(source, literals)
+    archived = _archived_script(script_source, path, ".py")
+    if not script or not archived:
+        return None
+    written = writer.args[0]
+    # Match a single version comment without evaluating the submitted expression.
+    if isinstance(written, ast.BinOp) and isinstance(written.op, ast.Add):
+        prefix = written.left
+        if not isinstance(prefix, ast.BinOp) or not isinstance(prefix.op, ast.Add):
+            return None
+        match prefix.left, prefix.right:
+            case ast.BinOp(left=ast.Constant(value=str(start)), op=ast.Add(), right=version), ast.Constant(
+                value=str(end)
+            ):
+                if ast.unparse(version) != "sys.version.split()[0]":
+                    return None
+            case _:
+                return None
+        header, _, archived = archived.partition("\n")
+        if not header.startswith("#") or not re.fullmatch(
+            re.escape(start) + r"\d+\.\d+\.\d+" + re.escape(end), header + "\n"
+        ):
+            return None
+        written = written.right
+    if archived != script or _script_text(written, literals) != script:
+        return None
+    return script, "__main__" if explicit_main else _SESSION_NAME
+
+
 def _executed_script(body, script_source):
+    if (index := _generated_writer(body)) is not None:
+        return _generated_script(body, index, script_source)
     # Keep all bindings local to one action and stop at the first unknown statement.
     literals = {}
     paths = {}
@@ -227,6 +415,9 @@ def _executed_script(body, script_source):
 
     path = _script_io(writer, "write_text", paths)
     if not path:
+        if index + 2 == len(body) and isinstance(body[-1], ast.Expr) and "from pathlib import Path" in imports:
+            if not _shadows_execution(ast.Module(body=body, type_ignores=[])):
+                return _archive_after_exec(statement, body[-1].value, paths, literals, script_source)
         return None
     written = _script_text(writer.args[0], literals)
     if not written or _archived_script(script_source, path, ".py") != written:
@@ -476,7 +667,12 @@ _HEREDOC = (
 )
 _WRITER = re.compile(
     r"(?:\s|#[^\n]*\n)*(?P<strict>set[ \t]+(?:-e|-eu|-euo[ \t]+pipefail)[ \t]*\n\s*)?"
-    r"cat[ \t]*>[ \t]*(?:\./)?(?P<path>[\w.-]+\.py)[ \t]*" + _HEREDOC
+    r"(?:pwd[ \t]*\n[ \t]*)?"
+    r"(?:mkdir[ \t]+-p[ \t]+(?P<directory>\w[\w.-]*(?:/\w[\w.-]*)*)[ \t]*\n[ \t]*)?"
+    r"(?P<noclobber>\([ \t]*set[ \t]+-C[ \t]*;[ \t]*)?"
+    r"cat[ \t]*>[ \t]*(?:\./)?(?P<path>(?(directory)(?P=directory)/)[\w.-]+\.py)[ \t]*"
+    + _HEREDOC
+    + r"(?(noclobber)\n[ \t]*\))"
 )
 # Only a single literal invocation can redirect its output without masking its status.
 _LOGGED_SCRIPT = re.compile(r"\s*([\w./-]+(?:[ \t]+[\w./-]+)+)[ \t]+>[ \t]*[\w-][\w.-]*\.log(?:[ \t]+2>&1)?\s*")
@@ -493,6 +689,8 @@ _ROW_FILTER = re.compile(rf"{_FIELD_TEST}(?:\s*(?:&&|\|\|)\s*{_FIELD_TEST})*")
 
 
 def _is_output_check(args):
+    if args == ["pwd"]:
+        return True
     if args[0] != "awk":
         return args[0] in _VERIFY or bool(_PYTHON.fullmatch(args[0]))
     # Allow numeric row selection, never an arbitrary awk program or action block.
@@ -540,14 +738,17 @@ def _bash_python(source, script_source=None):
     if not commands:
         return
     if writer:
+        # A failed noclobber write must stop the outer shell before Python runs.
+        if writer["noclobber"] and not writer["strict"]:
+            return
         args, op = commands[0]
         if len(args) < 2 or not _PYTHON.fullmatch(args[0]) or args[1].removeprefix("./") != writer["path"] or op == "|":
             return
-        if (writer["strict"] or logged) and not writer["quote"]:
+        if (writer["strict"] or writer["directory"] or logged) and not writer["quote"]:
             return
         # Matching bytes identify the script, but a later check can mask its exit status.
         script = _heredoc_body(writer)
-        if writer["strict"] or logged or len(commands) > 1:
+        if writer["strict"] or writer["directory"] or logged or len(commands) > 1:
             if any(not _is_output_check(cmd) for cmd, _ in commands[1:]):
                 return
             if _archived_script(script_source, writer["path"], ".py") != script:
@@ -667,7 +868,11 @@ def _r_hints(source, script_source=None):
         if match[1] not in calls:
             source = source[: match.start()] + " " + source[_r_expression_end(source, match.end()) :]
     scripts = []
-    for match in re.finditer(r"(?<![\w.$@])source\s*\(\s*(?:file\s*=\s*)?\x00(\d+)\x00\s*\)", source):
+    for match in re.finditer(
+        r"(?<![\w.$@])source\s*\(\s*(?:file\s*=\s*)?\x00(\d+)\x00"
+        r"(?:\s*,\s*local\s*=\s*(?:TRUE|FALSE))?\s*\)",
+        source,
+    ):
         if script := _archived_script(script_source, literals[int(match[1])], ".r"):
             scripts.append(_r_hints(script))
     code = re.sub(r"\x00(\d+)\x00", lambda m: _literal_hint(literals[int(m[1])]), source)
