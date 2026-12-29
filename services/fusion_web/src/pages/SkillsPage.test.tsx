@@ -71,6 +71,23 @@ describe('Skills Hub and chat skill selection', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it.each([
+    ['zh', '查看历史能力对账表', /组学助手团队.*仅提供结果核验指南/],
+    ['en', 'Compare coverage with legacy skills', /Omics Assistant team.*only verification steps/],
+  ] as const)('explains built-in guide scope and links to historical coverage in %s', async (locale, name, scope) => {
+    useOmicsStore.setState({ locale });
+    render(
+      <MemoryRouter>
+        <SkillsPage />
+      </MemoryRouter>,
+    );
+    await screen.findByText(analysis.name);
+    expect(screen.getByText(scope)).toBeTruthy();
+    expect(screen.getByRole('link', { name }).getAttribute('href')).toBe(
+      'https://github.com/zhyzhaogit/omics-assistant/blob/main/docs/skill-coverage.tsv',
+    );
+  });
+
   it('renders a built-in guide once with attribution, conditions and only relative file labels', async () => {
     vi.spyOn(fusionClient, 'getBuiltinSkill').mockResolvedValue({
       ...analysis,

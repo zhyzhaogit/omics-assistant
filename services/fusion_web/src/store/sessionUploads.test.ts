@@ -195,6 +195,38 @@ describe('project home uploads', () => {
     expect(useOmicsStore.getState().pendingMessageFiles).toEqual(['uploads/one.csv', 'uploads/two + 2.csv']);
   });
 
+  it('unlocks the selected task immediately and ignores an older example while another loads', async () => {
+    const example = { example_id: 'rna_seq_mini', files: [stored('counts.csv')], suggested_prompt: 'Review' };
+    const first = deferred<typeof example>();
+    const second = deferred<typeof example>();
+    const load = vi
+      .spyOn(fusionClient, 'loadExampleDataset')
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.spyOn(fusionClient, 'listFiles').mockResolvedValue(example.files);
+    vi.spyOn(fusionClient, 'listEvents').mockResolvedValue({ events: [] });
+    vi.mocked(fusionClient.getProjection).mockResolvedValueOnce({ session: old, plan_approval: null });
+    const { loadExampleAndRun, switchSession, startNewSession, loadExampleIntoSession } = useOmicsStore.getState();
+    const previous = loadExampleAndRun();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    window.history.replaceState({}, '', '/app/projects/project-a/tasks/prior-task');
+    await switchSession(old.id);
+    expect(useOmicsStore.getState()).toMatchObject({ loadedSessionId: old.id, isLoadingExample: false });
+
+    window.history.replaceState({}, '', '/app/projects/project-a');
+    startNewSession();
+    const next = loadExampleIntoSession(example.example_id, { autoRun: false });
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    first.resolve(example);
+    await previous;
+    expect(useOmicsStore.getState().isLoadingExample).toBe(true);
+    await useOmicsStore.getState().submitMessage('Wait for the example');
+    expect(fusionClient.streamMessage).not.toHaveBeenCalled();
+    second.resolve(example);
+    await next;
+    expect(useOmicsStore.getState()).toMatchObject({ isLoadingExample: false, composerDraft: 'Review' });
+  });
+
   it.each([true, false])('isolates attachments while the example loads (autoRun=%s)', async (autoRun) => {
     const files = [stored('counts.csv'), stored('metadata.csv')];
     const example = { example_id: 'rna_seq_mini', files, suggested_prompt: 'Review example' };
@@ -346,6 +378,25 @@ describe('project home uploads', () => {
     await Promise.all([upload, send]);
     expect(useOmicsStore.getState().cloudFiles.map((file) => file.path)).toEqual(['uploads/new.csv']);
     expect(vi.mocked(fusionClient.streamMessage).mock.calls[0]?.[2]).toEqual(['uploads/new.csv']);
+  });
+
+  it('restores the unsent draft with its attachment after browsing history and switching tasks', async () => {
+    const file = stored('old.csv');
+    vi.spyOn(fusionClient, 'listEvents').mockResolvedValue({ events: [] });
+    vi.mocked(fusionClient.getProjection)
+      .mockResolvedValueOnce({ session: fresh, plan_approval: null })
+      .mockResolvedValueOnce({ session: old, files: [file], plan_approval: null });
+    useOmicsStore.setState({ composerHistory: ['Earlier prompt'], cloudFiles: [mapFileToArtifact(file)] });
+    const { recallPreviousComposerHistory, switchSession } = useOmicsStore.getState();
+    recallPreviousComposerHistory();
+    expect(useOmicsStore.getState().composerDraft).toBe('Earlier prompt');
+    await switchSession(fresh.id);
+    await switchSession(old.id);
+    expect(useOmicsStore.getState()).toMatchObject({
+      composerDraft: 'Run QC',
+      pendingMessageFiles: [file.path],
+      composerHistoryCursor: null,
+    });
   });
 
   it('isolates unsent text and attachments across tasks and restores them on return', async () => {
