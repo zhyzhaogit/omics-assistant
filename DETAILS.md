@@ -25,7 +25,7 @@ For development backups, [backup_dev.py](scripts/backup_dev.py) uses the SQLite 
 
 Version 3.1.1 upgrades SQLite schema 6 to 7 on startup. The new `messages.run_id` links each reply to its own report. For existing sessions, the migration links a reply only when its content, session and timestamp identify one completed run and one final answer. Ambiguous messages retain their text. Retry requires the original request settings and input snapshot, which older requests lack. To roll back, restore the database, any private recovery inputs and the workspace from the same backup with the earlier images.
 
-Use the release ZIP with Compose to start the complete workbench. For an isolated upgrade rehearsal, give the copy its own `COMPOSE_PROJECT_NAME` and `BIOMNI_DEV_PORT` before restoring data. For the `omics-trial` example, check the copy's volumes with `docker volume ls --filter label=com.docker.compose.project=omics-trial`.
+Use the v3.2.1 release ZIP with Compose to start the complete workbench. For an isolated upgrade rehearsal, give the copy its own `COMPOSE_PROJECT_NAME` and `BIOMNI_DEV_PORT` before restoring data. For the `omics-trial` example, check the copy's volumes with `docker volume ls --filter label=com.docker.compose.project=omics-trial`.
 
 For custom service deployments from the wheel, install the base package for the API, the `runtime` extra for the agent and the `executor` extra for the Python runner. Use the service commands, persistent paths (including `BIOMNI_FUSION_DB_PATH`), authentication and network settings from [docker-compose.yml](docker-compose.yml). The standalone Python executor image includes `uv`. For a wheel deployment, provide `uv` on the executor service's `PATH` to enable per-project Python package installation. Check `executor.python_package_install_available` in the signed-in capabilities response. R package management requires the R runner.
 
@@ -104,6 +104,8 @@ For single-cell QC, choose distinct donor and condition columns. The QC stage re
 ## Run evidence
 
 A shared replay is a revocable, read-only snapshot. Scientist sign-off records a review and a hash tied to the report. Review the study design and results independently.
+
+The scorecard's `execution_evidence` section covers first attempts that reached execution grading. It counts how many passed the other task checks (`results_passed`), had a verified execution receipt (`receipts_verified`), and also met the method check (`methods_verified`). Use `review_tasks` to inspect runs whose results and receipts passed while the expected method could not be confirmed. These tasks still fail the strict gate. Refusal tasks without an execution requirement and requests that failed before grading remain in the overall total.
 
 The [domain grader](scripts/eval_domain.py) checks that the relevant computation succeeded in the same run before publication of the graded result. It checks the R summary and boxplot against their own publication times. The [evaluation record](docs/skill-validation.md) distinguishes first attempts, all attempts, final attempts and tasks that passed every time. Timing and token totals include every attempt. If a generation lacks input or output counts, the runtime retains known counts and sets `token_usage_complete` to false.
 

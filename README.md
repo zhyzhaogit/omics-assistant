@@ -4,7 +4,7 @@
 
 **自托管的组学分析工作台。** 上传数据，用中文或英文描述研究问题，跟踪 Python、R 和 Bash 的实际执行过程。打开报告时，可以回到生成它的那次运行，核对输入文件、代码和图表。
 
-[下载 v3.2.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-v3.2.0.md)
+[下载 v3.2.1](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-tables.md)
 
 ![工作台示例：左侧为分析对话，中间预览生存曲线，右侧可查看分析步骤和结果文件](docs/assets/workbench-preview.png)
 
@@ -15,11 +15,11 @@
 - **按固定步骤分析**　在「方案」中选择分阶段工作流，查看每一步的执行记录和输出。
 - **复核或分享结论**　从回复打开对应报告，核对代码、图表和签核记录，导出卷宗或分享可撤销的只读快照。
 
-**v3.2.0 的变化**　执行前保留输入文件的私有恢复副本，审批恢复时继续核对之前的执行记录。输入完整性无法确认时，系统会拦截成功报告。[查看发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.0)
+**v3.2.1 的变化**　简单表格分析可以一次完成输入检查、计算与结果核对。12 道合成题的工作台对照中，总 token 用量降低 31.6%，两版各答对 11 题。[评测数据](docs/benchmark-tables.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.2.1)
 
 ## 快速启动
 
-首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.0/omics-assistant-v3.2.0.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
+首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.2.1/omics-assistant-v3.2.1.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
 
 > **已有部署？** 默认项目名 `omics-assistant` 会复用同名服务和数据卷。升级前请停止写入，一并备份数据库卷和工作区卷，包括数据库旁的 `.inputs` 目录。另开试用实例时，请在新副本的 `.env` 中同时设置独立项目名和空闲端口，例如 `COMPOSE_PROJECT_NAME=omics-trial`、`BIOMNI_DEV_PORT=18012`。
 

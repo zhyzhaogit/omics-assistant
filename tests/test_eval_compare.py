@@ -32,8 +32,40 @@ def card(*outcomes, prefix="candidate"):
     }
 
 
+def test_evidence_is_independent_of_strict_pass_and_later_attempts(tmp_path):
+    def sample(task, output_ok, receipt, method):
+        checks = [
+            eval_domain.Check("reference result", output_ok),
+            eval_domain.ExecutionCheck("verified task execution", method, receipt_verified=receipt),
+        ]
+        return eval_domain.TaskResult(task, output_ok and method, 1.0, checks)
+
+    rows = [
+        ("review", [sample("review", True, True, False), sample("review", True, True, True)]),
+        ("wrong", [sample("wrong", False, True, True)]),
+        ("missing", [sample("missing", True, False, False)]),
+        ("refusal", [eval_domain.TaskResult("refusal", True, 1.0, [eval_domain.Check("refused", True)])]),
+    ]
+    report = eval_domain.summarize_scorecard(rows)
+    assert report["tasks_passed"] == 1
+    assert report["execution_evidence"] == {
+        "assessed": 3,
+        "results_passed": 2,
+        "receipts_verified": 2,
+        "methods_verified": 1,
+        "review_tasks": ["review"],
+    }
+    path = tmp_path / "card.json"
+    original = card(True)
+    original["execution_evidence"]["receipts_verified"] = 1
+    path.write_text(json.dumps(original))
+    with pytest.raises(ValueError, match="execution_evidence"):
+        eval_compare.load_scorecard(path)
+
+
 @pytest.mark.parametrize(
-    "source", ["eval_cases_extended.py", "eval_methods.py", "execution_receipts.py", "run_evidence.py"]
+    "source",
+    ["eval_cases_extended.py", "eval_methods.py", "eval_compare.py", "execution_receipts.py", "run_evidence.py"],
 )
 def test_grader_identity_covers_method_and_receipt_validation(monkeypatch, source):
     from pathlib import Path

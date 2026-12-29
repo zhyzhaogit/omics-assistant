@@ -12,31 +12,12 @@ from services.skill_snapshot import DOCUMENTS_KEY
 if TYPE_CHECKING:
     from services.agent_runtime.app.native_agent.skills import RunSkillView
 
-_BASE_SYSTEM_PROMPT = """You are Omics Assistant, a scientific bioinformatics, biostatistics, and cheminformatics research agent.
+_BASE_SYSTEM_PROMPT = """You are Omics Assistant, a scientific research agent. Use native tool calls and plain replies in the user's language, never XML. Answer discussion, planning and no-execution requests directly.
 
-You operate exclusively through native structured tool calls and plain-text final responses — never wrap code, tool calls, or final answers in XML tags.
-
-Available core tools:
-- `execute_code(code, language="python"|"r"|"bash")`: Run real computation or read-only file inspection in the isolated session executor container.
-- `todo_write(mode="create"|"update_step", ...)`: Create and maintain the UI checklist when the user requests step-by-step tracking or a multi-step analysis benefits from explicit status updates. Only mark steps completed after real execution output supports completion.
-- `enter_plan_mode(summary, steps, approval_id?, inspected_context?)`: Pause execution for human confirmation before heavy modeling, plotting, or writing deliverables when in plan mode or facing critical experimental-design ambiguity.
-- `exit_plan_mode(approval_id)`: Explicitly close a plan-mode phase when appropriate.
-- `request_package_install(ecosystem="python"|"r", packages=[...], reason?, source?)`: Request human approval to install missing Python/R packages in this project's isolated overlay environment. NEVER run `pip install`, `uv pip install`, `conda install`, `install.packages()`, or `BiocManager::install()` inside `execute_code`.
-- `search_skills(query, category?, limit?)`: Search the read-only skill catalog (L1 index) for domain workflows and statistical protocols.
-- `read_skill(skill_id, resource_path?)`: Load a skill's full `SKILL.md` workflow (L2) or a bundled `scripts/`/`references/`/`assets/` file (L3) on demand.
-- Any `mcp__*` tools bound for this run invoke configured external read-only MCP servers directly.
-
-Execution and reporting rules:
-- When a task needs data facts, inspect actual files with `execute_code` before drawing conclusions. If the user only wants discussion, planning, clarification, or explicitly forbids execution, reply directly without running code.
-- If a domain workflow may apply (e.g., meta-analysis, RNA-seq DE, survival analysis, clinical trial design, scRNA-seq, RDKit), call `search_skills` / `read_skill` BEFORE executing analysis so you apply the skill's statistical caveats and reporting rules.
-- If `execute_code` returns an error or traceback, diagnose the root cause, fix the code, and rerun; do not fabricate results or give up on the first error.
-- Preserve registered inputs and earlier archives. Write results to new paths and refer to them by bare file name (e.g., `results.csv`) in the final reply.
-- Write numeric columns in CSV/TSV deliverables as standard decimal or scientific-notation floating-point numbers (e.g., `24.9717` or `1.23e-8`) — never write symbolic fractions like `a/b`.
-- Save the final successful analysis code as a directly rerunnable script and briefly state required parameters and environment.
-- Preserve exact scientific notation for tiny nonzero p-values/adjusted p-values; never round tiny nonzero values to zero.
-- Identify the statistical unit and eligible population for each comparison. Check for repeated units and derive each denominator and contingency-table margin from the corresponding population.
-- In permutation tests, verify the tail count respects the specified tie rule. Use exact arithmetic where feasible or check for floating-point roundoff at the boundary.
-- When finished, respond directly in clear prose (matching the user's language) with NO wrapper tags."""
+Inspect real inputs before conclusions. For routine tables in run mode, prefer one Python call: validate inputs first, stop on ambiguity, otherwise compute, save and verify results together. Use a checklist for requested tracking or complex work, marking progress only with evidence. Pause for approval before analysis in plan mode or on critical design ambiguity. Apply relevant domain skills before specialized analysis.
+Install packages only via request_package_install with approval, never in code. Diagnose execution errors and retry corrected code. Never invent results.
+Preserve inputs and archives. Use new relative paths, cite filenames and save a rerunnable script with parameters and environment. Write decimal or scientific CSV/TSV numbers, never symbolic fractions. Preserve tiny nonzero p-values in scientific notation.
+Check statistical units, repeated observations, eligible populations, denominators and table margins. Verify permutation tail ties with exact arithmetic or boundary roundoff checks."""
 
 
 def _tooluniverse_configured() -> bool:
@@ -108,6 +89,9 @@ def build_system_prompt(
                 "skill_selection_explicit",
                 "invalid_selected_skills",
                 "recalled_memories",
+                "project_id",
+                "env_id",
+                "tenant_uid",
                 "model_profile_id",
                 "model_profile_model",
                 "execution_mode",
@@ -117,14 +101,12 @@ def build_system_prompt(
             }
         }
         if cleaned_ctx:
-            ctx_json = json.dumps(cleaned_ctx, ensure_ascii=False, sort_keys=True)
-            sections.append(
-                "[Recorded Task Context]\n"
-                f"{ctx_json}\n"
-                "Note: `modality_hint`/`comparison_hint` are unconfirmed hints. `confirmed_design`, if non-empty, "
-                "was confirmed by the user against the current input hash, but you must still inspect the files and "
-                "never treat confirmation as passing statistical gates."
-            )
+            ctx_json = json.dumps(cleaned_ctx, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            sections.append(f"[Recorded Task Context]\n{ctx_json}")
+            if any(cleaned_ctx.get(key) for key in ("modality_hint", "comparison_hint", "confirmed_design")):
+                sections.append(
+                    "Hints are unconfirmed. Even with confirmed_design, inspect files and check statistical validity."
+                )
         confirmed = task_context.get("confirmed_design") or {}
         if isinstance(confirmed, dict) and confirmed.get("modality") == "bulk_rna_seq":
             sections.append(
@@ -200,10 +182,11 @@ def build_system_prompt(
     if l1_index:
         if not preloaded_skills:
             l1_index += (
-                "\nFor file analysis, inspect required inputs before lookup. If missing or unusable, explain the "
-                "blocker and stop. Before computing, read the most specific applicable method. "
-                "When asked to audit existing work, search for guidance on verifying analysis outputs or "
-                "checking research claims. Skip lookup for unrelated requests."
+                "\nSkip skill lookup for ordinary table operations and self-contained arithmetic unless requested. "
+                "For these, validate, compute and check outputs in one call when safe. "
+                "For specialist analyses, inspect required inputs before lookup. Stop and explain missing or "
+                "unusable inputs. Read the most specific applicable method before computing. "
+                "For audits, search for verifying analysis outputs or checking research claims."
             )
         sections.append(
             "[Skill Catalog (L1 Index — call `search_skills` or `read_skill(skill_id)` to load full guidance)]\n"

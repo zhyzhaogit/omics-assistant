@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -800,6 +801,38 @@ def test_runtime_http_wiring_preserves_native_provenance(tmp_path: Path, monkeyp
     done = next(e for e in events if e["type"] == "done")
     assert done["metadata"]["ok"] is True
     assert done["metadata"]["usage"]["total_tokens"] == 55
+
+
+def test_compact_prompt_preserves_analysis_context_and_tool_access(tmp_path: Path):
+    ctx, _ = _make_tool_ctx(tmp_path)
+    tools = {tool.name: tool for tool in build_core_tools(ctx)}
+    assert set(tools) == {
+        "execute_code",
+        "todo_write",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "request_package_install",
+        "search_skills",
+        "read_skill",
+    }
+    prompt = build_system_prompt(skill_view=ctx.skill_view, files=["uploads/data.csv"])
+    schemas = [convert_to_openai_tool(tool) for tool in tools.values()]
+    # Regression budget for default instructions and schemas, independent of user data.
+    assert len(prompt) + len(json.dumps(schemas, separators=(",", ":"), ensure_ascii=False)) < 8000
+    query = {"query": "survival", "limit": 2}
+    matches = json.loads(tools["search_skills"].invoke(query))["matches"]
+    assert matches and matches == ctx.skill_view.search(**query)
+
+    context = {
+        "inputs": [{"path": "uploads/data.csv", "sha256": "a" * 64}],
+        "confirmed_design": {"pairing": "subject"},
+        "input_validation": {"warnings": ["check batch"]},
+    }
+    prompt = build_system_prompt(
+        skill_view=ctx.skill_view,
+        task_context={**context, "project_id": "internal-id", "tenant_uid": 234, "env_id": "env"},
+    )
+    assert json.loads(prompt.split("[Recorded Task Context]\n")[1].splitlines()[0]) == context
 
 
 def test_system_prompt_contains_no_xml_protocol_tags():

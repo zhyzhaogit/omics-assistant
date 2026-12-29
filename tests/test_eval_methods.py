@@ -202,6 +202,8 @@ def test_bash_archive_requires_successful_invocation_at_same_path(code):
     ("options", "checks"),
     [
         ("set -e\n", "\nls -l results.csv fit.py"),
+        ("set -eu\npwd\n", ""),
+        ("set -e\n", "\npwd\nls -l results.csv"),
         ("", " && cat results.csv && test -s fit.py"),
         ("set -eu\n", "\ncat results.csv\npython - <<'CHECK'\nassert 1\nCHECK"),
         (
@@ -233,6 +235,44 @@ def test_arbitrary_awk_program_is_not_a_read_only_row_filter(program):
     body = "plt.scatter(x, y)\n"
     code = f"set -eu\ncat > fit.py <<'PY'\n{body}PY\npython fit.py\nawk -F, '{program}' results.csv"
     assert "scatter(" not in method_hints([("bash", code)], script_source={"fit.py": body}.get)
+
+
+def test_generated_script_in_subdirectory_requires_matching_archive_and_launch():
+    body = "values = sum(data)\n"
+    code = f"mkdir -p results\ncat > results/fit.py <<'PY'\n{body}PY\npython results/fit.py"
+    archive = {"results/fit.py": body}
+    assert "sum(" in method_hints([("bash", code)], script_source=archive.get)
+    for invalid in (
+        code.replace("mkdir -p results", "mkdir -p elsewhere"),
+        code.replace("python results", "python elsewhere"),
+        code.replace("sum(data)", "sum(other)"),
+        code + "\ntrue",
+    ):
+        assert "sum(" not in method_hints([("bash", invalid)], script_source=archive.get)
+
+
+def test_receipt_distinguishes_unrecognized_method_from_unexecuted_code():
+    unknown = _check("group_stats", "python", "result = custom_statistic(data)")
+    assert unknown.receipt_verified and not unknown.ok
+    verified = _check("group_stats", "python", "result = data.mean()")
+    assert verified.receipt_verified and verified.ok
+    missing = _check_execution("group_stats", [{"type": "done", "run_id": "run-1"}], "session-1", [])
+    assert not missing.receipt_verified and not missing.ok
+
+
+def test_noclobber_writer_requires_checked_subshell_and_matching_archive():
+    body = "values = sum(data)\n"
+    code = f"set -eu\n(set -C; cat > fit.py <<'PY'\n{body}PY\n)\npython fit.py"
+    archive = {"fit.py": body}
+    assert "sum(" in method_hints([("bash", code)], script_source=archive.get)
+    assert "sum(" not in method_hints([("bash", code)], script_source={"fit.py": "pass\n"}.get)
+    for invalid in (
+        code.removeprefix("set -eu\n"),
+        code.replace("PY\n)", "PY\ntrue)"),
+        code.replace("python fit.py", "python other.py"),
+        code.replace(")\n", ") || true\n"),
+    ):
+        assert "sum(" not in method_hints([("bash", invalid)], script_source=archive.get)
 
 
 def test_python_validation_heredoc_contributes_only_executed_code():
@@ -297,6 +337,39 @@ def test_python_script_uses_exact_archive_path(steps):
 
 
 _BODY = "plt.scatter([1], [2])\n"
+
+
+def test_archive_after_execution_requires_identical_literal_and_verified_header():
+    prefix = f"from pathlib import Path\nimport csv, sys\nscript = {_BODY!r}\n"
+    launch = "exec(compile(script, 'out/fit.py', 'exec'))\n"
+    writer = "Path('out/fit.py').write_text(script)"
+    annotated = writer.replace("script", "'# Python ' + sys.version.split()[0] + '; stdlib\\n' + script")
+    archived = "# Python 3.11.1; stdlib\n" + _BODY
+
+    def accepts(code, content=archived):
+        return _check("plot_artifact", "python", code, script=content.encode()).ok
+
+    assert accepts(prefix + launch + writer, _BODY)
+    assert accepts(prefix + launch + annotated)
+    for content in (
+        _BODY,
+        archived + " ",
+        archived.replace("stdlib", "other"),
+        "# Python 3.11.1; stdlib\npass\n" + _BODY,
+    ):
+        assert not accepts(prefix + launch + annotated, content)
+    for code in (
+        prefix + launch.replace("fit.py", "other.py") + annotated,
+        prefix + launch + annotated.replace("sys.version.split()[0]", "version()"),
+        prefix + launch + annotated.replace(" + script", " + other"),
+        prefix + "if flag: " + launch + annotated,
+        prefix + "exec = fake\n" + launch + annotated,
+        prefix + launch + annotated + "\n" + writer,
+        prefix + "script = make_script()\n" + launch + annotated,
+    ):
+        assert not accepts(code)
+
+
 _PATH = "Path('out/fit.py')"
 _WRITE = f"{_PATH}.write_text(textwrap.dedent(script))"
 _COMPILE = "compile(textwrap.dedent(script), 'out/fit.py', 'exec')"
@@ -429,6 +502,8 @@ def test_runpy_requires_a_direct_successful_run_of_the_archived_script():
     early_import = "import runpy\n" + code.replace("import runpy\n", "")
     assert _check("plot_artifact", "python", early_import, script=_BODY.encode()).ok
     actions = [("python", "import runpy; runpy.run_path = print"), ("python", code)]
+    preview = [("python", "import csv, sys, runpy"), ("python", code)]
+    assert "scatter(" in method_hints(preview, script_source={"out/fit.py": _BODY}.get)
     assert "scatter(" not in method_hints(actions, script_source={"out/fit.py": _BODY}.get)
     assert not _check("plot_artifact", "python", code, script=b"# changed\n" + _BODY.encode()).ok
     for variant in (
@@ -517,10 +592,11 @@ def test_python_archive_requires_active_code(script):
     assert "scatter(" not in method_hints([action], script_source={"run.py": script}.get)
 
 
-def test_r_script_uses_archived_code_only():
+@pytest.mark.parametrize("option", ["", ", local = TRUE", ",local=FALSE"])
+def test_r_script_uses_archived_code_only(option):
     actions = [
         ("r", """writeLines(c('sum(x)', 'boxplot(x)'), 'r_arm_analysis.R')"""),
-        ("r", "source('r_arm_analysis.R')"),
+        ("r", f"source('r_arm_analysis.R'{option})"),
     ]
     archive = {"r_arm_analysis.R": "if (!interactive()) { aggregate(x); boxplot(x) }"}
     hints = method_hints(actions, script_source=archive.get)
@@ -535,6 +611,8 @@ def test_r_script_uses_archived_code_only():
         "writeLines(c('aggregate(x)', 'boxplot(x)'), 'run.R')",
         "readLines('run.R')",
         "source('other/run.R')",
+        "source('run.R', local = unknown())",
+        "if (FALSE) source('run.R', local = TRUE)",
         "quote({ aggregate(x); boxplot(x); source('run.R') })",
         "if (interactive()) { if (TRUE) { aggregate(x) }; source('run.R') }",
         "if (FALSE) source('run.R')",
