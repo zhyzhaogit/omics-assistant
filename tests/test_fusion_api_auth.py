@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from services.fusion_api.app.main import create_app
@@ -130,6 +131,92 @@ def test_local_login_requires_csrf_and_uses_generic_credential_failures(monkeypa
     assert wrong_password.status_code == 401
     assert missing_user.json() == wrong_password.json()
     assert missing_user.json()["detail"] == "Invalid username or password"
+
+
+@pytest.mark.parametrize("account", ["local", "local_email", "registered"])
+def test_unicode_login_requires_csrf_and_exact_credentials(monkeypatch, account):
+    client = _client(monkeypatch, mode="local")
+    username = "研究员+é"
+    email = "研究员+é@example.org"
+    password = " A9é研究🔬! "
+    headers = {"X-CSRF-Token": _csrf(client)}
+    if account == "registered":
+        monkeypatch.setenv("BIOMNI_ALLOW_REGISTER", "true")
+        registration = client.post(
+            "/api/v1/auth/register",
+            json={"username": username, "password": password, "display_name": "研究员"},
+            headers=headers,
+        )
+        assert registration.status_code == 200
+        assert client.post("/api/v1/auth/logout", headers=headers).status_code == 204
+        headers = {"X-CSRF-Token": _csrf(client)}
+    else:
+        monkeypatch.setenv("BIOMNI_LOCAL_USERNAME", username)
+        monkeypatch.setenv("BIOMNI_LOCAL_EMAIL", email)
+        monkeypatch.setenv("BIOMNI_LOCAL_PASSWORD", password)
+
+    identifier = email if account == "local_email" else username
+    credentials = {"username": identifier, "password": password}
+    url = "/api/v1/auth/login"
+    assert client.post(url, json=credentials).status_code == 403
+    assert client.post(url, json=credentials, headers={"X-CSRF-Token": "invalid"}).status_code == 403
+
+    for invalid in (
+        {"username": identifier.replace("é", "e\u0301")},
+        {"password": password.replace("é", "e\u0301")},
+        {"password": password.strip()},
+    ):
+        rejected = client.post(url, json={**credentials, **invalid}, headers=headers)
+        assert rejected.status_code == 401
+        assert rejected.json()["detail"] == "Invalid username or password"
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+    login = client.post(url, json=credentials, headers=headers)
+    assert login.status_code == 200
+    assert client.get("/api/v1/auth/me").json()["user"]["username"] == username
+
+
+def _login_local_account(client, monkeypatch, username):
+    monkeypatch.setenv("BIOMNI_LOCAL_USERNAME", username)
+    response = client.post(
+        "/api/v1/auth/login",
+        json={"username": username, "password": "correct horse battery staple"},
+        headers={"X-CSRF-Token": _csrf(client)},
+    )
+    assert response.status_code == 200
+    return response.json()["user"]["id"]
+
+
+def test_unicode_local_accounts_keep_separate_sessions_and_projects(monkeypatch):
+    first = _client(monkeypatch, mode="local")
+    second = TestClient(first.app)
+    monkeypatch.delenv("BIOMNI_LOCAL_USER_ID", raising=False)
+    monkeypatch.delenv("BIOMNI_LOCAL_EMAIL", raising=False)
+
+    first_id = _login_local_account(first, monkeypatch, "张三")
+    first_projects = first.get("/api/v1/projects").json()["projects"]
+    second_id = _login_local_account(second, monkeypatch, "李四")
+    second_projects = second.get("/api/v1/projects").json()["projects"]
+    assert len(first_projects) == len(second_projects) == 1
+    assert first_projects[0]["id"] != second_projects[0]["id"]
+    assert first_id != second_id
+    assert first.get("/api/v1/auth/me").json()["user"]["username"] == "张三"
+    assert _login_local_account(first, monkeypatch, "张三") == first_id
+    assert first.get("/api/v1/projects").json()["projects"][0]["id"] == first_projects[0]["id"]
+    assert second.get("/api/v1/auth/me").json()["user"]["username"] == "李四"
+
+
+@pytest.mark.parametrize(
+    ("username", "override", "expected"),
+    [("Omics.Dev+Lab", None, "user-local-omics.dev-lab"), ("研究员", "custom-owner", "custom-owner")],
+)
+def test_local_login_preserves_ascii_and_explicit_ids(monkeypatch, username, override, expected):
+    client = _client(monkeypatch, mode="local")
+    if override is None:
+        monkeypatch.delenv("BIOMNI_LOCAL_USER_ID", raising=False)
+    else:
+        monkeypatch.setenv("BIOMNI_LOCAL_USER_ID", override)
+    assert _login_local_account(client, monkeypatch, username) == expected
 
 
 def test_local_login_rate_limit_returns_retry_after(monkeypatch):
