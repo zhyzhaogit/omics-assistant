@@ -77,16 +77,72 @@ def test_active_input_protected_across_sessions(tmp_path, alias):
             assert client.delete(item).status_code == 409
             assert client.get(other).json()["files"] == [registered.json()]
             assert (workspace / original["path"]).read_bytes() == b"original"
-            assert client.post(f"{other}/upload?filename=two.txt", content=b"other").status_code == 201
+            assert client.post(f"{other}/upload?filename=late.csv", content=b"other").status_code == 409
+            assert not (workspace / "uploads/late.csv").exists()
             separate = client.post(f"{independent}/upload?filename=one.txt", content=b"separate")
             assert separate.status_code == 201
             assert client.delete(f"{independent}/{separate.json()['id']}").status_code == 204
         finally:
             resume.set()
         assert pending.result(timeout=10).status_code == 200
-    assert client.app.state.storage.list_runs("sample")[0].status == "completed"
+    run_id = pending.result().headers["x-run-id"]
+    assert client.app.state.storage.get_run("sample", run_id).status == "completed"
+    assert client.post(f"{other}/upload?filename=late.csv", content=b"other").status_code == 201
     assert client.post(f"{other}/import-from-project", json=payload).status_code == 201
     assert client.delete(item).status_code == 204
+
+
+@pytest.mark.parametrize("path", ["shared", "shared/child", "alias", "parent"])
+def test_run_rejects_overlapping_workspace_with_existing_foreign_files(tmp_path, path):
+    client, _ = prepare(tmp_path)
+    if path == "alias":
+        (tmp_path / "ws/alias").symlink_to(tmp_path / "ws/shared", target_is_directory=True)
+    if path == "parent":
+        path = "shared/child"
+        writer, owner = "other", "sample"
+    else:
+        writer, owner = "sample", "other"
+    client.post(SESSIONS, json={"session_id": "other", "workspace_path": path}).raise_for_status()
+    files = f"{SESSIONS}/{owner}/files"
+    uploaded = client.post(f"{files}/upload?filename=prior.csv", content=b"original")
+    assert uploaded.status_code == 201
+    response = client.post(f"{SESSIONS}/{writer}/messages", json={"message": "inspect"})
+    assert response.status_code == 409
+    assert not client.app.state.storage.list_runs(writer)
+    assert client.get(f"{files}/{uploaded.json()['id']}/content").content == b"original"
+
+
+@pytest.mark.parametrize("active,other", [("shared", "shared/child"), ("shared/uploads", "shared")])
+def test_foreign_publication_into_active_subtree_waits_for_run_end(tmp_path, active, other):
+    client, _ = prepare(tmp_path)
+    storage = client.app.state.storage
+    client.post(SESSIONS, json={"session_id": "writer", "workspace_path": active}).raise_for_status()
+    client.post(SESSIONS, json={"session_id": "other", "workspace_path": other}).raise_for_status()
+    storage.create_run(RunRecord(id="writing", session_id="writer", metadata={"files": []}))
+    files = f"{SESSIONS}/other/files"
+    upload = f"{files}/upload?filename=late.csv"
+    assert client.post(upload, content=b"draft").status_code == 409
+    assert client.get(files).json()["files"] == []
+    assert not (tmp_path / "ws" / other / "uploads/late.csv").exists()
+    storage.complete_run("writer", "writing", status="completed")
+    assert client.post(upload, content=b"draft").status_code == 201
+
+
+@pytest.mark.parametrize("scope", ["shared", "parent", "child", "alias"])
+def test_custom_run_cannot_write_to_project_drive(tmp_path, scope):
+    client, payload = prepare(tmp_path)
+    storage = client.app.state.storage
+    owner = storage.get_session("sample")
+    drive = tmp_path / "ws/users" / owner.owner_user_id / "projects" / owner.project_id / "shared"
+    alias = tmp_path / "ws/alias"
+    alias.symlink_to(drive, target_is_directory=True)
+    path = {"shared": drive, "parent": drive.parent, "child": drive / "uploads", "alias": alias}[scope]
+    client.post(SESSIONS, json={"session_id": "writer", "workspace_path": str(path)}).raise_for_status()
+    response = client.post(f"{SESSIONS}/writer/messages", json={"message": "inspect"})
+    assert response.status_code == 409
+    assert not storage.list_runs("writer")
+    assert client.post(IMPORT, json=payload).status_code == 201
+    assert (drive / "uploads/one.txt").read_bytes() == b"first"
 
 
 def test_project_drive_cannot_replace_reserved_session_input(tmp_path):

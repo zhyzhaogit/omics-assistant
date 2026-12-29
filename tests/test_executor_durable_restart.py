@@ -25,6 +25,28 @@ def _request(**kwargs):
     return {"language": "python", "code": "print(3)", "workspace_path": "task", "run_id": "exact", **kwargs}
 
 
+def test_native_cancel_after_first_dispatch_rejection_fences_late_execution(tmp_path, monkeypatch):
+    from omics_assistant.agent.executor_client import ExecutorClient
+    from services.agent_runtime.app.native_agent import NativeAgentAdapter
+
+    monkeypatch.setenv("BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES", str(10**18))
+    with TestClient(_app(tmp_path, monkeypatch)) as client:
+
+        def transport(method, url, *, json):
+            return client.request(method, url, json=json).raise_for_status().json()
+
+        adapter = NativeAgentAdapter(
+            session_id="session", executor_client=ExecutorClient("http://testserver", transport=transport)
+        )
+        adapter.bind_run("exact")
+        assert client.post("/execute/stream", json=_request()).status_code == 503
+        assert adapter.cancel_run("exact")["terminated"] is True
+    monkeypatch.delenv("BIOMNI_EXECUTOR_MIN_FREE_DISK_BYTES")
+    with TestClient(_app(tmp_path, monkeypatch)) as client:
+        assert client.post("/execute/stream", json=_request()).status_code == 409
+        assert client.post("/execute", json=_request(run_id="other")).status_code == 200
+
+
 def _start(client, workspace, **kwargs):
     marker = workspace / "started"
     result = {}

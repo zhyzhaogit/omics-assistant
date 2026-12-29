@@ -54,7 +54,7 @@ def test_only_new_action_can_prove_stop(tmp_path, monkeypatch, failure, terminat
             yield from executor._default_stream_transport(method, url, json=json)
 
     def cancel(method, url, *, json):
-        assert url.endswith("/runs/run/cancel")
+        assert url.endswith("/runs/run/cancel?fence=true")
         probes.append(url)
         return {"run_id": "run", "accepted": True, "terminated": terminated, "namespace_reset": False}
 

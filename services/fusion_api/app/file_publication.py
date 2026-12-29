@@ -46,7 +46,13 @@ def validate_input_path(path: str) -> None:
         raise HTTPException(status_code=400, detail="Unsafe path")
 
 
-def _check_run_input(storage: FusionStorage, run: RunRecord, path: str, *, protect_drafts: bool = False) -> None:
+def overlaps_project_drive(relative: Path) -> bool:
+    """Reserve the drive, its ancestors and descendants even for archived projects."""
+    shared = ("users", None, "projects", None, "shared")
+    return all(expected is None or part == expected for part, expected in zip(relative.parts, shared, strict=False))
+
+
+def _check_run_input(storage: FusionStorage, run: RunRecord, path: str) -> None:
     context = run.metadata.get("input_context")
     if isinstance(context, dict):
         bound = any(item["path"] == path for item in context["inputs"])
@@ -54,9 +60,7 @@ def _check_run_input(storage: FusionStorage, run: RunRecord, path: str, *, prote
         # Admission reserves the paths before hashing the inputs.
         bound = path in run.metadata["files"]
     else:
-        bound = False
-        protect_drafts = True  # Protocols reserve all registered inputs.
-    if not bound and protect_drafts:
+        # Protocols reserve all registered inputs.
         session = storage.get_session_for_user(run.session_id, run.owner_user_id, include_traces=False)
         bound = session is not None and any(item.path == path for item in session.files)
     if bound:
@@ -70,7 +74,9 @@ def check_registration_mutable(storage: FusionStorage, session_id: str, path: st
         _check_run_input(storage, run, path)
 
 
-def _check_destination_mutable(storage: FusionStorage, root: Path, destination: Path, session_id: str | None) -> None:
+def check_destination_mutable(
+    storage: FusionStorage, root: Path, destination: Path, session_id: str | None, *, metadata_only: bool = False
+) -> None:
     """Under publication_lock, compare the resolved write target with each active workspace."""
     from services.fusion_api.app.artifact_helpers import _resolved_session_workspace
 
@@ -83,14 +89,17 @@ def _check_destination_mutable(storage: FusionStorage, root: Path, destination: 
         workspace = _resolved_session_workspace(root, session.workspace_path or session.id)
         if workspace is None or not destination.is_relative_to(workspace):
             continue
-        # Only a publication by this session updates its recovery copy. A writer
-        # through a different session or the project drive would lose the edit.
-        protect_drafts = session_id != run.session_id and not run.metadata.get("retry_run_id")
-        _check_run_input(storage, run, destination.relative_to(workspace).as_posix(), protect_drafts=protect_drafts)
+        relative = destination.relative_to(workspace).as_posix()
         if run.metadata.get("retry_run_id"):
-            retry = retry_workspace_path(workspace, run.id)
-            if destination.is_relative_to(retry):
-                _check_run_input(storage, run, destination.relative_to(retry).as_posix())
+            if destination.is_relative_to(retry_workspace_path(workspace, run.id)):
+                raise HTTPException(status_code=409, detail="This workspace is reserved for a retry.")
+        elif session_id != run.session_id:
+            # A second registration of a bound input shares its existing recovery protection.
+            context = run.metadata.get("input_context")
+            if metadata_only and context and any(item["path"] == relative for item in context["inputs"]):
+                continue
+            raise HTTPException(status_code=409, detail="Another session is running in this workspace.")
+        _check_run_input(storage, run, relative)
 
 
 @contextmanager
@@ -151,7 +160,7 @@ def publish_file(
 def _replace_file(
     storage: FusionStorage, root: Path, staged: Path, destination: Path, *, overwrite: bool, session_id: str | None
 ) -> Iterator[None]:
-    _check_destination_mutable(storage, root, destination, session_id)
+    check_destination_mutable(storage, root, destination, session_id)
     if staged.parent.resolve() != staged.parent or staged.is_symlink():
         raise HTTPException(status_code=409, detail="Staged file location changed during publication.")
     previous = None
@@ -184,7 +193,7 @@ def _replace_file(
 @contextmanager
 def remove_file(storage: FusionStorage, root: Path, path: Path, *, session_id: str | None = None) -> Iterator[None]:
     """Hold a recovery link until the caller commits the registration removal under publication_lock."""
-    _check_destination_mutable(storage, root, path, session_id)
+    check_destination_mutable(storage, root, path, session_id)
     try:
         path.stat()
     except FileNotFoundError:

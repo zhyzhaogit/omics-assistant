@@ -309,6 +309,11 @@ class RunWorker:
                 )
             )
         execution = ExecutionLedger(rid)
+        if self.resumed:
+            # Approval pauses the same run. Replay in sequence, including executor
+            # rejections recorded as errors, before evaluating any new receipts.
+            for record in self.storage.list_events(sid, rid):
+                execution.observe(AgentEvent(type=record.type, metadata=dict(record.metadata)))
         reported = []
         last_heartbeat = 0.0
         for raw in self.deps.stream_with_runtime_heartbeats(

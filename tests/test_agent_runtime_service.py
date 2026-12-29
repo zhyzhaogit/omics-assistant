@@ -523,7 +523,8 @@ def test_executor_transport_exception_keeps_runtime_run_reserved_until_cancel_pr
             yield {"type": "execution_started", "content": code, "metadata": {"profile_id": profile_id}}
             raise OSError("executor stream connection lost")
 
-        def cancel_run(self, run_id):
+        def cancel_run(self, run_id, *, fence):
+            assert fence is True
             self.cancel_calls.append(run_id)
             terminated = len(self.cancel_calls) >= 2
             return {

@@ -154,7 +154,7 @@ class NativeAgentAdapter:
             self._merge_cancel_outcome(outcome)
             return outcome
         try:
-            downstream = cancel(run_id)
+            downstream = cancel(run_id, fence=True)
         except (HTTPException, EOFError, OSError, RuntimeError, ValueError):
             downstream = {}
         validated = self._validated_cancel_outcome(downstream)

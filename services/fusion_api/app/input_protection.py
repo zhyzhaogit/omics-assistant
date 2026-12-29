@@ -66,6 +66,7 @@ def discard_input_copy(storage: FusionStorage, session: ChatSession, item: Store
         slot = _slot(_directory(storage, session), item)
         slot.unlink(missing_ok=True)
         slot.with_suffix(".json").unlink(missing_ok=True)
+        slot.with_suffix(".pending").unlink(missing_ok=True)
     except (OSError, ValueError):
         _logger.exception("Could not retire input recovery copy for %s", item.id)
 
@@ -139,6 +140,7 @@ def _record(slot: Path, run_id: str, source: list[int] | None, digest: str, stag
         info.write_text(json.dumps(metadata))
         info.chmod(0o600)
         info.replace(slot.with_suffix(".json"))
+    slot.with_suffix(".pending").unlink(missing_ok=True)
 
 
 def _active_writer(storage: FusionStorage, session_id: str) -> str | None:
@@ -216,9 +218,16 @@ def publish_registration(
                 raise HTTPException(status_code=409, detail="Use an upload to replace the registered bytes.")
         if previous:
             item.id = previous.id
-        run_id = _active_writer(storage, session.id) if staged else None
+        new_version = previous is None or previous.created_at != item.created_at
+        pending = metadata_only and staged is None and new_version and not source.exists()
+        run_id = _active_writer(storage, session.id) if staged or pending else None
         try:
-            if run_id:
+            if run_id and pending:
+                # Only an explicitly byte-less draft may lack a copy after admission.
+                directory = _private_directory(storage, session, workspace)
+                with _slot(directory, item).with_suffix(".pending").open("x") as marker:
+                    marker.write(run_id)
+            elif run_id and staged:
                 copy, digest = staged
                 # Moving a staged upload changes its inode timestamps, so verify bytes at the end.
                 _record(_slot(_directory(storage, session), item), run_id, None, digest, copy)
@@ -227,7 +236,7 @@ def publish_registration(
             if run_id:
                 discard_input_copy(storage, session, item)
             raise
-        if previous and previous.created_at != item.created_at:
+        if previous and new_version:
             discard_input_copy(storage, session, previous)
 
 
@@ -343,6 +352,11 @@ def _restore_file(
             if recovery is None or slot.name in recovery:
                 # No dispatch yet, or a draft explicitly skipped during admission.
                 return False
+            pending = slot.with_suffix(".pending")
+            if not item.sha256 and _fingerprint(pending) is not None:
+                with _open_regular(pending) as marker:
+                    if marker.read() == run_id.encode():
+                        return False
             raise ValueError("Missing recovery record for a draft published during execution.")
         # SQLite can still authenticate a surviving copy after metadata loss.
         if _digest(slot) != expected:

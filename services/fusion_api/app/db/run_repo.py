@@ -14,6 +14,7 @@ from services.fusion_api.app.db.base import (
     _user_id_from_scope,
     _validate_run_snapshot_write,
 )
+from services.fusion_api.app.file_publication import overlaps_project_drive
 from services.fusion_api.app.main_models import (
     AuthenticatedUser,
     ChatSession,
@@ -33,18 +34,25 @@ if TYPE_CHECKING:
 
 def _check_workspace_available(conn: sqlite3.Connection, root: Path, session_id: str, path: str) -> None:
     """Reserve overlapping physical workspaces in the same transaction as run creation."""
-    active = conn.execute(
+    workspace = (root / (path or session_id)).resolve()
+    if overlaps_project_drive(workspace.relative_to(root)):
+        raise ValueError("Run workspace overlaps a project drive.")
+    # Recovery only covers the writer's own registrations.
+    reserved = conn.execute(
         """
-        SELECT s.id, s.workspace_path FROM sessions s JOIN runs r ON s.id = r.session_id
-        WHERE s.id != ? AND r.status IN ('queued', 'running', 'awaiting_approval')
+        SELECT s.id, s.workspace_path FROM sessions s
+        WHERE s.id != ? AND (
+            EXISTS (SELECT 1 FROM files f WHERE f.session_id = s.id)
+            OR EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.id
+                       AND r.status IN ('queued', 'running', 'awaiting_approval'))
+        )
         """,
         (session_id,),
     )
-    workspace = (root / (path or session_id)).resolve()
-    for other in active:
+    for other in reserved:
         occupied = (root / (other["workspace_path"] or other["id"])).resolve()
         if workspace.is_relative_to(occupied) or occupied.is_relative_to(workspace):
-            raise ValueError("A different session is using this workspace. Wait for its run to finish.")
+            raise ValueError("Another session has files or an active run in an overlapping workspace.")
 
 
 class RunRepoMixin:

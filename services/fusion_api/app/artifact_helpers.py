@@ -23,7 +23,7 @@ from omics_assistant.agent.events import AgentEvent
 from omics_assistant.agent.execution_receipts import verified_execution_success
 from omics_assistant.agent.executor_client import retry_workspace_path
 from services.fusion_api.app.artifact_policy import code_language, is_core_dump, is_text_preview, preview_kind
-from services.fusion_api.app.file_publication import STAGING_PREFIX, copy_to_stage
+from services.fusion_api.app.file_publication import STAGING_PREFIX, copy_to_stage, overlaps_project_drive
 from services.fusion_api.app.governance_pipeline import compute_file_sha256
 from services.fusion_api.app.input_protection import restore_changed_inputs
 from services.fusion_api.app.main_models import ChatSession, EventRecord, StoredFile
@@ -802,6 +802,11 @@ def _cleanup_session_workspace(storage: FusionStorage, root: Path, session: Chat
     # A redirected path does not establish ownership of its target.
     if not session.workspace_path or workspace is None or workspace != root / session.workspace_path:
         _logger.warning("session workspace cleanup skipped for unsafe path: %s", session.id)
+        return
+
+    # Reserve the shared drive and its ancestors even for archived projects.
+    if overlaps_project_drive(workspace.relative_to(root)):
+        _logger.warning("session workspace cleanup skipped for overlapping project drive: %s", workspace)
         return
 
     # Protect both the directory entry used to reach a workspace and its target,

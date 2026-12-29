@@ -33,13 +33,7 @@ export type OmicsStoreState = OmicsState & HitlPlanExtensions;
 
 export type PlanSlice = Pick<
   OmicsStoreState,
-  | 'focusPlanStep'
-  | 'markRunning'
-  | 'archivePlanStep'
-  | 'approvePlan'
-  | 'editAndResumePlan'
-  | 'rejectPlan'
-  | 'cancelRun'
+  'focusPlanStep' | 'markRunning' | 'archivePlanStep' | 'approvePlan' | 'editAndResumePlan' | 'rejectPlan' | 'cancelRun'
 >;
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -113,6 +107,15 @@ function normalizePackageRequest(value: unknown): PackageInstallRequestPayload |
   };
 }
 
+function ownsDecision(
+  state: OmicsStoreState,
+  sessionId: string,
+  decision: Extract<PlanApprovalState, { status: 'approved' | 'rejected' }>,
+) {
+  // A newer approval or SSE decision can supersede this request even within the same run.
+  return state.activeSessionId === sessionId && state.activeRunId === decision.runId && state.planApproval === decision;
+}
+
 function upsertMappedRun(
   runs: OmicsState['runs'],
   apiRun: Parameters<typeof mapRun>[0] | undefined,
@@ -131,9 +134,8 @@ function appendDecisionEventOnce(
   if (!eventRecord) {
     return { traces: state.traces, lastSequenceByRun: state.lastSequenceByRun };
   }
-  const seq = typeof eventRecord.sequence === 'number' && Number.isInteger(eventRecord.sequence)
-    ? eventRecord.sequence
-    : null;
+  const seq =
+    typeof eventRecord.sequence === 'number' && Number.isInteger(eventRecord.sequence) ? eventRecord.sequence : null;
   const currentLast = state.lastSequenceByRun[runId] ?? 0;
   if (seq !== null && seq <= currentLast) {
     return { traces: state.traces, lastSequenceByRun: state.lastSequenceByRun };
@@ -141,15 +143,11 @@ function appendDecisionEventOnce(
   return {
     traces: [...state.traces, mapEventRecordToTrace(eventRecord, state.traces.length)],
     lastSequenceByRun:
-      seq !== null
-        ? { ...state.lastSequenceByRun, [runId]: Math.max(currentLast, seq) }
-        : state.lastSequenceByRun,
+      seq !== null ? { ...state.lastSequenceByRun, [runId]: Math.max(currentLast, seq) } : state.lastSequenceByRun,
   };
 }
 
-export function normalizePlanApprovalFromApi(
-  approval: ApiPlanApproval | null | undefined,
-): PlanApprovalState {
+export function normalizePlanApprovalFromApi(approval: ApiPlanApproval | null | undefined): PlanApprovalState {
   if (!approval || approval.status === 'idle') return { status: 'idle' };
   const runId = String(approval.run_id ?? '');
   const approvalId = nonEmptyString(approval.approval_id);
@@ -176,10 +174,10 @@ export function normalizePlanApprovalFromApi(
     };
   }
   if (
-    approval.status === 'approved'
-    || approval.status === 'edited'
-    || approval.status === 'edit_and_resume'
-    || approval.status === 'resumed'
+    approval.status === 'approved' ||
+    approval.status === 'edited' ||
+    approval.status === 'edit_and_resume' ||
+    approval.status === 'resumed'
   ) {
     const action =
       approval.action === 'edit_and_resume' || approval.status === 'edited' || approval.status === 'edit_and_resume'
@@ -211,23 +209,18 @@ export function normalizePlanApprovalFromApi(
   return { status: 'idle' };
 }
 
-export function normalizePlanApprovalFromEvent(
-  agentEvent: AgentEvent,
-  fallbackSteps: PlanStep[],
-): PlanApprovalState {
+export function normalizePlanApprovalFromEvent(agentEvent: AgentEvent, fallbackSteps: PlanStep[]): PlanApprovalState {
   const metadata = agentEvent.metadata ?? {};
   const approvalId = String(metadata.approval_id ?? agentEvent.run_id ?? Date.now());
   const runId = String(agentEvent.run_id ?? metadata.run_id ?? '');
-  const metadataSteps = Array.isArray(metadata.steps)
-    ? metadata.steps.map(asApprovalStep)
-    : fallbackSteps;
+  const metadataSteps = Array.isArray(metadata.steps) ? metadata.steps.map(asApprovalStep) : fallbackSteps;
   const inspectionSummary = formatInspectedContext(
     metadata.inspection_summary ?? metadata.inspected_context ?? metadata.data_summary,
   );
   const summary =
-    nonEmptyString(metadata.summary)
-    ?? nonEmptyString(agentEvent.content)
-    ?? 'Review the proposed plan before continuing.';
+    nonEmptyString(metadata.summary) ??
+    nonEmptyString(agentEvent.content) ??
+    'Review the proposed plan before continuing.';
   const approvalKind = asApprovalKind(metadata.approval_kind);
   const packageRequest = normalizePackageRequest(metadata.package_request);
   return {
@@ -252,19 +245,14 @@ export function normalizePlanApprovalFromDecisionEvent(
 ): PlanApprovalState {
   const metadata = agentEvent.metadata ?? {};
   const approvalId =
-    nonEmptyString(metadata.approval_id)
-    ?? (previous.status !== 'idle' ? previous.approvalId : undefined);
-  const runId = String(
-    agentEvent.run_id
-    ?? metadata.run_id
-    ?? (previous.status !== 'idle' ? previous.runId : ''),
-  );
+    nonEmptyString(metadata.approval_id) ?? (previous.status !== 'idle' ? previous.approvalId : undefined);
+  const runId = String(agentEvent.run_id ?? metadata.run_id ?? (previous.status !== 'idle' ? previous.runId : ''));
   const feedback = nonEmptyString(metadata.feedback ?? metadata.note ?? metadata.reason ?? agentEvent.content);
   const rawDecision = String(metadata.action ?? metadata.decision ?? metadata.status ?? '').toLowerCase();
 
   if (
-    agentEvent.type === 'plan_rejected'
-    || (agentEvent.type === 'plan_approval_resolved' && (rawDecision === 'reject' || rawDecision === 'rejected'))
+    agentEvent.type === 'plan_rejected' ||
+    (agentEvent.type === 'plan_approval_resolved' && (rawDecision === 'reject' || rawDecision === 'rejected'))
   ) {
     return {
       status: 'rejected',
@@ -275,27 +263,25 @@ export function normalizePlanApprovalFromDecisionEvent(
     };
   }
   if (
-    agentEvent.type === 'plan_approval_cancelled'
-    || (agentEvent.type === 'plan_approval_resolved' && rawDecision === 'cancelled')
+    agentEvent.type === 'plan_approval_cancelled' ||
+    (agentEvent.type === 'plan_approval_resolved' && rawDecision === 'cancelled')
   ) {
     return { status: 'cancelled', approvalId, runId, reason: feedback };
   }
   if (
-    agentEvent.type === 'plan_approval_expired'
-    || (agentEvent.type === 'plan_approval_resolved' && rawDecision === 'expired')
+    agentEvent.type === 'plan_approval_expired' ||
+    (agentEvent.type === 'plan_approval_resolved' && rawDecision === 'expired')
   ) {
     return { status: 'expired', approvalId, runId, reason: feedback };
   }
   if (
-    agentEvent.type === 'plan_approved'
-    || agentEvent.type === 'plan_resumed'
-    || agentEvent.type === 'plan_edited'
-    || agentEvent.type === 'plan_approval_resolved'
+    agentEvent.type === 'plan_approved' ||
+    agentEvent.type === 'plan_resumed' ||
+    agentEvent.type === 'plan_edited' ||
+    agentEvent.type === 'plan_approval_resolved'
   ) {
     const action =
-      agentEvent.type === 'plan_edited'
-      || rawDecision === 'edit_and_resume'
-      || rawDecision === 'edited'
+      agentEvent.type === 'plan_edited' || rawDecision === 'edit_and_resume' || rawDecision === 'edited'
         ? 'edit_and_resume'
         : 'approve';
     return {
@@ -327,30 +313,34 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
       await fusionClient.archiveTask(sessionId, stepId);
       set({ statusText: 'Ready' });
     } catch (error) {
-      set({ planSteps: previousPlanSteps, statusText: 'Archive needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+      set({
+        planSteps: previousPlanSteps,
+        statusText: 'Archive needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
     }
   },
   approvePlan: async () => {
     const current = get().planApproval;
     const sessionId = get().activeSessionId;
     if (current.status !== 'pending' || !sessionId) return;
+    const decision = {
+      status: 'approved',
+      approvalId: current.approvalId,
+      runId: current.runId,
+      action: 'approve',
+    } as const;
     set({
-      planApproval: { status: 'approved', approvalId: current.approvalId, runId: current.runId, action: 'approve' },
+      planApproval: decision,
       statusText: 'Streaming',
       isStreaming: true,
       activeRunId: current.runId,
       errorMessage: null,
     });
     try {
-      const response = await fusionClient.decidePlanApproval(
-        sessionId,
-        current.runId,
-        current.approvalId,
-        'approve',
-      );
-      const nextApproval = response.approval
-        ? normalizePlanApprovalFromApi(response.approval)
-        : ({ status: 'approved', approvalId: current.approvalId, runId: current.runId, action: 'approve' } as const);
+      const response = await fusionClient.decidePlanApproval(sessionId, current.runId, current.approvalId, 'approve');
+      if (!ownsDecision(get(), sessionId, decision)) return;
+      const nextApproval = response.approval ? normalizePlanApprovalFromApi(response.approval) : decision;
       set((state) => {
         const eventUpdate = appendDecisionEventOnce(state, response.event, current.runId);
         return {
@@ -364,6 +354,7 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
       });
       get().ensureRunStreamAttached(sessionId, current.runId);
     } catch (error) {
+      if (!ownsDecision(get(), sessionId, decision)) return;
       set({
         planApproval: current,
         statusText: 'Plan approval needs attention',
@@ -376,14 +367,15 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
     const sessionId = get().activeSessionId;
     const trimmed = feedback.trim();
     if (current.status !== 'pending' || !sessionId || !trimmed) return;
+    const decision = {
+      status: 'approved',
+      approvalId: current.approvalId,
+      runId: current.runId,
+      action: 'edit_and_resume',
+      feedback: trimmed,
+    } as const;
     set({
-      planApproval: {
-        status: 'approved',
-        approvalId: current.approvalId,
-        runId: current.runId,
-        action: 'edit_and_resume',
-        feedback: trimmed,
-      },
+      planApproval: decision,
       statusText: 'Streaming',
       isStreaming: true,
       activeRunId: current.runId,
@@ -397,19 +389,12 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
         'edit_and_resume',
         trimmed,
       );
-      const normalized = response.approval
-        ? normalizePlanApprovalFromApi(response.approval)
-        : null;
+      if (!ownsDecision(get(), sessionId, decision)) return;
+      const normalized = response.approval ? normalizePlanApprovalFromApi(response.approval) : null;
       const nextApproval: PlanApprovalState =
         normalized && normalized.status === 'approved'
           ? { ...normalized, action: 'edit_and_resume', feedback: normalized.feedback ?? trimmed }
-          : normalized ?? {
-              status: 'approved',
-              approvalId: current.approvalId,
-              runId: current.runId,
-              action: 'edit_and_resume',
-              feedback: trimmed,
-            };
+          : (normalized ?? decision);
       set((state) => {
         const eventUpdate = appendDecisionEventOnce(state, response.event, current.runId);
         return {
@@ -423,6 +408,7 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
       });
       get().ensureRunStreamAttached(sessionId, current.runId);
     } catch (error) {
+      if (!ownsDecision(get(), sessionId, decision)) return;
       set({
         planApproval: current,
         statusText: 'Plan approval needs attention',
@@ -435,14 +421,15 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
     const sessionId = get().activeSessionId;
     if (current.status !== 'pending' || !sessionId) return;
     const trimmedReason = reason?.trim() || undefined;
+    const decision = {
+      status: 'rejected',
+      approvalId: current.approvalId,
+      runId: current.runId,
+      reason: trimmedReason,
+      feedback: trimmedReason,
+    } as const;
     set({
-      planApproval: {
-        status: 'rejected',
-        approvalId: current.approvalId,
-        runId: current.runId,
-        reason: trimmedReason,
-        feedback: trimmedReason,
-      },
+      planApproval: decision,
       statusText: 'Rejecting plan',
       errorMessage: null,
     });
@@ -454,15 +441,8 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
         'reject',
         trimmedReason,
       );
-      const nextApproval = response.approval
-        ? normalizePlanApprovalFromApi(response.approval)
-        : ({
-            status: 'rejected',
-            approvalId: current.approvalId,
-            runId: current.runId,
-            reason: trimmedReason,
-            feedback: trimmedReason,
-          } as const);
+      if (!ownsDecision(get(), sessionId, decision)) return;
+      const nextApproval = response.approval ? normalizePlanApprovalFromApi(response.approval) : decision;
       set((state) => {
         const eventUpdate = appendDecisionEventOnce(state, response.event, current.runId);
         const runCancelled = response.run?.status === 'cancelled';
@@ -475,6 +455,7 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
         };
       });
     } catch (error) {
+      if (!ownsDecision(get(), sessionId, decision)) return;
       set({
         planApproval: current,
         statusText: 'Plan rejection needs attention',
@@ -504,7 +485,10 @@ export const createPlanSlice: StateCreator<OmicsStoreState, [], [], PlanSlice> =
         activeRunId: cancellation.terminated ? null : runId,
       });
     } catch (error) {
-      set({ statusText: 'Cancel needs attention', errorMessage: error instanceof Error ? error.message : String(error) });
+      set({
+        statusText: 'Cancel needs attention',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
     }
   },
 });

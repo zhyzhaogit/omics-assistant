@@ -988,6 +988,50 @@ describe('project context transitions', () => {
     expect(state.messages.map((message) => message.content)).toEqual(['old', 'stop me']);
   });
 
+  describe.each(['approvePlan', 'editAndResumePlan', 'rejectPlan'] as const)('%s ownership', (action) => {
+    it.each(['success', 'error'])('ignores a late %s while another run streams', async (outcome) => {
+      const decision = deferred<unknown>();
+      client.decidePlanApproval.mockReturnValueOnce(decision.promise);
+      useOmicsStore.setState({
+        activeRunId: 'RA',
+        isStreaming: true,
+        planApproval: { status: 'pending', approvalId: 'approval-A', runId: 'RA', summary: 'A', steps: [] },
+      });
+      const submitted = useOmicsStore.getState()[action]('feedback');
+      expect(client.decidePlanApproval).toHaveBeenCalledTimes(1);
+
+      useOmicsStore.getState().disconnectActiveStream();
+      useOmicsStore.setState({
+        activeSessionId: 'B',
+        loadedSessionId: 'B',
+        activeRunId: 'RB',
+        planApproval: { status: 'idle' },
+        statusText: 'Streaming',
+        messages: [],
+      });
+      useOmicsStore.getState().ensureRunStreamAttached('B', 'RB');
+      try {
+        const attached = useOmicsStore.getState();
+        if (outcome === 'error') {
+          decision.reject(new Error('A failed'));
+        } else {
+          decision.resolve({
+            run: { id: 'RA', session_id: 'session-old', status: action === 'rejectPlan' ? 'cancelled' : 'running' },
+          });
+        }
+        await submitted;
+        expect(useOmicsStore.getState()).toBe(attached);
+        expect(client.streamRunEvents).toHaveBeenCalledTimes(1);
+        const { onEvent } = client.streamRunEvents.mock.calls[0][3];
+        onEvent({ type: 'assistant_delta', run_id: 'RB', sequence: 1, content: 'B continues' });
+        onEvent.flush();
+        expect(useOmicsStore.getState().messages.map((message) => message.content)).toEqual(['B continues']);
+      } finally {
+        useOmicsStore.getState().disconnectActiveStream();
+      }
+    });
+  });
+
   it('checks a long pending stop slowly and stops reading on disconnect', async () => {
     vi.useFakeTimers();
     try {

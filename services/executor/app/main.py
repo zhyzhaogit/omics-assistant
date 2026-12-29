@@ -1277,10 +1277,8 @@ def _forward_cancel(runner_url: str, run_id: str, *, fence: bool = False) -> dic
     try:
         with _direct_urlopen(request, timeout=5) as response:  # nosec: internal runner URL
             body = json_module.loads(response.read().decode("utf-8"))
-    except ValueError:
-        return invalid
     except Exception:
-        return _cancel_ack()
+        return invalid
     if not isinstance(body, dict) or body.get("run_id") != run_id:
         return invalid
     if any(type(body.get(field)) is not bool for field in ("accepted", "terminated")):

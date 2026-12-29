@@ -302,13 +302,27 @@ def test_explicit_artifact_deletion_removes_the_recovery_copy(study):
     assert not any(p.is_file() and p.read_bytes() == contents for p in vault.rglob("*"))
 
 
-def test_metadata_repeated_after_bytes_arrive_keeps_a_recoverable_copy(study):
+def test_pending_metadata_during_execution_cannot_create_a_recovery_obligation(study):
+    client, runtime, _, data, _ = study
+    request = {"path": "pending.json", "name": "pending.json", "mime_type": "application/json", "size_bytes": 2}
+    responses = []
+    runtime.operation = lambda: responses.append(client.post(BASE + "/files", json=request))
+    run = send(client, [data["path"]])
+    assert [response.status_code for response in responses] == [200]
+    assert run.status == "completed"
+    assert responses[0].json() in client.get(BASE + "/files").json()["files"]
+    assert client.post(BASE + "/files", json=request).status_code == 200
+
+
+@pytest.mark.parametrize("during_run", [False, True])
+def test_metadata_repeated_after_bytes_arrive_keeps_a_recoverable_copy(study, during_run):
     client, runtime, workspace, data, _ = study
     path = workspace / "pending.json"
     request = {"path": path.name, "name": path.name, "mime_type": "application/json", "size_bytes": len(ORIGINAL)}
-    first = client.post(BASE + "/files", json=request).json()
+    initial = None if during_run else client.post(BASE + "/files", json=request).json()
 
     def publish_and_change():
+        first = initial or client.post(BASE + "/files", json=request).json()
         path.write_bytes(ORIGINAL)
         registered = client.post(BASE + "/files", json=request)
         registered.raise_for_status()

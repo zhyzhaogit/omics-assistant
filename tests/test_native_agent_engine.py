@@ -96,7 +96,7 @@ class _FakeStreamingExecutor:
             "r": {"packages": []},
         }
 
-    def cancel_run(self, run_id: str) -> dict[str, bool]:
+    def cancel_run(self, run_id: str, *, fence: bool) -> dict[str, bool]:
         self.cancelled_runs.append(run_id)
         return {"accepted": True, "terminated": True, "namespace_reset": True}
 

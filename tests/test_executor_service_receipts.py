@@ -1,5 +1,6 @@
 import io
 import json
+from http.client import IncompleteRead
 from unittest.mock import Mock
 
 import pytest
@@ -232,3 +233,11 @@ def test_truncated_cancel_json_cannot_count_as_a_registry_miss(monkeypatch):
     runner(monkeypatch, b'{"run_id":"run",')
     ack = executor._merge_cancel_ack(STOP, executor._forward_cancel(URL, "run"))
     assert not ack["terminated"]
+
+
+@pytest.mark.parametrize("error", [IncompleteRead(b"{"), TimeoutError()])
+def test_local_stop_cannot_mask_runner_transport_failure(monkeypatch, error):
+    monkeypatch.setattr(executor, "_direct_urlopen", Mock(side_effect=error))
+    remote = executor._forward_cancel(URL, "run", fence=True)
+    assert remote["execution_uncertain"] is True
+    assert not executor._merge_cancel_ack(STOP, remote)["terminated"]

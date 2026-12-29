@@ -127,7 +127,7 @@ def test_runtime_client_does_not_close_stream_for_rejected_cancel_receipt():
 )
 def test_runtime_adapter_never_manufactures_termination_from_malformed_receipt(receipt):
     class Executor:
-        def cancel_run(self, run_id):
+        def cancel_run(self, run_id, *, fence):
             assert run_id == "run-1"
             return receipt
 
@@ -147,7 +147,7 @@ def test_runtime_adapter_never_manufactures_termination_from_malformed_receipt(r
 
 def test_runtime_adapter_retains_legitimate_partial_namespace_reset():
     class Executor:
-        def cancel_run(self, _run_id):
+        def cancel_run(self, _run_id, *, fence):
             return {"accepted": True, "terminated": False, "namespace_reset": True}
 
     adapter = NativeAgentAdapter(

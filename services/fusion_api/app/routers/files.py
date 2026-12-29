@@ -21,6 +21,7 @@ from services.fusion_api.app.artifact_helpers import (
 )
 from services.fusion_api.app.artifact_policy import is_core_dump
 from services.fusion_api.app.file_publication import (
+    check_destination_mutable,
     check_registration_mutable,
     check_session_identity,
     publication_lock,
@@ -153,6 +154,7 @@ def build_files_router(
                 stored.created_at = existing.created_at
         workspace = (artifact_workspace_root / (session.workspace_path or session.id)).resolve()
         with publish_registration(storage, session, stored, path, workspace, metadata_only=True):
+            check_destination_mutable(storage, artifact_workspace_root, path, session_id, metadata_only=True)
             storage.add_file_for_user(session_id, stored, kind="file", user_scope=_current_user())
         return stored.to_dict()
 
@@ -230,7 +232,7 @@ def build_files_router(
                         raise HTTPException(status_code=409, detail="Example filename conflicts with an existing file")
                     if existing is not None and existing.sha256 == digest:
                         continue
-                    check_registration_mutable(storage, session_id, relative_path)
+                    check_destination_mutable(storage, artifact_workspace_root, dest, session_id)
                 else:
                     validate_input_path(relative_path)
                     staged = batch.enter_context(staged_file(dest))
