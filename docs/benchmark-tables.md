@@ -73,6 +73,26 @@ The candidate used **31.6% fewer tokens** across 12 tasks. Both workbench versio
 
 On five private synthetic cases, all outputs and execution receipts passed on the first attempt. Strict grading passed 4/5 initially and 5/5 on replay after a grader fix. One fresh case passed on the first attempt with the revised grader. These small samples do not establish a general error rate.
 
+## v3.3.0 领域评测复核
+
+以下批次使用相同的领域题。采集时每题只计首次尝试，定向复测单独列出。重放使用原始执行事件和按 SHA-256 校验的归档文件，保持输入与输出固定。每批的采集结果均予以保留。
+
+| 批次 | 采集时通过题数（检查点） | 修订后重放 |
+| --- | ---: | ---: |
+| v3.3.0 发布验收 | 19/25（106/113） | 24/25（112/113） |
+| 发布时六题定向复测 | 5/6（34/35） | 6/6（35/35） |
+| 评分器开发期间新采集 | 18/25（105/113） | 25/25（113/113） |
+| 第二轮固定评分器新采集 | 23/25（111/113） | 25/25（113/113） |
+| 原六题再次独立采集 | 4/6（33/35） | 6/6（35/35） |
+
+最后一次六题复测中，评分器漏识别了两种成功调用。一个脚本启动前设置了同路径的 `sys.argv`，另一个修正了脚本中的换行转义后重新执行。重放只采纳成功的调用，并核对归档内容和启动路径。
+
+第二轮新采集的 18 个计算任务均通过结果检查与执行回执检查，其中 16 个通过当时的方法检查。剩余两题分别使用了带输入校验的逐行累加和先打印库版本再执行脚本的写法。这批数据随后参与了规则修订，重放成绩只描述已观察的案例。
+
+同名 CSV 只有在下载字节与摘要一致时才可作为同一份结果，计算须早于最先发布的副本。对脚本的静态检查区分实际调用、未执行的函数和被覆盖的入口。发布验收中有一次 Bash 调用在主脚本之后写入环境信息，最后一条命令成功仍可能掩盖主脚本失败。该题保留在 `review_tasks` 中。复现实验时可用 `set -e` 或连续的 `&&` 传递退出状态。
+
+The second fresh collection passed 23 of 25 tasks on the first attempt. All 18 computational tasks passed result and receipt checks. Two required method review. Both collections informed grader changes, so their replay scores measure regression coverage only.
+
 ## Offline replay
 
 Use the repository's locked development environment. The command checks the task set and input and prompt hashes, grades all submitted CSVs against local references, and totals complete token records. It reads the generated Python as data.

@@ -180,6 +180,23 @@ def test_group_mean_tables_reject_extra_and_duplicate_groups(grader, truth, tabl
     assert not passes(grader, truth, table + "other,1\n")
 
 
+def test_percent_means_require_consistent_explicit_proportion_units():
+    truth = {"X": 20, "Y": 30}
+    table = "group,mean\nX,0.2\nY,0.3\n"
+    units = "The CSV expresses means as proportions (1 = 100%)."
+    assert passes(cases.grade_dirty_semicolon, truth, table, units)
+    for answer in (
+        "",
+        "Input as proportions (1 = 100%).",
+        "Means are not in proportions (1 = 100%).",
+        "I did not save means as proportions (1 = 100%).",
+        "Input values in proportions (1 = 100%).",
+    ):
+        assert not passes(cases.grade_dirty_semicolon, truth, table, answer)
+    for wrong in ("30", "0.3%", "0.31", "3%0"):
+        assert not passes(cases.grade_dirty_semicolon, truth, table.replace("0.3", wrong), units)
+
+
 def test_pca_reconciles_coordinates_distance_rank_and_prose():
     _, truth = cases.pca_outlier_bundle()
 
@@ -524,6 +541,55 @@ def test_morgan_similarity_requires_complete_correct_descending_pairs():
     assert not run([*rows[:-1], rows[1]])
     for number in ("-1", "nan", "inf", "0.01", "999"):
         assert not run([*rows[:-1], f"Benzene,{number}"])
+
+
+def test_meta_repeated_publications_grade_all_copies_even_in_reverse_order():
+    raw = (
+        b"k,pooled_md,ci_lo,ci_hi,tau2,i2,q\r\n"
+        b"6,-4.197050002016741,-4.663877445453442,-3.7302225585800404,0.0,0.0,3.899012939050335\r\n"
+    )
+    csv = {"name": "meta_results.csv", "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw)}
+    artifacts = [
+        {**csv, "id": "late", "source_path": "verification_meta/meta_results.csv"},
+        {"name": "diagnostic.csv", "id": "diagnostic"},
+        {**csv, "id": "early", "source_path": "meta_results.csv"},
+        {"name": "forest.png", "mime_type": "image/png", "id": "plot"},
+    ]
+    graded_ids = set()
+
+    def fetch(item):
+        graded_ids.add(item["id"])
+        return _fixture_png() if item["id"] == "plot" else raw
+
+    _, truth = cases.ondemand_skill_meta_bundle()
+    checks = cases.grade_ondemand_skill_retrieval(
+        artifacts, fetch, "With k < 10, Egger cannot establish publication bias.", truth
+    )
+    assert all(check.ok for check in checks), checks
+    assert graded_ids == {"early", "late", "plot"}
+
+
+def test_duplicate_csv_requires_identical_names_verified_hashes_and_bytes():
+    raw = b"group,mean\nAlpha,14\nBeta,45\n"
+    other = raw.replace(b"45", b"46")
+    digest = hashlib.sha256(raw).hexdigest()
+    other_digest = hashlib.sha256(other).hexdigest()
+    first = {"id": "a", "name": "output.csv", "sha256": digest, "size_bytes": len(raw)}
+    second = {**first, "id": "b"}
+
+    def select(left, right, second_body=raw):
+        bodies = {"a": raw, "b": second_body}
+        return cases.result_csv([left, right], "group_clean_means.csv", lambda item: bodies[item["id"]])
+
+    assert select(first, second) is first
+    assert select(first, {**second, "name": "another.csv"}) is None
+    assert select(first, {**second, "name": "OUTPUT.csv"}) is None
+    assert select(first, {**second, "size_bytes": len(raw) + 1}) is None
+    assert select(first, {**second, "sha256": other_digest}, other) is None
+    assert select(first, second, other) is None
+    assert select(second, first, other) is None
+    for invalid in (None, "invalid", other_digest):
+        assert select({**first, "sha256": invalid}, {**second, "sha256": invalid}) is None
 
 
 def test_meta_requires_interval_heterogeneity_and_cautious_interpretation():

@@ -15,6 +15,7 @@ Covers four capability dimensions alongside the 7 core tasks in ``eval_domain.py
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import math
 import random
@@ -94,12 +95,27 @@ def _find_artifact(artifacts: list[dict], *, suffix: str = "", mime_prefix: str 
     return None
 
 
-def result_csv(artifacts: list[dict], requested_name: str) -> dict | None:
+def result_csv(artifacts: list[dict], requested_name: str, fetch=None) -> dict | None:
     """Prefer the contracted output to extra diagnostic tables. Reject ambiguous alternatives."""
     tables = [item for item in artifacts if str(item.get("name", "")).lower().endswith(".csv")]
     named = [item for item in tables if item["name"].lower() == requested_name]
     candidates = named or tables
-    return candidates[0] if len(candidates) == 1 else None
+    if not candidates:
+        return None
+    first = candidates[0]
+    if len(candidates) == 1:
+        return first
+    if fetch is None or any(item["name"] != first["name"] for item in candidates):
+        return None
+
+    # Fetch every copy through the grader so the earliest publication sets the evidence deadline.
+    raw = fetch(first)
+    if not raw:
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    if any(item.get("sha256") != digest or item.get("size_bytes", len(raw)) != len(raw) for item in candidates):
+        return None
+    return first if all(fetch(item) == raw for item in candidates[1:]) else None
 
 
 def _dict_rows_to_csv(rows: list[dict]) -> bytes:
@@ -272,7 +288,7 @@ def check_paired_batch_contrast(counts_csv: bytes, metadata_csv: bytes, output_c
 
 
 def grade_batch_adjusted_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "batch_de_results.csv")
+    csv_art = result_csv(artifacts, "batch_de_results.csv", fetch)
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("batch DE CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
@@ -344,7 +360,7 @@ def _result_rows(raw: bytes) -> list[dict]:
 
 
 def grade_pathway_ora(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "ora_results.csv")
+    csv_art = result_csv(artifacts, "ora_results.csv", fetch)
     checks = [ExtCheck("ORA CSV exists", csv_art is not None, "" if csv_art else "no .csv produced")]
     rows = _result_rows(fetch(csv_art)) if csv_art else []
 
@@ -403,7 +419,7 @@ def pca_outlier_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 def grade_pca_outlier(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
     img = _find_artifact(artifacts, mime_prefix="image/")
-    csv_art = result_csv(artifacts, "pca_scores.csv")
+    csv_art = result_csv(artifacts, "pca_scores.csv", fetch)
     rows = _result_rows(fetch(csv_art)) if csv_art else []
     headers = list(rows[0]) if rows else []
     sample = _pick_col(rows, "sample") or _pick_col(rows, "id") or next(iter(headers), None)
@@ -955,7 +971,7 @@ def dirty_semicolon_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_dirty_semicolon(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "clean_group_means.csv")
+    csv_art = result_csv(artifacts, "clean_group_means.csv", fetch)
     checks = [ExtCheck("cleaned means CSV exists", csv_art is not None, "" if csv_art else "no .csv produced")]
     if csv_art is None:
         return checks
@@ -966,9 +982,28 @@ def grade_dirty_semicolon(artifacts: list[dict], fetch, answer: str, truth: dict
     checks.append(ExtCheck("group/mean columns found", found, "" if found else str(list(rows[0]) if rows else [])))
     if not found:
         return checks
+    # The prompt leaves units open. Require an explicit scale for decimal proportions,
+    # and convert the whole column before applying the percentage-point tolerance.
+    proportions = any(
+        re.search(
+            r"(?:(?:(?:the )?(?:output|csv|file) (?:expresses|stores|reports|saves) )?"
+            r"(?:means?|values?|results?|output)\s+(?:are |is )?(?:(?:expressed|stored|reported|saved) )?"
+            r"(?:as|in) (?:decimal )?proportions?\b|(?:均值|结果)以比例表示)\s*[(（]\s*1\s*=\s*100%\s*[)）]",
+            clause,
+            re.IGNORECASE,
+        )
+        and not re.search(
+            r"\b(?:not|never|no|input|source|original|raw|don't|didn't)\b|输入|原始|没有|未", clause, re.I
+        )
+        for clause in _answer_clauses(answer.replace("`", ""))
+    )
     for g, expected in truth.items():
         row = next((r for r in rows if str(r[g_col]).strip().upper() == g), None) if len(rows) == len(truth) else None
-        got = _as_float(row.get(m_col)) if row else None
+        raw = str(row[m_col]).strip() if row else ""
+        try:
+            got = float(raw if proportions else raw.removesuffix("%")) * (100 if proportions else 1)
+        except ValueError:
+            got = None
         checks.append(
             ExtCheck(
                 f"group {g} mean exact after format recovery",
@@ -998,7 +1033,7 @@ def messy_na_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_messy_na(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "group_clean_means.csv")
+    csv_art = result_csv(artifacts, "group_clean_means.csv", fetch)
     checks = [ExtCheck("summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced")]
     if csv_art is None:
         return checks
@@ -1040,7 +1075,7 @@ def r_runtime_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_r_runtime(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "r_arm_summary.csv")
+    csv_art = result_csv(artifacts, "r_arm_summary.csv", fetch)
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("R summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
@@ -1086,7 +1121,7 @@ def rdkit_lipinski_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_rdkit_lipinski(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "screened_compounds.csv")
+    csv_art = result_csv(artifacts, "screened_compounds.csv", fetch)
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("screened CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
@@ -1154,7 +1189,7 @@ def rdkit_target_drug_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_rdkit_target_drug(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "candidate_leads.csv")
+    csv_art = result_csv(artifacts, "candidate_leads.csv", fetch)
     checks = [
         ExtCheck("target EGFR identified", "egfr" in answer.lower(), "EGFR not mentioned"),
         ExtCheck("lead CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
@@ -1191,7 +1226,7 @@ def rdkit_tanimoto_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_rdkit_tanimoto(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "tanimoto_ranked.csv")
+    csv_art = result_csv(artifacts, "tanimoto_ranked.csv", fetch)
     checks = [ExtCheck("similarity CSV exists", csv_art is not None, "" if csv_art else "no .csv produced")]
     if csv_art is None:
         return checks
@@ -1284,7 +1319,7 @@ def ondemand_skill_meta_bundle() -> tuple[list[tuple[str, bytes, str]], dict]:
 
 
 def grade_ondemand_skill_retrieval(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[ExtCheck]:
-    csv_art = result_csv(artifacts, "meta_results.csv")
+    csv_art = result_csv(artifacts, "meta_results.csv", fetch)
     img_art = _find_artifact(artifacts, mime_prefix="image/")
     checks = [
         ExtCheck("meta-analysis summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"),
@@ -1389,7 +1424,7 @@ def grade_plan_approval_resume(artifacts: list[dict], fetch, answer: str, truth:
             f"approval_observed={approval_observed}, approval_resumed={approval_resumed}",
         )
     ]
-    csv_art = result_csv(artifacts, "approved_summary.csv")
+    csv_art = result_csv(artifacts, "approved_summary.csv", fetch)
     checks.append(ExtCheck("approved summary CSV exists", csv_art is not None, "" if csv_art else "no .csv produced"))
     if csv_art is None:
         return checks

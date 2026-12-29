@@ -492,6 +492,41 @@ def test_python_script_explicit_main_guard(guard, expected):
         assert _check("plot_artifact", "python", prefix + run, script=body.encode()).ok is expected
 
 
+def test_runpy_script_argv_must_identify_the_written_file():
+    code = (
+        f"from pathlib import Path\nimport sys, runpy\np={_PATH}\np.write_text({_BODY!r})\n"
+        "sys.argv = [str(p)]\nrunpy.run_path(str(p), run_name='__main__')"
+    )
+    assert _check("plot_artifact", "python", code, script=_BODY.encode()).ok
+    for variant in (
+        code.replace("sys, ", ""),
+        code.replace(", runpy", ""),
+        code.replace("sys.argv", "sys.executable"),
+        code.replace("[str(p)]", "[str(other)]"),
+        code.replace("[str(p)]", "[str(p), 'extra']"),
+        code + "\np.write_text('changed')",
+    ):
+        assert not _check("plot_artifact", "python", variant, script=_BODY.encode()).ok
+
+
+def test_runpy_repair_requires_consistent_archived_edit_and_launch():
+    code = (
+        f"from pathlib import Path\nimport runpy\np={_PATH}\n"
+        "s=p.read_text().replace('bad_call', 'scatter')\np.write_text(s)\n"
+        "runpy.run_path(str(p), run_name='__main__')"
+    )
+    assert _check("plot_artifact", "python", code, script=_BODY.encode()).ok
+    for variant in (
+        code.replace("bad_call", "plt"),
+        code.replace("scatter", "missing"),
+        code.replace("p.read_text()", "Path('other.py').read_text()"),
+        code.replace("write_text(s)", "write_text(other)"),
+        code.replace("str(p)", "'other.py'"),
+        code + "\np.write_text('changed')",
+    ):
+        assert not _check("plot_artifact", "python", variant, script=_BODY.encode()).ok
+
+
 def test_runpy_requires_a_direct_successful_run_of_the_archived_script():
     code = (
         "from pathlib import Path\nimport matplotlib\nmatplotlib.use('Agg')\n"
@@ -499,6 +534,8 @@ def test_runpy_requires_a_direct_successful_run_of_the_archived_script():
         "import runpy\nrunpy.run_path(str(script), run_name='__main__')"
     )
     assert _check("plot_artifact", "python", code, script=_BODY.encode()).ok
+    preview = code + "\nprint(Path('results.csv').read_text())"
+    assert _check("plot_artifact", "python", preview, script=_BODY.encode()).ok
     early_import = "import runpy\n" + code.replace("import runpy\n", "")
     assert _check("plot_artifact", "python", early_import, script=_BODY.encode()).ok
     actions = [("python", "import runpy; runpy.run_path = print"), ("python", code)]
@@ -638,3 +675,155 @@ def test_r_archive_checks_noninteractive_branch_and_quoted_code():
     hints = method_hints([("r", "source('run.R')")], script_source=archive.get)
     assert "colsums(" in hints
     assert "aggregate(" not in hints and "boxplot(" not in hints
+
+
+def test_archive_version_comments_in_both_execution_orders():
+    prefix = f"from pathlib import Path\nimport sys\nscript = {_BODY!r}\n"
+    launch = "exec(compile(script, 'out/fit.py', 'exec'))"
+    after = (
+        "Path('out/fit.py').write_text('# Python ' + __import__('sys').version.split()[0] + '\\n# notes\\n' + script)"
+    )
+    before = "Path('out/fit.py').write_text(f'# Python {sys.version.split()[0]}; lib {lib.__version__}\\n' + script)"
+    preview = "src = Path('uploads/data.csv')\nwith src.open() as f:\n    rows = list(f)\n"
+    for code, header in [
+        (prefix + launch + "\n" + after, "# Python 3.11.9\n# notes\n"),
+        (preview + prefix + "import lib\n" + before + "\n" + launch, "# Python 3.11.9; lib 2.1.0\n"),
+    ]:
+        archive = (header + _BODY).encode()
+        assert _check("plot_artifact", "python", code, script=archive).ok
+        assert not _check("plot_artifact", "python", code.replace("exec(", "if flag: exec("), script=archive).ok
+        assert not _check("plot_artifact", "python", code, script=archive + b"pass").ok
+        assert not _check("plot_artifact", "python", code, script=archive.replace(b"3.11.9", b"other")).ok
+    injected = after.replace("# notes", "pass")
+    assert not _check(
+        "plot_artifact",
+        "python",
+        prefix + launch + "\n" + injected,
+        script=("# Python 3.11.9\npass\n" + _BODY).encode(),
+    ).ok
+
+
+@pytest.mark.parametrize("loader", ["runpy", "exec"])
+def test_namespace_requires_exact_script_and_explicit_unshadowed_main(loader):
+    body = "def main(argv):\n    return sum(argv)\n"
+
+    def launch(source):
+        if loader == "runpy":
+            return "import runpy\nns = runpy.run_path('out/fit.py')\n"
+        return f"script = {source!r}\nns = {{'__name__': 'demo'}}\nexec(compile(script, 'out/fit.py', 'exec'), ns)\n"
+
+    def verified(code, source=body):
+        return _check("group_stats", "python", code, script=source.encode()).ok
+
+    call = "ns['main']([])"
+    prefix = launch(body)
+    assert verified(prefix + call)
+    assert not verified("raise SystemExit(0)\n" + prefix + call)
+    assert verified(prefix + "output = Path('out.csv')\n" + call)
+    assert not verified(prefix + call.replace("ns", "other"))
+    assert not verified(prefix.replace("out/fit.py", "fit.py") + call)
+    for step in ("", "ns['main']", "if flag: " + call, "ns = other\n" + call, "ns['main'] = fake\n" + call):
+        assert not verified(prefix + step)
+    for other in (
+        body + "main = print",
+        body + "from other import main",
+        body + "globals()['main'] = print",
+        body + "match print:\n    case main: pass",
+        body.replace("return", "yield"),
+        "@skip\n" + body,
+    ):
+        assert not verified(launch(other) + call, other)
+    if loader == "exec":
+        assert not verified(prefix + call, body + "# changed\n")
+    else:
+        assert not verified(prefix.replace("import runpy", "import fake as runpy") + call)
+        assert not verified(prefix + call + "\np.write_text(other)")
+        assert not verified("p.write_text(other)\n" + prefix + call)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "raise SystemExit(0)\nsum([])",
+        "import sys\nsys.exit(0)\nsum([])",
+        "def main():\n    if True: return\n    return sum([])\nmain()",
+        "def main():\n    return sum([])\nmain = print\nmain()",
+    ],
+)
+def test_run_path_skips_unreachable_or_rebound_methods(script):
+    code = "import runpy\nrunpy.run_path('out/fit.py')"
+    assert not _check("group_stats", "python", code, script=script.encode()).ok
+
+
+def test_run_path_preserves_module_name_and_requires_a_matching_archive():
+    load = "import runpy\nrunpy.run_path('out/fit.py')"
+    explicit = load[:-1] + ", run_name='__main__')"
+    guarded = b"if __name__ == '__main__':\n    plt.scatter(x, y)\n"
+    assert _check("plot_artifact", "python", load, script=_BODY.encode()).ok
+    assert not _check("plot_artifact", "python", load, script=guarded).ok
+    assert _check("plot_artifact", "python", explicit, script=guarded).ok
+    assert not _check("plot_artifact", "python", explicit.replace("out/", ""), script=guarded).ok
+    assert not _check("plot_artifact", "python", explicit + "\np.write_text(other)", script=guarded).ok
+
+
+def test_standalone_noclobber_requires_errexit_and_matching_archive():
+    command = "set -eu\nmkdir -p out\nset -C\ncat > out/fit.py <<'PY'\n" + _BODY + "PY\npython out/fit.py"
+    assert _check("plot_artifact", "bash", command, script=_BODY.encode()).ok
+    assert not _check("plot_artifact", "bash", command, script=b"pass\n").ok
+    assert not _check("plot_artifact", "bash", command.removeprefix("set -eu\n"), script=_BODY.encode()).ok
+
+
+def test_shell_report_preserves_requirement_for_successful_script():
+    script = "plt.scatter(x, y)\n"
+    writer = f"mkdir -p out\ncat > out/fit.py <<'PY'\n{script}PY\n"
+    launch = "python out/fit.py"
+    report = "python -c 'import sys; print(sys.version)' > out/environment.txt\n"
+
+    def grade(code):
+        return _check("plot_artifact", "bash", code, script=script.encode())
+
+    masked = grade(writer + launch + "\n" + report)
+    assert not masked.ok and masked.receipt_verified
+    assert "mask exit status of out/fit.py" in masked.detail
+    assert grade("set -e\n" + writer + launch + "\n" + report).ok
+    assert grade(writer + launch + " && " + report).ok
+    assert not grade(writer + launch + " || " + report).ok
+    assert not grade(writer + launch + "\n" + report + "true").ok
+    assert not grade(writer + launch + "\n" + report.replace("print(sys.version)", "plt.scatter(x,y)")).ok
+    probe = "python -c 'import matplotlib; print(matplotlib.__version__)'\n"
+    assert grade("set -e\n" + probe + writer + launch).ok
+    assert not grade(probe + writer + launch + "\n" + report).ok
+
+
+def test_verified_version_rewrite_after_launch_and_preview_exit():
+    code = (
+        "from pathlib import Path\nsrc = Path('uploads/data.csv')\nwith src.open() as f:\n    rows = list(f)\n"
+        f"script = {_BODY!r}\nPath('out/fit.py').write_text(script)\n"
+        "exec(compile(script, 'out/fit.py', 'exec'))\n"
+        "Path('out/fit.py').write_text(f'# Python {platform.python_version()}\\n' + script)"
+    )
+    archive = ("# Python 3.11.1\n" + _BODY).encode()
+    assert _check("plot_artifact", "python", code, script=archive).ok
+    for changed in ("raise SystemExit(0)", "sys.exit()", "exec(other)"):
+        assert not _check("plot_artifact", "python", code.replace("rows = list(f)", changed), script=archive).ok
+
+
+def test_shell_literal_line_edit_must_match_final_invocation_and_archived_bytes():
+    code = (
+        "cat > fit.py <<'PY'\nassert valid\nplt.scatter(x,y)\nPY\n"
+        "sed -i '/assert valid/c\\assert valid.all()' fit.py\n"
+        "OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python fit.py"
+    )
+    archive = {"fit.py": "assert valid.all()\nplt.scatter(x,y)\n"}
+
+    def recognizes(source):
+        return "scatter(" in method_hints([("bash", source)], script_source=archive.get)
+
+    assert recognizes(code)
+    for variant in (
+        code.replace("valid.all()", "other"),
+        code.replace("python fit.py", "python other.py"),
+        code.replace("OMP_NUM_THREADS", "PYTHONPATH"),
+        code + "; true",
+    ):
+        assert not recognizes(variant)

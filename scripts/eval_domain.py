@@ -333,7 +333,7 @@ def as_float(value: str) -> float | None:
 
 def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
-    csv_artifact = result_csv(artifacts, "de_results.csv")
+    csv_artifact = result_csv(artifacts, "de_results.csv", fetch)
     checks.append(
         Check(
             "result CSV artifact exists",
@@ -368,7 +368,7 @@ def grade_de(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Che
 
 def grade_group_stats(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
-    artifact = result_csv(artifacts, "group_stats.csv")
+    artifact = result_csv(artifacts, "group_stats.csv", fetch)
     checks.append(
         Check(
             "stats CSV artifact exists",
@@ -398,7 +398,7 @@ def grade_group_stats(artifacts: list[dict], fetch, answer: str, truth: dict) ->
 
 def grade_filtered_aggregate(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
-    artifact = result_csv(artifacts, "region_totals.csv")
+    artifact = result_csv(artifacts, "region_totals.csv", fetch)
     checks.append(
         Check(
             "totals CSV artifact exists",
@@ -435,7 +435,7 @@ def grade_plot(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[C
 
 def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
-    artifact = result_csv(artifacts, "km_median_survival.csv")
+    artifact = result_csv(artifacts, "km_median_survival.csv", fetch)
     checks.append(
         Check(
             "median survival CSV artifact exists",
@@ -469,7 +469,7 @@ def grade_survival(artifacts: list[dict], fetch, answer: str, truth: dict) -> li
 
 def grade_scrna_qc(artifacts: list[dict], fetch, answer: str, truth: dict) -> list[Check]:
     checks: list[Check] = []
-    artifact = result_csv(artifacts, "qc_metrics.csv")
+    artifact = result_csv(artifacts, "qc_metrics.csv", fetch)
     checks.append(
         Check(
             "QC CSV artifact exists",
@@ -739,9 +739,10 @@ def _reproduce_explicit_estimate(
 
     def table(name: str) -> bytes:
         matches = [a for a in artifacts if a.get("name") == name]
-        if len(matches) != 1:
+        selected = result_csv(matches, name, fetch)
+        if selected is None:
             raise ValueError(f"expected one {name}")
-        return fetch(matches[0])
+        return fetch(selected)
 
     if task == "survival_analysis" and re.search(r"\b\w+ \* (?:fractions\.)?fraction\((\w+) - \w+, \1\)", code):
         _check_km(inputs["cohort.csv"], table("km_risk.csv"), table("km_median_survival.csv"))
@@ -841,6 +842,8 @@ def _check_execution(
     if not targets.issubset(published):
         return ExecutionCheck(name, False, "unpublished graded output")
 
+    unconfirmed = []
+
     def hints_before(deadline: int) -> str:
         actions = (
             (event.metadata["language"], event.payload["content"])
@@ -850,7 +853,9 @@ def _check_execution(
             and completed[event.metadata["action_id"]] < deadline
             and (task != "r_runtime_volcano_script" or event.metadata["language"] == "r")
         )
-        return method_hints(actions, script_source=script_source)
+        return method_hints(
+            actions, script_source=script_source, unconfirmed=unconfirmed, preserve_case=task == "filtered_aggregate"
+        )
 
     if task == "r_runtime_volcano_script":
         # R can emit the summary and boxplot in separate successful actions, in either order.
@@ -864,10 +869,11 @@ def _check_execution(
     code = hints_before(deadline)
     method = METHOD_PATTERNS.get(task, r"read[._]\w+|open|loadtxt|genfromtxt")
     manual = MANUAL_PATTERNS.get(task)
-    if not re.search(rf"\b(?:{method})\s*\(", code) and not (manual and re.search(manual, code)):
+    if not re.search(rf"\b(?:{method})\s*\(", code.lower()) and not (manual and re.search(manual, code)):
         try:
             if not _reproduce_explicit_estimate(task, code, inputs, artifacts, fetch):
-                return ExecutionCheck(name, False, "no relevant completed computation", receipt_verified=True)
+                reason = unconfirmed[0] if unconfirmed else "no relevant completed computation"
+                return ExecutionCheck(name, False, reason, receipt_verified=True)
         except (KeyError, ValueError, csv.Error) as exc:
             return ExecutionCheck(name, False, f"independent calculation failed: {exc}", receipt_verified=True)
     if task == "batch_adjusted_de" and not re.search(
