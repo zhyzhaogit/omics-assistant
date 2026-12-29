@@ -177,13 +177,18 @@ def audit_catalog(directory: Path, *, include_content: bool = False, only_ids: s
                 if isinstance(previous.get("source"), dict):
                     record["source"] = previous["source"]
                     record["provenance_status"] = "recorded"
-                source_refs = {
-                    item["path"]: item.get("source_present", "unknown")
-                    for item in previous.get("references", [])
-                    if isinstance(item, dict) and isinstance(item.get("path"), str)
-                }
+                source_refs = {}
+                for item in previous.get("references", []):
+                    if isinstance(item, dict) and isinstance(item.get("path"), str):
+                        key = item["path"]
+                        # Ambiguous entries cannot establish ownership of a resource.
+                        source_refs[key] = item if key not in source_refs else {}
                 for reference in record["references"]:
-                    reference["source_present"] = source_refs.get(reference["path"], "unknown")
+                    entry = source_refs.get(reference["path"], {})
+                    reference["source_present"] = entry.get("source_present", "unknown")
+                    digest = entry.get("sha256")
+                    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                        reference["catalog_sha256"] = digest
             else:
                 record["provenance_status"] = "content_changed"
         if include_content:
@@ -311,6 +316,9 @@ def load_skill_documents(directory: Path | None = None, *, only_ids: set[str] | 
             "references": record.get("references_files", []),
             "assets": record.get("assets", []),
         }
+        hashes = {ref["path"]: ref["catalog_sha256"] for ref in record["references"] if "catalog_sha256" in ref}
+        if hashes:
+            documents[skill_id]["catalog_resource_hashes"] = hashes
     return documents
 
 

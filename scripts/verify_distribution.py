@@ -1,4 +1,4 @@
-"""Check local Omics Assistant release artifacts after uv build --out-dir DIR."""
+"""Check a workbench ZIP or the local wheel and sdist from uv build."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import re
+import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,12 +21,42 @@ from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "3.3.0"
+VERSION = runpy.run_path(str(ROOT / "omics_assistant/version.py"))["__version__"]
+WORKBENCH = f"omics-assistant-v{VERSION}"
+COMPOSE_FILES = ("docker-compose.yml", "deploy/compose.dev.yml")
 STEM = f"omics_assistant-{VERSION}"
 DIST_INFO = f"{STEM}.dist-info"
 LIBRARY = "omics_assistant/skills/library"
 WEB = "services/fusion_web/dist"
 WEB_NOTICES = f"{WEB}/assets/THIRD_PARTY_NOTICES.txt"
+WORKBENCH_FILES = {
+    *COMPOSE_FILES,
+    ".env.example",
+    ".dockerignore",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "pyproject.toml",
+    "uv.lock",
+    "deploy/egress-allowlist.conf",
+    "docker/Dockerfile.python-stdlib",
+    "docker/standalone/Dockerfile.egress-proxy",
+    "docker/standalone/Dockerfile.executor",
+    "docker/standalone/Dockerfile.executor-r-base",
+    "docker/standalone/Dockerfile.executor-r-omics",
+    "docker/standalone/Dockerfile.fusion-api",
+    "docker/standalone/Dockerfile.runtime",
+    "omics_assistant/version.py",
+    f"{LIBRARY}/catalog.json",
+    "services/agent_runtime/app/main.py",
+    "services/egress_proxy/app.py",
+    "services/executor/app/main.py",
+    "services/fusion_api/app/main.py",
+    "services/fusion_web/package.json",
+    "services/fusion_web/package-lock.json",
+    "services/fusion_web/index.html",
+    "services/fusion_web/src/main.tsx",
+}
 FORBIDDEN = {
     "biomni",
     "biomni.py",
@@ -52,12 +84,17 @@ FORBIDDEN = {
 }
 
 
-def check_member(name: str) -> None:
+def check_member(name: str, *, workbench: bool = False) -> None:
     path = PurePosixPath(name)
     if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
         raise ValueError(f"Unsafe archive path: {name}")
-    for part in path.parts:
+    for index, part in enumerate(path.parts):
         token = part.lower()
+        if workbench:
+            if path.parts[: index + 1] == ("services", "fusion_web", "src", "components", "workspace"):
+                continue
+            if token in {"data", "logs", "scratch", "tmp"} or token.endswith(".jsonl"):
+                raise ValueError(f"Forbidden archive member: {name}")
         if (
             token in FORBIDDEN
             or token.startswith((".env", "credentials", "secrets", "secret.", "private_key"))
@@ -65,6 +102,44 @@ def check_member(name: str) -> None:
             or re.search(r"\.(db|sqlite3?)(?:$|[-.])", token)
         ):
             raise ValueError(f"Forbidden archive member: {name}")
+
+
+def verify_workbench(path: Path) -> None:
+    if path.name != f"{WORKBENCH}.zip":
+        raise ValueError(f"Expected {WORKBENCH}.zip")
+    seen = set()
+    required = WORKBENCH_FILES.copy()
+    with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            name = item.filename.removesuffix("/")
+            parts = name.split("/")
+            mode = stat.S_IFMT(item.external_attr >> 16)
+            if (
+                item.orig_filename != item.filename
+                or name in seen
+                or not item.filename.startswith(f"{WORKBENCH}/")
+                or any(part in {"", ".", ".."} for part in parts)
+                or mode not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+            ):
+                raise ValueError(f"Invalid workbench member: {item.filename}")
+            seen.add(name)
+            if item.filename == f"{WORKBENCH}/":
+                continue
+            relative = name.removeprefix(f"{WORKBENCH}/")
+            if relative != ".env.example" or item.is_dir():
+                check_member(relative, workbench=True)
+            if not item.is_dir() and item.file_size:
+                required.discard(relative)
+        if required:
+            raise ValueError(f"Missing or empty workbench files: {sorted(required)}")
+        archive.extractall(folder)
+        root = Path(folder) / WORKBENCH
+        if (root / "omics_assistant/version.py").read_bytes() != (ROOT / "omics_assistant/version.py").read_bytes():
+            raise ValueError("Unexpected workbench version")
+        shutil.copyfile(root / ".env.example", root / ".env")
+        for compose in COMPOSE_FILES:
+            subprocess.run(["docker", "compose", "-f", compose, "config", "--quiet"], cwd=root, check=True)
+    print(f"Verified {path.name} and both Compose configurations")
 
 
 def check_dependencies(headers) -> None:
@@ -395,10 +470,14 @@ def verify_wheel(wheel: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--workbench", action="store_true", help="Check the full workbench ZIP")
     parser.add_argument("--require-web", action="store_true", help="Require the built SPA in both archives")
     args = parser.parse_args()
-    directory = args.directory.resolve()
+    if args.workbench:
+        verify_workbench(args.path)
+        return
+    directory = args.path.resolve()
     wheels = list(directory.glob("*.whl"))
     sources = list(directory.glob("*.tar.gz"))
     if len(wheels) != 1 or sources != [directory / f"{STEM}.tar.gz"] or not wheels[0].name.startswith(f"{STEM}-"):

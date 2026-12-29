@@ -41,9 +41,9 @@ export const WORKFLOW_PRESETS: WorkflowPreset[] = [
     titleKey: 'templateScRna',
     descKey: 'templateScRnaDesc',
     promptZh:
-      '请对单细胞 RNA-seq 样本进行端到端分析。步骤要求：1. 过滤低质量细胞与高线粒体基因；2. 标准化与高变基因筛选；3. PCA 降维、邻近图构建与 Leiden 聚类；4. 绘制 UMAP 分布图并鉴定高特异性 Marker 基因。',
+      '请用 Scanpy 分析单细胞 RNA-seq 数据。检查每个细胞的基因数、总计数和线粒体转录本占比，说明过滤依据。标准化后筛选高变基因，完成 PCA、构建邻近图并绘制 UMAP。先交付质控摘要和 UMAP 图。仅当执行环境能导入 igraph 和 leidenalg 时，才运行 Leiden 聚类并鉴定各簇的 Marker 基因。若依赖缺失或导入失败，请列出具体包名和原因，明确说明已跳过聚类和 Marker 鉴定。安装依赖或改用其他聚类算法前，必须先征得我明确同意。',
     promptEn:
-      'Please run an end-to-end single-cell RNA-seq workflow: 1. Filter low-quality cells and high-mitochondrial genes; 2. Normalize and select highly variable genes; 3. PCA, neighborhood graph, and Leiden clustering; 4. Plot UMAP and identify top marker genes.',
+      'Use Scanpy to analyze single-cell RNA-seq data. Check genes, total counts and mitochondrial fraction per cell and explain filtering decisions. Normalize, select highly variable genes, run PCA, build the neighbor graph and plot UMAP. Deliver the QC summary and UMAP plot first. Run Leiden clustering and identify cluster markers only if both igraph and leidenalg import successfully in the executor. If an import fails, name the affected package, explain why and report that clustering and marker detection were skipped. Get my explicit approval before installing packages or switching clustering algorithms.',
   },
   {
     id: 'survival',

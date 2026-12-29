@@ -477,7 +477,17 @@ function SkillsHub() {
               {t('skillsTabBuiltin')} · {t('skillsTabCustomSkills')} · {t('skillsTabTemplates')}
             </div>
             <h1 className="mt-0.5 font-serif text-[32px] leading-tight text-foreground">{t('skillsTitle')}</h1>
-            <p className="mt-1 text-[13.5px] text-muted-foreground">{t('skillsSubtitle')}</p>
+            <p className="mt-1 max-w-2xl text-[13.5px] leading-relaxed text-muted-foreground">
+              {t('skillsSubtitle')}{' '}
+              <a
+                href="https://github.com/zhyzhaogit/omics-assistant/blob/main/docs/skill-coverage.tsv"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary underline underline-offset-2"
+              >
+                {t('skillsCoverageLink')}
+              </a>
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button

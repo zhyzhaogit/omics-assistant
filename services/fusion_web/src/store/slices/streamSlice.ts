@@ -759,6 +759,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
     storeRuntime.activeStreamGeneration += 1;
     storeRuntime.activeStreamTarget = null;
     fusionClient.disconnectActiveStream();
+    if (get().isLoadingExample) set({ isLoadingExample: false });
   },
 
   ensureRunStreamAttached: (sessionId, runId) => {
@@ -778,7 +779,7 @@ export const createStreamSlice: StateCreator<OmicsStoreState, [], [], StreamSlic
   retryMessage: (retryRunId) => get().submitMessage({ retryRunId }),
 
   submitMessage: async (message, designContext, onAccepted) => {
-    if (!isCurrentTaskReady(get())) return;
+    if (get().isLoadingExample || !isCurrentTaskReady(get())) return;
     const retry = typeof message === 'string' ? null : message;
     const original = retry
       ? get().messages.find((item) => item.role === 'user' && item.canRetry && item.runId === retry.retryRunId)

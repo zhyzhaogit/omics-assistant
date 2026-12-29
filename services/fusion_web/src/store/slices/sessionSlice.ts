@@ -55,8 +55,9 @@ export function clearSessionDrafts() {
 }
 
 export function saveSessionDraft(state: OmicsStoreState) {
-  const { activeProjectId, activeSessionId, composerDraft, pendingMessageFiles, artifactAnchors, cloudFiles } = state;
+  const { activeProjectId, activeSessionId, pendingMessageFiles, artifactAnchors, cloudFiles } = state;
   if (!activeSessionId) return;
+  const composerDraft = state.composerHistoryCursor === null ? state.composerDraft : state.draftBeforeHistory;
   const key = draftKey(activeProjectId, activeSessionId);
   if (!composerDraft && !pendingMessageFiles.length && !artifactAnchors.length) {
     taskDrafts.delete(key);
@@ -145,7 +146,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
       let sessionId = get().activeSessionId;
       if (!sessionId) {
         const created = await fusionClient.createSession(projectId);
-        if (!stillActive()) return set({ isLoadingExample: false });
+        if (!stillActive()) return;
         sessionId = created.id;
         persistActiveSessionId(created.id);
         if (created.project_id) persistActiveProjectId(created.project_id);
@@ -167,12 +168,12 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         }));
       }
       const response = await fusionClient.loadExampleDataset(sessionId, exampleId);
-      if (!stillActive()) return set({ isLoadingExample: false });
+      if (!stillActive()) return;
       const [listedFiles, sessions] = await Promise.all([
         fusionClient.listFiles(sessionId).catch(() => response.files),
         fusionClient.listProjectTasks(projectId).catch(() => get().sessions),
       ]);
-      if (!stillActive()) return set({ isLoadingExample: false });
+      if (!stillActive()) return;
       const effectiveFiles = listedFiles.length > 0 ? listedFiles : response.files;
       const mappedFiles = effectiveFiles.map(mapFileToArtifact);
       const loadedPaths = (response.files.length > 0 ? response.files : effectiveFiles)
@@ -203,7 +204,7 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
         get().prefillComposer(prompt);
       }
     } catch (error) {
-      if (!stillActive()) return set({ isLoadingExample: false });
+      if (!stillActive()) return;
       const message = error instanceof Error ? error.message : String(error);
       set({
         isLoadingExample: false,
@@ -435,8 +436,8 @@ export const createSessionSlice: StateCreator<OmicsStoreState, [], [], SessionSl
                 latestStopProof,
               } = prefetched;
               const targetProjectId = session.project_id ?? activeProjectId;
-              const streamGeneration = ++storeRuntime.activeStreamGeneration;
-              fusionClient.disconnectActiveStream();
+              get().disconnectActiveStream();
+              const streamGeneration = storeRuntime.activeStreamGeneration;
               persistActiveProjectId(targetProjectId);
               persistActiveSessionId(session.id);
               const cloudFiles = files.map(mapFileToArtifact);

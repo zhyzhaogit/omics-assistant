@@ -76,8 +76,19 @@ MANUAL_PATTERNS = {
     "survival_analysis": r"\*=\s*(?:fraction\(\s*\w+\s*-\s*\w+\s*,|\(?\s*1\s*-\s*\w+\s*/)",
     # In normalized Python, require both the key and the amount to come from the same CSV row.
     "filtered_aggregate": (
-        r"(?m)^[ \t]*for (\w+) in (?:csv\.)?(?:dictreader|reader)\(.*\):\n"
-        r"[ \t]+\w+\[\1\[[^\]\n]+\]\] \+= (?:decimal\.decimal|decimal|float|int)\(\1\[[^\]\n]+\]\)"
+        r"(?m)^[ \t]*for (\w+) in (?:csv\.)?(?:DictReader|reader)\(.*\):\n"
+        r"[ \t]+\w+\[\1\[[^\]\n]+\]\] \+= (?:decimal\.Decimal|Decimal|float|int)\(\1\[[^\]\n]+\]\)"
+        # A checked numeric temporary must flow directly into the same row's accumulator.
+        r"|^(?P<pad>[ \t]*)(?P<reader>\w+) = csv\.DictReader\([^\n]*\)\n"
+        r"(?:(?P=pad)(?![^\n]*:=)(?:assert (?P=reader)\.fieldnames [^\n]+"
+        r"|if (?P=reader)\.fieldnames [^\n]+:\n(?P=pad)    raise ValueError\([^\n]*\))\n)?"
+        r"(?P=pad)for (?P<row>\w+) in (?P=reader):\n"
+        r"(?P=pad)    (?:(?![^\n]*:=)(?:assert [^\n]+"
+        r"|if [^\n]+:\n(?P=pad)        raise ValueError\([^\n]*\))\n(?P=pad)    )?"
+        r"(?P<amount>\w+) = (?:decimal\.Decimal|Decimal|float|int)\((?P=row)\[[^\]\n]+\]\)\n"
+        r"(?P=pad)    (?:(?:assert (?P=amount)\.is_finite\(\)(?:, (?P=row))?"
+        r"|if not (?P=amount)\.is_finite\(\):\n(?P=pad)        raise ValueError\([^\n]*\))\n(?P=pad)    )?"
+        r"\w+\[(?P=row)\[[^\]\n]+\]\] \+= (?P=amount)$"
     ),
 }
 
@@ -129,13 +140,26 @@ def _checked_runs(body):
 
 
 _SESSION_NAME = "__biomni_session__"  # services/executor/app/python_worker.py
-_SCRIPT_NAMES = {"exec", "compile", "Path", "textwrap", "str", "print", "runpy", "matplotlib", "__name__"}
+_SCRIPT_NAMES = {"__import__", "exec", "compile", "Path", "textwrap", "str", "print", "runpy", "matplotlib", "__name__"}
 _SCRIPT_IMPORTS = {"from pathlib import Path", "import textwrap", "import runpy", "import matplotlib"}
 _LAUNCH_MODULES = {"subprocess", "sys", "SystemExit"}
 
 
 def _import_bindings(statement):
     return {item.asname or item.name.split(".")[0] for item in statement.names}
+
+
+def _launch_argv(body):
+    match body[-2:]:
+        case [
+            ast.Assign(
+                targets=[ast.Attribute(value=ast.Name(id="sys"), attr="argv") as target],
+                value=ast.List(elts=[ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[])]),
+            ),
+            launch,
+        ] if _run_path(launch, {name: name}) == (name, "__main__"):
+            return target
+    return None
 
 
 def _shadows_execution(tree):
@@ -157,7 +181,7 @@ def _shadows_execution(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in protected:
             return True
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if isinstance(node.value, ast.Name) and node.value.id in protected:
+            if isinstance(node.value, ast.Name) and node.value.id in protected and node is not _launch_argv(tree.body):
                 return True
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in protected:
             return True
@@ -227,17 +251,28 @@ def _compiled_source(statement, path, paths):
     return None
 
 
-def _runs_script_path(statement, path, paths):
+def _run_path(statement, paths):
     match statement:
         case ast.Expr(
             value=ast.Call(
                 func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_path"),
-                args=[ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[])],
-                keywords=[ast.keyword(arg="run_name", value=ast.Constant(value="__main__"))],
+                args=[argument],
+                keywords=options,
             )
         ):
-            return paths.get(name) == path
-    return False
+            match argument:
+                case ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[]):
+                    path = paths.get(name)
+                case ast.Constant(value=str(path)):
+                    pass
+                case _:
+                    return None
+            match options:
+                case []:
+                    return path, "<run_path>"
+                case [ast.keyword(arg="run_name", value=ast.Constant(value="__main__"))]:
+                    return path, "__main__"
+    return None
 
 
 def _generated_writer(body):
@@ -295,7 +330,7 @@ def _checked_launch(body, name):
 def _generated_script(body, index, script_source):
     # A CSV preview may precede this block. Require fresh bindings and an
     # uninterrupted mkdir -> write -> checked launch in the same action.
-    if index < 4 or _shadows_execution(ast.Module(body=body, type_ignores=[])):
+    if index < 4:
         return None
     match body[index - 3 : index + 1]:
         case [
@@ -318,20 +353,24 @@ def _generated_script(body, index, script_source):
     while start < len(body) and isinstance(body[start], ast.Import):
         start += 1
     modules = {a.name for s in body[:start] if isinstance(s, ast.Import) for a in s.names if not a.asname}
-    checked = {"subprocess", "sys"} <= modules and _checked_launch(body[start:], name)
-    if start < len(body) and "runpy" in modules:
-        checked = checked or _runs_script_path(body[start], path, {name: path})
+    module_name = None
+    if {"subprocess", "sys"} <= modules and _checked_launch(body[start:], name):
+        module_name = "__main__"
+    elif start < len(body) and "runpy" in modules:
+        launch = _run_path(body[start], {name: path})
+        if launch and launch[0] == path:
+            module_name = launch[1]
     if (
         not any(ast.unparse(s) == "from pathlib import Path" for s in body[: index - 3])
         or ast.unparse(mkdir) not in {f"{directory}.mkdir(exist_ok={v})" for v in (True, False)}
         or _script_io(writer, "write_text", {name: path}) != path
-        or not checked
+        or not module_name
     ):
         return None
     source = _archived_script(script_source, path, ".py")
     match writer.args[0]:
         case ast.Constant(value=str(text)) if text == source:
-            return text, "__main__"
+            return text, module_name
         case ast.Call(
             func=ast.Attribute(value=ast.Constant(value=str(template)), attr="replace"),
             args=[ast.Constant(value=str(old)), ast.Constant(value=str(new))],
@@ -340,42 +379,196 @@ def _generated_script(body, index, script_source):
             # Bound the expansion by the size of the published file.
             if source and len(source) == len(template) + template.count(old) * (len(new) - len(old)):
                 if template.replace(old, new) == source:
-                    return source, "__main__"
+                    return source, module_name
     return None
 
 
-def _archive_after_exec(launch, writer, paths, literals, script_source):
-    path = _script_io(writer, "write_text", paths)
-    if not path or not (compiled := _compiled_source(launch, path, paths)):
+def _version_header(node):
+    """Build a literal pattern for comments with version fields, without evaluating expressions."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return re.escape(node.value)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = [node.left, node.right]
+    elif isinstance(node, ast.JoinedStr):
+        parts = node.values
+    else:
+        if isinstance(node, ast.FormattedValue) and node.conversion == -1 and node.format_spec is None:
+            node = node.value
+        if ast.unparse(node) in {
+            "sys.version.split()[0]",
+            "__import__('sys').version.split()[0]",
+            "platform.python_version()",
+            "__import__('platform').python_version()",
+        }:
+            return r"\d++\.\d++\.\d++"
+        if isinstance(node, ast.Attribute) and node.attr == "__version__" and isinstance(node.value, ast.Name):
+            return r"\d++(?:\.\d++){1,3}+"
         return None
-    source, explicit_main = compiled
-    script = _script_text(source, literals)
-    archived = _archived_script(script_source, path, ".py")
-    if not script or not archived:
+    patterns = [_version_header(part) for part in parts]
+    return "".join(patterns) if None not in patterns else None
+
+
+def _verified_body(written, literals, archived):
+    script = _script_text(written, literals)
+    if script:
+        return script if script == archived else None
+    if not isinstance(written, ast.BinOp) or not isinstance(written.op, ast.Add):
         return None
-    written = writer.args[0]
-    # Match a single version comment without evaluating the submitted expression.
-    if isinstance(written, ast.BinOp) and isinstance(written.op, ast.Add):
-        prefix = written.left
-        if not isinstance(prefix, ast.BinOp) or not isinstance(prefix.op, ast.Add):
-            return None
-        match prefix.left, prefix.right:
-            case ast.BinOp(left=ast.Constant(value=str(start)), op=ast.Add(), right=version), ast.Constant(
-                value=str(end)
+    script = _script_text(written.right, literals)
+    if not archived or not script or not archived.endswith(script):
+        return None
+    header = archived[: -len(script)]
+    if not header.endswith("\n") or not all(line.startswith("#") for line in header.splitlines()):
+        return None
+    pattern = _version_header(written.left)
+    return script if pattern and re.fullmatch(pattern, header) else None
+
+
+def _namespace_source(prefix, namespace, script_source):
+    """Resolve only direct run_path or literal compile/exec bindings."""
+    match prefix[-1]:
+        case ast.Assign(
+            targets=[ast.Name(id=name)],
+            value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="runpy"), attr="run_path"),
+                args=[ast.Constant(value=str(path))],
+                keywords=[],
+            ),
+        ) if name == namespace:
+            if all(isinstance(s, (ast.Import, ast.ImportFrom)) for s in prefix[:-1]) and any(
+                ast.unparse(s) == "import runpy" for s in prefix[:-1]
             ):
-                if ast.unparse(version) != "sys.version.split()[0]":
-                    return None
-            case _:
-                return None
-        header, _, archived = archived.partition("\n")
-        if not header.startswith("#") or not re.fullmatch(
-            re.escape(start) + r"\d+\.\d+\.\d+" + re.escape(end), header + "\n"
+                return _archived_script(script_source, path, ".py"), "<run_path>"
+        case ast.Expr(value=ast.Call(func=ast.Name(id="exec"), args=[compiled, ast.Name(id=name)], keywords=[])) if (
+            name == namespace and len(prefix) >= 3
         ):
-            return None
-        written = written.right
-    if archived != script or _script_text(written, literals) != script:
-        return None
-    return script, "__main__" if explicit_main else _SESSION_NAME
+            if not all(isinstance(s, (ast.Import, ast.ImportFrom)) for s in prefix[:-3]):
+                return None
+            match compiled:
+                case ast.Call(
+                    func=ast.Name(id="compile"),
+                    args=[ast.Name(id=src), ast.Constant(value=str(path)), ast.Constant(value="exec")],
+                    keywords=[],
+                ):
+                    pass
+                case _:
+                    return None
+            match prefix[-3:-1]:
+                case [
+                    ast.Assign(targets=[ast.Name(id=var)], value=ast.Constant(value=str(script))),
+                    ast.Assign(
+                        targets=[ast.Name(id=ns)],
+                        value=ast.Dict(keys=[ast.Constant(value="__name__")], values=[ast.Constant(value=str(module))]),
+                    ),
+                ] if var == src and ns == namespace and ns != var:
+                    if _archived_script(script_source, path, ".py") == script:
+                        return script, module
+    return None
+
+
+def _read_only_check(statement):
+    if not isinstance(statement, (ast.Assert, ast.Expr)):
+        return False
+    return all(
+        not isinstance(node, ast.Call)
+        or ast.unparse(node.func) == "print"
+        or bool(_literal_path(node))
+        or isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"read_text", "is_file"}
+        for node in ast.walk(statement)
+    )
+
+
+def _namespace_main(body, script_source):
+    for index, step in enumerate(body):
+        match step:
+            case ast.Expr(
+                value=ast.Call(func=ast.Subscript(value=ast.Name(id=name), slice=ast.Constant(value="main")))
+            ):
+                pass
+            case _:
+                continue
+        read_only_tail = all(_read_only_check(stmt) for stmt in body[index + 1 :])
+        # Only literal path arguments may be set between loading and calling main.
+        while index:
+            arg = body[index - 1]
+            if not (
+                isinstance(arg, ast.Assign)
+                and len(arg.targets) == 1
+                and isinstance(arg.targets[0], ast.Name)
+                and arg.targets[0].id != name
+                and _literal_path(arg.value)
+            ):
+                break
+            index -= 1
+        if index:
+            # exec is bound to literal bytes, whereas run_path depends on the file at launch.
+            if isinstance(body[index - 1], ast.Assign) and not read_only_tail:
+                return None
+            return _namespace_source(body[:index], name, script_source)
+    return None
+
+
+def _input_preview(statement, paths):
+    for node in ast.walk(statement):
+        if isinstance(node, (ast.Return, ast.FunctionDef, ast.ClassDef, ast.While, ast.For)):
+            return False
+        if isinstance(node, ast.Raise) and not (
+            isinstance(node.exc, ast.Call) and ast.unparse(node.exc.func) == "ValueError"
+        ):
+            return False
+        if isinstance(node, ast.Call):
+            name = ast.unparse(node.func)
+            if name.endswith(".open") and (
+                node.args or any(k.arg not in {"encoding", "newline"} for k in node.keywords)
+            ):
+                return False
+            if name.endswith(".open") and not (
+                isinstance(node.func.value, ast.Name) and paths.get(node.func.value.id, "").startswith("uploads/")
+            ):
+                return False
+            if name.split(".")[-1] not in {
+                "open",
+                "DictReader",
+                "list",
+                "float",
+                "count",
+                "array",
+                "isfinite",
+                "all",
+                "any",
+                "len",
+                "unique",
+                "ValueError",
+                "str",
+                "strip",
+                "read",
+                "readlines",
+            }:
+                return False
+    return True
+
+
+def _edited_launch(value, name, tail, paths, script_source):
+    # A repaired file can supply evidence only when saved and launched immediately.
+    match value, tail:
+        case (
+            ast.Call(
+                func=ast.Attribute(value=reader, attr="replace"),
+                args=[ast.Constant(value=str(old)), ast.Constant(value=str(new))],
+                keywords=[],
+            ),
+            [ast.Expr(value=writer), launch],
+        ) if old and new:
+            path = _script_io(reader, "read_text", paths)
+            if not path or _script_io(writer, "write_text", paths) != path:
+                return None
+            if ast.unparse(writer.args[0]) != name or _run_path(launch, paths) != (path, "__main__"):
+                return None
+            script = _archived_script(script_source, path, ".py")
+            if script and new in script and old not in script:
+                return script, "__main__"
+    return None
 
 
 def _executed_script(body, script_source):
@@ -390,10 +583,13 @@ def _executed_script(body, script_source):
         match statement:
             case ast.Import() | ast.ImportFrom():
                 bindings = _import_bindings(statement)
-                if "*" in bindings or (bindings & reserved and ast.unparse(statement) not in _SCRIPT_IMPORTS):
+                if bindings & (reserved - _SCRIPT_NAMES):
                     return None
                 reserved.update(bindings)
-                imports.add(ast.unparse(statement))
+                if isinstance(statement, ast.Import):
+                    imports.update(f"import {alias.name}" for alias in statement.names if not alias.asname)
+                else:
+                    imports.add(ast.unparse(statement))
             case ast.Expr() if "import matplotlib" in imports and ast.unparse(statement) == "matplotlib.use('Agg')":
                 continue
             case ast.Assign(targets=[ast.Name(id=name)], value=value):
@@ -404,8 +600,22 @@ def _executed_script(body, script_source):
                     literals[name] = value.value
                 elif path := _literal_path(value):
                     paths[name] = path
+                elif {"from pathlib import Path", "import runpy"} <= imports:
+                    return _edited_launch(value, name, body[index + 1 :], paths, script_source)
                 else:
                     return None
+            case (
+                ast.With(items=[ast.withitem(context_expr=ast.Call(func=ast.Attribute(attr="open")))])
+                | ast.If(body=[ast.Raise(exc=ast.Call(func=ast.Name(id="ValueError")))], orelse=[])
+            ) if not literals:
+                if not _input_preview(statement, paths):
+                    return None
+            case ast.Expr() if "import runpy" in imports and (launch := _run_path(statement, paths)):
+                if all(_read_only_check(step) for step in body[index + 1 :]):
+                    script = _archived_script(script_source, launch[0], ".py")
+                    if script:
+                        return script, launch[1]
+                return None
             case ast.Expr(value=writer) if index + 1 < len(body):
                 break
             case _:
@@ -416,18 +626,34 @@ def _executed_script(body, script_source):
     path = _script_io(writer, "write_text", paths)
     if not path:
         if index + 2 == len(body) and isinstance(body[-1], ast.Expr) and "from pathlib import Path" in imports:
-            if not _shadows_execution(ast.Module(body=body, type_ignores=[])):
-                return _archive_after_exec(statement, body[-1].value, paths, literals, script_source)
+            writer = body[-1].value
+            path = _script_io(writer, "write_text", paths)
+            if path and (compiled := _compiled_source(statement, path, paths)):
+                script = _verified_body(writer.args[0], literals, _archived_script(script_source, path, ".py"))
+                if script and _script_text(compiled[0], literals) == script:
+                    return script, "__main__" if compiled[1] else _SESSION_NAME
         return None
-    written = _script_text(writer.args[0], literals)
-    if not written or _archived_script(script_source, path, ".py") != written:
+    archived = _archived_script(script_source, path, ".py")
+    written = _verified_body(writer.args[0], literals, archived)
+    if not written and index + 3 == len(body) and isinstance(body[-1], ast.Expr):
+        # Some sessions save the literal, run it, then prepend version comments.
+        annotated = body[-1].value
+        if _script_io(annotated, "write_text", paths) == path:
+            written = _verified_body(annotated.args[0], literals, archived)
+            if _script_text(writer.args[0], literals) != written:
+                return None
+    if not written:
         return None
     index += 1
     if ast.unparse(body[index]) == "import runpy":
         imports.add("import runpy")
         index += 1
-    if "import runpy" in imports and index < len(body) and _runs_script_path(body[index], path, paths):
-        return written, "__main__"
+    if index == len(body) - 2 and "import sys" in imports and _launch_argv(body):
+        index += 1
+    if "import runpy" in imports and index < len(body):
+        launch = _run_path(body[index], paths)
+        if launch and launch[0] == path and all(_read_only_check(step) for step in body[index + 1 :]):
+            return written, launch[1]
     # A version label can vary, but the attribute must be from this import.
     match body[index : index + 2]:
         case [ast.Import(names=[ast.alias(name=module, asname=None)]), ast.Expr(value=report)]:
@@ -498,11 +724,29 @@ class _PythonHints(ast.NodeTransformer):
         ):
             self.scripts.append(self._path(args.elts[1]))
 
-    def visit_FunctionDef(self, node):
-        for index, statement in enumerate(node.body):
-            if isinstance(statement, (ast.Return, ast.Raise)):
-                node.body = node.body[: index + 1]
+    def visit_Module(self, node):
+        # Fold constant branches before deciding whether later statements are reachable.
+        active = []
+        for statement in node.body:
+            visited = self.visit(statement)
+            if visited is None:
+                continue
+            active.extend(visited if isinstance(visited, list) else [visited])
+            if not active:
+                continue
+            last = active[-1]
+            if isinstance(last, (ast.Return, ast.Raise)):
                 break
+            if (
+                isinstance(last, ast.Expr)
+                and isinstance(last.value, ast.Call)
+                and ast.unparse(last.value.func) in {"exit", "quit", "sys.exit", "os._exit"}
+            ):
+                break
+        node.body = active
+        return node
+
+    def visit_FunctionDef(self, node):
         self.functions[node.name] = node.body
         return None
 
@@ -511,6 +755,7 @@ class _PythonHints(ast.NodeTransformer):
     def visit_Assign(self, node):
         for target in node.targets:
             if isinstance(target, ast.Name):
+                self.functions.pop(target.id, None)
                 self.paths[target.id] = self._path(node.value)
         if isinstance(node.value, ast.Lambda) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             self.functions[node.targets[0].id] = [ast.Expr(node.value.body)]
@@ -625,7 +870,35 @@ class _PythonHints(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def _python_hints(sources, script_source=None, *, module_name="__main__"):
+def _direct_main(tree):
+    definitions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"]
+    if len(definitions) != 1 or definitions[0].decorator_list:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in {"globals", "locals", "vars", "exec", "eval"}:
+            return False
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and ast.unparse(node.value) == "main"
+        ):
+            return False
+        if isinstance(node, ast.Name) and node.id == "main" and isinstance(node.ctx, (ast.Store, ast.Del)):
+            return False
+        if isinstance(node, (ast.MatchAs, ast.MatchStar, ast.ExceptHandler)) and node.name == "main":
+            return False
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and _import_bindings(node) & {"main", "*"}:
+            return False
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == "main"
+            and node is not definitions[0]
+        ):
+            return False
+    return not any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(definitions[0]))
+
+
+def _python_hints(sources, script_source=None, *, module_name="__main__", call_main=False):
     # A later successful Python action can invoke a helper defined in an earlier one.
     hints = _PythonHints(module_name)
     shadowed = False
@@ -636,10 +909,17 @@ def _python_hints(sources, script_source=None, *, module_name="__main__"):
         except (SyntaxError, ValueError):
             continue
         if script_source and not shadowed:
-            if executed := _executed_script(tree.body, script_source):
-                script, script_name = executed
-                yield from _python_hints([script], module_name=script_name)
             shadowed = _shadows_execution(tree)
+            if not shadowed:
+                namespace = _namespace_main(tree.body, script_source)
+                if executed := namespace or _executed_script(tree.body, script_source):
+                    script, script_name = executed
+                    if script:
+                        yield from _python_hints([script], module_name=script_name, call_main=bool(namespace))
+        if call_main:
+            if not _direct_main(tree):
+                continue
+            hints.calls.add("main")
         hints.checked_runs = set(_checked_runs(tree.body))
         yield ast.unparse(hints.visit(tree))
         while pending := hints.calls.intersection(hints.functions):
@@ -667,8 +947,11 @@ _HEREDOC = (
 )
 _WRITER = re.compile(
     r"(?:\s|#[^\n]*\n)*(?P<strict>set[ \t]+(?:-e|-eu|-euo[ \t]+pipefail)[ \t]*\n\s*)?"
+    r"""(?:python(?:3(?:\.\d+)?)?[ \t]+-c[ \t]+(?P<quote_probe>['"])import (?P<lib>\w+);[ \t]*"""
+    r"print\((?P=lib)\.__version__\)(?P=quote_probe)[ \t]*\n[ \t]*)?"
     r"(?:pwd[ \t]*\n[ \t]*)?"
     r"(?:mkdir[ \t]+-p[ \t]+(?P<directory>\w[\w.-]*(?:/\w[\w.-]*)*)[ \t]*\n[ \t]*)?"
+    r"(?(strict)(?:set[ \t]+-C[ \t]*\n[ \t]*)?)"
     r"(?P<noclobber>\([ \t]*set[ \t]+-C[ \t]*;[ \t]*)?"
     r"cat[ \t]*>[ \t]*(?:\./)?(?P<path>(?(directory)(?P=directory)/)[\w.-]+\.py)[ \t]*"
     + _HEREDOC
@@ -679,6 +962,7 @@ _LOGGED_SCRIPT = re.compile(r"\s*([\w./-]+(?:[ \t]+[\w./-]+)+)[ \t]+>[ \t]*[\w-]
 # Match whole words before interpreting operators. Reject expansions and ||.
 _SHELL_TOKEN = re.compile(
     rf"""(?P<stdin>{_HEREDOC})|"""
+    r"(?P<report>>[ \t]+[\w.-]+(?:/[\w.-]+)*\.txt[ \t]*\n\Z)|"
     r"""(?<!\S)#[^\n]*|&&|[;\n]|\|(?!\|)|"""
     r"""(?:[\w./,:=+@%-]|'[^']*'|"(?:[^"\\$`]|\\.)*")+|(?P<unsupported>[^ \t])"""
 )
@@ -689,7 +973,7 @@ _ROW_FILTER = re.compile(rf"{_FIELD_TEST}(?:\s*(?:&&|\|\|)\s*{_FIELD_TEST})*")
 
 
 def _is_output_check(args):
-    if args == ["pwd"]:
+    if args in (["pwd"], ["<environment-report>"]):
         return True
     if args[0] != "awk":
         return args[0] in _VERIFY or bool(_PYTHON.fullmatch(args[0]))
@@ -714,6 +998,13 @@ def _bash_commands(source):
         token = match[0]
         if match.lastgroup == "unsupported":
             return []
+        if match.lastgroup == "report":
+            # A final Python environment report may redirect stdout to a text file.
+            if len(args) != 3 or not _PYTHON.fullmatch(args[0]) or args[1] != "-c":
+                return []
+            # Preserve the boundary without crediting an environment probe as computation.
+            commands.append((["<environment-report>"], "\n"))
+            break
         if match.lastgroup == "stdin":
             if not args or not _PYTHON.fullmatch(args[0]) or args[1:] not in ([], ["-"]):
                 return []
@@ -727,27 +1018,46 @@ def _bash_commands(source):
                 args = []
         else:
             args.append(shlex.split(token)[0])
+    for args, _ in commands:
+        # Numeric thread caps affect scheduling but cannot select an interpreter or script.
+        while len(args) > 1 and re.fullmatch(r"(?:OPENBLAS|OMP|MKL|NUMEXPR)_NUM_THREADS=[1-9]\d*", args[0]):
+            args.pop(0)
     return commands
 
 
-def _bash_python(source, script_source=None):
+def _bash_python(source, script_source=None, unconfirmed=None):
     writer = _WRITER.match(source)
     invocation = source[writer.end() :] if writer else source
     logged = writer and _LOGGED_SCRIPT.fullmatch(invocation)
-    commands = _bash_commands(logged[1] if logged else invocation)
+    commands = _bash_commands(logged[1] if logged else invocation.rstrip("\n"))
     if not commands:
         return
     if writer:
         # A failed noclobber write must stop the outer shell before Python runs.
         if writer["noclobber"] and not writer["strict"]:
             return
+        script = _heredoc_body(writer)
         args, op = commands[0]
+        if len(commands) == 2 and args[:2] == ["sed", "-i"] and len(args) == 4 and args[3] == writer["path"]:
+            # Only accept one line replacement when the full edited bytes match the archive.
+            edit = re.fullmatch(r"/([\w .()]+)/c\\([^\n\\]+)", args[2])
+            if not edit or not writer["quote"] or op not in {"\n", ";", "&&"}:
+                return
+            lines = script.splitlines(keepends=True)
+            changed = [i for i, line in enumerate(lines) if edit[1] in line]
+            if len(changed) != 1:
+                return
+            lines[changed[0]] = edit[2] + "\n"
+            script = "".join(lines)
+            if _archived_script(script_source, writer["path"], ".py") != script:
+                return
+            commands = commands[1:]
+            args, op = commands[0]
         if len(args) < 2 or not _PYTHON.fullmatch(args[0]) or args[1].removeprefix("./") != writer["path"] or op == "|":
             return
         if (writer["strict"] or writer["directory"] or logged) and not writer["quote"]:
             return
         # Matching bytes identify the script, but a later check can mask its exit status.
-        script = _heredoc_body(writer)
         if writer["strict"] or writer["directory"] or logged or len(commands) > 1:
             if any(not _is_output_check(cmd) for cmd, _ in commands[1:]):
                 return
@@ -757,6 +1067,8 @@ def _bash_python(source, script_source=None):
         # must have succeeded for this action to return zero.
         if (writer["strict"] and op in {";", "\n"}) or all(sep == "&&" for _, sep in commands[:-1]):
             yield script
+        elif unconfirmed is not None:
+            unconfirmed.append(f"later shell command may mask exit status of {writer['path']}")
         commands = commands[1:]
         if not commands:
             return
@@ -879,7 +1191,7 @@ def _r_hints(source, script_source=None):
     return "\n".join([code, *scripts])
 
 
-def method_hints(actions, *, script_source=None):
+def method_hints(actions, *, script_source=None, unconfirmed=None, preserve_case=False):
     python = []
     parts = []
     for language, source in actions:
@@ -888,7 +1200,8 @@ def method_hints(actions, *, script_source=None):
         elif language == "r":
             parts.append(_r_hints(source, script_source))
         elif language == "bash":
-            for script in _bash_python(source, script_source):
+            for script in _bash_python(source, script_source, unconfirmed):
                 parts.extend(_python_hints([script]))
     parts.extend(_python_hints(python, script_source, module_name=_SESSION_NAME))
-    return "\n".join(parts).lower()
+    text = "\n".join(parts)
+    return text if preserve_case else text.lower()

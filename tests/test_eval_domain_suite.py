@@ -1318,6 +1318,34 @@ def test_live_pca_verifies_unique_rank_and_consistent_outlier(simulate_domain):
     assert not run(rows[:1], "S7").passed
 
 
+@pytest.mark.parametrize("late_method", [False, True])
+def test_identical_tables_require_method_before_first_copy(simulate_domain, late_method):
+    from scripts.eval_domain import filtered_aggregate_dataset
+
+    _, truth = filtered_aggregate_dataset()
+    totals = sorted(truth.items(), key=lambda pair: -pair[1])
+    raw = ("region,total\n" + "".join(f"{k},{v}\n" for k, v in totals)).encode()
+    files = {"region_totals.csv": raw, "copy": raw}
+    preview = _execution("print('ready')")
+    computation = _execution("amounts.sum()")
+    for step in computation:
+        step["metadata"]["action_id"] = "exec-2"
+
+    def reorder(stream, listing):
+        copy = next(event for event in stream if event["metadata"].get("id") == "copy")
+        item = listing[1]
+        item["name"] = "region_totals.csv"
+        item["path"] = item["path"].replace("out/copy", "verification/region_totals.csv")
+        copy["metadata"].update(item, source_path="verification/region_totals.csv")
+        if late_method:
+            stream.remove(copy)
+            stream.insert(stream.index(next(e for e in stream if e.get("content") == "amounts.sum()")), copy)
+
+    result = simulate_domain("filtered_aggregate", files, preview + computation, mutate=reorder)
+    assert result.passed is not late_method
+    assert all(check.ok for check in result.checks if check.name != "verified task execution")
+
+
 def test_grouped_row_accumulation_requires_key_and_value_from_the_loop(simulate_domain):
     from scripts.eval_domain import filtered_aggregate_dataset
 
@@ -1328,7 +1356,24 @@ def test_grouped_row_accumulation_requires_key_and_value_from_the_loop(simulate_
     loop = "for item in csv.DictReader(source):\n    "
     statement = "out[item['group']] += Decimal(item['amount'])"
     assert simulate_domain("filtered_aggregate", files, _execution(loop + statement)).passed
+    checked = (
+        "records = csv.DictReader(source)\n"
+        "for item in records:\n"
+        "    amount = Decimal(item['revenue'])\n"
+        "    assert amount.is_finite(), item\n"
+        "    totals[item['region']] += amount"
+    )
+    assert simulate_domain("filtered_aggregate", files, _execution(checked)).passed
+    validated = checked.replace("    amount =", "    if not item:\n        raise ValueError()\n    amount =")
+    assert simulate_domain("filtered_aggregate", files, _execution(validated)).passed
     for code in (
+        checked.replace("    amount =", "    assert (item := other)\n    amount ="),
+        checked.replace("+= amount", "+= other"),
+        "amount = 1\n" + checked.replace("amount =", "Amount =").replace("amount.is_finite", "Amount.is_finite"),
+        checked.replace("item['region']", "other['region']"),
+        checked.replace("amount = Decimal", "amount = 1; amount2 = Decimal"),
+        checked.replace("in records", "in unrelated"),
+        checked.replace("assert amount.is_finite(), item", "amount = 1"),
         loop + "total += float(item['amount'])",
         loop + "out[item['group']] += 1",
         loop + "out[item['group']] += Decimal(other['amount'])",

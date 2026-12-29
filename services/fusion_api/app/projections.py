@@ -27,7 +27,7 @@ def build_session_projection(
     latest_sequence_by_run, event_count = storage.get_event_summary(session.id)
     plan_approval = storage.get_plan_approval(session.id)
     analysis_run = latest_analysis_run(storage, session.id, runs=runs)
-    analysis = analysis_run.metadata["governance"] if analysis_run else None
+    analysis = analysis_run.metadata["governance"] if analysis_run else {}
     signoff = None
     warnings = []
     if analysis_run:
@@ -79,15 +79,15 @@ def build_session_projection(
         "governance": {
             "contract": contract,
             "analysis_run_id": analysis_run.id if analysis_run else None,
-            "analysis_contract": analysis["contract"] if analysis else None,
-            "manifest": analysis["manifest"] if analysis else storage.get_dataset_manifest(session.id),
-            "validation_results": analysis["validation_results"]
-            if analysis
+            "analysis_contract": analysis.get("contract"),
+            "manifest": analysis.get("manifest") if analysis_run else storage.get_dataset_manifest(session.id),
+            "validation_results": analysis.get("validation_results", [])
+            if analysis_run
             else storage.get_validation_results(session.id),
-            "claims": analysis["claims"] if analysis else [],
-            "evidences": analysis["evidences"] if analysis else [],
-            "research_brief": analysis["research_brief"] if analysis else None,
-            "critic_review": analysis["critic_review"] if analysis else None,
+            "claims": analysis.get("claims", []),
+            "evidences": analysis.get("evidences", []),
+            "research_brief": analysis.get("research_brief"),
+            "critic_review": analysis.get("critic_review"),
             "signoff": signoff,
             "warnings": warnings,
             "memories": [

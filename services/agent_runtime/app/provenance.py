@@ -286,6 +286,14 @@ def _skill_evidence(selected_doc: Any, documents: dict[str, Any], root: Path | N
     result.update(document_path=relative, document_sha256=document_sha256)
     if metadata.get("provenance_status") != "recorded":
         return result
+    if result.get("delivery") == "resource" or "resource_path" in result or "resource_sha256" in result:
+        # Compare the full bytes read by the tool, even when delivery was truncated.
+        resource_path = result.get("resource_path")
+        if not isinstance(resource_path, str):
+            return result
+        expected = source_doc.get("catalog_resource_hashes", {}).get(resource_path)
+        if not expected or expected != result.get("resource_sha256"):
+            return result
     source = source_doc.get("catalog_source")
     # The catalog reader verified the digest and path at the time of the read.
     # Reopening the live directory here could misattribute a suspended run.

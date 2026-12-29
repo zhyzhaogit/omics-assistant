@@ -163,7 +163,7 @@ def install_auth_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=500, detail="Storage not available")
         local_user = _local_user()
         if _local_identifier_matches(local_user, payload.username):
-            if not hmac.compare_digest(payload.password, local_user.password):
+            if not _credential_matches(payload.password, local_user.password):
                 _record_login_failure(app, payload.username)
                 raise HTTPException(status_code=401, detail=_GENERIC_CREDENTIAL_ERROR)
             _clear_login_failures(app, payload.username)
@@ -391,12 +391,20 @@ def _local_user() -> LocalAuthUser:
 
 
 def _safe_user_id_fragment(value: str) -> str:
-    fragment = re.sub(r"[^A-Za-z0-9_.-]+", "-", value.strip().lower()).strip("-")
-    return fragment or "user"
+    fragment = re.sub(r"[^A-Za-z0-9_.-]+", "-", value.strip().lower()).strip("-") or "user"
+    if value.isascii():
+        return fragment
+    # Uppercase U keeps these IDs distinct from lowercased ASCII account names.
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return f"{fragment}-U-{digest}"
+
+
+def _credential_matches(supplied: str, expected: str) -> bool:
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _local_identifier_matches(user: LocalAuthUser, identifier: str) -> bool:
-    return hmac.compare_digest(identifier, user.username) or hmac.compare_digest(identifier, user.email)
+    return _credential_matches(identifier, user.username) or _credential_matches(identifier, user.email)
 
 
 def _login_failure_key(username: str) -> str:
