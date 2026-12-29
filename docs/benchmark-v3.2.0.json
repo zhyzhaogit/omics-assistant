@@ -1,0 +1,41 @@
+{
+	"version": "v3.2.0",
+	"commit": "482d898be9961754dc7e3892412b330fbb6cb8f9",
+	"grader_sha256": "fa00901e2fe5b22ed1f11010b1928ff919ae35b8a77bf82adf95ece0c6affaf5",
+	"model": "gpt-6.2-sol",
+	"temperature": 0.2,
+	"cases": [
+		{
+			"task": "group_stats",
+			"input_sha256": "457859cbb0737ead55485253184e6b62f039f5ce64e66d20042762a13a28eb0f",
+			"output": "group_stats.csv",
+			"generated_python": "import csv\nimport statistics\n\ngroups = {}\n\nwith open(\"measurements.csv\", newline=\"\") as infile:\n    reader = csv.DictReader(infile)\n    for row in reader:\n        groups.setdefault(row[\"group\"], []).append(float(row[\"value\"]))\n\nwith open(\"group_stats.csv\", \"w\", newline=\"\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"group\", \"mean\", \"sd\"])\n    for group, values in groups.items():\n        writer.writerow([group, statistics.mean(values), statistics.stdev(values)])",
+			"csv": {
+				"direct": "group,mean,sd\nA,10.278,1.289158\nB,18.796,3.082601\nC,36.825,3.662981",
+				"python": "group,mean,sd\r\nA,10.278,1.2891582094098804\r\nB,18.796,3.082600633664158\r\nC,36.825,3.662980723096667\r\n",
+				"workbench": "group,mean,sd\nA,10.278,1.2891582094098804\nB,18.796,3.082600633664158\nC,36.825,3.662980723096667\n"
+			},
+			"tokens": {
+				"direct": 1881,
+				"python": 500,
+				"workbench": 6101
+			}
+		},
+		{
+			"task": "filtered_aggregate",
+			"input_sha256": "205f8cf54ff96311ed8890d234d5b9534635dcafe6ab5971763d377fbf9d6e74",
+			"output": "region_totals.csv",
+			"generated_python": "import csv\nfrom collections import defaultdict\nfrom decimal import Decimal\n\ntotals = defaultdict(Decimal)\n\nwith open(\"sales.csv\", newline=\"\", encoding=\"utf-8\") as infile:\n    for row in csv.DictReader(infile):\n        totals[row[\"region\"]] += Decimal(row[\"revenue\"])\n\nsorted_totals = sorted(totals.items(), key=lambda item: item[1], reverse=True)\n\nwith open(\"region_totals.csv\", \"w\", newline=\"\", encoding=\"utf-8\") as outfile:\n    writer = csv.writer(outfile)\n    writer.writerow([\"region\", \"total\"])\n    writer.writerows((region, format(total, \"f\")) for region, total in sorted_totals)\n",
+			"csv": {
+				"direct": "region,total\nwest,3466.07\nnorth,3397.79\nsouth,2613.57",
+				"python": "region,total\r\nwest,3466.07\r\nnorth,3397.79\r\nsouth,2613.57\r\n",
+				"workbench": "region,total\nwest,3466.0699999999997\nnorth,3397.79\nsouth,2613.57\n"
+			},
+			"tokens": {
+				"direct": 416,
+				"python": 438,
+				"workbench": 6114
+			}
+		}
+	]
+}
