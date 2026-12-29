@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import stat
 import subprocess
 import sys
 import tarfile
@@ -12,7 +13,7 @@ import pytest
 
 from scripts import verify_distribution as release
 
-METADATA = b"Name: omics-assistant\nVersion: 3.3.0\n\nOmics Assistant\n"
+METADATA = f"Name: omics-assistant\nVersion: {release.VERSION}\n\nOmics Assistant\n".encode()
 WEB_NOTICES = b"## react - 19\n## KaTeX fonts\nSIL OPEN FONT LICENSE\n"
 REQUIREMENTS = (
     b"Requires-Dist: fastapi<1,>=0.115\n",
@@ -160,9 +161,10 @@ def test_sdist_rejects_link_without_extracting(tmp_path):
 
 @pytest.mark.parametrize("header", [b"Version: 2.0.0", b"Requires-Dist: biomni>=1.0"])
 def test_rejects_wrong_release_metadata(header):
-    metadata = METADATA.replace(b"Version: 3.3.0", header)
+    version = f"Version: {release.VERSION}".encode()
+    metadata = METADATA.replace(version, header)
     if header.startswith(b"Requires"):
-        metadata = b"Version: 3.3.0\n" + metadata
+        metadata = version + b"\n" + metadata
     with pytest.raises(ValueError, match="version|Upstream dependency"):
         release.check_contents(set(), metadata, wheel=True, require_web=False)
 
@@ -210,3 +212,74 @@ def test_probe_blocks_upstream_even_when_available(tmp_path, capfd):
 
 def test_checkout_imports_without_upstream():
     release.verify_imports(release.ROOT)
+
+
+@pytest.fixture
+def workbench(tmp_path):
+    path = tmp_path / f"{release.WORKBENCH}.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name in release.WORKBENCH_FILES:
+            archive.write(release.ROOT / name, f"{release.WORKBENCH}/{name}")
+        archive.writestr(f"{release.WORKBENCH}/services/fusion_web/src/components/workspace/Panel.tsx", b"panel")
+    return path
+
+
+def test_workbench_checks_extracted_compose_files(workbench, monkeypatch):
+    commands = []
+
+    def run(command, *, cwd, check):
+        assert check and cwd.name == release.WORKBENCH
+        assert (cwd / ".env").read_bytes() == (cwd / ".env.example").read_bytes()
+        assert (cwd / command[3]).is_file()
+        commands.append(command)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    release.verify_workbench(workbench)
+    assert commands == [
+        ["docker", "compose", "-f", "docker-compose.yml", "config", "--quiet"],
+        ["docker", "compose", "-f", "deploy/compose.dev.yml", "config", "--quiet"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../escape",
+        "/absolute",
+        "a/./file",
+        "a\\..\\file",
+        ".env",
+        ".env.local",
+        "nested/.env.example",
+        ".runtime/result.csv",
+        "data/upload.csv",
+        "workspace/result.csv",
+        "fusion.sqlite3-wal",
+        "services/fusion_web/src/components/workspace/.env",
+    ],
+)
+def test_workbench_rejects_unsafe_members_before_extraction(workbench, name, monkeypatch):
+    with zipfile.ZipFile(workbench, "a") as archive:
+        archive.writestr(f"{release.WORKBENCH}/{name}", b"bad")
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", lambda *_: pytest.fail("unsafe extraction"))
+    with pytest.raises(ValueError, match="Invalid workbench member|Forbidden archive member|Unsafe archive path"):
+        release.verify_workbench(workbench)
+
+
+def test_workbench_rejects_symlink(workbench):
+    with zipfile.ZipFile(workbench, "a") as archive:
+        link = zipfile.ZipInfo(f"{release.WORKBENCH}/link")
+        link.external_attr = stat.S_IFLNK << 16
+        archive.writestr(link, "../../outside")
+    with pytest.raises(ValueError, match="Invalid workbench member"):
+        release.verify_workbench(workbench)
+
+
+def test_workbench_requires_build_inputs(tmp_path):
+    path = tmp_path / f"{release.WORKBENCH}.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(f"{release.WORKBENCH}/.env.example", b"")
+    with pytest.raises(ValueError) as error:
+        release.verify_workbench(path)
+    for name in (".env.example", "docker-compose.yml", "docker/standalone/Dockerfile.runtime", "package-lock.json"):
+        assert name in str(error.value)

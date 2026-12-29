@@ -462,13 +462,17 @@ def test_executor_cancel_terminates_tooluniverse_provider_group(tmp_path, monkey
                 "timeout_seconds": 30,
             },
         )
-        for _ in range(200):
-            if marker.exists() and len(marker.read_text().splitlines()) == 2:
+        # The cold worker imports the provider before it can publish both PIDs.
+        deadline = time.monotonic() + 10
+        lines = []
+        while time.monotonic() < deadline and not future.done():
+            lines = marker.read_text().splitlines() if marker.exists() else []
+            if len(lines) == 2:
                 break
-            time.sleep(0.01)
-        assert marker.exists()
-        pids = [int(pid) for pid in marker.read_text().splitlines()]
+            time.sleep(0.02)
         cancellation = executor.post("/runs/tooluniverse-cancel-run/cancel")
+        assert len(lines) == 2, "provider and descendant must both start before cancellation"
+        pids = [int(pid) for pid in lines]
         assert cancellation.status_code == 200
         assert cancellation.json()["terminated"] is True
         response = future.result(timeout=10)

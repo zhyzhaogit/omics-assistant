@@ -146,8 +146,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Compose configurations
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Assemble workbench ZIP and validate extracted Compose configurations
+        env:
+          BIOMNI_FUSION_DB_PATH: ""
+          PYTHONPATH: .
         run: |
-          cp .env.example .env
-          docker compose -f docker-compose.yml config --quiet
-          docker compose -f deploy/compose.dev.yml config --quiet
+          version=$(python -c 'from omics_assistant.version import __version__; print(__version__)')
+          name="omics-assistant-v$version"
+          git archive --format=zip --prefix="$name/" --output="$RUNNER_TEMP/$name.zip" HEAD
+          python scripts/verify_distribution.py --workbench "$RUNNER_TEMP/$name.zip"
