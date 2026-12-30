@@ -4,7 +4,7 @@
 
 **自托管的组学分析工作台。** 上传数据，用中文或英文描述研究问题，跟踪 Python、R 和 Bash 的实际执行过程。打开报告时，可以回到生成它的那次运行，核对输入文件、代码和图表。
 
-[下载 v3.3.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-tables.md)
+[下载 v3.3.1](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.1) · [36 秒操作演示](#操作演示) · [快速启动](#快速启动) · [升级已有部署](DETAILS.md#moving-to-v3) · [评测与复现](docs/benchmark-tables.md)
 
 ![工作台示例：左侧为分析对话，中间预览生存曲线，右侧可查看分析步骤和结果文件](docs/assets/workbench-preview.png)
 
@@ -15,11 +15,11 @@
 - **按固定步骤分析**　在「方案」中选择分阶段工作流，查看每一步的执行记录和输出。
 - **复核或分享结论**　从回复打开对应报告，核对代码、图表和签核记录，导出卷宗或分享可撤销的只读快照。
 
-**v3.3.0 的变化**　新项目首页可直接上传文件，或用 6 个样本的内置示例试跑。选择「先编辑问题」可核对附件、修改问题，点击发送后开始分析。[评测数据](docs/benchmark-tables.md) · [公开实验数据复现](docs/public-growth-deck.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0)
+**v3.3.1 的变化**　修复中文账号登录、部分历史报告打不开和切换任务时草稿被覆盖的问题。评测现在会核对脚本的实际调用、退出状态和归档文件内容。[评测数据](docs/benchmark-tables.md) · [公开实验数据复现](docs/public-growth-deck.md) · [发布说明](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.1)
 
 ## 快速启动
 
-首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.0/omics-assistant-v3.3.0.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
+首次安装需要 Docker、Compose 插件和网络连接。下载 [完整工作台 ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.1/omics-assistant-v3.3.1.zip)，解压后进入包含 [docker-compose.yml](docker-compose.yml) 的目录。wheel 和 Python 源码包供单独安装服务模块使用。
 
 > **已有部署？** 默认项目名 `omics-assistant` 会复用同名服务和数据卷。升级前请停止写入，一并备份数据库卷和工作区卷，包括数据库旁的 `.inputs` 目录。另开试用实例时，请在新副本的 `.env` 中同时设置独立项目名和空闲端口，例如 `COMPOSE_PROJECT_NAME=omics-trial`、`BIOMNI_DEV_PORT=18012`。
 
@@ -32,8 +32,7 @@ cp -n .env.example .env
 编辑本机的 `.env`，保留 `BIOMNI_AUTH_MODE=local`。密码和密钥请保存在本机。研究上下文可能会发送到你配置的模型服务商。
 
 - **登录账号**　设置 `BIOMNI_LOCAL_USERNAME` 和非空的 `BIOMNI_LOCAL_PASSWORD`。模板默认开放注册，个人使用可设置 `BIOMNI_ALLOW_REGISTER=false`。
-  - **v3.3.0 发行包**　预设账号的用户名、邮箱和密码，以及注册用户的用户名，请使用 ASCII 字符，避免登录时出现 HTTP 500。
-  - **从 `main` 构建**　支持中文等非 ASCII 字符。登录时请原样输入凭据，包括空格和特殊字符。
+  - 支持中文等非 ASCII 字符。登录时请原样输入凭据，包括空格和特殊字符。已有中文预设账号的部署请先核对[升级说明](DETAILS.md#moving-to-v3)中的用户 ID。
 - **模型**　在[配置模板](.env.example)中选一组支持工具调用的模型配置，填写 `BIOMNI_SOURCE`、`BIOMNI_LLM_MODEL` 和对应凭据。
 - **OpenAI 兼容接口**　设置 `BIOMNI_SOURCE=Custom`，填写 `BIOMNI_CUSTOM_BASE_URL` 和 `BIOMNI_CUSTOM_API_KEY`。
 

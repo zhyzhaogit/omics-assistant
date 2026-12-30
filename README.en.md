@@ -4,7 +4,7 @@
 
 **A self-hosted workbench for omics research.** Upload study files, ask a question in English or Chinese, and follow the Python, R and Bash execution logs. Each report links back to the run that produced it, so you can check the inputs, code and figures together.
 
-[Download v3.3.0](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0) · [36-second demo](#demo) · [Quick start](#quick-start) · [Upgrade](DETAILS.md#moving-to-v3) · [Benchmark](docs/benchmark-tables.md)
+[Download v3.3.1](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.1) · [36-second demo](#demo) · [Quick start](#quick-start) · [Upgrade](DETAILS.md#moving-to-v3) · [Benchmark](docs/benchmark-tables.md)
 
 ![Workbench example with an analysis conversation, a survival curve preview, execution steps and output files](docs/assets/workbench-preview.png)
 
@@ -15,11 +15,11 @@
 - **Run a fixed workflow** — Open Protocols to follow each stage and inspect its execution record and outputs.
 - **Review or share results** — Open the report from its reply. Inspect code, figures and sign-off records, export a dossier or share a revocable read-only snapshot.
 
-**New in v3.3.0** · Upload files directly from the project home page or try the six-sample example. Choose **Edit first** to check the attachments and adjust the question before sending. [Benchmark data](docs/benchmark-tables.md) · [Public dataset replay](docs/public-growth-deck.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.0)
+**New in v3.3.1** · Fixes sign-in with Unicode credentials, restores access to older reports and protects drafts when switching tasks. Evaluation checks how scripts ran, their exit status and the contents of archived files. [Benchmark data](docs/benchmark-tables.md) · [Public dataset replay](docs/public-growth-deck.md) · [Release notes](https://github.com/zhyzhaogit/omics-assistant/releases/tag/v3.3.1)
 
 ## Quick start
 
-Install Docker with the Compose plugin. The first build needs network access. Download the [full workbench ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.0/omics-assistant-v3.3.0.zip), extract it and open the directory containing [docker-compose.yml](docker-compose.yml). The wheel and Python source distribution package the individual service modules.
+Install Docker with the Compose plugin. The first build needs network access. Download the [full workbench ZIP](https://github.com/zhyzhaogit/omics-assistant/releases/download/v3.3.1/omics-assistant-v3.3.1.zip), extract it and open the directory containing [docker-compose.yml](docker-compose.yml). The wheel and Python source distribution package the individual service modules.
 
 > **Existing installation?** Compose reuses the services and volumes of a project with the same name. Before upgrading, pause writes and back up the database and workspace volumes together, including the `.inputs` directory beside the database. To test a second instance, set both a unique project name and a free port in its `.env`, for example `COMPOSE_PROJECT_NAME=omics-trial` and `BIOMNI_DEV_PORT=18012`. The default project name is `omics-assistant`.
 
@@ -32,8 +32,7 @@ cp -n .env.example .env
 Edit your local `.env` and keep `BIOMNI_AUTH_MODE=local`. Keep passwords and keys private. Model requests may send study context to your configured provider.
 
 - **Login** — Set `BIOMNI_LOCAL_USERNAME` and a nonempty `BIOMNI_LOCAL_PASSWORD`. Registration is enabled by default. For personal use, set `BIOMNI_ALLOW_REGISTER=false`.
-  - **v3.3.0 release** — Use ASCII for the configured account’s username, email and password and for registered users’ usernames to avoid HTTP 500 at login.
-  - **Builds from `main`** — Non-ASCII characters are supported. Enter credentials exactly, including spaces and special characters.
+  - Unicode credentials are supported. Enter them exactly, including spaces and special characters. If your configured account already uses a non-ASCII username, check the user ID in the [upgrade instructions](DETAILS.md#moving-to-v3).
 - **Model** — Choose a provider in the [template](.env.example) and a model with tool support. Set `BIOMNI_SOURCE`, `BIOMNI_LLM_MODEL` and the provider credentials.
 - **OpenAI-compatible endpoint** — Set `BIOMNI_SOURCE=Custom`, `BIOMNI_CUSTOM_BASE_URL` and `BIOMNI_CUSTOM_API_KEY`.
 
